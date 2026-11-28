@@ -111,7 +111,8 @@ class AnimeWitcherNotification {
       if (!type.startsWith('${prefix}_')) continue;
       final subject = prefix == 'review' ? 'مراجعتك' : 'تعليقك';
       return switch (type.substring(prefix.length + 1)) {
-        'like' => 'أعجب ب$subject',
+        'like' =>
+          prefix == 'manga_comment' ? 'أعجب بتعليقك' : 'أعجب بـ$subject',
         'reply' => 'رد على $subject',
         'reply_like' => 'أعجب بردك',
         'reply_tag' => 'أشار إليك في رد',
