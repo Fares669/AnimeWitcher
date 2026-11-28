@@ -56,6 +56,29 @@ Map<String, dynamic> _mangaDocument() => <String, dynamic>{
     'name': _stringField('Manga One'),
     'type': _stringField('مانهوا'),
     'story': _stringField('Story'),
+    'mal_id': _stringField('42'),
+    'aniList_id': _intField(84),
+    'details': _mapField({
+      'mal_mean': {'doubleValue': 8.72},
+      'mal_num_scoring_users': _intField(12345),
+      'mal_rank': _intField(27),
+      'aniList_mean': _intField(86),
+      'aniList_num_scoring_users': _intField(6789),
+      'aniList_rank': _intField(31),
+    }),
+    'other_names': {
+      'arrayValue': {
+        'values': [
+          _stringField(' Manga One '),
+          _stringField('  اسم   بديل '),
+          _stringField('عنوان، آخر'),
+          _stringField('Alternative, Name'),
+          _stringField('alternative, name'),
+          _stringField('   '),
+          _intField(999),
+        ],
+      },
+    },
     'poster_uri': _stringField('https://img.example/m1.webp'),
     'mangalek_page_url': _stringField('https://mangalik.net/manga/manga-one/'),
   },
@@ -376,10 +399,18 @@ void main() {
 
     expect(item.title, 'Manga One');
     expect(item.contentType, MultimediaContentType.manga);
+    expect(item.syncData, containsPair('awMalScore', '8.72'));
+    expect(item.syncData, containsPair('awMalScoringUsers', '12345'));
+    expect(item.syncData, containsPair('awMalRank', '27'));
+    expect(item.syncData, containsPair('awAniListScore', '86'));
+    expect(item.syncData, containsPair('awAniListScoringUsers', '6789'));
+    expect(item.syncData, containsPair('awAniListRank', '31'));
     expect(
-      stub.requests.any((entry) => entry.uri.path.contains('/anime_list/')),
-      isFalse,
+      item.syncData,
+      containsPair('awOtherNames', 'اسم بديل\nعنوان، آخر\nAlternative, Name'),
     );
+    // Neither AniList nor MAL is fetched to render the reference metadata.
+    expect(stub.requests.single.uri.path, endsWith('/manga_list/m1'));
   });
 
   test(

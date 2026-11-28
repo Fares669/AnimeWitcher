@@ -21,11 +21,13 @@ class SkipSegment {
   final double startTime; // in seconds
   final double endTime; // in seconds
   final SkipType type;
+  final bool allowAutoSkip;
 
   SkipSegment({
     required this.startTime,
     required this.endTime,
     required this.type,
+    this.allowAutoSkip = true,
   });
 
   /// Filter / repair / sort a raw list of skip segments before handing it
@@ -71,7 +73,14 @@ class SkipSegment {
       // Filter out unknown segments to avoid random "Skip" buttons
       if (seg.type == SkipType.unknown) continue;
 
-      cleaned.add(SkipSegment(startTime: start, endTime: end, type: seg.type));
+      cleaned.add(
+        SkipSegment(
+          startTime: start,
+          endTime: end,
+          type: seg.type,
+          allowAutoSkip: seg.allowAutoSkip,
+        ),
+      );
     }
     cleaned.sort((a, b) => a.startTime.compareTo(b.startTime));
     return cleaned;
@@ -80,6 +89,9 @@ class SkipSegment {
   /// Longest run a real opening/ending/recap takes. Anything past this is a
   /// mislabelled chapter covering the body of the episode.
   static const double _maxSegmentSec = 360;
+
+  static bool isPlayableLength(double seconds) =>
+      seconds >= 2 && seconds <= _maxSegmentSec;
 
   /// An ending never starts in the first half of an episode. Guards against
   /// a chapter called "credits" that actually marks an opening credit roll.
@@ -117,7 +129,7 @@ class SkipSegment {
           ? durationSec
           : segment.endTime;
       final length = end - segment.startTime;
-      if (length < 2 || length > _maxSegmentSec) continue;
+      if (!isPlayableLength(length)) continue;
       if (segment.type == SkipType.outro && segment.startTime < minOutroStart) {
         continue;
       }
@@ -126,6 +138,7 @@ class SkipSegment {
           startTime: segment.startTime,
           endTime: end,
           type: segment.type,
+          allowAutoSkip: segment.allowAutoSkip,
         ),
       );
     }

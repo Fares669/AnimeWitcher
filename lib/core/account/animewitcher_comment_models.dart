@@ -69,10 +69,10 @@ Map<String, dynamic> animeWitcherReviewWriteFields({
 const int kAnimeWitcherReviewsPageSize = 10;
 
 bool animeWitcherIsReviewPath(String path) {
-  return path
-      .split('/')
-      .where((segment) => segment.isNotEmpty)
-      .contains('reviews');
+  final segments = path.split('/');
+  return segments.length >= 4 &&
+      segments[0] == 'anime_list' &&
+      segments[2] == 'reviews';
 }
 
 class AnimeWitcherCommentPage {
@@ -96,6 +96,8 @@ class AnimeWitcherCommentTarget {
     required this.title,
     this.kind = AnimeWitcherSocialKind.comments,
     this.animeId,
+    this.mangaId,
+    this.mangaName,
     this.episodeId,
     this.episodeName,
     this.newsId,
@@ -108,6 +110,8 @@ class AnimeWitcherCommentTarget {
   final String title;
   final AnimeWitcherSocialKind kind;
   final String? animeId;
+  final String? mangaId;
+  final String? mangaName;
   final String? episodeId;
   final String? episodeName;
   final String? newsId;
@@ -118,6 +122,8 @@ class AnimeWitcherCommentTarget {
 
   Map<String, dynamic> get publishFields => <String, dynamic>{
     if (animeId?.isNotEmpty == true) 'anime_id': animeId,
+    if (mangaId?.isNotEmpty == true) 'manga_id': mangaId,
+    if (mangaName?.isNotEmpty == true) 'manga_name': mangaName,
     if (episodeId?.isNotEmpty == true) 'episode_id': episodeId,
     if (episodeName?.isNotEmpty == true) 'episode_name': episodeName,
     if (newsId?.isNotEmpty == true) 'new_id': newsId,
@@ -139,6 +145,8 @@ class AnimeWitcherComment {
     this.userPhotoUrl,
     this.date,
     this.animeId,
+    this.mangaId,
+    this.mangaName,
     this.episodeId,
     this.episodeName,
     this.characterId,
@@ -160,6 +168,8 @@ class AnimeWitcherComment {
   final bool spoiler;
   final DateTime? date;
   final String? animeId;
+  final String? mangaId;
+  final String? mangaName;
   final String? episodeId;
   final String? episodeName;
   final String? characterId;
@@ -194,6 +204,8 @@ class AnimeWitcherComment {
       userPhotoUrl: userPhotoUrl,
       date: date,
       animeId: animeId,
+      mangaId: mangaId,
+      mangaName: mangaName,
       episodeId: episodeId,
       episodeName: episodeName,
       characterId: characterId,
@@ -239,6 +251,10 @@ class AnimeWitcherComment {
       spoiler: isReview ? false : fields['spoiler'] == true,
       date: decode.localDate(fields['date']),
       animeId: decode.optionalText(fields['anime_id']),
+      mangaId: _mangaDocumentId(fields['manga_id']),
+      mangaName: fields['manga_name'] is String
+          ? decode.optionalText(fields['manga_name'])
+          : null,
       episodeId: decode.optionalText(fields['episode_id']),
       episodeName: decode.optionalText(fields['episode_name']),
       characterId: decode.optionalText(fields['character_id']),
@@ -279,6 +295,54 @@ AnimeWitcherCommentTarget? animeWitcherAnimeCommentTarget(MultimediaItem item) {
     sourceDocumentPath: sourcePath,
     title: item.title,
     animeId: animeId,
+  );
+}
+
+// A Firestore document ID is one literal path segment; spaces and percent
+// signs can be part of a title. Never interpolate arbitrary URLs or paths.
+final _invalidMangaId = RegExp(r'[/\\\x00-\x1f\x7f]');
+
+String? _mangaDocumentId(Object? raw) {
+  if (raw is! String) return null;
+  final id = raw.trim();
+  if (id.isEmpty || id == '.' || id == '..' || _invalidMangaId.hasMatch(id)) {
+    return null;
+  }
+  return id;
+}
+
+/// The 1.5.0 manga details action points at this work's comments. Its
+/// AddCommentActivity writes both manga_id and manga_name for the work tag.
+AnimeWitcherCommentTarget? animeWitcherMangaCommentTarget(MultimediaItem item) {
+  if (item.contentType != MultimediaContentType.manga ||
+      !isAnimeWitcherAccountItem(item)) {
+    return null;
+  }
+  final uri = safeTryParseUri(item.url);
+  if (uri == null ||
+      !const {'https', 'http'}.contains(uri.scheme) ||
+      !const {'animewitcher.com', 'www.animewitcher.com'}.contains(uri.host)) {
+    return null;
+  }
+  // pathSegments decodes exactly once. E.g. %2520 is a literal %20.
+  final List<String> parts;
+  try {
+    parts = uri.pathSegments;
+  } on FormatException {
+    return null;
+  }
+  if (parts.length != 2 || parts.first != 'manga') return null;
+  final id = _mangaDocumentId(parts.last);
+  final explicit = item.syncData?['mangaId']?.trim() ?? '';
+  if (id == null || (explicit.isNotEmpty && explicit != id)) return null;
+  final name = item.title.trim().isEmpty ? id : item.title.trim();
+  final sourcePath = 'manga_list/$id';
+  return AnimeWitcherCommentTarget(
+    collectionPath: '$sourcePath/comments',
+    sourceDocumentPath: sourcePath,
+    title: name,
+    mangaId: id,
+    mangaName: name,
   );
 }
 

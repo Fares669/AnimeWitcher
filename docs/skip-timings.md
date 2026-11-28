@@ -4,7 +4,7 @@ Scope: `lib/features/skip/`, and the resolution the player drives from
 `player_controller.dart`.
 
 An episode gets a skip button when some database can say "the opening runs
-from 60s to 150s". Nothing in the catalog carries that, so it is looked up —
+from 60s to 150s". Most catalogs do not carry this, so it is looked up —
 and every step of the lookup can fail in a way that looks, from the sofa, like
 "skip doesn't work". This is what the chain actually does and why each part of
 it is shaped the way it is.
@@ -15,12 +15,35 @@ it is shaped the way it is.
    sometimes carries one; when it does not, `MalIdResolver` finds it from the
    title through AniList, Kitsu, ani.zip and Jikan in that order, with the
    answer cached on disk.
-2. **AniSkip**, the primary source — crowd-sourced opening and ending times,
+2. **AniSkip**, the primary cross-provider source — crowd-sourced opening and ending times,
    no client id needed, so it works in every build.
 3. **ani.zip → IntroDB**, the fallback. IntroDB is keyed by TMDB or IMDb id,
    which no anime source hands out, so ani.zip's mapping table is asked first
    to turn a MyAnimeList id into one. That hop is the only reason IntroDB is
    reachable for anime at all.
+
+## Native AnimeWitcher openings
+
+In 1.5.0 the native catalog reads `anime_list/{animeId}/episodes/{episodeId}`
+and passes its numeric `intro.1_start` and `intro.2_end` unchanged to AW Player.
+The supplied APK does **not** specify their unit. Flutter reuses the canonical
+episode-list response when possible, or reads only the selected document.
+Dubbed and subbed variants are matched by document ID, not episode number.
+A missing/denied document does not affect playback or the other sources.
+
+For the default build, both endpoints must line up (within one second) with
+independent evidence: two chapter boundaries from the actual file, even unnamed
+ones, or an independently resolved opening. A large numeric value is not proof
+of milliseconds. There must be exactly one supported interpretation, a measured
+file duration, and no conflicting intro/recap/ending. A maintainer who has
+**independently verified the backend contract** can build with
+`--dart-define=ANIMEWITCHER_EPISODE_INTRO_UNIT=seconds` or `milliseconds`.
+In that case a native-only interval offers a manual button, not an automatic
+seek across an unconfirmed encode. Leave this define unset otherwise.
+
+The same skip button and settings are used. AniSkip remains the fallback for
+the opening and still supplies endings. Native results are not written to
+shared MAL or offline caches and are rechecked when switching video sources.
 
 ## Things that are not obvious
 
@@ -58,13 +81,14 @@ A 429, a 500 and a dropped connection do not. The same distinction is made in
 Not every episode has timings. AniSkip is submissions by viewers, so a
 just-aired episode of a small show usually has none, and some series have a
 single submission for episode 1 and nothing after it. IntroDB covers little
-anime beyond what ani.zip can map. When both come back empty the player shows
-no button, and that is correct — there is nothing to skip to.
+anime beyond what ani.zip can map. When all sources come back empty the player
+shows no button rather than inventing a timestamp.
 
 Harbor shows a skip button on some episodes where both of these are empty. Its
 sources are the same two plus chapter markers read from the release file
 itself and an audio-fingerprint match, which is where the extra coverage comes
-from. Neither is implemented here.
+from. This player reads chapter markers where the backend exposes them; it
+does not perform audio-fingerprint matching.
 
 ## Filler
 

@@ -46,6 +46,9 @@ class ViewAllScreen extends StatefulWidget {
   /// as the home section instead of switching to two landscape cards.
   final bool forcePortrait;
 
+  /// Displayed for an exhausted, genuinely empty collection.
+  final String? emptyMessage;
+
   const ViewAllScreen({
     super.key,
     required this.title,
@@ -56,6 +59,7 @@ class ViewAllScreen extends StatefulWidget {
     this.initialOffset,
     this.initialHasMore = true,
     this.forcePortrait = false,
+    this.emptyMessage,
   });
 
   @override
@@ -318,6 +322,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       builder: (context, topInset) => CatalogBody(
         topInset: topInset,
         isLoading: isLoading,
+        emptyMessage: !_providerHasMore ? widget.emptyMessage : null,
         errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
         errorWidget: MouseDragRefreshIndicator(
           onRefresh: _retryProviderPage,

@@ -80,15 +80,16 @@ class HomeSectionHeader extends StatelessWidget {
 
 /// The same simple primary text action used by search section headings.
 class HomeViewAllButton extends StatelessWidget {
-  const HomeViewAllButton({super.key, required this.onTap});
+  const HomeViewAllButton({super.key, required this.onTap, this.label});
 
   final VoidCallback onTap;
+  final String? label;
 
   @override
   Widget build(BuildContext context) {
     return TextButton(
       onPressed: onTap,
-      child: Text(AppLocalizations.of(context)!.viewAll),
+      child: Text(label ?? AppLocalizations.of(context)!.viewAll),
     );
   }
 }

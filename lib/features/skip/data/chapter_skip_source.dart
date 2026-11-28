@@ -52,6 +52,7 @@ class ChapterSkipSource {
   static Future<List<SkipSegment>> read(
     Player player, {
     double? durationSec,
+    List<double>? chapterBoundaries,
   }) async {
     final platform = player.platform;
     if (platform is! NativePlayer) return const <SkipSegment>[];
@@ -80,6 +81,8 @@ class ChapterSkipSource {
 
     if (chapters.isEmpty) return const <SkipSegment>[];
     chapters.sort((a, b) => a.start.compareTo(b.start));
+    // A neutral chapter label can still corroborate the catalog's timebase.
+    chapterBoundaries?.addAll(chapters.map((chapter) => chapter.start));
 
     final segments = <SkipSegment>[];
     for (var i = 0; i < chapters.length; i++) {

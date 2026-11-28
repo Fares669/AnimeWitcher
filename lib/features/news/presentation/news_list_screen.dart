@@ -12,11 +12,17 @@ class NewsListScreen extends StatefulWidget {
     super.key,
     required this.initialItems,
     required this.loadPage,
+    this.title = 'الأخبار',
+    this.initialNextOffset = 0,
+    this.initialHasMore = true,
     this.onOpen,
     this.onAnimeTap,
   });
 
+  final String title;
   final List<NewsItem> initialItems;
+  final int initialNextOffset;
+  final bool initialHasMore;
   final Future<ProviderNewsPage> Function(int offset, int limit) loadPage;
   final void Function(NewsItem item)? onOpen;
   final void Function(NewsItem item)? onAnimeTap;
@@ -46,7 +52,9 @@ class _NewsListScreenState extends State<NewsListScreen> {
     super.initState();
     _scrollController = ScrollController()..addListener(_onScroll);
     _items = List<NewsItem>.from(widget.initialItems);
-    if (_items.isEmpty) {
+    _nextOffset = widget.initialNextOffset;
+    _hasMore = widget.initialHasMore;
+    if (_items.isEmpty && _hasMore) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadMore());
     }
   }
@@ -173,7 +181,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: 'الأخبار',
+        title: widget.title,
         onBack: () => Navigator.of(context).maybePop(),
       ),
       body: MouseDragRefreshIndicator(

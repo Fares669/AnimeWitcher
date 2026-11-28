@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:html_unescape/html_unescape.dart';
 
 import '../../account/animewitcher_character_models.dart';
+import '../../account/animewitcher_sync_ids.dart';
 import '../../domain/entity/manga.dart';
 import '../../domain/entity/multimedia_item.dart';
 import '../../network/bounded_batch_scheduler.dart';
@@ -18,6 +19,7 @@ import '../../utils/artwork_host_fallback.dart';
 import '../../utils/safe_uri.dart';
 import '../base_provider.dart';
 import '../home_section_titles.dart';
+import 'animewitcher_episode_intro.dart';
 import 'animewitcher_manga_mapping.dart';
 import 'mediafire_utils.dart';
 import 'server_extraction_utils.dart';
@@ -43,6 +45,9 @@ const List<String> animeWitcherBroadcastDays = <String>[
 /// APK `AnimeListFragment.getQuery` page size. Firestore security rules
 /// reject `anime_list` ranking list queries with `limit > 24` (HTTP 403).
 const int animeWitcherRankingPageSize = 24;
+
+/// Anime Details 1.5.0 requests ten matching news articles at a time.
+const int animeWitcherRelatedNewsPageSize = 10;
 
 enum AnimeWitcherGlobalRanking { all, continuing, movies, series, ova, ona }
 
@@ -3153,10 +3158,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (fields.isEmpty) {
       throw StateError('AnimeWitcher Manga was not found.');
     }
-    final item = mapAnimeWitcherMangaHit(<String, Object?>{
-      'objectID': id,
-      ...fields,
-    });
+    final item = mapAnimeWitcherMangaHit(
+      <String, Object?>{'objectID': id, ...fields},
+      includeReferenceDetails: true,
+    );
     _mangaDetailsCache[id] = item;
     _mangaDetailsExpiresAt[id] = DateTime.now().add(_detailDataTtl);
     return item;
@@ -4104,6 +4109,42 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
+  /// A title-scoped feed, not the global news list filtered on the device.
+  /// The preview and full screen use the same fixed page size and cursor.
+  Future<ProviderNewsPage> getAnimeNewsPage(
+    String animeId, {
+    int offset = 0,
+  }) async {
+    final id = animeId.trim();
+    const empty = ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+    if (id.isEmpty) return empty;
+    await _refreshRemoteConstants();
+    if (!_isSearchActive) return empty;
+
+    const size = animeWitcherRelatedNewsPageSize;
+    final page = offset < 0 ? 0 : offset ~/ size;
+    final payload = await _algoliaQuery(
+      'news',
+      page: page,
+      hitsPerPage: size,
+      filters: 'anime_id:${_quotedFilterValue(id)}',
+      attributes: _newsAttributes,
+      highlight: false,
+      throwOnFailure: true,
+    );
+    final hits = _list(payload['hits']);
+    final pageCount = int.tryParse(_text(payload['nbPages']));
+    return ProviderNewsPage(
+      items: _dedupeNews(hits)
+          .where((article) => article.animeId == id)
+          .toList(growable: false),
+      nextOffset: (page + 1) * size,
+      hasMore:
+          hits.isNotEmpty &&
+          (pageCount == null ? hits.length >= size : page + 1 < pageCount),
+    );
+  }
+
   Future<ProviderNewsPage> _loadNewsList() async {
     await _refreshRemoteConstants();
     if (!_isSearchActive) {
@@ -4349,12 +4390,28 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
   }
 
+  bool acceptsDetailsBatch(String projectId, String url) {
+    final id = AnimeWitcherSyncIds.animeIdFromUrl(url);
+    return projectId == _firestoreProjectId &&
+        id != null &&
+        id == _parseAnimeUrl(url).animeId.trim();
+  }
+
+  final _preparedCatalogReads = <String, Future<Map<String, dynamic>?>>{};
+
+  /// Shares the public catalog portion with details, trailers and airing.
+  void prepareDetailsBatch(String url, Future<Map<String, dynamic>?> fields) {
+    final key = _parseAnimeUrl(url).animeId.trim();
+    if (key.isNotEmpty) _preparedCatalogReads[key] = fields;
+  }
+
   Future<Map<String, dynamic>> _detailSource(String url) async {
     final route = _parseAnimeUrl(url);
     if (route.animeId.isEmpty) {
       throw StateError('AnimeWitcher anime id is missing');
     }
     final key = route.animeId.trim();
+    final batch = _preparedCatalogReads.remove(key);
     final cached = _detailSourceCache[key];
     if (cached != null &&
         _detailSourceExpiresAt[key]?.isAfter(DateTime.now()) == true) {
@@ -4366,6 +4423,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (inFlight != null) return inFlight;
 
     final request = () async {
+      if (batch != null) {
+        final document = _firestoreFields(await batch);
+        if (document.isNotEmpty) {
+          final source = _mergeMaps(route.hit, document);
+          _detailSourceCache[key] = source;
+          _detailSourceExpiresAt[key] = DateTime.now().add(_detailDataTtl);
+          return source;
+        }
+      }
       await _refreshRemoteConstants();
       final algolia = await _algoliaSdkGet(
         appId: _algoliaAppId,
@@ -4401,6 +4467,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   void invalidateDetailCaches(String url) {
     final key = _parseAnimeUrl(url).animeId.trim();
     if (key.isEmpty) return;
+    _preparedCatalogReads.remove(key);
     _detailSourceCache.remove(key);
     _detailSourceExpiresAt.remove(key);
     _detailSourceRequests.remove(key);
@@ -5331,6 +5398,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     Map<String, dynamic> source, {
     required String fallbackId,
     required int fallbackNumber,
+    String? introDocumentId,
+    AnimeWitcherEpisodeIntro? intro,
   }) {
     var id = _text(source['doc_id'] ?? source['id'] ?? source['episode_id']);
     if (id.isEmpty) id = fallbackId;
@@ -5357,6 +5426,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
     return _EpisodeRecord(
       id: id,
+      hasIntroDocument: introDocumentId != null && id == introDocumentId,
+      intro: intro,
       number: number,
       serverNumber: _serverEpisodeNumberText(source),
       sortOrder: (() {
@@ -5502,12 +5573,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       final documents = _list(result.json['documents']);
       for (final rawDocument in documents) {
         final document = _map(rawDocument);
-        final fields = _episodeCollectionFields(document['fields']);
+        final wireFields = _readHitMap(document['fields']);
+        final fields = _episodeCollectionFields(wireFields);
+        final documentId = _text(document['name']).split('/').last;
         var id = _text(fields['doc_id']);
-        if (id.isEmpty) {
-          final name = _text(document['name']);
-          if (name.isNotEmpty) id = name.split('/').last;
-        }
+        if (id.isEmpty) id = documentId;
         output.add(
           _episodeRecord(
             fields,
@@ -5515,6 +5585,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
                 ? '${output.length + 1}'.padLeft(3, '0')
                 : id,
             fallbackNumber: output.length + 1,
+            introDocumentId: documentId,
+            intro: readAnimeWitcherIntro(wireFields['intro']),
           ),
         );
       }
@@ -5751,6 +5823,38 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       episodeId = safeDecodeUriComponent(episodeId);
     } catch (_) {}
     return _EpisodeRoute(animeId.trim(), episodeId.trim());
+  }
+
+  /// Read only the selected episode, never a MAL/episode-number match: the
+  /// dubbed and subbed edits can have the same number but distinct documents.
+  Future<AnimeWitcherEpisodeIntro?> getEpisodeIntro(String episodeUrl) async {
+    final route = _parseEpisodeUrl(episodeUrl);
+    bool validId(String id) =>
+        id.isNotEmpty && !id.contains('/') && id != '.' && id != '..';
+    if (!validId(route.animeId) || !validId(route.episodeId)) return null;
+
+    // getEpisodes normally fetched this exact document already. Share an
+    // in-flight catalog load too; a summary fallback is not an episode doc.
+    final fresh =
+        _episodeRecordExpiresAt[route.animeId]?.isAfter(DateTime.now()) == true;
+    var records = fresh ? _episodeRecordCache[route.animeId] : null;
+    final pending = _episodeRecordRequests[route.animeId];
+    if (records == null && pending != null) {
+      try {
+        records = await pending;
+      } catch (_) {
+        // The episode may still be individually readable.
+      }
+    }
+    for (final record in records ?? const <_EpisodeRecord>[]) {
+      if (record.id == route.episodeId && record.hasIntroDocument) {
+        return record.intro; // A real document without an intro is an answer.
+      }
+    }
+
+    final path = 'anime_list/${route.animeId}/episodes/${route.episodeId}';
+    final payload = await _getJson(_firestoreUrl(path), timeout: _serverTimeout);
+    return readAnimeWitcherIntro(_map(payload?['fields'])['intro']);
   }
 
   _ServerRecord _serverRecord(dynamic raw) {
@@ -6535,6 +6639,8 @@ class _EpisodeRoute {
 
 class _EpisodeRecord {
   const _EpisodeRecord({
+    required this.hasIntroDocument,
+    this.intro,
     required this.id,
     required this.number,
     this.serverNumber,
@@ -6546,6 +6652,8 @@ class _EpisodeRecord {
     this.isFinal = false,
     this.dubStatus = DubStatus.none,
   });
+  final bool hasIntroDocument;
+  final AnimeWitcherEpisodeIntro? intro;
   final String id;
   final int number;
   final String? serverNumber;
@@ -6587,7 +6695,7 @@ class _MangaCatalogFilter {
       _statuses = filters.statuses.map(_looseArabic).toSet(),
       _types = filters.types.map(_looseArabic).toSet(),
       _years = filters.years.map(_looseArabic).toSet(),
-      _genres = filters.genres.map(_looseArabic).toSet();
+      _genres = filters.genres.map(_genreKey).toSet();
 
   final String sort;
   final Set<String> _statuses;
@@ -6602,6 +6710,26 @@ class _MangaCatalogFilter {
       .replaceAll('ى', 'ي')
       .replaceAll('أ', 'ا')
       .replaceAll('إ', 'ا');
+
+  static final _joinedGenres = RegExp(r'[,،|/]');
+  static String _genreKey(String value) => _looseArabic(value).toLowerCase();
+
+  static Iterable<String> _genreKeys(Object? raw) sync* {
+    final labels = switch (raw) {
+      List<Object?> list => list,
+      _ => const <Object?>[],
+    };
+    for (final rawLabel in labels) {
+      final label = '$rawLabel';
+      if (_joinedGenres.hasMatch(label)) {
+        for (final part in mangaGenreLabels([label])) {
+          yield _genreKey(part);
+        }
+      } else {
+        yield _genreKey(label);
+      }
+    }
+  }
 
   bool sameAs(_MangaCatalogFilter other) =>
       sort == other.sort &&
@@ -6626,19 +6754,17 @@ class _MangaCatalogFilter {
       return false;
     }
     if (_genres.isEmpty) return true;
-    final rawTags = hit['tags'];
+    final genreKeys = _genreKeys(hit['tags']);
     final wanted = _singleGenre;
-    if (wanted != null && rawTags is List<Object?>) {
-      // Keep normalizing every tag, without allocating a Set for one choice.
+    if (wanted != null) {
+      // The common one-genre case does not need a Set.
       var found = false;
-      for (final tag in rawTags) {
-        if (_looseArabic('$tag') == wanted) found = true;
+      for (final key in genreKeys) {
+        if (key == wanted) found = true;
       }
       return found;
     }
-    final tags = rawTags is List
-        ? rawTags.map((tag) => _looseArabic('$tag')).toSet()
-        : const <String>{};
+    final tags = genreKeys.toSet();
     return _genres.every(tags.contains);
   }
 }

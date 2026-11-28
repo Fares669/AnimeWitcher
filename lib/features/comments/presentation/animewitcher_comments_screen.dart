@@ -18,12 +18,18 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_context_tag.dart';
 import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherCommentsScreen extends ConsumerStatefulWidget {
-  const AnimeWitcherCommentsScreen({super.key, required this.target});
+  const AnimeWitcherCommentsScreen({
+    super.key,
+    required this.target,
+    this.returnToManga,
+  });
 
   final AnimeWitcherCommentTarget target;
+  final VoidCallback? returnToManga;
 
   @override
   ConsumerState<AnimeWitcherCommentsScreen> createState() =>
@@ -502,6 +508,17 @@ class _AnimeWitcherCommentsScreenState
               ),
             ),
             const SizedBox(height: 10),
+            if (comment.mangaId case final id?) ...[
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: MangaCommentTag(
+                  id: id,
+                  name: comment.mangaName,
+                  onTap: id == widget.target.mangaId ? widget.returnToManga : null,
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
             if (reveal)
               Directionality(
                 textDirection: TextDirection.rtl,

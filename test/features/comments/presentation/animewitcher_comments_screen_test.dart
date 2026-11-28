@@ -16,6 +16,9 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 
 class _NativeSelection extends ActiveProvider {
   @override
@@ -155,6 +158,72 @@ Future<void> _openOwnEditor(WidgetTester tester) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final fromMyComments in [false, true]) {
+    testWidgets(
+      'manga tag opens native manga details (my list: $fromMyComments)',
+      (tester) async {
+        final comment = AnimeWitcherComment.fromDocument(
+          const FirestoreDocument(
+            id: 'c',
+            path: 'manga_list/Sample %20/comments/c',
+            fields: {
+              'manga_id': 'Sample %20',
+              'manga_name': 'عنوان المانجا',
+              'comment': 'تعليق تجريبي',
+              'user_id': 'me',
+            },
+          ),
+        );
+        MultimediaItem? opened;
+        final router = GoRouter(
+          routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, _) => fromMyComments
+                  ? const AnimeWitcherMyCommentsScreen()
+                  : const AnimeWitcherCommentsScreen(target: _target),
+            ),
+            GoRoute(
+              path: '/manga-details',
+              builder: (_, state) {
+                opened = (state.extra as MangaDetailsRouteExtra).item;
+                return const Scaffold(body: Text('وجهة الوسم'));
+              },
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              activeProviderProvider.overrideWith(_NativeSelection.new),
+              animeWitcherAccountServiceProvider.overrideWithValue(
+                _FakeAccountService(comments: [comment]),
+              ),
+              animeWitcherAccountControllerProvider.overrideWith(
+                _FixedAccountController.new,
+              ),
+            ],
+            child: MaterialApp.router(
+              routerConfig: router,
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('عنوان المانجا'));
+        await tester.pumpAndSettle();
+        expect(find.text('وجهة الوسم'), findsOneWidget);
+        expect(opened?.provider, animeWitcherNativeProviderId);
+        expect(opened?.contentType, MultimediaContentType.manga);
+        expect(opened?.url, 'https://animewitcher.com/manga/Sample%20%2520');
+        expect(opened?.title, 'عنوان المانجا');
+      },
+    );
+  }
 
   testWidgets('comments composer uses a flame for spoiler next to send', (
     tester,

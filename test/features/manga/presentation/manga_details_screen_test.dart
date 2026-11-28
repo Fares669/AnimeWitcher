@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
@@ -46,7 +49,14 @@ final class _NoArtwork extends ArtworkFallbackService {
 }
 
 final class _MangaProvider extends AnimeWitcherProvider {
-  _MangaProvider({this.chapterCount, this.chapterName = 'الفصل 12.5'});
+  _MangaProvider({
+    this.chapterCount,
+    this.chapterName = 'الفصل 12.5',
+    this.packageName = 'test.manga',
+    this.referenceData,
+  });
+
+  final Map<String, String>? referenceData;
 
   /// Serves this many chapters instead of the single 12.5.
   final int? chapterCount;
@@ -59,7 +69,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
   bool chaptersStartedBeforeDetailsFinished = false;
 
   @override
-  String get packageName => 'test.manga';
+  final String packageName;
 
   @override
   String get name => 'Manga Provider';
@@ -109,6 +119,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
       contentType: MultimediaContentType.manga,
       provider: packageName,
       catalogType: 'مانهوا',
+      syncData: referenceData,
       year: 2018,
       tags: const <String>['Action', 'Fantasy'],
     );
@@ -229,6 +240,31 @@ final class _MembershipAccount extends AnimeWitcherAccountService {
   ) async {
     reads++;
     return membership;
+  }
+
+  final commentTargets = <AnimeWitcherCommentTarget>[];
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    commentTargets.add(target);
+    return AnimeWitcherCommentPage(
+      items: [
+        AnimeWitcherComment.fromDocument(
+          const FirestoreDocument(
+            id: 'c',
+            path: 'manga_list/m1/comments/c',
+            fields: {'manga_id': 'm1', 'manga_name': 'Solo Leveling', 'comment': 'رائع'},
+          ),
+        ),
+      ],
+      cursor: null,
+      hasMore: false,
+    );
   }
 
   @override
@@ -1153,6 +1189,37 @@ void main() {
     expect(opened, ['1', 'new']);
   });
 
+  testWidgets('manga comments are scoped to this work and loaded only on tap', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final account = _MembershipAccount(_MangaDetailsReadingStorage());
+    final provider = _MangaProvider(packageName: animeWitcherNativeProviderId);
+    await tester.pumpWidget(_app(provider, account: account));
+    await _pumpUntil(tester, () => provider.detailsFinished);
+    final action = find.byKey(const ValueKey('manga-comments-action'));
+    expect(action, findsOneWidget);
+    expect(find.byTooltip('الإبلاغ عن مشكلة'), findsWidgets);
+    expect(account.commentTargets, isEmpty);
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await _pumpUntil(tester, () => account.commentTargets.isNotEmpty);
+    expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+    expect(
+      account.commentTargets.single.collectionPath,
+      'manga_list/m1/comments',
+    );
+    expect(account.commentTargets.single.mangaName, 'Solo Leveling');
+    await _pumpUntil(tester, () => find.text('رائع').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Solo Leveling'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+    expect(action, findsOneWidget);
+    expect(provider.detailsCalls, 1);
+    expect(provider.chaptersCalls, 0);
+  });
+
   testWidgets('manga details refreshes server membership after reopening', (
     tester,
   ) async {
@@ -1257,6 +1324,31 @@ void main() {
     );
   });
 
+  testWidgets('browsing a genre from manga details preserves the original page', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final source = _MangaProvider();
+    await tester.pumpWidget(_app(source));
+    final chip = find.byKey(const ValueKey<String>('manga-genre-Action'));
+    await _pumpUntil(tester, () => chip.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(chip), alignment: 0.5);
+    await tester.pump();
+    await tester.tap(chip);
+    final empty = find.text('لم يتم العثور على نتائج.');
+    // Wait for the outgoing hero (which also says Action) to be offstage.
+    await _pumpUntil(
+      tester,
+      () => empty.evaluate().isNotEmpty && chip.evaluate().isEmpty,
+    );
+    expect(find.text('Action'), findsOneWidget);
+
+    Navigator.of(tester.element(empty)).pop();
+    await _pumpUntil(tester, () => chip.hitTestable().evaluate().isNotEmpty);
+    expect(source.detailsCalls, 1);
+    expect(source.chaptersCalls, 0);
+  });
+
   testWidgets('long pressing manga title copies it like anime details', (
     tester,
   ) async {
@@ -1342,6 +1434,7 @@ void main() {
     expect(find.byType(TabBarView), findsNothing);
     expect(find.text('Solo Leveling'), findsWidgets);
     expect(find.byIcon(Icons.favorite_border_rounded), findsWidgets);
+    expect(find.byTooltip('الإبلاغ عن مشكلة'), findsNothing);
 
     final page = find.byType(Scrollable).first;
     expect(
@@ -1412,6 +1505,7 @@ void main() {
         find.byKey(const ValueKey<String>('manga-details-wide')),
         findsOneWidget,
       );
+      expect(find.byTooltip('الإبلاغ عن مشكلة'), findsNothing);
       // One page, not the phone's two tabs.
       expect(find.byType(TabBarView), findsNothing);
       // Chapter-only controls stay out of the hero and remain hidden until
@@ -1643,6 +1737,46 @@ void main() {
             .overlaps(Offset.zero & tester.view.physicalSize),
         isTrue,
       );
+    },
+  );
+
+  testWidgets(
+    'phone shows reference data from details before opening chapters',
+    (tester) async {
+      _usePhoneWindow(tester);
+      final provider = _MangaProvider(
+        referenceData: const {
+          'malId': '42',
+          'awMalScore': '8.7',
+          'awAniListScore': '86',
+          'awOtherNames': 'اسم بديل',
+        },
+      );
+      await tester.pumpWidget(_app(provider));
+      await _pumpUntil(tester, () => provider.detailsFinished);
+      final names = find.byKey(const ValueKey('manga-other-names'));
+      // A lazy sliver can be built just beyond the viewport; scroll like
+      // the reader until the expansion header can actually receive a tap.
+      final header = find.text('أسماء أخرى').hitTestable();
+      final page = find.byType(Scrollable).first;
+      for (var i = 0; i < 10 && header.evaluate().isEmpty; i++) {
+        await tester.drag(page, const Offset(0, -180));
+        await tester.pumpAndSettle();
+      }
+      expect(names, findsOneWidget);
+      expect(header, findsOneWidget);
+      expect(find.byKey(const ValueKey('manga-rating-mal')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('manga-rating-anilist')),
+        findsOneWidget,
+      );
+      expect(find.text('اسم بديل'), findsNothing);
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      expect(find.text('اسم بديل'), findsOneWidget);
+      expect(provider.detailsCalls, 1);
+      expect(provider.chaptersCalls, 0);
+      expect(tester.takeException(), isNull);
     },
   );
 }

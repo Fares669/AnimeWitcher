@@ -13,6 +13,7 @@ class NewsSection extends StatelessWidget {
     required this.title,
     required this.items,
     this.onViewAll,
+    this.viewAllLabel,
     this.onOpen,
     this.onAnimeTap,
   });
@@ -20,6 +21,7 @@ class NewsSection extends StatelessWidget {
   final String title;
   final List<NewsItem> items;
   final VoidCallback? onViewAll;
+  final String? viewAllLabel;
   final void Function(NewsItem item)? onOpen;
   final void Function(NewsItem item)? onAnimeTap;
 
@@ -40,7 +42,7 @@ class NewsSection extends StatelessWidget {
               title: title,
               action: onViewAll == null
                   ? null
-                  : HomeViewAllButton(onTap: onViewAll!),
+                  : HomeViewAllButton(onTap: onViewAll!, label: viewAllLabel),
             ),
             SizedBox(
               height: 172,

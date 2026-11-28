@@ -20,6 +20,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_context_tag.dart';
 import '../../../core/utils/avatar_image.dart';
 
 const Key kMyCommentsSortButtonKey = kAnimeWitcherCommentSortControlKey;
@@ -572,62 +573,24 @@ class _AnimeWitcherMyCommentsScreenState
     final tags = <Widget>[];
     if (comment.animeId?.isNotEmpty == true) {
       tags.add(
-        _tag(
+        CommentContextTag(
           Icons.movie_outlined,
           comment.animeId!,
           onTap: () => _openAnime(comment),
         ),
       );
+    } else if (comment.mangaId case final id?) {
+      tags.add(MangaCommentTag(id: id, name: comment.mangaName));
     } else if (comment.characterName?.isNotEmpty == true) {
-      tags.add(_tag(Icons.person_search_rounded, comment.characterName!));
+      tags.add(CommentContextTag(Icons.person_search_rounded, comment.characterName!));
     }
     if (comment.episodeName?.isNotEmpty == true) {
-      tags.add(_tag(Icons.play_circle_outline_rounded, comment.episodeName!));
+      tags.add(CommentContextTag(Icons.play_circle_outline_rounded, comment.episodeName!));
     }
     if (comment.newsId?.isNotEmpty == true) {
-      tags.add(_tag(Icons.newspaper_rounded, 'خبر'));
+      tags.add(CommentContextTag(Icons.newspaper_rounded, 'خبر'));
     }
     return tags;
-  }
-
-  Widget _tag(IconData icon, String label, {VoidCallback? onTap}) {
-    final colors = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(10);
-    return Semantics(
-      button: onTap != null,
-      label: label,
-      child: Material(
-        color: colors.primaryContainer,
-        borderRadius: radius,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: radius,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 14, color: colors.onPrimaryContainer),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colors.onPrimaryContainer,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _statusChip(

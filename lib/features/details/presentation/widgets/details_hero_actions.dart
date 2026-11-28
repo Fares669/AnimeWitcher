@@ -25,6 +25,38 @@ const double kDetailsHeroActionHeight = 46;
 /// behind carries the colour.
 const Color kDetailsHeroGlassFallback = Color(0x73000000);
 
+/// Keep utility buttons together when the list pill cannot fit beside them.
+class DetailsHeroActionRow extends StatelessWidget {
+  const DetailsHeroActionRow({super.key, required this.children});
+
+  final List<Widget> children;
+
+  Widget _wrap(List<Widget> widgets) => Wrap(
+    spacing: 12,
+    runSpacing: 12,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: widgets,
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth >= 410 || children.length < 5) {
+        return _wrap(children);
+      }
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          children.first,
+          const SizedBox(height: 12),
+          _wrap(children.sublist(1)),
+        ],
+      );
+    },
+  );
+}
+
 /// The filled frame shared by the play and read actions.
 Widget buildDetailsHeroPrimaryPill({
   required String label,

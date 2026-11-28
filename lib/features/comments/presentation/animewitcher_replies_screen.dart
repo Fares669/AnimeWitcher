@@ -15,6 +15,7 @@ import 'package:animewitcher/core/account/animewitcher_reply_mention.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/comment_context_tag.dart';
 import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherRepliesScreen extends ConsumerStatefulWidget {
@@ -330,6 +331,13 @@ class _AnimeWitcherRepliesScreenState
             style: Theme.of(context).textTheme.titleSmall,
           ),
           const SizedBox(height: 8),
+          if (parent.mangaId case final id?) ...[
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: MangaCommentTag(id: id, name: parent.mangaName),
+            ),
+            const SizedBox(height: 8),
+          ],
           if (showText)
             _buildReplyCard(context, parent, showActions: false)
           else

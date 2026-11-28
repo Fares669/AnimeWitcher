@@ -118,6 +118,9 @@ class MetadataBar extends ConsumerWidget {
     final raw = _clean(data['awType']);
     if (raw != null) return raw;
 
+    if (item.contentType == MultimediaContentType.manga) {
+      return _clean(item.catalogType) ?? 'مانغا';
+    }
     if (item.contentType == MultimediaContentType.movie) {
       return 'فيلم';
     }

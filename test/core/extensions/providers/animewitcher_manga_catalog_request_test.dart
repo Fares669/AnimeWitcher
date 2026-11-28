@@ -100,6 +100,48 @@ class _ReadCountingName {
 }
 
 void main() {
+  test(
+    'a genre keeps catalog order, pages only matches, and reuses the catalog',
+    () async {
+      final searches = <String>[];
+      final provider = AnimeWitcherNativeProvider(
+        _server(
+          searches,
+          mangaHits: () => [
+            for (var i = 0; i < 25; i++)
+              {
+                'objectID': '$i',
+                'name': 'Manga $i',
+                'tags': [i.isEven ? 'خيال، دراما' : 'دراما'],
+              },
+          ],
+        ),
+        SettingsRepository(_Storage()),
+        algoliaSearchApiKey: 'synthetic-catalog-fixture',
+      );
+      const filters = ProviderSearchFilters(genres: {'خيال'});
+      final first = await provider.searchMangaPage('', filters, limit: 10);
+      expect(first.items.map((item) => item.title), [
+        for (var i = 0; i < 20; i += 2) 'Manga $i',
+      ]);
+      expect(first.hasMore, isTrue);
+      final before = searches.length;
+      final rest = await provider.searchMangaPage(
+        '',
+        filters,
+        offset: first.nextOffset,
+        limit: 10,
+      );
+      expect(rest.items.map((item) => item.title), [
+        'Manga 20',
+        'Manga 22',
+        'Manga 24',
+      ]);
+      expect(rest.hasMore, isFalse);
+      expect(searches.length, before);
+    },
+  );
+
   test('a sorted manga search reads the catalog lean, and sorts it', () async {
     final searches = <String>[];
     final provider = AnimeWitcherNativeProvider(

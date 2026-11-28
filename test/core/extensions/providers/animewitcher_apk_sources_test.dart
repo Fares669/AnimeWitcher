@@ -111,6 +111,7 @@ bool _isAlgolia(Uri uri) =>
 ({Dio dio, List<RequestOptions> requests}) _stubDio({
   bool searchActive = true,
   bool paginateHome = false,
+  Map<String, dynamic> Function(RequestOptions)? newsResponse,
   int Function(RequestOptions options)? statusFor,
 }) {
   final requests = <RequestOptions>[];
@@ -152,6 +153,10 @@ bool _isAlgolia(Uri uri) =>
         } else if (_isAlgolia(options.uri) &&
             path.contains('/indexes/series/naruto')) {
           data = _algoliaObject();
+        } else if (newsResponse != null &&
+            _isAlgolia(options.uri) &&
+            path.endsWith('/indexes/news/query')) {
+          data = newsResponse(options);
         } else if (_isAlgolia(options.uri)) {
           if (paginateHome) {
             final page = int.tryParse(_queryParams(options)['page'] ?? '') ?? 0;
@@ -358,6 +363,84 @@ void main() {
     expect(params['page'], '0');
     expect(params['query'] ?? '', '');
   });
+
+  test('anime news uses the exact quoted ID on every page', () async {
+    const id = r'A "B" \ الموسم';
+    final stub = _stubDio(
+      newsResponse: (request) {
+        final page = int.parse(_queryParams(request)['page']!);
+        final article = {
+          'objectID': 'article-$page',
+          'anime_id': id,
+          'title': 'عنوان الخبر $page',
+          'news_link': 'https://example.test/news/$page',
+        };
+        return {
+          'hits': [
+            article,
+            article,
+            {...article, 'objectID': 'other', 'anime_id': 'different'},
+          ],
+          'nbPages': 2,
+        };
+      },
+    );
+    final provider = _provider(stub.dio);
+    final preview = await provider.getAnimeNewsPage(' $id ');
+    expect(preview.items.single.id, 'article-0');
+    expect(preview.items.single.docRef, 'news/article-0');
+    expect(preview.nextOffset, 10);
+    expect(preview.hasMore, isTrue);
+
+    final second = await provider.getAnimeNewsPage(
+      id,
+      offset: preview.nextOffset,
+    );
+    expect(second.items.single.newsUrl, 'https://example.test/news/1');
+    expect(second.hasMore, isFalse);
+    final queries = stub.requests.where((r) => _isAlgolia(r.uri)).toList();
+    expect(queries, hasLength(2));
+    for (var i = 0; i < queries.length; i++) {
+      final request = queries[i];
+      final params = _queryParams(request);
+      expect(request.uri.path, endsWith('/indexes/news/query'));
+      expect(request.headers['X-Algolia-API-Key'], 'search-key');
+      expect(params['filters'], 'anime_id:${jsonEncode(id)}');
+      expect(params['hitsPerPage'], '10');
+      expect(params['page'], '$i');
+      expect(params['attributesToHighlight'], '[]');
+      expect(
+        jsonDecode(params['attributesToRetrieve']!),
+        containsAll([
+          'objectID',
+          'title',
+          'anime_id',
+          'news_link',
+          'thumb_link',
+          'date_created',
+        ]),
+      );
+    }
+  });
+
+  test(
+    'blank or search-disabled anime news never falls back to global news',
+    () async {
+      final stub = _stubDio(searchActive: false);
+      final provider = _provider(stub.dio);
+      expect((await provider.getAnimeNewsPage('  ')).items, isEmpty);
+      expect(stub.requests, isEmpty);
+      final page = await provider.getAnimeNewsPage('series');
+      expect(page.items, isEmpty);
+      expect(page.hasMore, isFalse);
+      expect(
+        stub.requests.any(
+          (r) => _isAlgolia(r.uri) || r.uri.path.contains(':runQuery'),
+        ),
+        isFalse,
+      );
+    },
+  );
 
   test('home news rail uses the search key, not the browse key', () async {
     final stub = _stubDio();

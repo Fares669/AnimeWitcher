@@ -46,7 +46,12 @@ String? _targetPath(dynamic raw, {required bool review}) {
         : null;
   }
   if (parts.length == 4 &&
-      const {'anime_list', 'characters_list', 'news'}.contains(parts[0]) &&
+      const {
+        'anime_list',
+        'characters_list',
+        'news',
+        'manga_list',
+      }.contains(parts[0]) &&
       parts[2] == 'comments') {
     return path;
   }
@@ -101,11 +106,12 @@ class AnimeWitcherNotification {
       'episode_comment',
       'character_comment',
       'news_comment',
+      'manga_comment',
     ]) {
       if (!type.startsWith('${prefix}_')) continue;
       final subject = prefix == 'review' ? 'مراجعتك' : 'تعليقك';
       return switch (type.substring(prefix.length + 1)) {
-        'like' => 'أعجب بـ$subject',
+        'like' => 'أعجب ب$subject',
         'reply' => 'رد على $subject',
         'reply_like' => 'أعجب بردك',
         'reply_tag' => 'أشار إليك في رد',
@@ -138,11 +144,12 @@ class AnimeWitcherNotification {
         : const <dynamic, dynamic>{};
     String? text(dynamic raw) =>
         raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
+    final type = text(fields['type']) ?? '';
     final photo = text(actor['pic']);
     final uri = photo == null ? null : Uri.tryParse(photo);
     return AnimeWitcherNotification(
       path: document.path,
-      type: text(fields['type']) ?? '',
+      type: type,
       clicked: fields['clicked'] == true,
       actorName: text(actor['name']) ?? 'مستخدم',
       actorPhotoUrl:
@@ -152,7 +159,9 @@ class AnimeWitcherNotification {
           ? photo
           : null,
       date: fields['date'] is DateTime ? fields['date'] as DateTime : null,
-      contextName: text(fields['character_name']) ?? text(fields['anime_name']),
+      contextName: type.startsWith('manga_comment_')
+          ? text(fields['manga_name'])
+          : text(fields['character_name']) ?? text(fields['anime_name']),
       targetPath: fields['review_doc_ref'] != null
           ? _targetPath(fields['review_doc_ref'], review: true)
           : _targetPath(fields['comment_doc_ref'], review: false),

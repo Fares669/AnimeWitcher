@@ -69,17 +69,19 @@ final class _MembershipAccount extends AnimeWitcherAccountService {
     favorite: true,
   );
   int reads = 0;
+  String owner = 'test-account';
+  Future<LibraryMembership?> Function()? readMembership;
 
   @override
   bool get isSignedIn => true;
 
   @override
-  String get accountUid => 'test-account';
+  String get accountUid => owner;
 
   @override
   Future<LibraryMembership?> fetchAnimeLibraryMembership(String url) async {
     reads++;
-    return membership;
+    return readMembership == null ? membership : await readMembership!();
   }
 
   @override
@@ -186,6 +188,42 @@ MultimediaItem _franchiseFixture(
   catalogType: 'مسلسل',
   syncData: {'malId': '$id'},
 );
+
+final _coldItem = MultimediaItem(
+  title: 'Anime',
+  url: 'https://animewitcher.com/watch/anime',
+  posterUrl: '',
+  contentType: MultimediaContentType.anime,
+);
+
+Future<ProviderContainer> _openDetailsWithoutLibrary(
+  WidgetTester tester,
+  _Storage storage,
+  _MembershipAccount account,
+) async {
+  await tester.binding.setSurfaceSize(const Size(590, 900));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        libraryProvider.overrideWith(() {
+          throw StateError('Details must not initialize the library shelf.');
+        }),
+        detailsControllerProvider(_coldItem.url)
+            .overrideWith(() => _NoEpisodeDetailsController(_coldItem)),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData.dark(),
+        home: DetailsScreen(item: _coldItem),
+      ),
+    ),
+  );
+  return ProviderScope.containerOf(tester.element(find.byType(DetailsScreen)));
+}
 
 void main() {
   testWidgets('RTL details appends reviews without rebuilding previous rows', (
@@ -397,6 +435,84 @@ void main() {
       },
     );
   }
+
+  testWidgets('opens an anime and resolves its server list without the shelf', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final response = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..readMembership = () => response.future;
+    await _openDetailsWithoutLibrary(tester, storage, account);
+    await tester.pump();
+    expect(account.reads, 1);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.byTooltip('الإبلاغ عن مشكلة'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsNothing);
+
+    response.complete((category: LibraryCategory.completed, favorite: true));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsNothing);
+  });
+
+  testWidgets(
+    'failed lookup can be retried; only confirmed absence is unlisted',
+    (tester) async {
+      final storage = _Storage();
+      final account = _MembershipAccount(storage)
+        ..readMembership = () async => throw StateError('connection failed');
+      await _openDetailsWithoutLibrary(tester, storage, account);
+      await tester.pumpAndSettle();
+      expect(find.text('أعد التحقق من القائمة'), findsOneWidget);
+      expect(find.text('أضف لقائمة'), findsNothing);
+
+      final response = Completer<LibraryMembership?>();
+      account.readMembership = () => response.future;
+      await tester.tap(find.text('أعد التحقق من القائمة'));
+      await tester.pump();
+      expect(account.reads, 2);
+      expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+      response.complete((category: null, favorite: true));
+      await tester.pumpAndSettle();
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    },
+  );
+
+  testWidgets('a late server reply cannot show the previous account list', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final oldReply = Completer<LibraryMembership?>();
+    final newReply = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..readMembership = () => oldReply.future;
+    final container = await _openDetailsWithoutLibrary(
+      tester,
+      storage,
+      account,
+    );
+    await tester.pump();
+    account
+      ..owner = 'other-account'
+      ..readMembership = () => newReply.future;
+    container.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pump();
+    expect(account.reads, 2);
+    newReply.complete((category: LibraryCategory.completed, favorite: false));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+
+    oldReply.complete((
+      category: LibraryCategory.continueLater,
+      favorite: true,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+    expect(find.text('أكملها لاحقًا'), findsNothing);
+  });
 
   testWidgets(
     'details reload server membership on reopen and update the heart immediately',

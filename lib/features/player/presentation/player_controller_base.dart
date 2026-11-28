@@ -23,6 +23,8 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/extensions/providers/anime3rb_provider.dart';
+import '../../../../core/extensions/providers/animewitcher_episode_intro.dart';
+import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/extensions/providers/witanime_provider.dart';
 import '../../../../core/extensions/provider_stream_exception.dart';
 import '../../../../core/storage/history_repository.dart';
@@ -47,6 +49,7 @@ import '../../skip/data/anime_id_mappings.dart';
 import '../../skip/data/mal_id_resolver.dart';
 import '../../skip/data/skip_segment_cache.dart';
 import '../../skip/data/skip_service.dart';
+import '../../skip/data/native_episode_opening.dart';
 import '../../../../core/storage/settings_repository.dart';
 import 'playback_recovery_policy.dart';
 import 'playback_resume.dart';
@@ -487,6 +490,8 @@ class PlayerController extends Notifier<PlayerState> {
   int? _resolvedMalId;
   int _skipFetchGeneration = 0;
   SkipDurationWait _skipDuration = SkipDurationWait();
+  Future<AnimeWitcherEpisodeIntro?>? _nativeIntroLookup;
+  List<SkipSegment>? _skipBeforeNative;
   int? _skipSourceSession;
   bool _skipOpenDispatched = false;
   bool _skipLookupStarted = false;
@@ -982,6 +987,14 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _resetSkipDuration() {
+    // Source failover changes the encode, even when its episode id is the
+    // same. Never carry the previous file's native overlay into the next one.
+    final previous = _skipBeforeNative;
+    if (previous != null && state.skipSegments.isNotEmpty) {
+      state = state.copyWith(skipSegments: previous);
+    }
+    _skipBeforeNative = null;
+    _nativeIntroLookup = null;
     _skipDuration.cancel();
     _skipDuration = SkipDurationWait();
     ++_skipFetchGeneration;
@@ -1043,6 +1056,19 @@ class PlayerController extends Notifier<PlayerState> {
     } else {
       _skipMediaKitEarlyDuration = duration.inSeconds;
     }
+  }
+
+  Future<AnimeWitcherEpisodeIntro?>? _lookupNativeIntro(Episode episode) {
+    if (AppUtils.isLocalFile(_videoUrl)) return null;
+    final source = _resolveProvider();
+    if (source is! AnimeWitcherNativeProvider ||
+        (_item.provider != source.packageName &&
+            _item.provider != source.name)) {
+      return null; // No local/remote fallback provider, no cross-catalog ids.
+    }
+    return _nativeIntroLookup ??= source
+        .getEpisodeIntro(episode.url)
+        .catchError((Object _) => null);
   }
 
   /// Cache keys for the episode playing, offline-safe key first.
@@ -1135,6 +1161,7 @@ class PlayerController extends Notifier<PlayerState> {
       return;
     }
 
+    final nativeIntro = _lookupNativeIntro(episode);
     var malId = MalIdResolver.parsePositiveId(
       _item.syncData?['malId'] ??
           _item.syncData?['mal_id'] ??
@@ -1192,7 +1219,7 @@ class PlayerController extends Notifier<PlayerState> {
     // and the title resolves to one through AniList. The catalog provider
     // identifies most anime by title only, so bailing here would disable
     // intro/credits skipping for nearly everything.
-    if (hasNoIds && _item.title.trim().isEmpty) {
+    if (hasNoIds && _item.title.trim().isEmpty && nativeIntro == null) {
       if (kDebugMode) {
         _debugPrint(
           'Skip Segments: Bypassed lookup (no IDs and no title available)',
@@ -1376,6 +1403,7 @@ class PlayerController extends Notifier<PlayerState> {
     }
     // 3. The file's own chapter markers. Per-file data, so it covers the
     // episodes no crowd-sourced service has, and it costs no network call.
+    final chapterBoundaries = nativeIntro == null ? null : <double>[];
     final durationSec = await lookupDuration();
     if (!isSkipCurrent()) return;
     try {
@@ -1386,6 +1414,7 @@ class PlayerController extends Notifier<PlayerState> {
         chapterSegments = await ChapterSkipSource.read(
           _player,
           durationSec: durationSec?.toDouble(),
+          chapterBoundaries: chapterBoundaries,
         );
       }
       if (!isSkipCurrent()) return;
@@ -1416,10 +1445,32 @@ class PlayerController extends Notifier<PlayerState> {
       _debugPrint('=============================================');
     }
 
-    if (merged.isNotEmpty && isSkipCurrent()) {
+    if (!isSkipCurrent()) return;
+    if (merged.isNotEmpty) {
       state = state.copyWith(skipSegments: merged);
-      // Keep them for the next play, which may be offline.
+      // Only portable sources go to the offline/MAL cache; a native
+      // opening is scoped to the exact episode document and current file.
       unawaited(cache.write(_skipCacheKeys(), merged));
+    }
+    if (nativeIntro == null) return;
+    final raw = await nativeIntro;
+    if (!isSkipCurrent() || raw == null) return;
+    // Unlike AniSkip's catalog fallback, only a measured duration for THIS
+    // engine/open can certify a native range. SkipDurationWait already
+    // invalidates stale reads on episode/engine/source changes.
+    final fileDuration = await durationWait.wait();
+    if (!isSkipCurrent() || fileDuration == null) return;
+    final fallback = state.skipSegments;
+    final withNative = withNativeEpisodeOpening(
+      intro: raw,
+      fileDurationSec: fileDuration,
+      fallback: fallback,
+      chapterBoundaries: chapterBoundaries ?? const [],
+      freshOpenings: [...aniSkipSegments, ...chapterSegments],
+    );
+    if (!identical(withNative, fallback)) {
+      _skipBeforeNative = fallback;
+      state = state.copyWith(skipSegments: withNative);
     }
   }
 

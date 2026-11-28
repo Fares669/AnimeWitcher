@@ -54,6 +54,8 @@ import "widgets/details_desktop_hero.dart";
 import "widgets/details_extra_tabs.dart";
 import "widgets/anime_information_section.dart";
 import "widgets/witanime_report_dialog.dart";
+import "widgets/animewitcher_report_dialog.dart";
+import "../../../core/account/animewitcher_title_report.dart";
 import "adult_content_warning.dart";
 import "../../../shared/widgets/expandable_text.dart";
 import "../../../shared/widgets/loading_indicator.dart";
@@ -68,6 +70,7 @@ import 'widgets/details_hero_actions.dart';
 import 'widgets/episode_search.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
+import 'widgets/details_anime_news.dart';
 import 'details_ratings.dart';
 import 'widgets/details_rating_actions.dart';
 
@@ -185,6 +188,33 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   @override
   MultimediaItem get libraryItem => widget.item;
 
+  bool get _libraryLookupUnconfirmed =>
+      libraryReadState == DetailsLibraryReadState.loading ||
+      libraryReadState == DetailsLibraryReadState.unavailable;
+
+  ({String label, IconData icon, VoidCallback? onPressed})?
+  _libraryLookupAction(BuildContext context) => switch (libraryReadState) {
+    DetailsLibraryReadState.loading => (
+      label: appText(
+        context,
+        english: 'Checking list…',
+        arabic: 'جارٍ التحقق من القائمة…',
+      ),
+      icon: Icons.hourglass_empty_rounded,
+      onPressed: null,
+    ),
+    DetailsLibraryReadState.unavailable => (
+      label: appText(
+        context,
+        english: 'Retry list check',
+        arabic: 'أعد التحقق من القائمة',
+      ),
+      icon: Icons.refresh_rounded,
+      onPressed: retryLibraryRead,
+    ),
+    DetailsLibraryReadState.local || DetailsLibraryReadState.confirmed => null,
+  };
+
   List<AppleLiquidGlassToolbarButton> _buildDetailsHeaderButtons(
     BuildContext context,
     MultimediaItem item, {
@@ -204,6 +234,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final commentTarget = animeWitcherAnimeCommentTarget(item);
     final anime3rbCommentTarget = Anime3rbCommentTarget.fromAnime(item);
     final currentCategory = libraryMembership.category;
+    final lookup = _libraryLookupAction(context);
 
     return <AppleLiquidGlassToolbarButton>[
       if (includeComments &&
@@ -220,39 +251,40 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             }
           },
         ),
-      AppleLiquidGlassToolbarButton(
-        tooltip: isFavorite
-            ? appText(
-                context,
-                english: 'Remove favorite',
-                arabic: 'إزالة من المفضلة',
-              )
-            : appText(
-                context,
-                english: 'Add to favorites',
-                arabic: 'إضافة إلى المفضلة',
-              ),
-        icon: isFavorite
-            ? Icons.favorite_rounded
-            : Icons.favorite_border_rounded,
-        color: isFavorite ? favoriteRed : foregroundColor,
-        onPressed: () async {
-          if (!await _ensureSignedInForLibrary(context)) return;
-          if (!mounted) return;
-          final current = libraryMembership;
-          try {
-            await editLibrary(
-              (category: current.category, favorite: !current.favorite),
-              () => ref
-                  .read(libraryProvider.notifier)
-                  .setFavorite(item, !current.favorite, membership: current),
-              favorite: true,
-            );
-          } on WitanimePermanentRejectionException catch (error) {
-            ref.read(notificationServiceProvider).showError(error.message);
-          }
-        },
-      ),
+      if (lookup == null)
+        AppleLiquidGlassToolbarButton(
+          tooltip: isFavorite
+              ? appText(
+                  context,
+                  english: 'Remove favorite',
+                  arabic: 'إزالة من المفضلة',
+                )
+              : appText(
+                  context,
+                  english: 'Add to favorites',
+                  arabic: 'إضافة إلى المفضلة',
+                ),
+          icon: isFavorite
+              ? Icons.favorite_rounded
+              : Icons.favorite_border_rounded,
+          color: isFavorite ? favoriteRed : foregroundColor,
+          onPressed: () async {
+            if (!await _ensureSignedInForLibrary(context)) return;
+            if (!mounted || _libraryLookupUnconfirmed) return;
+            final current = libraryMembership;
+            try {
+              await editLibrary(
+                (category: current.category, favorite: !current.favorite),
+                () => ref
+                    .read(libraryProvider.notifier)
+                    .setFavorite(item, !current.favorite, membership: current),
+                favorite: true,
+              );
+            } on WitanimePermanentRejectionException catch (error) {
+              ref.read(notificationServiceProvider).showError(error.message);
+            }
+          },
+        ),
       if (item.provider == WitanimeProvider.id)
         AppleLiquidGlassToolbarButton(
           tooltip: 'الإبلاغ عن مشكلة',
@@ -267,7 +299,30 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             ),
           ),
         ),
-      if (includeLibraryMenu)
+      if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
+        AppleLiquidGlassToolbarButton(
+          tooltip: animeWitcherReportLabel,
+          icon: Icons.flag_outlined,
+          systemImage: 'flag',
+          color: foregroundColor,
+          onPressed: () => showAnimeWitcherReportDialog(
+            context,
+            ref,
+            target: target,
+            title: item.title,
+          ),
+        ),
+      if (includeLibraryMenu && lookup != null)
+        AppleLiquidGlassToolbarButton(
+          tooltip: lookup.label,
+          icon: lookup.icon,
+          systemImage: lookup.onPressed == null
+              ? 'hourglass'
+              : 'arrow.clockwise',
+          color: foregroundColor,
+          onPressed: lookup.onPressed,
+        ),
+      if (includeLibraryMenu && lookup == null)
         AppleLiquidGlassToolbarButton(
           tooltip: appText(
             context,
@@ -305,6 +360,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     Color? fallbackColor,
   }) {
     final category = libraryMembership.category;
+    final lookup = _libraryLookupAction(context);
     final pending =
         (item.provider == WitanimeProvider.id &&
             ref.read(witanimeLibraryServiceProvider).isItemPending(item.url)) ||
@@ -313,57 +369,62 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final categoryPillLabel = category == null
         ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
         : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}';
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return DetailsHeroActionRow(
       children: [
-        PopupMenuButton<String>(
-          tooltip: appText(
-            context,
-            english: 'Choose list',
-            arabic: 'اختر قائمة',
-          ),
-          borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-          padding: EdgeInsets.zero,
-          offset: const Offset(0, 8),
-          color: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          shadowColor: Colors.transparent,
-          elevation: 0,
-          shape: const RoundedRectangleBorder(),
-          itemBuilder: (menuContext) => [
-            PopupMenuItem<String>(
-              enabled: false,
-              padding: EdgeInsets.zero,
-              child: BlurredMenuPanel(
-                items: _libraryCategoryMenuItems(context, item, category),
-                selectedValue: category?.storageKey ?? '',
-                tint: Theme.of(context).colorScheme.onSurface,
-                fallbackIcon: Icons.bookmark_border_rounded,
-                onPick: (value) {
-                  Navigator.of(menuContext).pop();
-                  _handleLibraryMenuSelection(item, value);
-                },
+        if (lookup != null)
+          DetailsHeroPill(
+            fallbackColor: fallbackColor,
+            label: lookup.label,
+            icon: lookup.icon,
+            onPressed: lookup.onPressed,
+          )
+        else
+          PopupMenuButton<String>(
+            tooltip: appText(
+              context,
+              english: 'Choose list',
+              arabic: 'اختر قائمة',
+            ),
+            borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
+            padding: EdgeInsets.zero,
+            offset: const Offset(0, 8),
+            color: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            shadowColor: Colors.transparent,
+            elevation: 0,
+            shape: const RoundedRectangleBorder(),
+            itemBuilder: (menuContext) => [
+              PopupMenuItem<String>(
+                enabled: false,
+                padding: EdgeInsets.zero,
+                child: BlurredMenuPanel(
+                  items: _libraryCategoryMenuItems(context, item, category),
+                  selectedValue: category?.storageKey ?? '',
+                  tint: Theme.of(context).colorScheme.onSurface,
+                  fallbackIcon: Icons.bookmark_border_rounded,
+                  onPick: (value) {
+                    Navigator.of(menuContext).pop();
+                    _handleLibraryMenuSelection(item, value);
+                  },
+                ),
+              ),
+            ],
+            child: DetailsHeroPill(
+              fallbackColor: fallbackColor,
+              label: categoryPillLabel,
+              icon: category == null
+                  ? Icons.bookmark_border_rounded
+                  : _libraryCategoryIcon(category),
+              selected: category != null,
+              trailing: Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 20,
+                color: category != null
+                    ? Theme.of(context).colorScheme.primary
+                    : foregroundColor,
               ),
             ),
-          ],
-          child: DetailsHeroPill(
-            fallbackColor: fallbackColor,
-            label: categoryPillLabel,
-            icon: category == null
-                ? Icons.bookmark_border_rounded
-                : _libraryCategoryIcon(category),
-            selected: category != null,
-            trailing: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 20,
-              color: category != null
-                  ? Theme.of(context).colorScheme.primary
-                  : foregroundColor,
-            ),
           ),
-        ),
         for (final button in _buildDetailsHeaderButtons(
           context,
           item,
@@ -542,7 +603,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     String value,
   ) async {
     if (!await _ensureSignedInForLibrary(context)) return;
-    if (!mounted) return;
+    if (!mounted || _libraryLookupUnconfirmed) return;
     final notifier = ref.read(libraryProvider.notifier);
     final current = libraryMembership;
     if (value == _removeLibraryAction) {
@@ -690,7 +751,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   @override
   void initState() {
     super.initState();
-    scheduleLibraryRead();
+    scheduleLibraryRead(
+      startPageRead: (item) => ref
+          .read(detailsControllerProvider(detailsControllerKey(item)).notifier)
+          .prepareAnimePageRead(item),
+    );
     _episodesRevealController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 240),
@@ -721,6 +786,16 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       unawaited(_episodesRevealController.forward());
       await controller.loadLinkedEpisode(target);
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant DetailsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider ||
+        oldWidget.item.contentType != widget.item.contentType) {
+      scheduleLibraryRead();
+    }
   }
 
   AnimeWitcherAccountService? _accountServiceOrNull() {
@@ -947,9 +1022,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             );
       });
     });
-    // Watch library state so the icon refreshes after add/remove, but check
-    // membership globally instead of only inside the currently selected list.
-    ref.watch(libraryProvider);
+    // The cloud-backed details page must not initialize or read the shelf.
+    // Local-only items still react to changes from the local library.
+    if (libraryReadState == DetailsLibraryReadState.local) {
+      ref.watch(libraryProvider);
+    }
     listenToLibraryAccount();
     final isFavorite = libraryMembership.favorite;
     final isLarge = context.isTabletOrLarger;
@@ -1896,8 +1973,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           recommendationsState,
           contentPadding: EdgeInsets.zero,
         ),
-        // No tail here: this was the foot of the page when these tabs ended
-        // it, and the comments follow them now.
+        DetailsAnimeNews(item: item),
       ],
     );
   }

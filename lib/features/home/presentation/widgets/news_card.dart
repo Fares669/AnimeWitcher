@@ -58,21 +58,22 @@ class NewsCard extends StatelessWidget {
           ),
         ),
         Positioned(
-          left: compact ? 7 : 10,
-          bottom: compact ? 6 : 8,
+          left: compact ? 1 : 4,
+          bottom: 0,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (item.hasAnimeLink) ...[
+              if (item.hasAnimeLink && onAnimeTap != null) ...[
                 _NewsActionIcon(
                   icon: Icons.link_rounded,
+                  label: 'فتح الأنمي',
                   onTap: onAnimeTap,
                   size: compact ? 20 : 28,
                 ),
-                SizedBox(width: compact ? 7 : 10),
               ],
               _NewsActionIcon(
                 icon: Icons.chat_bubble_outline_rounded,
+                label: 'تعليقات الخبر',
                 onTap: () {
                   final target = animeWitcherNewsCommentTarget(item);
                   pushOverTaskbar<void>(
@@ -240,23 +241,24 @@ class _NewsActionIcon extends StatelessWidget {
   const _NewsActionIcon({
     required this.icon,
     required this.onTap,
+    required this.label,
     required this.size,
   });
 
   final IconData icon;
   final VoidCallback? onTap;
+  final String label;
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: Icon(
-        icon,
-        size: size,
-        color: colors.onSurface.withValues(alpha: 0.9),
-      ),
+    return IconButton(
+      tooltip: label,
+      onPressed: onTap,
+      iconSize: size,
+      // These icons sit over the dark image gradient in both app themes.
+      color: Colors.white,
+      icon: Icon(icon),
     );
   }
 }

@@ -327,6 +327,55 @@ class FirestoreRestClient {
     return found;
   }
 
+  /// Reads the public title and the two account documents in one HTTP call.
+  /// Null means Firestore explicitly reported a document as missing.
+  Future<Map<String, Map<String, dynamic>?>> batchGetAnimePage(
+    List<String> paths,
+    String token, {
+    CancelToken? cancelToken,
+  }) async {
+    final expected = {for (final path in paths) _documentResource(path): path};
+    try {
+      final response = await _dio.post<dynamic>(
+        '$_documentsBase:batchGet',
+        data: {'documents': expected.keys.toList(growable: false)},
+        cancelToken: cancelToken,
+        options: _options(token)..responseType = ResponseType.plain,
+      );
+      final data = response.data;
+      final trimmed = data is String ? data.trim() : '';
+      final rows = switch (data) {
+        List<dynamic> values => values,
+        String _ when trimmed.startsWith('[') => jsonDecode(trimmed) as List,
+        String _ => [
+          for (final line in const LineSplitter().convert(trimmed))
+            if (line.trim().isNotEmpty) jsonDecode(line),
+        ],
+        _ => [data],
+      };
+      final result = <String, Map<String, dynamic>?>{};
+      for (final raw in rows) {
+        final row = _map(raw);
+        final found = _map(row['found']);
+        final resource = found['name'] ?? row['missing'];
+        final path = expected[resource];
+        if (path == null || result.containsKey(path)) {
+          throw const FormatException('Unexpected anime page document');
+        }
+        if (found.isNotEmpty && found['fields'] is! Map) {
+          throw const FormatException('Invalid anime page document');
+        }
+        result[path] = found.isEmpty ? null : _map(found['fields']);
+      }
+      if (result.length != expected.length) {
+        throw const FormatException('Incomplete anime page response');
+      }
+      return result;
+    } on DioException catch (error) {
+      throw _firestoreException(error);
+    }
+  }
+
   Future<List<FirestoreDocument>> listDocuments(
     String collectionPath,
     String idToken, {
@@ -565,10 +614,16 @@ class FirestoreRestClient {
     String token, {
     required bool favorite,
     bool manga = false,
+    bool canonicalKnownMissing = false,
   }) async {
-    final canonical = await getDocument('$collectionPath/$id', token);
+    final canonical = canonicalKnownMissing
+        ? null
+        : await getDocument('$collectionPath/$id', token);
     if (canonical != null) return canonical;
     final (endpoint, query) = _libraryQuery(collectionPath, null);
+    // Point lookups must include old entries without a date. Ordering by date
+    // silently excludes those entries and can also require a composite index.
+    query.remove('orderBy');
     final media = manga ? 'manga' : 'anime';
     final path = '${media}_list/$id';
     final value = FirestoreValueCodec.encode([
@@ -597,8 +652,15 @@ class FirestoreRestClient {
           data: {'structuredQuery': query},
           options: _options(token),
         );
-        final doc = _decodeRunQueryDocuments(response.data).firstOrNull;
+        final rows = response.data;
+        if (rows is! List) {
+          throw const FormatException('Invalid library lookup response');
+        }
+        final doc = _decodeRunQueryDocuments(rows).firstOrNull;
         if (doc != null) return doc;
+        if (rows.any((row) => row is! Map || row.containsKey('document'))) {
+          throw const FormatException('Invalid library lookup document');
+        }
       } on DioException catch (error) {
         throw _firestoreException(error);
       }
@@ -1056,7 +1118,7 @@ class FirestoreRestClient {
     String idToken,
   ) {
     final normalized = collectionPath.replaceFirst(RegExp(r'/+$'), '');
-    final documentId = _randomFirestoreDocumentId();
+    final documentId = randomFirestoreDocumentId();
     return setDocument(
       '$normalized/$documentId',
       fields,
@@ -1270,7 +1332,7 @@ class FirestoreRestClient {
     required Set<String> serverTimestampFields,
     String? documentId,
   }) async {
-    final id = documentId ?? _randomFirestoreDocumentId();
+    final id = documentId ?? randomFirestoreDocumentId();
     final path = '${collectionPath.replaceFirst(RegExp(r'/+$'), '')}/$id';
     await setDocumentWithServerTimestamps(
       path,
@@ -1544,7 +1606,9 @@ String _encodedPath(String path) => path
     .map(Uri.encodeComponent)
     .join('/');
 
-String _randomFirestoreDocumentId() {
+/// A client-generated Firestore document ID, including for writes that also
+/// store their own ID as a field in the document.
+String randomFirestoreDocumentId() {
   const alphabet =
       'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   final random = Random.secure();

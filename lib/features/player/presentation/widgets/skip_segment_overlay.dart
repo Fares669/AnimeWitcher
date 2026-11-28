@@ -155,6 +155,7 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
         _ => false,
       };
       if (newSegment != null &&
+          newSegment.allowAutoSkip &&
           autoSkipAllowed &&
           !_autoSkipped.contains(_segmentKey(newSegment))) {
         _autoSkipped.add(_segmentKey(newSegment));

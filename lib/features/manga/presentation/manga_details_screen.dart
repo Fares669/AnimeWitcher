@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_service.dart';
 import '../../../core/account/animewitcher_comment_models.dart';
+import '../../../core/account/animewitcher_title_report.dart';
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
@@ -22,8 +23,10 @@ import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../shared/widgets/expandable_text.dart';
 import '../../../shared/widgets/loading_indicator.dart';
+import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../details/presentation/details_library_membership.dart';
 import '../../details/presentation/widgets/details_desktop_hero.dart';
+import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
 import '../../details/presentation/widgets/details_rating_actions.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
@@ -36,7 +39,9 @@ import 'manga_details_controller.dart';
 import 'manga_details_state.dart';
 import 'manga_resume_chapter.dart';
 import 'widgets/manga_chapter_list.dart';
+import 'widgets/manga_genre_chips.dart';
 import 'widgets/manga_information_section.dart';
+import 'widgets/manga_reference_section.dart';
 
 /// Reading a long series is independent of download progress and the rest of
 /// the details screen. Re-project only when the chapter list or reading state
@@ -66,21 +71,6 @@ MultimediaItem mangaDetailsItemWithCustomCover(
   return cover.isEmpty
       ? baseItem
       : baseItem.copyWith(posterUrl: cover, fullPosterUrl: cover);
-}
-
-/// The genres, split out of however the source joined them and without
-/// repeats.
-List<String> _mangaGenres(MultimediaItem item) {
-  final seen = <String>{};
-  final output = <String>[];
-  for (final raw in item.tags ?? const <String>[]) {
-    for (final part in raw.split(RegExp(r'[,،|/]'))) {
-      final value = part.trim();
-      if (value.isEmpty) continue;
-      if (seen.add(value.toLowerCase())) output.add(value);
-    }
-  }
-  return output;
 }
 
 class MangaDetailsScreen extends ConsumerStatefulWidget {
@@ -279,6 +269,19 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
             ? null
             : () => _toggleFavorite(libraryNotifier, item),
       ),
+      if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
+        AppleLiquidGlassToolbarButton(
+          tooltip: animeWitcherReportLabel,
+          icon: Icons.flag_outlined,
+          systemImage: 'flag',
+          color: foreground,
+          onPressed: () => showAnimeWitcherReportDialog(
+            context,
+            ref,
+            target: target,
+            title: item.title,
+          ),
+        ),
       AppleLiquidGlassToolbarButton(
         tooltip: 'اختر قائمة',
         icon: currentCategory == null
@@ -553,10 +556,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fallback = isDark ? Colors.black45 : Colors.white54;
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return DetailsHeroActionRow(
       children: <Widget>[
         PopupMenuButton<String>(
           tooltip: appText(
@@ -631,6 +631,19 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
             await _toggleFavorite(libraryNotifier, item);
           },
         ),
+        if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
+          DetailsHeroIconButton(
+            icon: Icons.flag_outlined,
+            tooltip: animeWitcherReportLabel,
+            foregroundColor: colors.onSurface,
+            fallbackColor: fallback,
+            onPressed: () => showAnimeWitcherReportDialog(
+              context,
+              ref,
+              target: target,
+              title: item.title,
+            ),
+          ),
         DetailsHeroIconButton(
           icon: (_userRating ?? 0) > 0
               ? Icons.star_rounded
@@ -643,6 +656,25 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
           ratingCaption: _userRating == null ? null : '${_userRating!}/10',
           onPressed: () => _rateManga(item),
         ),
+        if (animeWitcherMangaCommentTarget(item) case final target?)
+          DetailsHeroIconButton(
+            key: const ValueKey('manga-comments-action'),
+            icon: Icons.chat_bubble_outline_rounded,
+            tooltip: appText(
+              context,
+              english: 'Manga comments',
+              arabic: 'تعليقات المانجا',
+            ),
+            fallbackColor: fallback,
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (commentsContext) => AnimeWitcherCommentsScreen(
+                  target: target,
+                  returnToManga: () => Navigator.of(commentsContext).pop(),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -654,7 +686,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     final colors = theme.colorScheme;
     final l10n = AppLocalizations.of(context);
     final description = (item.description ?? '').trim();
-    final genres = _mangaGenres(item);
+    final genres = mangaGenreLabels(item.tags);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -676,35 +708,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         ),
         if (genres.isNotEmpty) ...<Widget>[
           const SizedBox(height: 16),
-          Wrap(
-            spacing: 7,
-            runSpacing: 7,
-            children: <Widget>[
-              for (final genre in genres)
-                Container(
-                  key: ValueKey<String>('manga-genre-$genre'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 7,
-                  ),
-                  decoration: ShapeDecoration(
-                    color: kDetailsHeroGlassFallback,
-                    shape: StadiumBorder(
-                      side: BorderSide(
-                        color: colors.onSurfaceVariant.withValues(alpha: 0.16),
-                      ),
-                    ),
-                  ),
-                  child: Text(
-                    genre,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: colors.onSurface,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-            ],
-          ),
+          MangaGenreChips(genres: genres, sourceId: item.provider),
         ],
       ],
     );
@@ -933,8 +937,10 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                     height: 200,
                     child: _RetryPanel(onRetry: controller.retry),
                   )
-                else
+                else ...[
                   MangaInformationSection(item: item),
+                  MangaReferenceSection(item: item),
+                ],
               ],
             ),
           ),

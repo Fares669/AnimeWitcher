@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/animewitcher_character_models.dart';
@@ -8,6 +7,7 @@ import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
 import 'details_character_rails.dart';
 import 'details_poster_grid.dart';
+import 'details_section_visibility.dart';
 
 /// Visual RTL order: أنميات مشابهة (right), ذات صلة (center), الشخصيات (left).
 const int detailsExtraSimilarTabIndex = 0;
@@ -109,31 +109,8 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   void _notifySimilarIfOnScreen() {
     if (_visited.contains(detailsExtraSimilarTabIndex)) return;
     if (_tabController.index != detailsExtraSimilarTabIndex) return;
-    if (!_isSectionOnScreen()) return;
+    if (!detailsSectionIsOnScreen(context)) return;
     _notifyTab(detailsExtraSimilarTabIndex);
-  }
-
-  bool _isSectionOnScreen() {
-    final object = context.findRenderObject();
-    if (object is! RenderBox || !object.hasSize || !object.attached) {
-      return false;
-    }
-
-    // Sliver viewports do not always apply their scroll offset to
-    // [RenderBox.localToGlobal]. Use the viewport reveal offset instead.
-    final viewport = RenderAbstractViewport.maybeOf(object);
-    final position = Scrollable.maybeOf(context)?.position;
-    if (viewport != null && position != null && position.hasPixels) {
-      final leading = viewport.getOffsetToReveal(object, 0).offset;
-      final trailing = leading + object.size.height;
-      final viewStart = position.pixels;
-      final viewEnd = viewStart + position.viewportDimension;
-      return leading < viewEnd && trailing > viewStart;
-    }
-
-    final section = object.localToGlobal(Offset.zero) & object.size;
-    if (section.isEmpty) return false;
-    return section.overlaps(Offset.zero & MediaQuery.sizeOf(context));
   }
 
   void _notifyTab(int index) {

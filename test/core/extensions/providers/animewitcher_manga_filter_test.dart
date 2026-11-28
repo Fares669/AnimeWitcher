@@ -70,6 +70,21 @@ void main() {
     );
   });
 
+  test('joined genre chips match whole labels, never a partial tag', () {
+    final hit = _hit(tags: [' Action / خيال، Sci-Fi|خيال ']);
+    expect(
+      _matches(
+        hit,
+        const ProviderSearchFilters(genres: {'action', 'خيال', 'Sci-Fi'}),
+      ),
+      isTrue,
+    );
+    expect(
+      _matches(hit, const ProviderSearchFilters(genres: {'Sci'})),
+      isFalse,
+    );
+  });
+
   test('the catalog spelling ى for ي still matches', () {
     expect(
       _matches(
