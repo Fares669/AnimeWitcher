@@ -8,9 +8,12 @@ import '../../core/utils/window_controls_inset.dart';
 import 'app_back_button.dart';
 import 'apple_liquid_glass.dart';
 
-/// A back button over the artwork on wide detail pages. Page actions
-/// remain beside the title, and Apple can provide its own native header.
-PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
+/// Fixed artwork header: back is physically left and the library controls are
+/// physically right, while their labels follow the page's text direction.
+PreferredSizeWidget buildDesktopArtworkBackBar(
+  BuildContext context, {
+  required Widget libraryActions,
+}) {
   final theme = Theme.of(context);
   final isDark = theme.brightness == Brightness.dark;
 
@@ -23,9 +26,9 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
         elevation: 0,
         scrolledUnderElevation: 0,
         automaticallyImplyLeading: false,
-        leadingWidth: appleUsesPersistentLiquidGlassHeader ? 0 : 64,
+        leadingWidth: 64 + windowControlsLeadingInset,
         leading: appleUsesPersistentLiquidGlassHeader
-            ? null
+            ? const SizedBox.shrink()
             : Padding(
                 padding: EdgeInsets.only(left: 8 + windowControlsLeadingInset),
                 child: AppleLiquidGlassBackButton(
@@ -35,6 +38,22 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
               ),
+        // NavigationToolbar bounds its middle slot after reserving the back
+        // button. A long current-list name must never cover back or window
+        // controls, especially on a narrow phone with large system text.
+        titleSpacing: 0,
+        centerTitle: false,
+        excludeHeaderSemantics: true,
+        title: Padding(
+          padding: EdgeInsets.only(right: 12 + windowControlsTrailingInset),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Directionality(
+              textDirection: Directionality.of(context),
+              child: libraryActions,
+            ),
+          ),
+        ),
         actions: const <Widget>[],
       ),
     ),

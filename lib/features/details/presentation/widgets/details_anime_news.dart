@@ -7,7 +7,6 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/taskbar_visibility.dart';
 import '../../../home/presentation/widgets/news_section.dart';
 import '../../../news/presentation/news_list_screen.dart';
@@ -57,6 +56,8 @@ class DetailsAnimeNewsSection extends StatefulWidget {
 }
 
 class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
+  static const _previewLimit = 10;
+
   ScrollPosition? _position;
   ProviderNewsPage? _preview;
   Object? _request;
@@ -100,14 +101,40 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
 
   Future<void> _loadPreview() async {
     final token = _request = Object();
-    ProviderNewsPage page;
-    try {
-      page = await widget.loadPage(0);
-    } catch (_) {
-      // An optional feed must not fail or stall the surrounding details page.
-      page = const ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+    final load = widget.loadPage;
+    final articles = <String, NewsItem>{};
+    var offset = 0;
+
+    while (true) {
+      ProviderNewsPage page;
+      try {
+        page = await load(offset);
+      } catch (_) {
+        // Keep already visible news if only the lookahead failed.
+        page = ProviderNewsPage(
+          items: const [],
+          nextOffset: offset,
+          hasMore: false,
+        );
+      }
+      if (!mounted || !identical(_request, token)) return;
+      for (final article in page.items) {
+        articles[article.id] = article;
+      }
+      final canContinue = page.hasMore && page.nextOffset > offset;
+      setState(() {
+        _preview = ProviderNewsPage(
+          items: articles.values.toList(growable: false),
+          nextOffset: page.nextOffset,
+          hasMore: canContinue,
+        );
+      });
+      // A full page (or a server continuation hint) is not proof of an
+      // eleventh distinct story. Keep the first page visible while checking,
+      // then reuse every checked article and its cursor in the full list.
+      if (articles.length > _previewLimit || !canContinue) return;
+      offset = page.nextOffset;
     }
-    if (mounted && identical(_request, token)) setState(() => _preview = page);
   }
 
   void _openList(ProviderNewsPage preview) {
@@ -138,15 +165,15 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
       return const SizedBox(width: double.infinity, height: 1);
     }
     if (preview.items.isEmpty) return const SizedBox.shrink();
-    final showMore =
-        preview.hasMore ||
-        preview.items.length >= animeWitcherRelatedNewsPageSize;
+    final hasOverflow = preview.items.length > _previewLimit;
     return NewsSection(
       title: 'أخبار الأنمي',
-      items: preview.items,
+      showTitleAccent: false,
+      items: hasOverflow
+          ? preview.items.take(_previewLimit).toList(growable: false)
+          : preview.items,
       onOpen: openNewsUrl,
-      viewAllLabel: AppLocalizations.of(context)!.showMore,
-      onViewAll: showMore ? () => _openList(preview) : null,
+      onViewAll: hasOverflow ? () => _openList(preview) : null,
     );
   }
 }

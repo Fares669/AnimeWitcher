@@ -1,6 +1,8 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_manga_mapping.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_reference_section.dart';
+import 'package:animewitcher/features/details/presentation/details_ratings.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_ratings_row.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -10,31 +12,40 @@ Widget _app(
   double width = 375,
   double textScale = 1,
   String id = 'reference',
-}) => MaterialApp(
-  home: Scaffold(
-    body: Directionality(
-      textDirection: TextDirection.rtl,
-      child: MediaQuery(
-        data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
-        child: SingleChildScrollView(
-          child: SizedBox(
-            width: width,
-            child: MangaReferenceSection(
-              item: MultimediaItem(
-                title: 'عنوان',
-                url: 'https://example.test/manga/$id',
-                posterUrl: '',
-                contentType: MultimediaContentType.manga,
-                syncData: data,
+}) {
+  final item = MultimediaItem(
+    title: 'عنوان',
+    url: 'https://example.test/manga/$id',
+    posterUrl: '',
+    contentType: MultimediaContentType.manga,
+    syncData: data,
+  );
+  return MaterialApp(
+    home: Scaffold(
+      body: Directionality(
+        textDirection: TextDirection.rtl,
+        child: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
+          child: SingleChildScrollView(
+            child: SizedBox(
+              width: width,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  DetailsRatingsSummary(
+                    ratings: AnimeDetailsRatings.fromItem(item),
+                    openLink: openLink,
+                  ),
+                  MangaReferenceSection(item: item),
+                ],
               ),
-              openLink: openLink,
             ),
           ),
         ),
       ),
     ),
-  ),
-);
+  );
+}
 
 const _mal = ValueKey('manga-rating-mal');
 const _aniList = ValueKey('manga-rating-anilist');
@@ -53,7 +64,7 @@ void main() {
     expect(hit.syncData, isNot(contains('awMalRank')));
   });
 
-  testWidgets('renders both ratings in RTL and opens the exact manga on MAL', (
+  testWidgets('poster badges keep both native scales and exact manga links', (
     tester,
   ) async {
     final opened = <Uri>[];
@@ -61,11 +72,11 @@ void main() {
       _app(
         {
           'malId': '42',
+          'anilistId': '84',
           'awMalScore': '8.72',
-          'awMalScoringUsers': '12345',
-          'awMalRank': '27',
           'awAniListScore': '86',
-          'awAniListScoringUsers': '6789',
+          'awScore': '7.9',
+          'awMalScoringUsers': '12345',
           'awAniListRank': '31',
         },
         openLink: (uri) async {
@@ -74,70 +85,83 @@ void main() {
         },
       ),
     );
+    expect(find.text('7.9'), findsOneWidget);
     expect(find.text('8.72'), findsOneWidget);
-    expect(find.text('86'), findsOneWidget);
-    expect(find.text('عدد المصوّتين: 12,345'), findsOneWidget);
-    expect(find.text('عدد المصوّتين: 6,789'), findsOneWidget);
-    expect(find.text('الترتيب: #31'), findsOneWidget);
-    final mal = tester.getTopRight(find.byKey(_mal));
-    final anilist = tester.getTopRight(find.byKey(_aniList));
-    expect(mal.dy, anilist.dy);
-    expect(mal.dx, greaterThan(anilist.dx));
+    expect(find.text('86%'), findsOneWidget);
+    expect(find.textContaining('عدد المصوّتين'), findsNothing);
+    expect(find.textContaining('الترتيب'), findsNothing);
+    final mal = tester.getRect(find.byKey(_mal));
+    final aniList = tester.getRect(find.byKey(_aniList));
+    expect(mal.overlaps(aniList), isFalse);
+    expect(mal.center.dy, closeTo(aniList.center.dy, 1));
     expect(opened, isEmpty);
     await tester.tap(find.byKey(_mal));
+    await tester.tap(find.byKey(_aniList));
     await tester.pumpAndSettle();
-    expect(opened, [Uri.parse('https://myanimelist.net/manga/42')]);
+    expect(opened, [
+      Uri.parse('https://myanimelist.net/manga/42'),
+      Uri.parse('https://anilist.co/manga/84'),
+    ]);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets(
-    'narrow, large-text layout stacks cards and keeps partial stats',
+    'narrow large-text header wraps without overlapping or clipping',
     (tester) async {
       await tester.pumpWidget(
         _app(
-          {
-            'awMalRank': '27',
-            'awAniListScore': '8.3',
-            'awAniListRank': '-2',
-            'awAniListScoringUsers': '0',
-          },
-          width: 280,
-          textScale: 1.7,
+          {'awMalScore': '٨٫٧', 'awAniListScore': '86', 'awScore': '8.23'},
+          width: 130,
+          textScale: 1.8,
         ),
       );
-      expect(
-        tester.getTopLeft(find.byKey(_aniList)).dy,
-        greaterThan(tester.getTopLeft(find.byKey(_mal)).dy),
+      final mal = tester.getRect(find.byKey(_mal));
+      final aniList = tester.getRect(find.byKey(_aniList));
+      final native = tester.getRect(
+        find.byKey(kDetailsRatingsCompactWitcherKey),
       );
-      expect(find.text('الترتيب: #27'), findsOneWidget);
-      expect(find.text('عدد المصوّتين: 0'), findsOneWidget);
-      expect(find.text('8.3'), findsOneWidget);
-      expect(find.byIcon(Icons.open_in_new_rounded), findsNothing);
-      expect(find.textContaining('#-2'), findsNothing);
-      expect(find.byKey(_names), findsNothing);
+      final header = tester.getRect(find.byType(DetailsRatingsSummary));
+      for (final rect in [mal, aniList, native]) {
+        expect(rect.left, greaterThanOrEqualTo(header.left - 0.01));
+        expect(rect.right, lessThanOrEqualTo(header.right + 0.01));
+      }
+      expect(mal.overlaps(aniList), isFalse);
+      expect(native.overlaps(mal), isFalse);
+      expect(aniList.top, greaterThanOrEqualTo(mal.bottom));
+      expect(find.text('8.7'), findsOneWidget);
+      expect(find.byType(InkWell), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('empty/invalid data produces no cards, links or title section', (
+  testWidgets('omits unavailable scores, even with a rank or reference ID', (
     tester,
   ) async {
     await tester.pumpWidget(
       _app({
-        'malId': '42/../anime/1',
+        'malId': '42',
         'anilistId': '84',
-        'awMalScore': '-1',
-        'awMalRank': '0',
+        'awMalRank': '10',
+        'awAniListScoringUsers': '500',
+        'awMalScore': '10.1',
         'awAniListScore': 'NaN',
-        'awAniListScoringUsers': '-14',
-        'awAniListRank': 'invalid',
-        'awOtherNames': '   ',
+        'awOtherNames': ' ',
       }),
     );
     expect(find.byKey(_mal), findsNothing);
     expect(find.byKey(_aniList), findsNothing);
+    expect(find.byKey(kDetailsRatingsCompactKey), findsNothing);
     expect(find.byKey(_names), findsNothing);
-    expect(find.byIcon(Icons.open_in_new_rounded), findsNothing);
+    await tester.pumpWidget(
+      _app({'awMalScore': '-8', 'awAniListScore': '100'}),
+    );
+    expect(find.byKey(_mal), findsNothing);
+    expect(find.text('100%'), findsOneWidget);
+    await tester.pumpWidget(
+      _app({'awMalScore': '10', 'awAniListScore': '101'}),
+    );
+    expect(find.text('10'), findsOneWidget);
+    expect(find.byKey(_aniList), findsNothing);
   });
 
   testWidgets('names are expandable, copyable and reset on another manga', (
@@ -162,15 +186,23 @@ void main() {
   });
 
   testWidgets(
-    'MAL link still works without scores and reports launch failure',
+    'scored MAL badge reports launch failure; bad references stay inert',
     (tester) async {
       await tester.pumpWidget(
-        _app({'malId': '42'}, openLink: (uri) async => false),
+        _app({
+          'malId': '42',
+          'awMalScore': '7',
+        }, openLink: (uri) async => false),
       );
       await tester.tap(find.byKey(_mal));
       await tester.pump();
       expect(find.text('تعذّر فتح MyAnimeList'), findsOneWidget);
       expect(find.byKey(_aniList), findsNothing);
+      await tester.pumpWidget(
+        _app({'malId': '42/../anime/1', 'awMalScore': '7'}),
+      );
+      expect(find.byKey(_mal), findsOneWidget);
+      expect(find.byTooltip('فتح صفحة المانغا في MyAnimeList'), findsNothing);
     },
   );
 }

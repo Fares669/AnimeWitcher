@@ -11,6 +11,7 @@ class HomeSectionHeader extends StatelessWidget {
     super.key,
     required this.title,
     this.action,
+    this.showAccent = true,
     this.middle,
     this.topPadding,
     this.bottomPadding = LayoutConstants.spacingSm,
@@ -18,6 +19,7 @@ class HomeSectionHeader extends StatelessWidget {
 
   final String title;
   final Widget? action;
+  final bool showAccent;
   final List<Widget>? middle;
   final double? topPadding;
   final double bottomPadding;
@@ -55,18 +57,20 @@ class HomeSectionHeader extends StatelessWidget {
                     color: Theme.of(context).colorScheme.onSurface,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Container(
-                    width: isDesktop ? 30 : 20,
-                    height: 3,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary,
-                      borderRadius: BorderRadius.circular(2),
+                if (showAccent) ...[
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Container(
+                      width: isDesktop ? 30 : 20,
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.primary,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -80,16 +84,15 @@ class HomeSectionHeader extends StatelessWidget {
 
 /// The same simple primary text action used by search section headings.
 class HomeViewAllButton extends StatelessWidget {
-  const HomeViewAllButton({super.key, required this.onTap, this.label});
+  const HomeViewAllButton({super.key, required this.onTap});
 
   final VoidCallback onTap;
-  final String? label;
 
   @override
   Widget build(BuildContext context) {
     return TextButton(
       onPressed: onTap,
-      child: Text(label ?? AppLocalizations.of(context)!.viewAll),
+      child: Text(AppLocalizations.of(context)!.viewAll),
     );
   }
 }

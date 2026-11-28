@@ -5,6 +5,7 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
@@ -15,7 +16,9 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_anime_news.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
@@ -28,6 +31,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import '../../../support/pinned_details_controls.dart';
 
 final class _Storage extends MemoryStorageService {
   @override
@@ -51,6 +55,13 @@ final class _EmptyLibrary extends Library {
     String? providerId,
     bool manga = false,
   }) => null;
+
+  @override
+  Future<void> addItem(
+    MultimediaItem item, {
+    LibraryCategory? category,
+    LibraryMembership? membership,
+  }) async {}
 
   @override
   Future<void> setFavorite(
@@ -148,6 +159,20 @@ final class _CatalogueProbe extends AnimeWitcherNativeProvider {
   }
 }
 
+final class _NewsCatalogue extends _CatalogueProbe {
+  _NewsCatalogue(_Storage storage) : super(storage, const {});
+
+  @override
+  Future<ProviderNewsPage> getAnimeNewsPage(
+    String animeId, {
+    int offset = 0,
+  }) async => const ProviderNewsPage(
+    items: [NewsItem(id: 'article', title: 'Fixture news', imageUrl: '')],
+    nextOffset: 1,
+    hasMore: false,
+  );
+}
+
 final class _ReviewsAccount extends AnimeWitcherAccountService {
   _ReviewsAccount(_Storage storage)
     : super(storage: storage, secureStorage: SecureTokenStorage(storage));
@@ -191,6 +216,7 @@ MultimediaItem _franchiseFixture(
 
 final _coldItem = MultimediaItem(
   title: 'Anime',
+  duration: 24,
   url: 'https://animewitcher.com/watch/anime',
   posterUrl: '',
   contentType: MultimediaContentType.anime,
@@ -199,13 +225,17 @@ final _coldItem = MultimediaItem(
 Future<ProviderContainer> _openDetailsWithoutLibrary(
   WidgetTester tester,
   _Storage storage,
-  _MembershipAccount account,
-) async {
+  _MembershipAccount account, {
+  AnimeWitcherNativeProvider? source,
+}) async {
   await tester.binding.setSurfaceSize(const Size(590, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        if (source != null)
+          itemSourceProvider(animeWitcherNativeProviderId)
+              .overrideWithValue(source),
         storageServiceProvider.overrideWithValue(storage),
         animeWitcherAccountServiceProvider.overrideWithValue(account),
         libraryProvider.overrideWith(() {
@@ -226,6 +256,34 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
 }
 
 void main() {
+  testWidgets(
+    'phone details places anime news between metadata and discovery even without episodes',
+    (tester) async {
+      final storage = _Storage();
+      await _openDetailsWithoutLibrary(
+        tester,
+        storage,
+        _MembershipAccount(storage),
+        source: _NewsCatalogue(storage),
+      );
+      await tester.pumpAndSettle();
+      final news = find.byType(DetailsAnimeNews);
+      await tester.ensureVisible(news);
+      await tester.pumpAndSettle();
+      final heading = find.text('أخبار الأنمي');
+      expect(heading, findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.text('24 دقيقة')).dy,
+        lessThan(tester.getTopLeft(heading).dy),
+      );
+      expect(
+        tester.getBottomLeft(news).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byType(DetailsExtraTabs)).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('RTL details appends reviews without rebuilding previous rows', (
     tester,
   ) async {
@@ -517,8 +575,10 @@ void main() {
   testWidgets(
     'details reload server membership on reopen and update the heart immediately',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(590, 900));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view
+        ..physicalSize = const Size(390, 640)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final storage = _Storage();
       final account = _MembershipAccount(storage);
       final item = MultimediaItem(
@@ -559,6 +619,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('أكملها لاحقًا'), findsOneWidget);
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      await chooseListFromScrolledDetails(tester, choose: 'أرغب بمشاهدته');
       await tester.tap(find.byIcon(Icons.favorite_rounded));
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);

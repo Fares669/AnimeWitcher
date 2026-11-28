@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/anime3rb_account_service.dart';
@@ -58,121 +59,202 @@ bool hasDetailsRatingsSummary(MultimediaItem item) =>
     AnimeDetailsRatings.fromItem(item).hasSummary;
 
 class DetailsRatingsSummary extends StatelessWidget {
-  const DetailsRatingsSummary({super.key, required this.ratings});
+  const DetailsRatingsSummary({
+    super.key,
+    required this.ratings,
+    this.openLink,
+  });
 
   final AnimeDetailsRatings ratings;
+  final Future<bool> Function(Uri)? openLink;
+
+  Future<void> _openReference(
+    BuildContext context,
+    Uri uri,
+    String name,
+  ) async {
+    try {
+      if (await (openLink?.call(uri) ??
+          launchUrl(uri, mode: LaunchMode.externalApplication))) {
+        return;
+      }
+    } on Exception {
+      // Some devices don't have a browser that can handle the link.
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('تعذّر فتح $name')));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final witcherScore = ratings.witcherScore;
-    final externalScore = ratings.externalScore;
-    final source = ratings.externalSource;
-    final showWitcher = witcherScore != null;
-    final showExternal = source != null && externalScore != null;
-    if (!showWitcher && !showExternal) return const SizedBox.shrink();
-
+    if (!ratings.hasSummary) return const SizedBox.shrink();
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final isImdb = source == ExternalRatingSource.imdb;
-    final externalBadgeColor = isImdb ? kImdbBadgeYellow : kMalBadgeBlue;
-    final externalBadgeTextColor = isImdb ? Colors.black : Colors.white;
     final scoreStyle = theme.textTheme.bodyMedium?.copyWith(
       color: colors.onSurface.withValues(alpha: 0.76),
       fontWeight: FontWeight.w700,
       height: 1.2,
     );
-    final scoreFontSize = scoreStyle?.fontSize ?? 14;
-    final badgeFontSize = (scoreFontSize - 3).clamp(10.0, 12.0).toDouble();
+    final fontSize = scoreStyle?.fontSize ?? 14;
 
-    // The alignment is taken before the direction is forced: the scores read
-    // left to right whatever the page does, but the block itself belongs at
-    // the edge the page starts from — pinned to the left, it flew away from
-    // the title it describes and sat alone against the artwork.
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: Directionality(
+    Widget external({
+      required Key key,
+      Key? badgeKey,
+      required String label,
+      required String name,
+      required Color background,
+      Color foreground = Colors.white,
+      required String score,
+      String? mangaHost,
+      String? mangaId,
+    }) {
+      final id = mangaId == null
+          ? null
+          : int.tryParse(mangaId.trim(), radix: 10);
+      final uri = mangaHost != null && id != null && id > 0
+          ? Uri.https(mangaHost, '/manga/$id')
+          : null;
+      final badge = Row(
+        mainAxisSize: MainAxisSize.min,
         textDirection: TextDirection.ltr,
-        child: FittedBox(
-          key: kDetailsRatingsCompactKey,
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
+        children: [
+          Container(
+            key: badgeKey,
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: foreground,
+                fontSize: (fontSize - 3).clamp(10.0, 12.0).toDouble(),
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.3,
+                height: 1,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(score, style: scoreStyle),
+        ],
+      );
+      return Semantics(
+        key: key,
+        label: '$name: $score',
+        excludeSemantics: true,
+        link: uri != null,
+        onTap: uri == null ? null : () => _openReference(context, uri, name),
+        child: uri == null
+            ? badge
+            : Tooltip(
+                message: 'فتح صفحة المانغا في $name',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(5),
+                  onTap: () => _openReference(context, uri, name),
+                  child: badge,
+                ),
+              ),
+      );
+    }
+
+    final isImdb = ratings.showImdbColumn;
+    final scores = [
+      if (ratings.witcherScore case final score?)
+        Semantics(
+          key: kDetailsRatingsCompactWitcherKey,
+          label: _providerRatingLabel(ratings),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (showWitcher)
-                Semantics(
-                  label: _providerRatingLabel(ratings),
-                  child: KeyedSubtree(
-                    key: kDetailsRatingsCompactWitcherKey,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.star_rounded,
-                          size: scoreFontSize + 3,
-                          color: AppTheme.animeWitcherAccent,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          formatRatingScore(witcherScore),
-                          style: scoreStyle,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              if (showWitcher && showExternal) ...[
-                const SizedBox(width: 5),
-                Text(
-                  '•',
-                  style: scoreStyle?.copyWith(
-                    color: colors.onSurfaceVariant.withValues(alpha: 0.55),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(width: 5),
-              ],
-              if (showExternal)
-                Semantics(
-                  label: isImdb ? 'IMDb' : 'MAL',
-                  child: KeyedSubtree(
-                    key: kDetailsRatingsCompactExternalKey,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          key: kDetailsRatingsCompactExternalBadgeKey,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: externalBadgeColor,
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: Text(
-                            isImdb ? 'IMDb' : 'MAL',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: externalBadgeTextColor,
-                              fontSize: badgeFontSize,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.3,
-                              height: 1,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          formatRatingScore(externalScore),
-                          style: scoreStyle,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              Icon(
+                Icons.star_rounded,
+                size: fontSize + 3,
+                color: AppTheme.animeWitcherAccent,
+              ),
+              const SizedBox(width: 4),
+              Text(formatRatingScore(score), style: scoreStyle),
             ],
           ),
         ),
+      if (ratings.externalScore case final score?)
+        external(
+          key: ratings.isManga
+              ? const ValueKey('manga-rating-mal')
+              : kDetailsRatingsCompactExternalKey,
+          badgeKey: kDetailsRatingsCompactExternalBadgeKey,
+          label: isImdb ? 'IMDb' : 'MAL',
+          name: isImdb ? 'IMDb' : 'MyAnimeList',
+          background: isImdb ? kImdbBadgeYellow : kMalBadgeBlue,
+          foreground: isImdb ? Colors.black : Colors.white,
+          score: formatRatingScore(score),
+          mangaHost: ratings.isManga ? 'myanimelist.net' : null,
+          mangaId: ratings.isManga ? ratings.malId : null,
+        ),
+      if (ratings.aniListScore case final score?)
+        external(
+          key: const ValueKey('manga-rating-anilist'),
+          label: 'AniList',
+          name: 'AniList',
+          background: const Color(0xFF126B98),
+          score: '${formatRatingScore(score)}%',
+          mangaHost: 'anilist.co',
+          mangaId: ratings.aniListId,
+        ),
+    ];
+    // Align to the title in the page direction. Only the individual score
+    // labels read left-to-right. Three manga scores can wrap between sources
+    // on small phones instead of shrinking the whole row to unreadable text.
+    final alignment = AlignmentDirectional.centerStart.resolve(
+      Directionality.of(context),
+    );
+    return Align(
+      alignment: alignment,
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: ratings.isManga
+            ? Wrap(
+                key: kDetailsRatingsCompactKey,
+                alignment: alignment.x > 0
+                    ? WrapAlignment.end
+                    : WrapAlignment.start,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final score in scores)
+                    FittedBox(fit: BoxFit.scaleDown, child: score),
+                ],
+              )
+            : FittedBox(
+                key: kDetailsRatingsCompactKey,
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < scores.length; i++) ...[
+                      if (i != 0)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          child: Text(
+                            '•',
+                            style: scoreStyle?.copyWith(
+                              color: colors.onSurfaceVariant.withValues(
+                                alpha: 0.55,
+                              ),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      scores[i],
+                    ],
+                  ],
+                ),
+              ),
       ),
     );
   }

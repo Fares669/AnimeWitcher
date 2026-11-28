@@ -36,6 +36,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/pinned_details_controls.dart';
+
 /// Answers every artwork lookup at once with nothing, so a page that asks
 /// for a manga's banner leaves no batch timer behind and makes no request.
 final class _NoArtwork extends ArtworkFallbackService {
@@ -285,6 +287,13 @@ final class _MembershipLibrary extends Library {
     String? providerId,
     bool manga = false,
   }) => null;
+
+  @override
+  Future<void> addItem(
+    MultimediaItem item, {
+    LibraryCategory? category,
+    LibraryMembership? membership,
+  }) async {}
 
   @override
   Future<void> setFavorite(
@@ -1224,6 +1233,9 @@ void main() {
     tester,
   ) async {
     _usePhoneWindow(tester);
+    // This fixture has just one collapsed chapter, so shorten the phone
+    // viewport to leave enough content for a real vertical scroll.
+    tester.view.physicalSize = const Size(390, 540);
     final provider = _MangaProvider();
     final account = _MembershipAccount(_MangaDetailsReadingStorage());
     await tester.pumpWidget(_app(provider, account: account));
@@ -1233,10 +1245,11 @@ void main() {
       reason: 'the list should come from the server even with an empty local library',
     );
     expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    await chooseListFromScrolledDetails(tester, choose: 'تمت قراءتها');
     await tester.tap(find.byIcon(Icons.favorite_rounded));
     await tester.pump();
     expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
-    expect(find.text('أقرأها حاليًا'), findsOneWidget);
+    expect(find.text('تمت قراءتها'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     account.membership = (category: LibraryCategory.completed, favorite: true);
@@ -1754,6 +1767,22 @@ void main() {
       );
       await tester.pumpWidget(_app(provider));
       await _pumpUntil(tester, () => provider.detailsFinished);
+      // Both source ratings are visible beside the initial poster, not in
+      // secondary panels below the information section.
+      final mal = find.byKey(const ValueKey('manga-rating-mal'));
+      final aniList = find.byKey(const ValueKey('manga-rating-anilist'));
+      final info = find.byKey(const ValueKey('details-hero-info'));
+      expect(find.descendant(of: info, matching: mal), findsOneWidget);
+      expect(find.descendant(of: info, matching: aniList), findsOneWidget);
+      final poster = tester.getRect(
+        find.byKey(const ValueKey('details-hero-poster')),
+      );
+      for (final finder in [mal, aniList]) {
+        final rect = tester.getRect(finder);
+        expect(rect.right, lessThan(poster.left));
+        expect(rect.center.dy, inInclusiveRange(poster.top, poster.bottom));
+        expect(finder.hitTestable(), findsOneWidget);
+      }
       final names = find.byKey(const ValueKey('manga-other-names'));
       // A lazy sliver can be built just beyond the viewport; scroll like
       // the reader until the expansion header can actually receive a tap.
@@ -1765,11 +1794,7 @@ void main() {
       }
       expect(names, findsOneWidget);
       expect(header, findsOneWidget);
-      expect(find.byKey(const ValueKey('manga-rating-mal')), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('manga-rating-anilist')),
-        findsOneWidget,
-      );
+      expect(find.textContaining('عدد المصوّتين'), findsNothing);
       expect(find.text('اسم بديل'), findsNothing);
       await tester.tap(header);
       await tester.pumpAndSettle();

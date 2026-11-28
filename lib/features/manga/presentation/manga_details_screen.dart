@@ -28,6 +28,7 @@ import '../../details/presentation/details_library_membership.dart';
 import '../../details/presentation/widgets/details_desktop_hero.dart';
 import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
+import '../../details/presentation/widgets/details_library_toolbar.dart';
 import '../../details/presentation/widgets/details_rating_actions.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
 import '../../library/presentation/downloads_provider.dart';
@@ -245,61 +246,6 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       ),
       favorite: true,
     );
-  }
-
-  List<AppleLiquidGlassToolbarButton> _headerButtons(
-    BuildContext context,
-    MultimediaItem item, {
-    required Library? libraryNotifier,
-    required bool isFavorite,
-    required LibraryCategory? currentCategory,
-  }) {
-    const favoriteRed = Color(0xFFFF3B30);
-    final colors = Theme.of(context).colorScheme;
-    final foreground = colors.onSurface;
-    return <AppleLiquidGlassToolbarButton>[
-      AppleLiquidGlassToolbarButton(
-        tooltip: isFavorite ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة',
-        icon: isFavorite
-            ? Icons.favorite_rounded
-            : Icons.favorite_border_rounded,
-        systemImage: isFavorite ? 'heart.fill' : 'heart',
-        color: isFavorite ? favoriteRed : foreground,
-        onPressed: libraryNotifier == null
-            ? null
-            : () => _toggleFavorite(libraryNotifier, item),
-      ),
-      if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
-        AppleLiquidGlassToolbarButton(
-          tooltip: animeWitcherReportLabel,
-          icon: Icons.flag_outlined,
-          systemImage: 'flag',
-          color: foreground,
-          onPressed: () => showAnimeWitcherReportDialog(
-            context,
-            ref,
-            target: target,
-            title: item.title,
-          ),
-        ),
-      AppleLiquidGlassToolbarButton(
-        tooltip: 'اختر قائمة',
-        icon: currentCategory == null
-            ? Icons.bookmark_border_rounded
-            : _categoryIcon(currentCategory),
-        systemImage: currentCategory == null
-            ? 'bookmark'
-            : _categorySystemImage(currentCategory),
-        color: currentCategory == null ? foreground : colors.primary,
-        menuTintColor: colors.primary,
-        selectedMenuValue: currentCategory?.storageKey,
-        menuItems: _categoryMenuItems(context, item, currentCategory),
-        onMenuSelected: libraryNotifier == null
-            ? null
-            : (value) => _setLibraryCategory(libraryNotifier, item, value),
-        onPressed: null,
-      ),
-    ];
   }
 
   AnimeWitcherAccountService? _accountServiceOrNull() {
@@ -544,93 +490,12 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     );
   }
 
-  /// The row under the title, in the anime page's order: read, the list it
-  /// is in, then favourite and rating as round glass buttons.
-  Widget _heroActions(
-    BuildContext context,
-    MultimediaItem item, {
-    required Library? libraryNotifier,
-    required bool isFavorite,
-    required LibraryCategory? currentCategory,
-  }) {
+  Widget _heroActions(BuildContext context, MultimediaItem item) {
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fallback = isDark ? Colors.black45 : Colors.white54;
     return DetailsHeroActionRow(
       children: <Widget>[
-        PopupMenuButton<String>(
-          tooltip: appText(
-            context,
-            english: 'Choose list',
-            arabic: 'اختر قائمة',
-          ),
-          borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-          padding: EdgeInsets.zero,
-          offset: const Offset(0, 8),
-          color: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          shadowColor: Colors.transparent,
-          elevation: 0,
-          shape: const RoundedRectangleBorder(),
-          enabled: libraryNotifier != null,
-          itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
-            PopupMenuItem<String>(
-              enabled: false,
-              padding: EdgeInsets.zero,
-              child: BlurredMenuPanel(
-                items: _categoryMenuItems(context, item, currentCategory),
-                selectedValue: currentCategory?.storageKey ?? '',
-                tint: colors.onSurface,
-                fallbackIcon: Icons.bookmark_border_rounded,
-                onPick: (value) {
-                  Navigator.of(menuContext).pop();
-                  unawaited(_setLibraryCategory(libraryNotifier, item, value));
-                },
-              ),
-            ),
-          ],
-          child: DetailsHeroPill(
-            fallbackColor: fallback,
-            label: currentCategory == null
-                ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
-                : _categoryLabel(context, currentCategory),
-            icon: currentCategory == null
-                ? Icons.bookmark_border_rounded
-                : _categoryIcon(currentCategory),
-            selected: currentCategory != null,
-            trailing: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 20,
-              color: currentCategory != null
-                  ? colors.primary
-                  : colors.onSurface,
-            ),
-          ),
-        ),
-        DetailsHeroIconButton(
-          icon: isFavorite
-              ? Icons.favorite_rounded
-              : Icons.favorite_border_rounded,
-          tooltip: isFavorite
-              ? appText(
-                  context,
-                  english: 'Remove favorite',
-                  arabic: 'إزالة من المفضلة',
-                )
-              : appText(
-                  context,
-                  english: 'Add to favorites',
-                  arabic: 'إضافة إلى المفضلة',
-                ),
-          foregroundColor: isFavorite
-              ? const Color(0xFFFF3B30)
-              : colors.onSurface,
-          fallbackColor: fallback,
-          onPressed: () async {
-            if (libraryNotifier == null) return;
-            await _toggleFavorite(libraryNotifier, item);
-          },
-        ),
         if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
           DetailsHeroIconButton(
             icon: Icons.flag_outlined,
@@ -789,7 +654,24 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: buildDesktopArtworkBackBar(context),
+      appBar: buildDesktopArtworkBackBar(
+        context,
+        libraryActions: DetailsLibraryToolbar(
+          listLabel: currentCategory == null
+              ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+              : _categoryLabel(context, currentCategory),
+          listIcon: currentCategory == null
+              ? Icons.bookmark_border_rounded
+              : _categoryIcon(currentCategory),
+          selectedList: currentCategory?.storageKey,
+          menuItems: () => _categoryMenuItems(context, item, currentCategory),
+          onPickList: libraryNotifier == null
+              ? null
+              : (value) => _setLibraryCategory(libraryNotifier, item, value),
+          favorite: isFavorite,
+          onToggleFavorite: () => _toggleFavorite(libraryNotifier, item),
+        ),
+      ),
       bottomNavigationBar: _chapterSelectionBar == null
           ? null
           : KeyedSubtree(
@@ -809,13 +691,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         itemUrl: widget.item.url,
         onRefresh: controller.retry,
         onPosterTap: () => _showPoster(item),
-        heroActions: _heroActions(
-          context,
-          item,
-          libraryNotifier: libraryNotifier,
-          isFavorite: isFavorite,
-          currentCategory: currentCategory,
-        ),
+        heroActions: _heroActions(context, item),
         story: state.details.hasError ? null : _heroStory(context, item),
         child: Column(
           key: const ValueKey<String>('manga-details-wide'),
@@ -975,13 +851,6 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       // Isolated widget tests can intentionally omit persistent storage.
     }
 
-    final buttons = _headerButtons(
-      context,
-      item,
-      libraryNotifier: libraryNotifier,
-      isFavorite: isFavorite,
-      currentCategory: currentCategory,
-    );
     // Every size takes the anime page's layout: the artwork, the details
     // and the chapters on one page.
     final scaffold = _wideScaffold(
@@ -998,7 +867,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       onBack: () => Navigator.of(context).maybePop(),
       backForegroundColor: Theme.of(context).colorScheme.onSurface,
       backFallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      trailingButtons: buttons,
+      trailingButtons: const <AppleLiquidGlassToolbarButton>[],
       child: scaffold,
     );
   }

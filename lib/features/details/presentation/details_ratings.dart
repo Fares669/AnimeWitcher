@@ -19,6 +19,9 @@ class AnimeDetailsRatings {
     required this.animeId,
     this.isAnime3rb = false,
     this.isWitanime = false,
+    this.isManga = false,
+    this.aniListScore,
+    this.aniListId,
     this.witcherScore,
     this.witcherVoteCount,
     this.malMean,
@@ -33,6 +36,9 @@ class AnimeDetailsRatings {
   final String animeId;
   final bool isAnime3rb;
   final bool isWitanime;
+  final bool isManga;
+  final double? aniListScore;
+  final String? aniListId;
   final double? witcherScore;
   final int? witcherVoteCount;
   final double? malMean;
@@ -49,6 +55,9 @@ class AnimeDetailsRatings {
   /// `imdb_rate` is used. The final MAL branch preserves older AnimeWitcher
   /// payloads that exposed `mal_mean` alongside only an IMDb id.
   ExternalRatingSource? get externalSource {
+    // Manga has separate MAL and AniList scores. An ID makes a badge
+    // linkable, not valid; never substitute an anime IMDb rating here.
+    if (isManga) return malMean == null ? null : ExternalRatingSource.mal;
     if (malMean != null && _hasId(malId)) {
       return ExternalRatingSource.mal;
     }
@@ -63,7 +72,7 @@ class AnimeDetailsRatings {
 
   /// Whether the compact metadata summary has a visible score.
   bool get hasSummary =>
-      witcherScore != null || (externalSource != null && externalScore != null);
+      witcherScore != null || externalScore != null || aniListScore != null;
 
   bool get showExternalColumn => externalSource != null;
   bool get showMalColumn => externalSource == ExternalRatingSource.mal;
@@ -91,6 +100,7 @@ class AnimeDetailsRatings {
   factory AnimeDetailsRatings.fromItem(MultimediaItem item) {
     final data = item.syncData ?? const <String, String>{};
     final isWitcherItem = isAnimeWitcherAccountItem(item);
+    final isManga = item.contentType == MultimediaContentType.manga;
     final isAnime3rb = item.provider == Anime3rbProvider.id;
     final isWitanime = item.provider == WitanimeProvider.id;
     final malId = _firstNonEmpty(<String?>[
@@ -108,6 +118,9 @@ class AnimeDetailsRatings {
       animeId: animeWitcherAnimeIdFromItem(item),
       isAnime3rb: isAnime3rb,
       isWitanime: isWitanime,
+      isManga: isManga,
+      aniListId: isManga ? data['anilistId'] : null,
+      aniListScore: isManga ? _mangaScore(data['awAniListScore'], 100) : null,
       witcherScore: isWitcherItem
           ? parsePositiveRatingScore(data['awScore'])
           : ((isAnime3rb || isWitanime) && item.score != null && item.score! > 0
@@ -116,7 +129,9 @@ class AnimeDetailsRatings {
       witcherVoteCount: isWitcherItem
           ? _positiveInt(data['awScoreCount'])
           : null,
-      malMean: parsePositiveRatingScore(data['awMalScore']),
+      malMean: isManga
+          ? _mangaScore(data['awMalScore'], 10)
+          : parsePositiveRatingScore(data['awMalScore']),
       malScoringUsers: _nonNegativeInt(data['awMalScoringUsers']),
       malId: malId,
       imdbId: imdbId,
@@ -127,6 +142,12 @@ class AnimeDetailsRatings {
       reviewsClosed: isWitcherItem && _isTruthy(data['awReviewsClosed']),
     );
   }
+}
+
+double? _mangaScore(String? raw, double maximum) {
+  final text = normalizeLocalizedDigits(raw?.trim() ?? '').replaceAll('٫', '.');
+  final value = double.tryParse(text);
+  return value != null && value > 0 && value <= maximum ? value : null;
 }
 
 bool _hasId(String? value) {
