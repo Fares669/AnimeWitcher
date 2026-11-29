@@ -16,6 +16,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/details/presentation/widgets/next_airing_chip.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_anime_news.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
@@ -587,6 +588,10 @@ void main() {
         posterUrl: '',
         contentType: MultimediaContentType.anime,
         trailers: [Trailer(url: 'https://example.test/trailer')],
+        nextAiring: NextAiring(
+          episode: 2,
+          unixTime: DateTime.utc(2035).millisecondsSinceEpoch ~/ 1000,
+        ),
       );
       await tester.pumpWidget(
         ProviderScope(
@@ -625,13 +630,13 @@ void main() {
       final trailer = find.byTooltip('العرض الدعائي');
       expect(report, findsOneWidget);
       expect(trailer, findsOneWidget);
+      final reportCenter = tester.getCenter(report);
+      final trailerCenter = tester.getCenter(trailer);
+      expect(reportCenter.dy, closeTo(trailerCenter.dy, .5));
+      expect(reportCenter.dx, lessThan(trailerCenter.dx));
       expect(
-        tester.getCenter(report).dx,
-        lessThan(tester.getCenter(trailer).dx),
-      );
-      expect(
-        tester.getCenter(report).dy,
-        closeTo(tester.getCenter(trailer).dy, .5),
+        tester.getTopLeft(find.byType(NextAiringChip)).dy,
+        greaterThan(tester.getBottomLeft(report).dy),
       );
       await chooseListFromDetailsHero(tester, choose: 'أرغب بمشاهدته');
       await tester.tap(find.byIcon(Icons.favorite_rounded));

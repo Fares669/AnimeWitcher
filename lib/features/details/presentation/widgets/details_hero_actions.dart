@@ -25,36 +25,53 @@ const double kDetailsHeroActionHeight = 46;
 /// behind carries the colour.
 const Color kDetailsHeroGlassFallback = Color(0x73000000);
 
-/// Keep utility buttons together when the list pill cannot fit beside them.
+/// Keep the list and utility actions on one line without losing tap area.
 class DetailsHeroActionRow extends StatelessWidget {
   const DetailsHeroActionRow({super.key, required this.children});
 
   final List<Widget> children;
 
-  Widget _wrap(List<Widget> widgets, {double spacing = 12}) => Wrap(
-    spacing: spacing,
-    runSpacing: 12,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: widgets,
-  );
-
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      if (constraints.maxWidth >= 410 || children.length < 5) {
-        return _wrap(children);
+      if (children.isEmpty) return const SizedBox.shrink();
+      if (children.length == 1) return children.first;
+      final count = children.length - 1;
+      final width = constraints.maxWidth;
+      const minTarget = 44.0;
+      const minGap = 4.0;
+      final minWidth = children.length * minTarget + count * minGap;
+      if (!width.isFinite || width < minWidth) {
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i != 0) const SizedBox(width: minGap),
+                children[i],
+              ],
+            ],
+          ),
+        );
       }
-      final utilities = children.sublist(1);
-      final inlineSpacing =
-          (constraints.maxWidth - utilities.length * kDetailsHeroActionHeight) /
-          (utilities.length - 1);
-      return Column(
+
+      final iconWidth =
+          width >= kDetailsHeroActionHeight * count + count * minGap + 64
+          ? kDetailsHeroActionHeight
+          : minTarget;
+      final gap = ((width - count * iconWidth - 128) / count).clamp(
+        minGap,
+        12.0,
+      );
+      return Row(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          children.first,
-          const SizedBox(height: 12),
-          _wrap(utilities, spacing: inlineSpacing.clamp(0.0, 12.0).toDouble()),
+          Flexible(child: children.first),
+          for (final action in children.skip(1)) ...[
+            SizedBox(width: gap),
+            SizedBox(width: iconWidth, child: action),
+          ],
         ],
       );
     },
@@ -209,28 +226,44 @@ class DetailsHeroPill extends StatelessWidget {
       ),
       child: SizedBox(
         height: kDetailsHeroActionHeight,
-        child: Padding(
-          padding: EdgeInsets.only(left: 18, right: trailing == null ? 18 : 12),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 19, color: foreground),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: foreground,
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w500,
-                  ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            if (width < 64) {
+              return Semantics(
+                label: label,
+                child: SizedBox.square(
+                  dimension: kDetailsHeroActionHeight,
+                  child: Icon(icon, size: 19, color: foreground),
                 ),
+              );
+            }
+            final showTrailing = trailing != null && width >= 120;
+            final compact = width < 150;
+            return Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 19, color: foreground),
+                  SizedBox(width: compact ? 4 : 8),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (showTrailing) ...[const SizedBox(width: 4), trailing!],
+                ],
               ),
-              if (trailing != null) ...[const SizedBox(width: 4), trailing!],
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
