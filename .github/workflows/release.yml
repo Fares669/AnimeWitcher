@@ -59,11 +59,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Remove the previous unpublished draft when requested
+        if: >-
+          ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: replace draft ') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.version }}
+          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          # Require an explicit version and never remove a published release or tag.
+          if [[ "${RELEASE_MESSAGE%%$'\n'*}" != "release: replace draft $RELEASE_TAG" ]]; then
+            echo "::error::Explicit replacement version does not match pubspec.yaml"
+            exit 1
+          fi
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" \
+            --jq '.[].ref')
+          if grep -Fxq "refs/tags/$RELEASE_TAG" <<< "$refs"; then
+            echo "::error::Refusing to replace a release with an existing tag"
+            exit 1
+          fi
+          matches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -cs --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
+          if [[ $(jq 'length' <<< "$matches") == 0 ]]; then
+            echo "No previous release for $RELEASE_TAG"
+          elif jq -e 'length == 1 and .[0].draft == true and .[0].published_at == null' \
+              <<< "$matches" > /dev/null; then
+            draft_id=$(jq -er '.[0].id | numbers' <<< "$matches")
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$draft_id"
+            echo "Removed the previous unpublished draft for $RELEASE_TAG"
+          else
+            echo "::error::Refusing to remove a published or ambiguous release"
+            exit 1
+          fi
       - name: Create Release
         uses: ncipollo/release-action@v1
         with:
           tag: ${{ needs.version.outputs.version }}
           name: ${{ needs.version.outputs.version }}
+          commit: ${{ github.sha }}
           bodyFile: "CHANGELOG.md"
           allowUpdates: true
           draft: true
@@ -449,7 +483,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             arch: x64
           - os: ubuntu-22.04-arm
             arch: arm64
@@ -469,8 +503,9 @@ jobs:
       - name: Install Linux Dependencies
         run: |
           sudo sed -i 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30
-          sudo apt-get install -y --no-install-recommends \
+          apt_options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev
 

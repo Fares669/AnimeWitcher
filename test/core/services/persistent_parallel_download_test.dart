@@ -25,6 +25,7 @@ void main() {
   PersistentParallelDownload create({
     Future<bool> Function(File source, File target, int bytes) publishFile = publishCompletedTestFile,
     int maxActiveConnections = 16,
+    Duration recoveryDelay = const Duration(milliseconds: 10),
     Duration diskProgressPollInterval = const Duration(seconds: 1),
     bool preserveNativeParts = false,
     void Function(String parentTaskId)? onPausedDrainSettled,
@@ -57,7 +58,7 @@ void main() {
     onPausedDrainSettled: onPausedDrainSettled,
     diagnosticEvent: diagnosticEvent,
     availableStorageBytes: availableStorageBytes,
-    recoveryDelay: const Duration(milliseconds: 10),
+    recoveryDelay: recoveryDelay,
     diskProgressPollInterval: diskProgressPollInterval,
   );
 
@@ -1566,6 +1567,10 @@ void main() {
   );
 
   test('403 with four receiving ranges keeps four connections and retries rejected ranges', () async {
+    await coordinator.dispose();
+    // All retries are eligible immediately. Only the learned connection cap
+    // should keep a rejected range from restarting while four are receiving.
+    coordinator = create(recoveryDelay: Duration.zero);
     parent = ParallelDownloadTask(
       taskId: 'pd-16',
       url: 'https://pd.example/video',
@@ -1584,7 +1589,8 @@ void main() {
     for (final task in initial.take(4)) {
       coordinator.handleUpdate(TaskProgressUpdate(task, 0.2));
     }
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await coordinator.flushPendingUpdates();
+    expect(coordinator.progressFor(parent.taskId), closeTo(0.05, 0.0001));
     for (final task in initial.skip(4)) {
       coordinator.handleUpdate(
         TaskStatusUpdate(
@@ -1594,7 +1600,9 @@ void main() {
         ),
       );
     }
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    // Each refusal is serialized and writes a durable checkpoint. Its work
+    // is complete at the queue barrier, not after a fixed number of milliseconds.
+    await coordinator.flushPendingUpdates();
     expect(pauses, isEmpty);
     expect(coordinator.activeConnectionCount, 4);
     expect(starts, hasLength(7));
@@ -1611,7 +1619,9 @@ void main() {
         TaskHttpException('still forbidden', 403),
       ),
     );
-    await waitUntil(() => pauses.isNotEmpty);
+    await coordinator.flushPendingUpdates();
+    expect(pauses, isNotEmpty);
+    expect(starts, hasLength(8));
   });
 
   test(
