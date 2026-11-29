@@ -67,7 +67,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'widgets/details_seasons_bar.dart';
 import 'widgets/details_hero_actions.dart';
-import 'widgets/details_library_toolbar.dart';
+import 'widgets/details_hero_library_actions.dart';
 import 'widgets/episode_search.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
@@ -233,21 +233,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     }
   }
 
-  PreferredSizeWidget _artworkBar(BuildContext context, MultimediaItem item) {
+  /// Library and utility actions belong to the scrolling hero beneath the title.
+  Widget _buildDesktopHeroActionRow(
+    BuildContext context,
+    MultimediaItem item, {
+    required Color foregroundColor,
+    Color? fallbackColor,
+  }) {
     final lookup = _libraryLookupAction(context);
-    if (lookup != null) {
-      return buildDesktopArtworkBackBar(
-        context,
-        libraryActions: DetailsHeroPill(
-          fallbackColor: Theme.of(context).brightness == Brightness.dark
-              ? Colors.black45
-              : Colors.white54,
-          label: lookup.label,
-          icon: lookup.icon,
-          onPressed: lookup.onPressed,
-        ),
-      );
-    }
     final membership = libraryMembership;
     final category = membership.category;
     final pending =
@@ -255,58 +248,35 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             ref.read(witanimeLibraryServiceProvider).isItemPending(item.url)) ||
         (item.provider == Anime3rbProvider.id &&
             ref.read(anime3rbLibraryServiceProvider).isItemPending(item.url));
-    return buildDesktopArtworkBackBar(
-      context,
-      libraryActions: DetailsLibraryToolbar(
-        listLabel: category == null
-            ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
-            : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
-        listIcon: category == null
-            ? Icons.bookmark_border_rounded
-            : _libraryCategoryIcon(category),
-        selectedList: category?.storageKey,
-        menuItems: () => _libraryCategoryMenuItems(context, item, category),
-        onPickList: (value) => _handleLibraryMenuSelection(item, value),
-        favorite: membership.favorite,
-        onToggleFavorite: () => _toggleFavorite(item),
-      ),
-    );
-  }
-
-  /// Non-library actions stay with the artwork and scroll with the title.
-  Widget _buildDesktopHeroActionRow(
-    BuildContext context,
-    MultimediaItem item, {
-    required Color foregroundColor,
-    Color? fallbackColor,
-  }) {
     return DetailsHeroActionRow(
       children: [
-        if (item.provider == WitanimeProvider.id)
-          DetailsHeroIconButton(
-            icon: Icons.flag_outlined,
-            tooltip: 'الإبلاغ عن مشكلة',
+        if (lookup != null)
+          DetailsHeroPill(
+            fallbackColor: fallbackColor,
+            label: lookup.label,
+            icon: lookup.icon,
+            onPressed: lookup.onPressed,
+          )
+        else
+          DetailsHeroLibraryMenu(
+            label: category == null
+                ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+                : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
+            icon: category == null
+                ? Icons.bookmark_border_rounded
+                : _libraryCategoryIcon(category),
+            selectedList: category?.storageKey,
+            menuItems: () => _libraryCategoryMenuItems(context, item, category),
+            onPick: (value) => _handleLibraryMenuSelection(item, value),
             foregroundColor: foregroundColor,
             fallbackColor: fallbackColor,
-            onPressed: () => showWitanimeReportDialog(
-              context,
-              ref,
-              title: item.title,
-              targetUrl: item.url,
-            ),
           ),
-        if (AnimeWitcherTitleReportTarget.fromItem(item) case final report?)
-          DetailsHeroIconButton(
-            icon: Icons.flag_outlined,
-            tooltip: animeWitcherReportLabel,
+        if (lookup == null)
+          DetailsHeroFavoriteButton(
+            favorite: membership.favorite,
             foregroundColor: foregroundColor,
             fallbackColor: fallbackColor,
-            onPressed: () => showAnimeWitcherReportDialog(
-              context,
-              ref,
-              target: report,
-              title: item.title,
-            ),
+            onPressed: () => _toggleFavorite(item),
           ),
         if (animeWitcherAnimeCommentTarget(item) case final target?)
           DetailsHeroIconButton(
@@ -349,6 +319,32 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             foregroundColor: foregroundColor,
             fallbackColor: fallbackColor,
             onPressed: () => _openTrailer(context, item),
+          ),
+        if (item.provider == WitanimeProvider.id)
+          DetailsHeroIconButton(
+            icon: Icons.flag_outlined,
+            tooltip: 'الإبلاغ عن مشكلة',
+            foregroundColor: foregroundColor,
+            fallbackColor: fallbackColor,
+            onPressed: () => showWitanimeReportDialog(
+              context,
+              ref,
+              title: item.title,
+              targetUrl: item.url,
+            ),
+          ),
+        if (AnimeWitcherTitleReportTarget.fromItem(item) case final report?)
+          DetailsHeroIconButton(
+            icon: Icons.flag_outlined,
+            tooltip: animeWitcherReportLabel,
+            foregroundColor: foregroundColor,
+            fallbackColor: fallbackColor,
+            onPressed: () => showAnimeWitcherReportDialog(
+              context,
+              ref,
+              target: report,
+              title: item.title,
+            ),
           ),
       ],
     );
@@ -952,7 +948,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       );
       return Scaffold(
         extendBodyBehindAppBar: true,
-        appBar: _artworkBar(context, item),
+        appBar: buildDesktopArtworkBackBar(context),
         body: Center(
           child: AppLoadingIndicator(
             color: Theme.of(context).colorScheme.primary,
@@ -995,7 +991,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       bottomNavigationBar: selectedEpisodeCount == 0
           ? null
           : _buildEpisodeSelectionBar(context, selectedEpisodeCount),
-      appBar: _artworkBar(context, item),
+      appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         compact: true,
         showPoster: true,
@@ -1549,7 +1545,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       // own above the artwork, which cut a black strip across the top of
       // every anime.
       extendBodyBehindAppBar: true,
-      appBar: _artworkBar(context, item),
+      appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         showPoster: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
         displayItem: item,

@@ -289,6 +289,9 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     final page = ref
         .read(libraryProvider.notifier)
         .pageInfo(kind, category, loadedLocalCount: items.length);
+    if (isActive && items.isEmpty && page.loadFailed) {
+      return LibraryShelfNetworkError(mediaKind: kind, category: category);
+    }
     return items.isEmpty && !page.hasMore && !page.loading
         ? LibraryEmptyState(mediaKind: kind)
         : LibraryItemsGrid(

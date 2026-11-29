@@ -28,7 +28,7 @@ import '../../details/presentation/details_library_membership.dart';
 import '../../details/presentation/widgets/details_desktop_hero.dart';
 import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
-import '../../details/presentation/widgets/details_library_toolbar.dart';
+import '../../details/presentation/widgets/details_hero_library_actions.dart';
 import '../../details/presentation/widgets/details_rating_actions.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
 import '../../library/presentation/downloads_provider.dart';
@@ -490,25 +490,37 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     );
   }
 
-  Widget _heroActions(BuildContext context, MultimediaItem item) {
+  Widget _heroActions(
+    BuildContext context,
+    MultimediaItem item, {
+    required Library? libraryNotifier,
+    required bool isFavorite,
+    required LibraryCategory? currentCategory,
+  }) {
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fallback = isDark ? Colors.black45 : Colors.white54;
     return DetailsHeroActionRow(
       children: <Widget>[
-        if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
-          DetailsHeroIconButton(
-            icon: Icons.flag_outlined,
-            tooltip: animeWitcherReportLabel,
-            foregroundColor: colors.onSurface,
-            fallbackColor: fallback,
-            onPressed: () => showAnimeWitcherReportDialog(
-              context,
-              ref,
-              target: target,
-              title: item.title,
-            ),
-          ),
+        DetailsHeroLibraryMenu(
+          label: currentCategory == null
+              ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+              : _categoryLabel(context, currentCategory),
+          icon: currentCategory == null
+              ? Icons.bookmark_border_rounded
+              : _categoryIcon(currentCategory),
+          selectedList: currentCategory?.storageKey,
+          menuItems: () => _categoryMenuItems(context, item, currentCategory),
+          onPick: libraryNotifier == null
+              ? null
+              : (value) => _setLibraryCategory(libraryNotifier, item, value),
+          fallbackColor: fallback,
+        ),
+        DetailsHeroFavoriteButton(
+          favorite: isFavorite,
+          fallbackColor: fallback,
+          onPressed: () => _toggleFavorite(libraryNotifier, item),
+        ),
         DetailsHeroIconButton(
           icon: (_userRating ?? 0) > 0
               ? Icons.star_rounded
@@ -538,6 +550,19 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                   returnToManga: () => Navigator.of(commentsContext).pop(),
                 ),
               ),
+            ),
+          ),
+        if (AnimeWitcherTitleReportTarget.fromItem(item) case final target?)
+          DetailsHeroIconButton(
+            icon: Icons.flag_outlined,
+            tooltip: animeWitcherReportLabel,
+            foregroundColor: colors.onSurface,
+            fallbackColor: fallback,
+            onPressed: () => showAnimeWitcherReportDialog(
+              context,
+              ref,
+              target: target,
+              title: item.title,
             ),
           ),
       ],
@@ -654,24 +679,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: buildDesktopArtworkBackBar(
-        context,
-        libraryActions: DetailsLibraryToolbar(
-          listLabel: currentCategory == null
-              ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
-              : _categoryLabel(context, currentCategory),
-          listIcon: currentCategory == null
-              ? Icons.bookmark_border_rounded
-              : _categoryIcon(currentCategory),
-          selectedList: currentCategory?.storageKey,
-          menuItems: () => _categoryMenuItems(context, item, currentCategory),
-          onPickList: libraryNotifier == null
-              ? null
-              : (value) => _setLibraryCategory(libraryNotifier, item, value),
-          favorite: isFavorite,
-          onToggleFavorite: () => _toggleFavorite(libraryNotifier, item),
-        ),
-      ),
+      appBar: buildDesktopArtworkBackBar(context),
       bottomNavigationBar: _chapterSelectionBar == null
           ? null
           : KeyedSubtree(
@@ -691,7 +699,13 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         itemUrl: widget.item.url,
         onRefresh: controller.retry,
         onPosterTap: () => _showPoster(item),
-        heroActions: _heroActions(context, item),
+        heroActions: _heroActions(
+          context,
+          item,
+          libraryNotifier: libraryNotifier,
+          isFavorite: isFavorite,
+          currentCategory: currentCategory,
+        ),
         story: state.details.hasError ? null : _heroStory(context, item),
         child: Column(
           key: const ValueKey<String>('manga-details-wide'),

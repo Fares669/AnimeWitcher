@@ -31,7 +31,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
-import '../../../support/pinned_details_controls.dart';
+import '../../../support/details_hero_controls.dart';
 
 final class _Storage extends MemoryStorageService {
   @override
@@ -109,7 +109,7 @@ final class _NoEpisodeDetailsController extends DetailsController {
     details: AsyncData<MultimediaItem?>(item),
     episodes: const AsyncData<List<Episode>>(<Episode>[]),
     cast: const AsyncData<List<Actor>>(<Actor>[]),
-    trailers: const AsyncData<List<Trailer>>(<Trailer>[]),
+    trailers: AsyncData<List<Trailer>>(item.trailers ?? const []),
     related: AsyncData<List<MultimediaItem>>(
       item.related ?? const <MultimediaItem>[],
     ),
@@ -586,6 +586,7 @@ void main() {
         url: 'https://animewitcher.com/watch/anime',
         posterUrl: '',
         contentType: MultimediaContentType.anime,
+        trailers: [Trailer(url: 'https://example.test/trailer')],
       );
       await tester.pumpWidget(
         ProviderScope(
@@ -597,6 +598,7 @@ void main() {
                 .overrideWith(() => _NoEpisodeDetailsController(item)),
           ],
           child: MaterialApp(
+            locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             theme: ThemeData.dark(),
@@ -619,7 +621,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('أكملها لاحقًا'), findsOneWidget);
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
-      await chooseListFromScrolledDetails(tester, choose: 'أرغب بمشاهدته');
+      final report = find.byTooltip('الإبلاغ عن مشكلة');
+      final trailer = find.byTooltip('العرض الدعائي');
+      expect(report, findsOneWidget);
+      expect(trailer, findsOneWidget);
+      expect(
+        tester.getCenter(report).dx,
+        lessThan(tester.getCenter(trailer).dx),
+      );
+      expect(
+        tester.getCenter(report).dy,
+        closeTo(tester.getCenter(trailer).dy, .5),
+      );
+      await chooseListFromDetailsHero(tester, choose: 'أرغب بمشاهدته');
       await tester.tap(find.byIcon(Icons.favorite_rounded));
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);

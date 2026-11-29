@@ -8,12 +8,8 @@ import '../../core/utils/window_controls_inset.dart';
 import 'app_back_button.dart';
 import 'apple_liquid_glass.dart';
 
-/// Fixed artwork header: back is physically left and the library controls are
-/// physically right, while their labels follow the page's text direction.
-PreferredSizeWidget buildDesktopArtworkBackBar(
-  BuildContext context, {
-  required Widget libraryActions,
-}) {
+/// The back button stays above the artwork; page actions scroll with the title.
+PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
   final theme = Theme.of(context);
   final isDark = theme.brightness == Brightness.dark;
 
@@ -38,22 +34,6 @@ PreferredSizeWidget buildDesktopArtworkBackBar(
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
               ),
-        // NavigationToolbar bounds its middle slot after reserving the back
-        // button. A long current-list name must never cover back or window
-        // controls, especially on a narrow phone with large system text.
-        titleSpacing: 0,
-        centerTitle: false,
-        excludeHeaderSemantics: true,
-        title: Padding(
-          padding: EdgeInsets.only(right: 12 + windowControlsTrailingInset),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Directionality(
-              textDirection: Directionality.of(context),
-              child: libraryActions,
-            ),
-          ),
-        ),
         actions: const <Widget>[],
       ),
     ),

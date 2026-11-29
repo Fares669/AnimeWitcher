@@ -4,12 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/router/app_router.dart';
+import '../../../../core/storage/library_category.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/catalog_direction.dart';
 import '../../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
+import '../../../../shared/widgets/recoverable_network_state.dart';
 import '../../../settings/presentation/account_screen.dart';
 import '../library_auth.dart';
 import '../library_lists.dart';
@@ -40,6 +42,12 @@ class _BookmarksTabState extends ConsumerState<BookmarksTab>
     final page = ref
         .read(libraryProvider.notifier)
         .pageInfo(libraryState.mediaKind, libraryState.category);
+    if (libraryState is LibraryEmpty && page.loadFailed) {
+      return LibraryShelfNetworkError(
+        mediaKind: libraryState.mediaKind,
+        category: libraryState.category,
+      );
+    }
     final content = switch (libraryState) {
       LibraryLoading() => const AnimeCatalogShimmer(),
       LibraryError(message: final msg) => Center(child: Text(msg)),
@@ -81,6 +89,27 @@ class _BookmarksTabState extends ConsumerState<BookmarksTab>
     };
     return content;
   }
+}
+
+/// Match Search's offline panel without replacing the Library's navigation.
+class LibraryShelfNetworkError extends ConsumerWidget {
+  const LibraryShelfNetworkError({
+    super.key,
+    required this.mediaKind,
+    required this.category,
+  });
+
+  final LibraryMediaKind mediaKind;
+  final LibraryCategory category;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => RecoverableNetworkState(
+    key: ValueKey((mediaKind, category)),
+    onRetry: () => ref
+        .read(libraryProvider.notifier)
+        .refreshVisibleFromServer(mediaKind: mediaKind, category: category),
+    onOpenDownloads: () => const DownloadsRoute().go(context),
+  );
 }
 
 /// Opens [item] on its own details page, anime or manga.

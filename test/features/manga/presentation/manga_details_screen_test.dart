@@ -36,7 +36,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../../support/pinned_details_controls.dart';
+import '../../../support/details_hero_controls.dart';
 
 /// Answers every artwork lookup at once with nothing, so a page that asks
 /// for a manga's banner leaves no batch timer behind and makes no request.
@@ -1208,7 +1208,13 @@ void main() {
     await _pumpUntil(tester, () => provider.detailsFinished);
     final action = find.byKey(const ValueKey('manga-comments-action'));
     expect(action, findsOneWidget);
-    expect(find.byTooltip('الإبلاغ عن مشكلة'), findsWidgets);
+    final report = find.byTooltip('الإبلاغ عن مشكلة');
+    expect(report, findsOneWidget);
+    expect(tester.getCenter(report).dx, lessThan(tester.getCenter(action).dx));
+    expect(
+      tester.getCenter(report).dy,
+      closeTo(tester.getCenter(action).dy, .5),
+    );
     expect(account.commentTargets, isEmpty);
     await tester.ensureVisible(action);
     await tester.tap(action);
@@ -1245,7 +1251,7 @@ void main() {
       reason: 'the list should come from the server even with an empty local library',
     );
     expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
-    await chooseListFromScrolledDetails(tester, choose: 'تمت قراءتها');
+    await chooseListFromDetailsHero(tester, choose: 'تمت قراءتها');
     await tester.tap(find.byIcon(Icons.favorite_rounded));
     await tester.pump();
     expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);

@@ -25,18 +25,39 @@ const double kDetailsHeroActionHeight = 46;
 /// behind carries the colour.
 const Color kDetailsHeroGlassFallback = Color(0x73000000);
 
-/// The remaining, scrolling utility buttons beneath the title.
+/// Keep utility buttons together when the list pill cannot fit beside them.
 class DetailsHeroActionRow extends StatelessWidget {
   const DetailsHeroActionRow({super.key, required this.children});
 
   final List<Widget> children;
 
-  @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 12,
+  Widget _wrap(List<Widget> widgets, {double spacing = 12}) => Wrap(
+    spacing: spacing,
     runSpacing: 12,
     crossAxisAlignment: WrapCrossAlignment.center,
-    children: children,
+    children: widgets,
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth >= 410 || children.length < 5) {
+        return _wrap(children);
+      }
+      final utilities = children.sublist(1);
+      final inlineSpacing =
+          (constraints.maxWidth - utilities.length * kDetailsHeroActionHeight) /
+          (utilities.length - 1);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          children.first,
+          const SizedBox(height: 12),
+          _wrap(utilities, spacing: inlineSpacing.clamp(0.0, 12.0).toDouble()),
+        ],
+      );
+    },
   );
 }
 
