@@ -1,6 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
@@ -125,6 +136,36 @@ final class _EmptyHistory extends WatchHistory {
   List<HistoryItem> build() => const <HistoryItem>[];
 }
 
+final class _PageSessionStorage extends SecureTokenStorage {
+  _PageSessionStorage(super.storage);
+
+  final session = AnimeWitcherSession(
+    uid: 'viewer',
+    idToken: 'fixture-token',
+    refreshToken: 'fixture-refresh',
+    expiresAt: DateTime.now().add(const Duration(hours: 1)),
+    signInMethod: AnimeWitcherSignInMethod.email,
+    email: 'viewer@example.com',
+    providerIds: const ['password'],
+  );
+
+  @override
+  Future<String?> read(String key) async => switch (key) {
+    'animewitcher_account_session_v1' => jsonEncode(session.toJson()),
+    'animewitcher_account_profile_v1' => jsonEncode(
+      const AnimeWitcherProfile(
+        documentId: 'profile',
+        uid: 'viewer',
+        signInMethod: AnimeWitcherSignInMethod.email,
+        email: 'viewer@example.com',
+        userName: 'Viewer',
+        providerIds: ['password'],
+      ).toJson(),
+    ),
+    _ => null,
+  };
+}
+
 Future<void> _flush() async {
   for (var i = 0; i < 6; i++) {
     await Future<void>.delayed(Duration.zero);
@@ -133,6 +174,220 @@ Future<void> _flush() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final scenario in ['canonical', 'legacy', 'rejected']) {
+    test('native details and membership page request ($scenario)', () async {
+      final legacy = scenario == 'legacy';
+      final rejected = scenario == 'rejected';
+      final storage = _Storage();
+      final requests = <RequestOptions>[];
+      final legacyReply = Completer<void>();
+      final legacyStarted = Completer<void>();
+      final firestoreDio = Dio();
+      firestoreDio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) async {
+            requests.add(request);
+            if (request.path.endsWith(':batchGet')) {
+              if (rejected) {
+                handler.reject(
+                  DioException.badResponse(
+                    statusCode: 403,
+                    requestOptions: request,
+                    response: Response<dynamic>(
+                      requestOptions: request,
+                      statusCode: 403,
+                      data: {
+                        'error': {
+                          'status': 'PERMISSION_DENIED',
+                          'message': 'Denied',
+                        },
+                      },
+                    ),
+                  ),
+                );
+                return;
+              }
+              final payload = request.data as Map<String, dynamic>;
+              final names = (payload['documents'] as List).cast<String>();
+              handler.resolve(
+                Response<dynamic>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: [
+                    {
+                      'found': {
+                        'name': names[0],
+                        'fields': {
+                          'name': {'stringValue': 'Server title'},
+                        },
+                      },
+                    },
+                    if (legacy)
+                      {'missing': names[1]}
+                    else
+                      {
+                        'found': {
+                          'name': names[1],
+                          'fields': {
+                            'type': {'stringValue': 'completed'},
+                          },
+                        },
+                      },
+                    {
+                      'found': {
+                        'name': names[2],
+                        'fields': {
+                          'anime_doc_id': {'stringValue': 'show'},
+                        },
+                      },
+                    },
+                  ].reversed.map(jsonEncode).join('\n'),
+                ),
+              );
+            } else if (rejected && request.method == 'GET') {
+              handler.resolve(
+                Response<dynamic>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: {
+                    'name': request.path.split('/v1/').last,
+                    'fields': {
+                      'type': {'stringValue': 'completed'},
+                    },
+                  },
+                ),
+              );
+            } else {
+              legacyStarted.complete();
+              await legacyReply.future;
+              handler.resolve(
+                Response<dynamic>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: [
+                    {
+                      'document': {
+                        'name': 'projects/animewitcher-1c66d/databases/(default)/documents/users/profile/user_anime/legacy',
+                        'fields': {
+                          'type': {'stringValue': 'completed'},
+                        },
+                      },
+                    },
+                  ],
+                ),
+              );
+            }
+          },
+        ),
+      );
+      final catalogRequests = <RequestOptions>[];
+      final catalogDio = Dio();
+      catalogDio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            catalogRequests.add(request);
+            handler.resolve(
+              Response<dynamic>(
+                requestOptions: request,
+                statusCode: 200,
+                data: request.path.endsWith('/anime_list/show')
+                    ? {
+                        'fields': {
+                          'name': {'stringValue': 'Server title'},
+                        },
+                      }
+                    : <String, dynamic>{},
+              ),
+            );
+          },
+        ),
+      );
+      final provider = AnimeWitcherNativeProvider(
+        catalogDio,
+        SettingsRepository(storage),
+      );
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: _PageSessionStorage(storage),
+        firestore: FirestoreRestClient(dio: firestoreDio),
+      );
+      await account.restoreCachedSession();
+      final container = ProviderContainer(
+        overrides: [
+          extensionManagerProvider.overrideWith(() => _Manager(provider)),
+          activeProviderProvider.overrideWithValue(provider),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          episodeSortAscendingProvider.overrideWith(() => _AscendingSort()),
+          storageServiceProvider.overrideWithValue(storage),
+          downloadsProvider.overrideWith(() => _EmptyDownloads()),
+          watchHistoryProvider.overrideWith(() => _EmptyHistory()),
+        ],
+      );
+      addTearDown(container.dispose);
+      const url = 'https://animewitcher.com/watch/show';
+      final item = MultimediaItem(
+        title: 'Initial title',
+        url: url,
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+      );
+      final details = detailsControllerProvider(url);
+      final rendered = Completer<DetailsState>();
+      final subscription = container.listen(details, (_, next) {
+        if (next.basicDetailsResolved && !rendered.isCompleted) {
+          rendered.complete(next);
+        }
+      });
+      addTearDown(subscription.close);
+      final controller = container.read(details.notifier);
+      final membership = controller.prepareAnimePageRead(item);
+      expect(membership, isNotNull);
+      await controller.loadDetails(item);
+      final state = await rendered.future.timeout(const Duration(seconds: 2));
+      expect(
+        state.details.value?.title,
+        'Server title',
+        reason: '${state.details}',
+      );
+      if (legacy) {
+        await legacyStarted.future.timeout(const Duration(seconds: 2));
+      } else {
+        await membership;
+      }
+      if (rejected) {
+        expect(
+          catalogRequests.any((r) => r.path.endsWith('/anime_list/show')),
+          isTrue,
+        );
+        expect(requests.map((r) => r.method), ['POST', 'GET', 'GET']);
+      } else {
+        expect(
+          catalogRequests.map((r) => r.path),
+          [endsWith('/anime_list/show/details/anime_trailer')],
+        );
+        expect(requests.map((r) => r.method), everyElement('POST'));
+      }
+      expect(requests.first.path, endsWith('/documents:batchGet'));
+      expect(requests.first.headers['Authorization'], 'Bearer fixture-token');
+      final paths = (requests.first.data as Map)['documents'] as List;
+      expect(paths, [
+        endsWith('/anime_list/show'),
+        endsWith('/users/profile/user_anime/show'),
+        endsWith('/users/profile/fav_anime/show'),
+      ]);
+      expect(requests, hasLength(rejected ? 3 : (legacy ? 2 : 1)));
+      if (legacy) {
+        expect(requests.last.path, endsWith('/users/profile:runQuery'));
+        legacyReply.complete();
+      }
+      expect(await membership, (
+        category: LibraryCategory.completed,
+        favorite: true,
+      ));
+    });
+  }
 
   test('movie details also defer episodes until explicitly opened', () async {
     final provider = _Provider();

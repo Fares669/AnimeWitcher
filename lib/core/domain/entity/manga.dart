@@ -1,5 +1,18 @@
 import 'multimedia_item.dart';
 
+final _genreSeparator = RegExp(r'[,،|/]');
+
+/// Individual genres as shown on a manga, even for sources that return
+/// several labels in one tag. Preserve the first spelling for display.
+List<String> mangaGenreLabels(Iterable<String>? tags) {
+  final seen = <String>{};
+  return [
+    for (final raw in tags ?? const <String>[])
+      for (final label in raw.split(_genreSeparator).map((s) => s.trim()))
+        if (label.isNotEmpty && seen.add(label.toLowerCase())) label,
+  ];
+}
+
 /// One chapter in an AnimeWitcher Manga/Manhwa title.
 ///
 /// [number] is optional and intentionally a [double]: AnimeWitcher can expose

@@ -16,6 +16,9 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 
 class _NativeSelection extends ActiveProvider {
   @override
@@ -31,6 +34,18 @@ class _FakeAccountService extends AnimeWitcherAccountService {
       );
 
   final List<AnimeWitcherComment> comments;
+
+  final edits = <({String path, String text, bool spoiler})>[];
+
+  @override
+  Future<AnimeWitcherComment> updateOwnComment(
+    AnimeWitcherComment comment,
+    String rawText, {
+    required bool spoiler,
+  }) async {
+    edits.add((path: comment.path, text: rawText, spoiler: spoiler));
+    return comment.copyWith(text: rawText, spoiler: spoiler);
+  }
 
   @override
   bool get isSignedIn => true;
@@ -144,6 +159,72 @@ Future<void> _openOwnEditor(WidgetTester tester) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final fromMyComments in [false, true]) {
+    testWidgets(
+      'manga tag opens native manga details (my list: $fromMyComments)',
+      (tester) async {
+        final comment = AnimeWitcherComment.fromDocument(
+          const FirestoreDocument(
+            id: 'c',
+            path: 'manga_list/Sample %20/comments/c',
+            fields: {
+              'manga_id': 'Sample %20',
+              'manga_name': 'عنوان المانجا',
+              'comment': 'تعليق تجريبي',
+              'user_id': 'me',
+            },
+          ),
+        );
+        MultimediaItem? opened;
+        final router = GoRouter(
+          routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, _) => fromMyComments
+                  ? const AnimeWitcherMyCommentsScreen()
+                  : const AnimeWitcherCommentsScreen(target: _target),
+            ),
+            GoRoute(
+              path: '/manga-details',
+              builder: (_, state) {
+                opened = (state.extra as MangaDetailsRouteExtra).item;
+                return const Scaffold(body: Text('وجهة الوسم'));
+              },
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              activeProviderProvider.overrideWith(_NativeSelection.new),
+              animeWitcherAccountServiceProvider.overrideWithValue(
+                _FakeAccountService(comments: [comment]),
+              ),
+              animeWitcherAccountControllerProvider.overrideWith(
+                _FixedAccountController.new,
+              ),
+            ],
+            child: MaterialApp.router(
+              routerConfig: router,
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('عنوان المانجا'));
+        await tester.pumpAndSettle();
+        expect(find.text('وجهة الوسم'), findsOneWidget);
+        expect(opened?.provider, animeWitcherNativeProviderId);
+        expect(opened?.contentType, MultimediaContentType.manga);
+        expect(opened?.url, 'https://animewitcher.com/manga/Sample%20%2520');
+        expect(opened?.title, 'عنوان المانجا');
+      },
+    );
+  }
+
   testWidgets('comments composer uses a flame for spoiler next to send', (
     tester,
   ) async {
@@ -232,5 +313,96 @@ void main() {
     expect(find.text('تعديل التعليق'), findsOneWidget);
     expect(find.text('يحتوي على حرق'), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsOneWidget);
+  });
+
+  testWidgets('saving comment edit keeps the field alive through route pop', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final comment = _comment(id: 'c1', text: 'نص قبل التحرير', spoiler: true);
+    final service = _FakeAccountService(comments: [comment]);
+    await tester.pumpWidget(
+      _app(
+        service: service,
+        home: const AnimeWitcherCommentsScreen(target: _target),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _openOwnEditor(tester);
+    final dialog = find.byType(AlertDialog);
+    final field = find.descendant(of: dialog, matching: find.byType(TextField));
+    final editor = tester.widget<EditableText>(
+      find.descendant(of: dialog, matching: find.byType(EditableText)),
+    );
+    expect(editor.controller.text, comment.text);
+    expect(editor.focusNode.hasFocus, isTrue);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.enterText(field, '  تعديل محلي  ');
+    await tester.tap(find.text('حفظ'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(dialog, findsOneWidget, reason: 'reverse animation is still active');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(dialog, findsNothing);
+    expect(service.edits, [
+      (path: comment.path, text: 'تعديل محلي', spoiler: false),
+    ]);
+    expect(find.text('تعديل محلي').hitTestable(), findsOneWidget);
+    expect(find.text('نص قبل التحرير'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('empty comment stays open; cancel and Back do not save', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final comment = _comment(id: 'c1', text: 'نص محفوظ');
+    final service = _FakeAccountService(comments: [comment]);
+    await tester.pumpWidget(
+      _app(
+        service: service,
+        home: const AnimeWitcherCommentsScreen(target: _target),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final field = find.descendant(of: dialog, matching: find.byType(TextField));
+
+    await _openOwnEditor(tester);
+    await tester.enterText(field, '   ');
+    await tester.tap(find.text('حفظ'));
+    await tester.pumpAndSettle();
+    expect(dialog, findsOneWidget);
+    expect(service.edits, isEmpty);
+
+    await tester.enterText(field, 'ملغى');
+    await tester.tap(find.text('إلغاء'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(dialog, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(dialog, findsNothing);
+
+    await _openOwnEditor(tester);
+    expect(tester.widget<TextField>(field).controller!.text, comment.text);
+    await tester.enterText(field, 'غير محفوظ');
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(dialog, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(dialog, findsNothing);
+    expect(service.edits, isEmpty);
+    expect(find.text(comment.text).hitTestable(), findsOneWidget);
   });
 }

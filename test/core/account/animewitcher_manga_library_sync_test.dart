@@ -240,6 +240,7 @@ final class _Firestore extends FirestoreRestClient {
     String token, {
     required bool favorite,
     bool manga = false,
+    bool canonicalKnownMissing = false,
   }) async {
     return collections[collectionPath]?.where((doc) {
       final ref = doc.fields['manga_doc_id'] ?? doc.fields['doc_ref'];

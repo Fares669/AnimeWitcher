@@ -131,12 +131,51 @@ String _stableMangaId(Map<String, Object?> source) {
 
 String? _optional(String value) => value.isEmpty ? null : value;
 
+/// Additional fields from the 1.5.0 manga document. Don't attach the list of
+/// alternate titles to every poster in a search result or shelf.
+Map<String, String> _mangaReferenceFields(
+  Map<String, Object?> source,
+  Map<String, Object?> details,
+  String title,
+) {
+  final fields = <String, String>{};
+  for (final entry in const {
+    'mal_rank': 'awMalRank',
+    'aniList_mean': 'awAniListScore',
+    'aniList_num_scoring_users': 'awAniListScoringUsers',
+    'aniList_rank': 'awAniListRank',
+  }.entries) {
+    final value = details[entry.key];
+    if (value is num || value is String) {
+      final text = value.toString().trim();
+      if (text.isNotEmpty) fields[entry.value] = text;
+    }
+  }
+  final otherNames = source['other_names'];
+  if (otherNames is List<Object?>) {
+    // Preserve punctuation (including commas in a title) and server order.
+    // One normalized title per line also survives syncData serialization.
+    final whitespace = RegExp(r'\s+');
+    final seen = {title.replaceAll(whitespace, ' ').trim().toLowerCase()};
+    final names = otherNames
+        .whereType<String>()
+        .map((name) => name.replaceAll(whitespace, ' ').trim())
+        .where((name) => name.isNotEmpty && seen.add(name.toLowerCase()))
+        .join('\n');
+    if (names.isNotEmpty) fields['awOtherNames'] = names;
+  }
+  return fields;
+}
+
 /// Maps the live AnimeWitcher Manga Algolia/Firestore shape.
 ///
 /// Manga remains a [MultimediaItem] at the catalog boundary so existing
 /// poster grids can be reused, but chapters are deliberately not represented
 /// as [Episode] values.
-MultimediaItem mapAnimeWitcherMangaHit(Map<String, Object?> source) {
+MultimediaItem mapAnimeWitcherMangaHit(
+  Map<String, Object?> source, {
+  bool includeReferenceDetails = false,
+}) {
   final id = _stableMangaId(source);
   final details = _map(source['details']);
   final title = _firstText(
@@ -216,6 +255,8 @@ MultimediaItem mapAnimeWitcherMangaHit(Map<String, Object?> source) {
       if (malScore.isNotEmpty) 'awMalScore': malScore,
       if (malScoringUsers.isNotEmpty)
         'awMalScoringUsers': malScoringUsers,
+      if (includeReferenceDetails)
+        ..._mangaReferenceFields(source, details, title),
     },
   );
 }

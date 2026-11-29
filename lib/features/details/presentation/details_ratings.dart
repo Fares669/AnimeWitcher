@@ -3,6 +3,9 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/providers/anime3rb_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/utils/digit_normalization.dart';
+import '../../../core/utils/rating_score.dart';
+
+export '../../../core/utils/rating_score.dart' show formatRatingScore;
 
 enum ExternalRatingSource { mal, imdb }
 
@@ -16,6 +19,9 @@ class AnimeDetailsRatings {
     required this.animeId,
     this.isAnime3rb = false,
     this.isWitanime = false,
+    this.isManga = false,
+    this.aniListScore,
+    this.aniListId,
     this.witcherScore,
     this.witcherVoteCount,
     this.malMean,
@@ -30,6 +36,9 @@ class AnimeDetailsRatings {
   final String animeId;
   final bool isAnime3rb;
   final bool isWitanime;
+  final bool isManga;
+  final double? aniListScore;
+  final String? aniListId;
   final double? witcherScore;
   final int? witcherVoteCount;
   final double? malMean;
@@ -46,6 +55,9 @@ class AnimeDetailsRatings {
   /// `imdb_rate` is used. The final MAL branch preserves older AnimeWitcher
   /// payloads that exposed `mal_mean` alongside only an IMDb id.
   ExternalRatingSource? get externalSource {
+    // Manga has separate MAL and AniList scores. An ID makes a badge
+    // linkable, not valid; never substitute an anime IMDb rating here.
+    if (isManga) return malMean == null ? null : ExternalRatingSource.mal;
     if (malMean != null && _hasId(malId)) {
       return ExternalRatingSource.mal;
     }
@@ -57,6 +69,10 @@ class AnimeDetailsRatings {
     }
     return null;
   }
+
+  /// Whether the compact metadata summary has a visible score.
+  bool get hasSummary =>
+      witcherScore != null || externalScore != null || aniListScore != null;
 
   bool get showExternalColumn => externalSource != null;
   bool get showMalColumn => externalSource == ExternalRatingSource.mal;
@@ -79,12 +95,12 @@ class AnimeDetailsRatings {
   int? get displayedExternalScoringUsers =>
       showMalColumn ? displayedMalScoringUsers : null;
 
-  bool get canRate =>
-      !isUnaired && (isAnime3rb || animeId.isNotEmpty);
+  bool get canRate => !isUnaired && (isAnime3rb || animeId.isNotEmpty);
 
   factory AnimeDetailsRatings.fromItem(MultimediaItem item) {
     final data = item.syncData ?? const <String, String>{};
     final isWitcherItem = isAnimeWitcherAccountItem(item);
+    final isManga = item.contentType == MultimediaContentType.manga;
     final isAnime3rb = item.provider == Anime3rbProvider.id;
     final isWitanime = item.provider == WitanimeProvider.id;
     final malId = _firstNonEmpty(<String?>[
@@ -102,21 +118,24 @@ class AnimeDetailsRatings {
       animeId: animeWitcherAnimeIdFromItem(item),
       isAnime3rb: isAnime3rb,
       isWitanime: isWitanime,
+      isManga: isManga,
+      aniListId: isManga ? data['anilistId'] : null,
+      aniListScore: isManga ? _mangaScore(data['awAniListScore'], 100) : null,
       witcherScore: isWitcherItem
-          ? _positiveScore(data['awScore'])
-          : ((isAnime3rb || isWitanime) &&
-                    item.score != null &&
-                    item.score! > 0
+          ? parsePositiveRatingScore(data['awScore'])
+          : ((isAnime3rb || isWitanime) && item.score != null && item.score! > 0
                 ? item.score
                 : null),
       witcherVoteCount: isWitcherItem
           ? _positiveInt(data['awScoreCount'])
           : null,
-      malMean: _positiveScore(data['awMalScore']),
+      malMean: isManga
+          ? _mangaScore(data['awMalScore'], 10)
+          : parsePositiveRatingScore(data['awMalScore']),
       malScoringUsers: _nonNegativeInt(data['awMalScoringUsers']),
       malId: malId,
       imdbId: imdbId,
-      imdbScore: _positiveScore(
+      imdbScore: parsePositiveRatingScore(
         data['awImdbScore'] ?? data['imdbRate'] ?? data['imdb_rate'],
       ),
       isUnaired: _isUnaired(item, data),
@@ -125,11 +144,10 @@ class AnimeDetailsRatings {
   }
 }
 
-String formatRatingScore(double score) {
-  return score
-      .toStringAsFixed(2)
-      .replaceFirst(RegExp(r'0+$'), '')
-      .replaceFirst(RegExp(r'[.]$'), '');
+double? _mangaScore(String? raw, double maximum) {
+  final text = normalizeLocalizedDigits(raw?.trim() ?? '').replaceAll('٫', '.');
+  final value = double.tryParse(text);
+  return value != null && value > 0 && value <= maximum ? value : null;
 }
 
 bool _hasId(String? value) {
@@ -147,15 +165,6 @@ bool _isUnaired(MultimediaItem item, Map<String, String> data) {
 bool _isTruthy(String? raw) {
   final value = (raw ?? '').trim().toLowerCase();
   return value == 'true' || value == '1' || value == 'yes';
-}
-
-double? _positiveScore(String? raw) {
-  final normalized = normalizeLocalizedDigits((raw ?? '').trim());
-  if (normalized.isEmpty) return null;
-  final match = RegExp(r'[0-9]+(?:[.][0-9]+)?').firstMatch(normalized);
-  final score = match == null ? null : double.tryParse(match.group(0)!);
-  if (score == null || score <= 0) return null;
-  return score;
 }
 
 int? _positiveInt(String? raw) {

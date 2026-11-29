@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/anime3rb_account_service.dart';
+import '../../../core/account/animewitcher_sync_ids.dart';
 import '../../../core/account/witanime_account_service.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/providers/anime3rb_provider.dart';
@@ -12,11 +13,15 @@ import '../../../core/storage/library_category.dart';
 import '../../../core/storage/witanime_library_service.dart';
 import '../../library/presentation/library_provider.dart';
 
+enum DetailsLibraryReadState { local, loading, confirmed, unavailable }
+
 mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
     on ConsumerState<T> {
   MultimediaItem get libraryItem;
 
   LibraryMembership? _serverMembership;
+  DetailsLibraryReadState _libraryReadState = DetailsLibraryReadState.local;
+  DetailsLibraryReadState get libraryReadState => _libraryReadState;
   ({LibraryCategory? value})? _editedCategory;
   bool? _editedFavorite;
   bool _editingLibrary = false;
@@ -42,7 +47,10 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
 
   LibraryMembership get libraryMembership {
     final item = libraryItem;
-    final library = ref.read(libraryProvider.notifier);
+    // A missing local entry does not answer a signed-in membership lookup.
+    final library = libraryReadState == DetailsLibraryReadState.local
+        ? ref.read(libraryProvider.notifier)
+        : null;
     final sameOwner = _libraryOwner == _activeLibraryOwner;
     final remote = sameOwner ? _serverMembership : null;
     final editedCategory = sameOwner ? _editedCategory : null;
@@ -51,7 +59,7 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
       category: editedCategory != null
           ? editedCategory.value
           : remote == null
-          ? library.itemCategory(
+          ? library?.itemCategory(
               item.url,
               providerId: item.provider,
               manga: item.contentType == MultimediaContentType.manga,
@@ -60,29 +68,70 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
       favorite:
           editedFavorite ??
           (remote == null
-              ? library.isFavorite(item.url, providerId: item.provider)
+              ? (library?.isFavorite(item.url, providerId: item.provider) ??
+                    false)
               : remote.favorite),
     );
   }
 
-  void scheduleLibraryRead() {
+  bool _hasRemoteLibrary(MultimediaItem item) {
+    try {
+      if (item.provider == WitanimeProvider.id &&
+          ref.read(witanimeAccountServiceProvider).isSignedIn) {
+        return true;
+      }
+      if (item.provider == Anime3rbProvider.id &&
+          ref.read(anime3rbAccountServiceProvider).isSignedIn) {
+        return true;
+      }
+      return ref.read(animeWitcherAccountServiceProvider).isSignedIn &&
+          (item.contentType == MultimediaContentType.manga ||
+              AnimeWitcherSyncIds.animeIdFromUrl(item.url) != null);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void retryLibraryRead() => setState(scheduleLibraryRead);
+
+  void scheduleLibraryRead({
+    Future<LibraryMembership?>? Function(MultimediaItem)? startPageRead,
+  }) {
     final request = ++_libraryRequest;
     _libraryOwner = _activeLibraryOwner;
     _serverMembership = null;
     _editedCategory = null;
     _editedFavorite = null;
+    final item = libraryItem;
+    final owner = _libraryOwner;
+    final hasRemote = _hasRemoteLibrary(item);
+    // WitAnime and Anime3rb have their own offline and pending-write behavior.
+    // Only the native anime list is strictly server-authoritative here.
+    final serverOnly =
+        hasRemote &&
+        item.contentType != MultimediaContentType.manga &&
+        item.provider != WitanimeProvider.id &&
+        item.provider != Anime3rbProvider.id;
+    _libraryReadState = serverOnly
+        ? DetailsLibraryReadState.loading
+        : DetailsLibraryReadState.local;
+    if (!hasRemote) return;
+    bool isCurrent() =>
+        mounted && request == _libraryRequest && owner == _activeLibraryOwner;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || request != _libraryRequest) return;
+      if (!isCurrent()) return;
+      LibraryMembership? remote;
       try {
-        final item = libraryItem;
-        LibraryMembership? remote;
-        if (item.provider == WitanimeProvider.id) {
+        final pageRead = serverOnly ? startPageRead?.call(item) : null;
+        if (pageRead != null) {
+          remote = await pageRead;
+        } else if (item.provider == WitanimeProvider.id) {
           final wtAccount = ref.read(witanimeAccountServiceProvider);
           if (wtAccount.isSignedIn) {
             final wtRemote = await ref
                 .read(witanimeLibraryServiceProvider)
                 .fetchMembership(item);
-            if (!mounted || request != _libraryRequest) return;
+            if (!isCurrent()) return;
             final awCategory = ref
                 .read(libraryProvider.notifier)
                 .localOnlyAnimeWitcherCategory(item.url);
@@ -99,26 +148,30 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
             final a3Remote = await ref
                 .read(anime3rbLibraryServiceProvider)
                 .fetchMembership(item);
-            if (!mounted || request != _libraryRequest) return;
+            if (!isCurrent()) return;
             if (a3Remote != null) {
               remote = a3Remote;
             }
           }
         }
-        if (remote == null) {
+        if (pageRead == null && remote == null) {
           final account = ref.read(animeWitcherAccountServiceProvider);
           remote = item.contentType == MultimediaContentType.manga
               ? await account.fetchMangaLibraryMembership(item)
               : await account.fetchAnimeLibraryMembership(item.url);
         }
-        if (!mounted || request != _libraryRequest || remote == null) return;
-        setState(() {
-          _libraryOwner = _activeLibraryOwner;
-          _serverMembership = remote;
-        });
       } catch (_) {
-        // Offline or incomplete server responses leave the local state usable.
+        // A failed request is not confirmation that the anime is unlisted.
       }
+      if (!isCurrent() || (!serverOnly && remote == null)) return;
+      setState(() {
+        _serverMembership = remote;
+        if (serverOnly) {
+          _libraryReadState = remote == null
+              ? DetailsLibraryReadState.unavailable
+              : DetailsLibraryReadState.confirmed;
+        }
+      });
     });
   }
 

@@ -45,6 +45,39 @@ void main() {
     expect(filter['field']['fieldPath'], 'doc_ref');
     expect(filter['op'], 'IN');
     expect(query['limit'], 1);
+    expect(query.containsKey('orderBy'), isFalse);
+  });
+
+  test('malformed server results do not report unlisted membership', () async {
+    final dio = Dio();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          handler.resolve(
+            Response<dynamic>(
+              requestOptions: request,
+              statusCode: 200,
+              data: request.method == 'GET'
+                  ? <String, dynamic>{}
+                  : [
+                      {
+                        'document': {'fields': <String, dynamic>{}},
+                      },
+                    ],
+            ),
+          );
+        },
+      ),
+    );
+    await expectLater(
+      FirestoreRestClient(dio: dio).findLibraryDocument(
+        'users/test/user_anime',
+        'show',
+        'fixture',
+        favorite: false,
+      ),
+      throwsFormatException,
+    );
   });
 
   test(

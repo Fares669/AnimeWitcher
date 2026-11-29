@@ -1,22 +1,38 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
+import 'package:animewitcher/core/services/anilist_franchise_service.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/details/presentation/widgets/next_airing_chip.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_anime_news.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import '../../../support/details_hero_controls.dart';
 
 final class _Storage extends MemoryStorageService {
   @override
@@ -42,6 +58,13 @@ final class _EmptyLibrary extends Library {
   }) => null;
 
   @override
+  Future<void> addItem(
+    MultimediaItem item, {
+    LibraryCategory? category,
+    LibraryMembership? membership,
+  }) async {}
+
+  @override
   Future<void> setFavorite(
     MultimediaItem item,
     bool favorite, {
@@ -58,17 +81,19 @@ final class _MembershipAccount extends AnimeWitcherAccountService {
     favorite: true,
   );
   int reads = 0;
+  String owner = 'test-account';
+  Future<LibraryMembership?> Function()? readMembership;
 
   @override
   bool get isSignedIn => true;
 
   @override
-  String get accountUid => 'test-account';
+  String get accountUid => owner;
 
   @override
   Future<LibraryMembership?> fetchAnimeLibraryMembership(String url) async {
     reads++;
-    return membership;
+    return readMembership == null ? membership : await readMembership!();
   }
 
   @override
@@ -85,7 +110,7 @@ final class _NoEpisodeDetailsController extends DetailsController {
     details: AsyncData<MultimediaItem?>(item),
     episodes: const AsyncData<List<Episode>>(<Episode>[]),
     cast: const AsyncData<List<Actor>>(<Actor>[]),
-    trailers: const AsyncData<List<Trailer>>(<Trailer>[]),
+    trailers: AsyncData<List<Trailer>>(item.trailers ?? const []),
     related: AsyncData<List<MultimediaItem>>(
       item.related ?? const <MultimediaItem>[],
     ),
@@ -102,12 +127,459 @@ final class _NoEpisodeDetailsController extends DetailsController {
   }) async {}
 }
 
+final class _FranchiseProbe extends AniListFranchiseService {
+  _FranchiseProbe(this.nodes) : super(Dio());
+
+  final Map<int, AniListFranchiseNode> nodes;
+  final requests = <int>[];
+
+  @override
+  Future<AniListFranchiseNode?> fetchByMalId(int malId) async {
+    requests.add(malId);
+    return nodes[malId];
+  }
+}
+
+final class _CatalogueProbe extends AnimeWitcherNativeProvider {
+  _CatalogueProbe(_Storage storage, this.results)
+    : super(Dio(), SettingsRepository(storage));
+
+  final Map<int, MultimediaItem> results;
+  final requests = <Set<int>>[];
+
+  @override
+  Future<Map<int, MultimediaItem>> resolveCatalogAnimeByMalIds(
+    Iterable<int> rawIds,
+  ) async {
+    final ids = rawIds.toSet();
+    requests.add(ids);
+    return {
+      for (final id in ids)
+        if (results.containsKey(id)) id: results[id]!,
+    };
+  }
+}
+
+final class _NewsCatalogue extends _CatalogueProbe {
+  _NewsCatalogue(_Storage storage) : super(storage, const {});
+
+  @override
+  Future<ProviderNewsPage> getAnimeNewsPage(
+    String animeId, {
+    int offset = 0,
+  }) async => const ProviderNewsPage(
+    items: [NewsItem(id: 'article', title: 'Fixture news', imageUrl: '')],
+    nextOffset: 1,
+    hasMore: false,
+  );
+}
+
+final class _ReviewsAccount extends AnimeWitcherAccountService {
+  _ReviewsAccount(_Storage storage)
+    : super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  final loads = <FirestoreDocument?>[];
+  final requests = <Completer<AnimeWitcherCommentPage>>[];
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) {
+    expect(target.isReviews, isTrue);
+    expect(target.animeId, 'anime');
+    expect(sort, AnimeWitcherCommentSort.newest);
+    expect(limit, kDetailsCommentsPageSize);
+    loads.add(cursor);
+    final request = Completer<AnimeWitcherCommentPage>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
+MultimediaItem _franchiseFixture(
+  int id, {
+  String? relation,
+  String? provider,
+}) => MultimediaItem(
+  title: 'Probe Title $id',
+  url: provider == null
+      ? 'anilist-mal:$id'
+      : 'https://example.test/watch/probe-$id',
+  posterUrl: '',
+  relationType: relation,
+  provider: provider,
+  catalogType: 'مسلسل',
+  syncData: {'malId': '$id'},
+);
+
+final _coldItem = MultimediaItem(
+  title: 'Anime',
+  duration: 24,
+  url: 'https://animewitcher.com/watch/anime',
+  posterUrl: '',
+  contentType: MultimediaContentType.anime,
+);
+
+Future<ProviderContainer> _openDetailsWithoutLibrary(
+  WidgetTester tester,
+  _Storage storage,
+  _MembershipAccount account, {
+  AnimeWitcherNativeProvider? source,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(590, 900));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        if (source != null)
+          itemSourceProvider(animeWitcherNativeProviderId)
+              .overrideWithValue(source),
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        libraryProvider.overrideWith(() {
+          throw StateError('Details must not initialize the library shelf.');
+        }),
+        detailsControllerProvider(_coldItem.url)
+            .overrideWith(() => _NoEpisodeDetailsController(_coldItem)),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData.dark(),
+        home: DetailsScreen(item: _coldItem),
+      ),
+    ),
+  );
+  return ProviderScope.containerOf(tester.element(find.byType(DetailsScreen)));
+}
+
 void main() {
+  testWidgets(
+    'phone details places anime news between metadata and discovery even without episodes',
+    (tester) async {
+      final storage = _Storage();
+      await _openDetailsWithoutLibrary(
+        tester,
+        storage,
+        _MembershipAccount(storage),
+        source: _NewsCatalogue(storage),
+      );
+      await tester.pumpAndSettle();
+      final news = find.byType(DetailsAnimeNews);
+      await tester.ensureVisible(news);
+      await tester.pumpAndSettle();
+      final heading = find.text('أخبار الأنمي');
+      expect(heading, findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.text('24 دقيقة')).dy,
+        lessThan(tester.getTopLeft(heading).dy),
+      );
+      expect(
+        tester.getBottomLeft(news).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byType(DetailsExtraTabs)).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('RTL details appends reviews without rebuilding previous rows', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(590, 650));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = _Storage();
+    final account = _ReviewsAccount(storage);
+    final item = MultimediaItem(
+      title: 'أنمي',
+      url: 'https://animewitcher.com/watch/anime',
+      posterUrl: '',
+      contentType: MultimediaContentType.anime,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          detailsControllerProvider(item.url)
+              .overrideWith(() => _NoEpisodeDetailsController(item)),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => DetailsScreen(item: item),
+                  ),
+                ),
+                child: const Text('فتح'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('فتح'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final footer = find.byKey(kDetailsCommentsPreviewKey);
+    final view = tester.element(footer);
+    expect(Directionality.of(view), TextDirection.rtl);
+    final position = Scrollable.of(view).position;
+    if (account.loads.isEmpty) {
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+    }
+
+    final oldBuildCallback = debugOnRebuildDirtyWidget;
+    var rebuilds = 0;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      oldBuildCallback?.call(element, builtOnce);
+      if (element.widget.runtimeType.toString() == '_CommentRow') rebuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = oldBuildCallback);
+
+    final counts = <int>[];
+    final spoiler = find.descendant(
+      of: footer,
+      matching: find.text('يحتوي على حرق — افتح للقراءة'),
+    );
+    const pages = 4;
+    const pageSize = kDetailsCommentsPageSize;
+    FirestoreDocument? cursor;
+    for (var page = 0; page < pages; page++) {
+      rebuilds = 0;
+      if (page > 0) {
+        position.jumpTo(0);
+        position.jumpTo(position.maxScrollExtent);
+        await tester.pump();
+      }
+      expect(account.loads, hasLength(page + 1));
+      expect(account.loads.last, same(cursor));
+      final offset = page * pageSize;
+      final contents = List.generate(pageSize, (index) {
+        final number = offset + index;
+        return AnimeWitcherComment(
+          id: '$number',
+          path: 'anime_list/anime/reviews/$number',
+          text: 'مراجعة رقم $number',
+          userId: 'user-$number',
+          userName: 'كاتب $number',
+          likes: page,
+          replies: index.isEven ? 1 : 0,
+          spoiler: index == 1,
+        );
+      });
+      cursor = FirestoreDocument(
+        id: contents.last.id,
+        path: contents.last.path,
+        fields: const {},
+      );
+      account.requests.last.complete(
+        AnimeWitcherCommentPage(
+          items: contents,
+          cursor: cursor,
+          hasMore: page + 1 < pages,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      counts.add(rebuilds);
+
+      expect(spoiler, findsNWidgets(page + 1));
+      expect(find.text('مراجعة رقم ${offset + 1}'), findsNothing);
+      expect(find.text('مراجعة رقم ${offset + 2}'), findsOneWidget);
+    }
+
+    final authors = tester.widgetList<Text>(
+      find.descendant(
+        of: footer,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Text && (widget.data?.startsWith('كاتب ') ?? false),
+        ),
+      ),
+    );
+    expect(
+      authors.map((text) => text.data),
+      List.generate(pages * pageSize, (index) => 'كاتب $index'),
+    );
+    position.jumpTo(0);
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(account.loads, hasLength(pages));
+    expect(counts, [6, 6, 6, 6], reason: 'Review row builds per page');
+  });
+
+  for (final scenario in ['external', 'standalone', 'sequel']) {
+    testWidgets(
+      'details season requests only for displayable work ($scenario)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(590, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final storage = _Storage();
+        storage.settings[SeasonsBarStyleNotifier.storageKey] =
+            SeasonsBarStyle.pills.name;
+        const rootId = 101;
+        const nextId = 102;
+        final sequel = _franchiseFixture(nextId, relation: 'SEQUEL');
+        final franchise = _FranchiseProbe({
+          rootId: AniListFranchiseNode(
+            item: _franchiseFixture(rootId),
+            related: scenario == 'standalone' ? [] : [sequel],
+          ),
+          nextId: AniListFranchiseNode(item: sequel, related: []),
+        });
+        final native = _CatalogueProbe(storage, {
+          nextId: _franchiseFixture(nextId, provider: 'probe'),
+        });
+        final available = scenario == 'external'
+            ? WitanimeProvider((_, {cancelToken}) async => '')
+            : native;
+        final item = _franchiseFixture(rootId, provider: 'probe');
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageServiceProvider.overrideWithValue(storage),
+              libraryProvider.overrideWith(_EmptyLibrary.new),
+              detailsControllerProvider(item.url)
+                  .overrideWith(() => _NoEpisodeDetailsController(item)),
+              itemSourceProvider(item.provider).overrideWithValue(available),
+              aniListFranchiseServiceProvider.overrideWithValue(franchise),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: ThemeData.dark(),
+              home: DetailsScreen(item: item),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(DetailsSeasonsBar), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('details-episodes-toggle')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('الموسم 2'),
+          scenario == 'sequel' ? findsOneWidget : findsNothing,
+        );
+        debugPrint(
+          'Details $scenario: franchise=${franchise.requests}, '
+          'catalogue=${native.requests}',
+        );
+        expect(franchise.requests, switch (scenario) {
+          'external' => <int>[],
+          'standalone' => [rootId],
+          _ => [rootId, nextId],
+        });
+        expect(
+          native.requests,
+          scenario == 'sequel'
+              ? [
+                  <int>{nextId},
+                ]
+              : isEmpty,
+        );
+      },
+    );
+  }
+
+  testWidgets('opens an anime and resolves its server list without the shelf', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final response = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..readMembership = () => response.future;
+    await _openDetailsWithoutLibrary(tester, storage, account);
+    await tester.pump();
+    expect(account.reads, 1);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.byTooltip('الإبلاغ عن مشكلة'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsNothing);
+
+    response.complete((category: LibraryCategory.completed, favorite: true));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsNothing);
+  });
+
+  testWidgets(
+    'failed lookup can be retried; only confirmed absence is unlisted',
+    (tester) async {
+      final storage = _Storage();
+      final account = _MembershipAccount(storage)
+        ..readMembership = () async => throw StateError('connection failed');
+      await _openDetailsWithoutLibrary(tester, storage, account);
+      await tester.pumpAndSettle();
+      expect(find.text('أعد التحقق من القائمة'), findsOneWidget);
+      expect(find.text('أضف لقائمة'), findsNothing);
+
+      final response = Completer<LibraryMembership?>();
+      account.readMembership = () => response.future;
+      await tester.tap(find.text('أعد التحقق من القائمة'));
+      await tester.pump();
+      expect(account.reads, 2);
+      expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+      response.complete((category: null, favorite: true));
+      await tester.pumpAndSettle();
+      expect(find.text('أضف لقائمة'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    },
+  );
+
+  testWidgets('a late server reply cannot show the previous account list', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final oldReply = Completer<LibraryMembership?>();
+    final newReply = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..readMembership = () => oldReply.future;
+    final container = await _openDetailsWithoutLibrary(
+      tester,
+      storage,
+      account,
+    );
+    await tester.pump();
+    account
+      ..owner = 'other-account'
+      ..readMembership = () => newReply.future;
+    container.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pump();
+    expect(account.reads, 2);
+    newReply.complete((category: LibraryCategory.completed, favorite: false));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+
+    oldReply.complete((
+      category: LibraryCategory.continueLater,
+      favorite: true,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+    expect(find.text('أكملها لاحقًا'), findsNothing);
+  });
+
   testWidgets(
     'details reload server membership on reopen and update the heart immediately',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(590, 900));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view
+        ..physicalSize = const Size(390, 640)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final storage = _Storage();
       final account = _MembershipAccount(storage);
       final item = MultimediaItem(
@@ -115,6 +587,11 @@ void main() {
         url: 'https://animewitcher.com/watch/anime',
         posterUrl: '',
         contentType: MultimediaContentType.anime,
+        trailers: [Trailer(url: 'https://example.test/trailer')],
+        nextAiring: NextAiring(
+          episode: 2,
+          unixTime: DateTime.utc(2035).millisecondsSinceEpoch ~/ 1000,
+        ),
       );
       await tester.pumpWidget(
         ProviderScope(
@@ -126,6 +603,7 @@ void main() {
                 .overrideWith(() => _NoEpisodeDetailsController(item)),
           ],
           child: MaterialApp(
+            locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             theme: ThemeData.dark(),
@@ -148,6 +626,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('أكملها لاحقًا'), findsOneWidget);
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      final report = find.byTooltip('الإبلاغ عن مشكلة');
+      final trailer = find.byTooltip('العرض الدعائي');
+      expect(report, findsOneWidget);
+      expect(trailer, findsOneWidget);
+      final reportCenter = tester.getCenter(report);
+      final trailerCenter = tester.getCenter(trailer);
+      expect(reportCenter.dy, closeTo(trailerCenter.dy, .5));
+      expect(reportCenter.dx, lessThan(trailerCenter.dx));
+      expect(
+        tester.getTopLeft(find.byType(NextAiringChip)).dy,
+        greaterThan(tester.getBottomLeft(report).dy),
+      );
+      await chooseListFromDetailsHero(tester, choose: 'أرغب بمشاهدته');
       await tester.tap(find.byIcon(Icons.favorite_rounded));
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);

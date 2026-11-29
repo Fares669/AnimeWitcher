@@ -25,7 +25,6 @@ import '../../characters/presentation/character_details_screen.dart';
 import 'related_anime_screen.dart';
 import '../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
-import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/utils/resume_episode.dart';
 import '../../../core/theme/app_theme.dart';
@@ -35,8 +34,11 @@ import 'details_library_membership.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
+import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:animewitcher/shared/widgets/recoverable_network_state.dart';
 
 import '../../library/presentation/library_provider.dart';
 import '../../library/presentation/library_auth.dart';
@@ -52,6 +54,8 @@ import "widgets/details_desktop_hero.dart";
 import "widgets/details_extra_tabs.dart";
 import "widgets/anime_information_section.dart";
 import "widgets/witanime_report_dialog.dart";
+import "widgets/animewitcher_report_dialog.dart";
+import "../../../core/account/animewitcher_title_report.dart";
 import "adult_content_warning.dart";
 import "../../../shared/widgets/expandable_text.dart";
 import "../../../shared/widgets/loading_indicator.dart";
@@ -63,9 +67,11 @@ import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'widgets/details_seasons_bar.dart';
 import 'widgets/details_hero_actions.dart';
+import 'widgets/details_hero_library_actions.dart';
 import 'widgets/episode_search.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
+import 'widgets/details_anime_news.dart';
 import 'details_ratings.dart';
 import 'widgets/details_rating_actions.dart';
 
@@ -86,18 +92,10 @@ class _DetailsLoadFailure extends StatefulWidget {
   State<_DetailsLoadFailure> createState() => _DetailsLoadFailureState();
 }
 
-class _DetailsLoadFailureState extends State<_DetailsLoadFailure> {
-  bool _isRetrying = false;
-
-  Future<void> _retry() async {
-    if (_isRetrying) return;
-    setState(() => _isRetrying = true);
-    try {
-      await widget.onRetry();
-    } finally {
-      if (mounted) setState(() => _isRetrying = false);
-    }
-  }
+class _DetailsLoadFailureState extends State<_DetailsLoadFailure>
+    with NetworkRetryState<_DetailsLoadFailure> {
+  @override
+  Future<void> Function() get onRetry => widget.onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -134,18 +132,7 @@ class _DetailsLoadFailureState extends State<_DetailsLoadFailure> {
             spacing: 12,
             runSpacing: 12,
             children: [
-              FilledButton.icon(
-                onPressed: _isRetrying ? null : _retry,
-                icon: _isRetrying
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh_rounded),
-                label: Text(
-                  appText(context, english: 'Retry', arabic: 'إعادة المحاولة'),
-                ),
-              ),
+              buildRetryButton(context),
               OutlinedButton.icon(
                 onPressed: () {
                   if (GoRouter.maybeOf(context) == null) return;
@@ -192,6 +179,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   late final AnimationController _episodesRevealController;
   late final Animation<double> _episodesReveal;
   final GlobalKey _extraTabsKey = GlobalKey();
+  final _routeItemMerge = DetailsRouteItemMerge();
   int? _userRating;
   bool _loadingUserRating = false;
   bool _loadedUserRatingSignedIn = false;
@@ -201,199 +189,94 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   @override
   MultimediaItem get libraryItem => widget.item;
 
-  List<AppleLiquidGlassToolbarButton> _buildDetailsHeaderButtons(
-    BuildContext context,
-    MultimediaItem item, {
-    required bool isFavorite,
-    required Color foregroundColor,
+  bool get _libraryLookupUnconfirmed =>
+      libraryReadState == DetailsLibraryReadState.loading ||
+      libraryReadState == DetailsLibraryReadState.unavailable;
 
-    /// The desktop page reads the comments themselves at its foot, so an
-    /// icon that only says they exist would be the lesser way in.
-    bool includeComments = true,
-
-    /// The desktop hero spells the list out on a capsule of its own, so the
-    /// same menu behind a bookmark glyph would be the second way to say it.
-    bool includeLibraryMenu = true,
-  }) {
-    const favoriteRed = Color(0xFFFF3B30);
-    final colors = Theme.of(context).colorScheme;
-    final commentTarget = animeWitcherAnimeCommentTarget(item);
-    final anime3rbCommentTarget = Anime3rbCommentTarget.fromAnime(item);
-    final currentCategory = libraryMembership.category;
-
-    return <AppleLiquidGlassToolbarButton>[
-      if (includeComments &&
-          (commentTarget != null || anime3rbCommentTarget != null))
-        AppleLiquidGlassToolbarButton(
-          tooltip: appText(context, english: 'Comments', arabic: 'التعليقات'),
-          icon: Icons.chat_bubble_outline_rounded,
-          color: foregroundColor,
-          onPressed: () {
-            if (anime3rbCommentTarget != null) {
-              unawaited(_openAnime3rbComments(context, anime3rbCommentTarget));
-            } else if (commentTarget != null) {
-              unawaited(_openAnimeComments(context, commentTarget));
-            }
-          },
-        ),
-      AppleLiquidGlassToolbarButton(
-        tooltip: isFavorite
-            ? appText(
-                context,
-                english: 'Remove favorite',
-                arabic: 'إزالة من المفضلة',
-              )
-            : appText(
-                context,
-                english: 'Add to favorites',
-                arabic: 'إضافة إلى المفضلة',
-              ),
-        icon: isFavorite
-            ? Icons.favorite_rounded
-            : Icons.favorite_border_rounded,
-        color: isFavorite ? favoriteRed : foregroundColor,
-        onPressed: () async {
-          if (!await _ensureSignedInForLibrary(context)) return;
-          if (!mounted) return;
-          final current = libraryMembership;
-          try {
-            await editLibrary(
-              (category: current.category, favorite: !current.favorite),
-              () => ref
-                  .read(libraryProvider.notifier)
-                  .setFavorite(item, !current.favorite, membership: current),
-              favorite: true,
-            );
-          } on WitanimePermanentRejectionException catch (error) {
-            ref.read(notificationServiceProvider).showError(error.message);
-          }
-        },
+  ({String label, IconData icon, VoidCallback? onPressed})?
+  _libraryLookupAction(BuildContext context) => switch (libraryReadState) {
+    DetailsLibraryReadState.loading => (
+      label: appText(
+        context,
+        english: 'Checking list…',
+        arabic: 'جارٍ التحقق من القائمة…',
       ),
-      if (item.provider == WitanimeProvider.id)
-        AppleLiquidGlassToolbarButton(
-          tooltip: 'الإبلاغ عن مشكلة',
-          icon: Icons.flag_outlined,
-          color: foregroundColor,
-          onPressed: () => unawaited(
-            showWitanimeReportDialog(
-              context,
-              ref,
-              title: item.title,
-              targetUrl: item.url,
-            ),
-          ),
-        ),
-      if (includeLibraryMenu)
-        AppleLiquidGlassToolbarButton(
-          tooltip: appText(
-            context,
-            english: 'Choose list',
-            arabic: 'اختر قائمة',
-          ),
-          icon: currentCategory == null
-              ? Icons.bookmark_border_rounded
-              : _libraryCategoryIcon(currentCategory),
-          systemImage: currentCategory == null
-              ? 'bookmark'
-              : _libraryCategorySystemImage(currentCategory),
-          color: currentCategory != null ? colors.primary : foregroundColor,
-          menuTintColor: colors.primary,
-          onPressed: null,
-          selectedMenuValue: currentCategory?.storageKey,
-          menuItems: _libraryCategoryMenuItems(context, item, currentCategory),
-          onMenuSelected: (value) => _handleLibraryMenuSelection(item, value),
-        ),
-    ];
+      icon: Icons.hourglass_empty_rounded,
+      onPressed: null,
+    ),
+    DetailsLibraryReadState.unavailable => (
+      label: appText(
+        context,
+        english: 'Retry list check',
+        arabic: 'أعد التحقق من القائمة',
+      ),
+      icon: Icons.refresh_rounded,
+      onPressed: retryLibraryRead,
+    ),
+    DetailsLibraryReadState.local || DetailsLibraryReadState.confirmed => null,
+  };
+
+  Future<void> _toggleFavorite(MultimediaItem item) async {
+    if (!await _ensureSignedInForLibrary(context)) return;
+    if (!mounted || _libraryLookupUnconfirmed) return;
+    final current = libraryMembership;
+    try {
+      await editLibrary(
+        (category: current.category, favorite: !current.favorite),
+        () => ref
+            .read(libraryProvider.notifier)
+            .setFavorite(item, !current.favorite, membership: current),
+        favorite: true,
+      );
+    } on WitanimePermanentRejectionException catch (error) {
+      ref.read(notificationServiceProvider).showError(error.message);
+    }
   }
 
-  /// The row that sits over the banner on a desktop details page.
-  ///
-  /// Playing the episode a viewer is up to is the reason the page exists, so
-  /// it is a filled pill and the first thing on the line. The list this anime
-  /// is in reads as a capsule saying which one, since a bookmark glyph alone
-  /// never said whether it meant "saved" or "watching". The rest stay as
-  /// glass buttons beside them.
+  /// Library and utility actions belong to the scrolling hero beneath the title.
   Widget _buildDesktopHeroActionRow(
     BuildContext context,
     MultimediaItem item, {
-    required bool isFavorite,
     required Color foregroundColor,
     Color? fallbackColor,
   }) {
-    final category = libraryMembership.category;
+    final lookup = _libraryLookupAction(context);
+    final membership = libraryMembership;
+    final category = membership.category;
     final pending =
         (item.provider == WitanimeProvider.id &&
             ref.read(witanimeLibraryServiceProvider).isItemPending(item.url)) ||
         (item.provider == Anime3rbProvider.id &&
             ref.read(anime3rbLibraryServiceProvider).isItemPending(item.url));
-    final categoryPillLabel = category == null
-        ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
-        : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}';
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return DetailsHeroActionRow(
       children: [
-        PopupMenuButton<String>(
-          tooltip: appText(
-            context,
-            english: 'Choose list',
-            arabic: 'اختر قائمة',
-          ),
-          borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-          padding: EdgeInsets.zero,
-          offset: const Offset(0, 8),
-          color: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          shadowColor: Colors.transparent,
-          elevation: 0,
-          shape: const RoundedRectangleBorder(),
-          itemBuilder: (menuContext) => [
-            PopupMenuItem<String>(
-              enabled: false,
-              padding: EdgeInsets.zero,
-              child: BlurredMenuPanel(
-                items: _libraryCategoryMenuItems(context, item, category),
-                selectedValue: category?.storageKey ?? '',
-                tint: Theme.of(context).colorScheme.onSurface,
-                fallbackIcon: Icons.bookmark_border_rounded,
-                onPick: (value) {
-                  Navigator.of(menuContext).pop();
-                  _handleLibraryMenuSelection(item, value);
-                },
-              ),
-            ),
-          ],
-          child: DetailsHeroPill(
+        if (lookup != null)
+          DetailsHeroPill(
             fallbackColor: fallbackColor,
-            label: categoryPillLabel,
+            label: lookup.label,
+            icon: lookup.icon,
+            onPressed: lookup.onPressed,
+          )
+        else
+          DetailsHeroLibraryMenu(
+            label: category == null
+                ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+                : '${_libraryCategoryLabel(context, category)}${pending ? ' · معلّق' : ''}',
             icon: category == null
                 ? Icons.bookmark_border_rounded
                 : _libraryCategoryIcon(category),
-            selected: category != null,
-            trailing: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 20,
-              color: category != null
-                  ? Theme.of(context).colorScheme.primary
-                  : foregroundColor,
-            ),
-          ),
-        ),
-        for (final button in _buildDetailsHeaderButtons(
-          context,
-          item,
-          isFavorite: isFavorite,
-          foregroundColor: foregroundColor,
-          includeLibraryMenu: false,
-          includeComments: false,
-        ))
-          DetailsHeroIconButton(
-            icon: button.icon,
-            tooltip: button.tooltip ?? '',
-            foregroundColor: button.color ?? foregroundColor,
+            selectedList: category?.storageKey,
+            menuItems: () => _libraryCategoryMenuItems(context, item, category),
+            onPick: (value) => _handleLibraryMenuSelection(item, value),
+            foregroundColor: foregroundColor,
             fallbackColor: fallbackColor,
-            onPressed: button.onPressed ?? () {},
+          ),
+        if (lookup == null)
+          DetailsHeroFavoriteButton(
+            favorite: membership.favorite,
+            foregroundColor: foregroundColor,
+            fallbackColor: fallbackColor,
+            onPressed: () => _toggleFavorite(item),
           ),
         if (animeWitcherAnimeCommentTarget(item) case final target?)
           DetailsHeroIconButton(
@@ -436,6 +319,32 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             foregroundColor: foregroundColor,
             fallbackColor: fallbackColor,
             onPressed: () => _openTrailer(context, item),
+          ),
+        if (item.provider == WitanimeProvider.id)
+          DetailsHeroIconButton(
+            icon: Icons.flag_outlined,
+            tooltip: 'الإبلاغ عن مشكلة',
+            foregroundColor: foregroundColor,
+            fallbackColor: fallbackColor,
+            onPressed: () => showWitanimeReportDialog(
+              context,
+              ref,
+              title: item.title,
+              targetUrl: item.url,
+            ),
+          ),
+        if (AnimeWitcherTitleReportTarget.fromItem(item) case final report?)
+          DetailsHeroIconButton(
+            icon: Icons.flag_outlined,
+            tooltip: animeWitcherReportLabel,
+            foregroundColor: foregroundColor,
+            fallbackColor: fallbackColor,
+            onPressed: () => showAnimeWitcherReportDialog(
+              context,
+              ref,
+              target: report,
+              title: item.title,
+            ),
           ),
       ],
     );
@@ -558,7 +467,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     String value,
   ) async {
     if (!await _ensureSignedInForLibrary(context)) return;
-    if (!mounted) return;
+    if (!mounted || _libraryLookupUnconfirmed) return;
     final notifier = ref.read(libraryProvider.notifier);
     final current = libraryMembership;
     if (value == _removeLibraryAction) {
@@ -706,7 +615,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   @override
   void initState() {
     super.initState();
-    scheduleLibraryRead();
+    scheduleLibraryRead(
+      startPageRead: (item) => ref
+          .read(detailsControllerProvider(detailsControllerKey(item)).notifier)
+          .prepareAnimePageRead(item),
+    );
     _episodesRevealController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 240),
@@ -739,6 +652,16 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     });
   }
 
+  @override
+  void didUpdateWidget(covariant DetailsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider ||
+        oldWidget.item.contentType != widget.item.contentType) {
+      scheduleLibraryRead();
+    }
+  }
+
   AnimeWitcherAccountService? _accountServiceOrNull() {
     try {
       return ref.read(animeWitcherAccountServiceProvider);
@@ -761,8 +684,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         return;
       }
       if (_loadingUserRating ||
-          (_loadedUserRatingAnimeId == item.url &&
-              _loadedUserRatingSignedIn)) {
+          (_loadedUserRatingAnimeId == item.url && _loadedUserRatingSignedIn)) {
         return;
       }
       setState(() => _loadingUserRating = true);
@@ -891,18 +813,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   void _syncPersistentGlassHeader({
     required BuildContext context,
-    required MultimediaItem item,
-    required bool isFavorite,
     required Color foregroundColor,
     required Color fallbackColor,
   }) {
     if (!appleUsesPersistentLiquidGlassHeader) return;
-    final trailingButtons = _buildDetailsHeaderButtons(
-      context,
-      item,
-      isFavorite: isFavorite,
-      foregroundColor: foregroundColor,
-    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
       applePersistentGlassHeaderController.show(
@@ -912,7 +826,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           onBack: () => Navigator.of(context).maybePop(),
           backForegroundColor: foregroundColor,
           backFallbackColor: fallbackColor,
-          trailingButtons: trailingButtons,
+          trailingButtons: const <AppleLiquidGlassToolbarButton>[],
           instantRouteBoundary: true,
         ),
       );
@@ -963,11 +877,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             );
       });
     });
-    // Watch library state so the icon refreshes after add/remove, but check
-    // membership globally instead of only inside the currently selected list.
-    ref.watch(libraryProvider);
+    // The cloud-backed details page must not initialize or read the shelf.
+    // Local-only items still react to changes from the local library.
+    if (libraryReadState == DetailsLibraryReadState.local) {
+      ref.watch(libraryProvider);
+    }
     listenToLibraryAccount();
-    final isFavorite = libraryMembership.favorite;
     final isLarge = context.isTabletOrLarger;
 
     final detailsAsync = ref.watch(
@@ -1012,7 +927,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                 .select((s) => s.isMovie),
           )
         : false;
-    final item = mergeDetailsItem(
+    final item = _routeItemMerge.resolve(
       fallback: widget.item,
       incoming: currentItem ?? details ?? widget.item,
       episodes: episodesAsync.asData?.value,
@@ -1028,18 +943,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     if (!initialPageReady) {
       _syncPersistentGlassHeader(
         context: context,
-        item: item,
-        isFavorite: isFavorite,
         foregroundColor: Theme.of(context).colorScheme.onSurface,
         fallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
       );
       return Scaffold(
-        // A wide window waits behind the same bare bar the page itself uses:
-        // one back button over the artwork, nothing else. Handed the handset
-        // header instead, the desktop page opened on a row of buttons that
-        // vanished a moment later, once the details arrived.
         extendBodyBehindAppBar: true,
-        appBar: _buildDesktopChromeAppBar(context),
+        appBar: buildDesktopArtworkBackBar(context),
         body: Center(
           child: AppLoadingIndicator(
             color: Theme.of(context).colorScheme.primary,
@@ -1060,7 +969,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         relatedAsync,
         recommendationsAsync,
         isMovie,
-        isFavorite,
         l10n,
         selectedEpisodeCount,
       );
@@ -1068,8 +976,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
     _syncPersistentGlassHeader(
       context: context,
-      item: item,
-      isFavorite: isFavorite,
       foregroundColor: Theme.of(context).colorScheme.onSurface,
       fallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
     );
@@ -1085,7 +991,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       bottomNavigationBar: selectedEpisodeCount == 0
           ? null
           : _buildEpisodeSelectionBar(context, selectedEpisodeCount),
-      appBar: _buildDesktopChromeAppBar(context),
+      appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         compact: true,
         showPoster: true,
@@ -1100,7 +1006,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         heroActions: _buildDesktopHeroActionRow(
           context,
           item,
-          isFavorite: isFavorite,
           foregroundColor: theme.colorScheme.onSurface,
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
@@ -1317,17 +1222,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-        child: Material(
-          elevation: 10,
-          shadowColor: Colors.black.withValues(alpha: 0.30),
-          color: colors.surfaceContainerHigh,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(
-              color: colors.outlineVariant.withValues(alpha: 0.45),
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
+        child: buildBatchSelectionDockFrame(
+          colors: colors,
           child: SizedBox(
             height: 168,
             child: Padding(
@@ -1490,24 +1386,13 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return child.copyWith(provider: parentProvider);
   }
 
-  List<MultimediaItem> _uniqueMediaItems(List<MultimediaItem>? items) {
-    if (items == null || items.isEmpty) {
-      return const <MultimediaItem>[];
-    }
-
-    final seen = <String>{};
+  List<MultimediaItem> _uniqueMediaItems(
+    List<MultimediaItem>? items,
+    Set<String> seen,
+  ) {
+    if (items == null || items.isEmpty) return const <MultimediaItem>[];
     return items
         .where((item) => seen.add(_mediaIdentity(item)))
-        .toList(growable: false);
-  }
-
-  List<MultimediaItem> _recommendationsWithoutRelatedLists(
-    List<MultimediaItem>? recommendations,
-    List<MultimediaItem>? related,
-  ) {
-    final relatedKeys = _uniqueMediaItems(related).map(_mediaIdentity).toSet();
-    return _uniqueMediaItems(recommendations)
-        .where((value) => !relatedKeys.contains(_mediaIdentity(value)))
         .toList(growable: false);
   }
 
@@ -1568,11 +1453,15 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       horizontal: MultimediaCardLayout.handsetPortraitGridHorizontalPadding,
     ),
   }) {
+    // Related wins on an identity present in both tabs. Seed the set while
+    // building that tab, then deduplicate Similar against it in one pass.
+    final seen = <String>{};
     final related = _uniqueMediaItems(
       relatedState.asData?.value ?? item.related,
+      seen,
     );
     final similarState = recommendationsState.whenData(
-      (value) => _recommendationsWithoutRelatedLists(value, related),
+      (value) => _uniqueMediaItems(value, seen),
     );
     final relatedHasMore = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
@@ -1621,41 +1510,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  /// The bare bar the desktop page wears: a back button over the artwork and
-  /// nothing else, since the anime's own actions sit under its title.
-  PreferredSizeWidget _buildDesktopChromeAppBar(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return PreferredSize(
-      preferredSize: const Size.fromHeight(kToolbarHeight),
-      child: Directionality(
-        textDirection: TextDirection.ltr,
-        child: AppBar(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          automaticallyImplyLeading: false,
-          leadingWidth: appleUsesPersistentLiquidGlassHeader ? 0 : 64,
-          leading: appleUsesPersistentLiquidGlassHeader
-              ? null
-              : Padding(
-                  padding: EdgeInsets.only(
-                    left: 8 + windowControlsLeadingInset,
-                  ),
-                  child: AppleLiquidGlassBackButton(
-                    size: 46,
-                    foregroundColor: theme.colorScheme.onSurface,
-                    fallbackColor: isDark ? Colors.black45 : Colors.white54,
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                ),
-          actions: const <Widget>[],
-        ),
-      ),
-    );
-  }
-
   Widget _buildDesktopLayout(
     BuildContext context,
     MultimediaItem item,
@@ -1666,7 +1520,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     AsyncValue<List<MultimediaItem>> relatedState,
     AsyncValue<List<MultimediaItem>> recommendationsState,
     bool isMovie,
-    bool isFavorite,
     AppLocalizations l10n,
     int selectedEpisodeCount,
   ) {
@@ -1675,8 +1528,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
     _syncPersistentGlassHeader(
       context: context,
-      item: item,
-      isFavorite: isFavorite,
       foregroundColor: textColor,
       fallbackColor: isDark
           ? Colors.black45
@@ -1694,7 +1545,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       // own above the artwork, which cut a black strip across the top of
       // every anime.
       extendBodyBehindAppBar: true,
-      appBar: _buildDesktopChromeAppBar(context),
+      appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         showPoster: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
         displayItem: item,
@@ -1708,7 +1559,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         heroActions: _buildDesktopHeroActionRow(
           context,
           item,
-          isFavorite: isFavorite,
           foregroundColor: textColor,
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
@@ -1954,6 +1804,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         // the story under them and the wait for the next episode on its own
         // line — so what is left is the anime's own particulars.
         AnimeInformationSection(item: item),
+        DetailsAnimeNews(item: item),
         const SizedBox(height: 24),
         _buildDetailsExtraTabs(
           context,
@@ -1963,8 +1814,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           recommendationsState,
           contentPadding: EdgeInsets.zero,
         ),
-        // No tail here: this was the foot of the page when these tabs ended
-        // it, and the comments follow them now.
       ],
     );
   }

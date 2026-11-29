@@ -25,6 +25,87 @@ const double kDetailsHeroActionHeight = 46;
 /// behind carries the colour.
 const Color kDetailsHeroGlassFallback = Color(0x73000000);
 
+/// Keep the list and utility actions on one line without losing tap area.
+class DetailsHeroActionRow extends StatelessWidget {
+  const DetailsHeroActionRow({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (children.isEmpty) return const SizedBox.shrink();
+      if (children.length == 1) return children.first;
+      final count = children.length - 1;
+      final width = constraints.maxWidth;
+      const minTarget = 44.0;
+      const minGap = 4.0;
+      final minWidth = children.length * minTarget + count * minGap;
+      if (!width.isFinite || width < minWidth) {
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i != 0) const SizedBox(width: minGap),
+                children[i],
+              ],
+            ],
+          ),
+        );
+      }
+
+      final iconWidth =
+          width >= kDetailsHeroActionHeight * count + count * minGap + 64
+          ? kDetailsHeroActionHeight
+          : minTarget;
+      final gap = ((width - count * iconWidth - 128) / count).clamp(
+        minGap,
+        12.0,
+      );
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: children.first),
+          for (final action in children.skip(1)) ...[
+            SizedBox(width: gap),
+            SizedBox(width: iconWidth, child: action),
+          ],
+        ],
+      );
+    },
+  );
+}
+
+/// The filled frame shared by the play and read actions.
+Widget buildDetailsHeroPrimaryPill({
+  required String label,
+  required Color background,
+  required VoidCallback? onTap,
+  required Widget child,
+  Key? materialKey,
+}) => Semantics(
+  button: true,
+  label: label,
+  child: Material(
+    key: materialKey,
+    color: onTap != null ? background : background.withValues(alpha: 0.38),
+    borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: onTap,
+      child: SizedBox(
+        height: kDetailsHeroActionHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          child: child,
+        ),
+      ),
+    ),
+  ),
+);
+
 /// The filled pill that starts playback.
 class DetailsHeroPlayPill extends ConsumerWidget {
   const DetailsHeroPlayPill({
@@ -56,61 +137,43 @@ class DetailsHeroPlayPill extends ConsumerWidget {
     );
 
     final colors = Theme.of(context).colorScheme;
-    final background = colors.primary;
     final foreground = colors.onPrimary;
 
-    return Semantics(
-      button: true,
+    return buildDetailsHeroPrimaryPill(
       label: label,
-      child: Material(
-        color: ready ? background : background.withValues(alpha: 0.38),
-        borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: ready
-              ? () => ref
-                    .read(detailsControllerProvider(itemUrl).notifier)
-                    .handlePlayPress(context, details!)
-              : null,
-          child: SizedBox(
-            height: kDetailsHeroActionHeight,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isLaunching)
-                    SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: foreground,
-                      ),
-                    )
-                  else
-                    Icon(
-                      Icons.play_arrow_rounded,
-                      size: 24,
-                      color: foreground,
-                    ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: foreground,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
+      background: colors.primary,
+      onTap: ready
+          ? () => ref
+                .read(detailsControllerProvider(itemUrl).notifier)
+                .handlePlayPress(context, details!)
+          : null,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (isLaunching)
+            SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: foreground,
+              ),
+            )
+          else
+            Icon(Icons.play_arrow_rounded, size: 24, color: foreground),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: foreground,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -163,24 +226,44 @@ class DetailsHeroPill extends StatelessWidget {
       ),
       child: SizedBox(
         height: kDetailsHeroActionHeight,
-        child: Padding(
-          padding: EdgeInsets.only(left: 18, right: trailing == null ? 18 : 12),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 19, color: foreground),
-              const SizedBox(width: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  color: foreground,
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w500,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            if (width < 64) {
+              return Semantics(
+                label: label,
+                child: SizedBox.square(
+                  dimension: kDetailsHeroActionHeight,
+                  child: Icon(icon, size: 19, color: foreground),
                 ),
+              );
+            }
+            final showTrailing = trailing != null && width >= 120;
+            final compact = width < 150;
+            return Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 19, color: foreground),
+                  SizedBox(width: compact ? 4 : 8),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (showTrailing) ...[const SizedBox(width: 4), trailing!],
+                ],
               ),
-              if (trailing != null) ...[const SizedBox(width: 4), trailing!],
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

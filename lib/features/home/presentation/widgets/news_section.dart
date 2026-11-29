@@ -13,6 +13,7 @@ class NewsSection extends StatelessWidget {
     required this.title,
     required this.items,
     this.onViewAll,
+    this.showTitleAccent = true,
     this.onOpen,
     this.onAnimeTap,
   });
@@ -20,6 +21,7 @@ class NewsSection extends StatelessWidget {
   final String title;
   final List<NewsItem> items;
   final VoidCallback? onViewAll;
+  final bool showTitleAccent;
   final void Function(NewsItem item)? onOpen;
   final void Function(NewsItem item)? onAnimeTap;
 
@@ -38,6 +40,7 @@ class NewsSection extends StatelessWidget {
           children: [
             HomeSectionHeader(
               title: title,
+              showAccent: showTitleAccent,
               action: onViewAll == null
                   ? null
                   : HomeViewAllButton(onTap: onViewAll!),
