@@ -2019,6 +2019,22 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
         return true;
     }
 
+    if (sample_size == 1 && pixels.channels == 3) {
+        const size_t dst_stride = (size_t)dest_w * 4;
+        for (int dy = 0; dy < dest_h; ++dy) {
+            const unsigned char* src = pixels.bytes +
+                (size_t)(raw_top + dy) * pixels.row_stride + (size_t)raw_left * 3;
+            unsigned char* dst = out_rgba_buffer + (size_t)dy * dst_stride;
+            for (int dx = 0; dx < dest_w; ++dx, src += 3, dst += 4) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 255;
+            }
+        }
+        return true;
+    }
+
     for (int dy = 0; dy < dest_h; dy++) {
         int sy = raw_top + dy * sample_size;
         const unsigned char* src_row = pixels.bytes + (size_t)sy * pixels.row_stride;

@@ -18,8 +18,91 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:video_view/video_view.dart' as vv;
+
+class _ProbeFixture {
+  final clients = <_ProbeClient>[];
+  final heads = <String, Completer<http.StreamedResponse>>{};
+  final methods = <String>[];
+  final stalledBody = Completer<void>();
+  final fallbackHeaders = <String, String>{};
+  var bodyCanceled = false;
+
+  http.Client create() {
+    final client = _ProbeClient(this);
+    clients.add(client);
+    return client;
+  }
+
+  http.StreamedResponse response(int status, String type) =>
+      http.StreamedResponse(
+        Stream<List<int>>.empty(),
+        status,
+        headers: {'content-type': type},
+      );
+
+  void completeHead(String path, int status, String type) {
+    final head = heads[path]!;
+    if (!head.isCompleted) head.complete(response(status, type));
+  }
+
+  int get liveLosers =>
+      (heads['/secondary.mp4']?.isCompleted == false ? 1 : 0) +
+      (stalledBody.isCompleted && !bodyCanceled ? 1 : 0);
+
+  void close() {
+    for (final client in clients.toList()) {
+      client.close();
+    }
+  }
+}
+
+class _ProbeClient extends http.BaseClient {
+  _ProbeClient(this.fixture);
+  final _ProbeFixture fixture;
+  final ownHeads = <Completer<http.StreamedResponse>>[];
+  final bodies = <StreamController<List<int>>>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final path = request.url.path;
+    fixture.methods.add('${request.method} $path');
+    if (request.method == 'HEAD') {
+      final reply = Completer<http.StreamedResponse>();
+      ownHeads.add(reply);
+      fixture.heads[path] = reply;
+      return reply.future;
+    }
+    if (path == '/tertiary.mp4') {
+      for (final entry in request.headers.entries) {
+        fixture.fallbackHeaders[entry.key.toLowerCase()] = entry.value;
+      }
+      final stream = StreamController<List<int>>(
+        onListen: () => fixture.stalledBody.complete(),
+        onCancel: () => fixture.bodyCanceled = true,
+      );
+      bodies.add(stream);
+      return http.StreamedResponse(
+        stream.stream,
+        206,
+        headers: {'content-type': 'video/mp4'},
+      );
+    }
+    return fixture.response(404, 'text/html');
+  }
+
+  @override
+  void close() {
+    for (final head in ownHeads) {
+      if (!head.isCompleted) head.completeError(const HttpException('closed'));
+    }
+    for (final body in bodies) {
+      if (!body.isClosed) unawaited(body.close());
+    }
+  }
+}
 
 class _CountedNavigationController extends PlayerController {
   int nextReads = 0;
@@ -672,6 +755,100 @@ void main() {
       watch.close();
     }
   });
+
+  test('priority winner stops two losing health probes', () async {
+    final probe = _ProbeFixture();
+    addTearDown(probe.close);
+    final episode = _episode(1);
+    const urls = [
+      'https://video.test/preferred.mp4',
+      'https://video.test/secondary.mp4',
+      'https://video.test/tertiary.mp4',
+    ];
+    await http.runWithClient(() async {
+      final startup = controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: episode.url,
+        episode: episode,
+        sourceResolution: Future.value([
+          for (final url in urls)
+            StreamResult(
+              url: url,
+              source: 'mirror',
+              headers: const {'Referer': 'https://catalog.test'},
+            ),
+        ]),
+      );
+      await flush();
+      expect(probe.heads.keys, [
+        '/preferred.mp4',
+        '/secondary.mp4',
+        '/tertiary.mp4',
+      ]);
+      probe.completeHead('/tertiary.mp4', 405, 'text/html');
+      await probe.stalledBody.future.timeout(const Duration(seconds: 2));
+      expect(probe.fallbackHeaders['range'], 'bytes=0-511');
+      expect(probe.fallbackHeaders['referer'], 'https://catalog.test');
+      expect(player.opened, isEmpty);
+      expect(probe.liveLosers, 2);
+      probe.completeHead('/preferred.mp4', 200, 'video/mp4');
+      await startup.timeout(const Duration(seconds: 2));
+      await flush();
+      expect(player.opened, [urls.first]);
+      expect(container.read(playerControllerProvider).currentStreamIndex, 0);
+      expect(probe.methods, [
+        'HEAD /preferred.mp4',
+        'HEAD /secondary.mp4',
+        'HEAD /tertiary.mp4',
+        'GET /tertiary.mp4',
+      ]);
+      const baseline = bool.fromEnvironment('PLAYBACK_MEASURE_0932_BASELINE');
+      debugPrintSynchronously('PLAYBACK0932_LIVE_LOSERS ${probe.liveLosers}');
+      expect(probe.liveLosers, baseline ? 2 : 0);
+    }, probe.create);
+  });
+
+  test(
+    'an early lower health success still waits for the preferred failure',
+    () async {
+      final probe = _ProbeFixture();
+      addTearDown(probe.close);
+      final episode = _episode(1);
+      final sources = [
+        const StreamResult(
+          url: 'https://video.test/preferred.mp4',
+          source: 'first',
+        ),
+        const StreamResult(
+          url: 'https://video.test/secondary.mp4',
+          source: 'second',
+        ),
+      ];
+      await http.runWithClient(() async {
+        final startup = controller.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: episode.url,
+          episode: episode,
+          sourceResolution: Future.value(sources),
+        );
+        await flush();
+        expect(probe.heads.keys, ['/preferred.mp4', '/secondary.mp4']);
+        probe.completeHead('/secondary.mp4', 200, 'video/mp4');
+        await flush();
+        expect(player.opened, isEmpty);
+        probe.completeHead('/preferred.mp4', 405, 'text/html');
+        await startup.timeout(const Duration(seconds: 2));
+        expect(player.opened, [sources.last.url]);
+        expect(probe.methods, [
+          'HEAD /preferred.mp4',
+          'HEAD /secondary.mp4',
+          'GET /preferred.mp4',
+        ]);
+      }, probe.create);
+    },
+  );
 
   test('player opens a prepared source without resolving it again', () async {
     final episode = _episode(1);

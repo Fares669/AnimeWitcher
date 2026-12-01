@@ -81,6 +81,61 @@ void main() {
       }
     });
 
+    test(
+      'odd-width JPEG tiles preserve sampled RGB and opaque alpha',
+      () async {
+        final jpg = pixel.Image(width: 55, height: 45, numChannels: 3);
+        for (var y = 0; y < jpg.height; y++) {
+          for (var x = 0; x < jpg.width; x++) {
+            jpg.setPixelRgb(
+              x,
+              y,
+              (x * 7 + y) & 255,
+              (y * 17 + x) & 255,
+              (x * 3 + y * 5) & 255,
+            );
+          }
+        }
+        final file = File('${temp.path}/odd.jpg')
+          ..writeAsBytesSync(pixel.encodeJpg(jpg, quality: 100));
+        const width = 42;
+        const height = 32;
+        Future<Uint8List> decode(int step) async {
+          final tile = await ffiImageDecoder.decodeRegionAsync(
+            DecodeParams(
+              filePath: file.path,
+              left: 3,
+              top: 5,
+              right: 3 + width,
+              bottom: 5 + height,
+              sampleSize: step,
+            ),
+          );
+          expect(tile?.error, isNull);
+          expect(tile?.pointerAddress, isNotNull);
+          try {
+            return Uint8List.fromList(
+              Pointer<Uint8>.fromAddress(tile!.pointerAddress!)
+                  .asTypedList((width ~/ step) * (height ~/ step) * 4),
+            );
+          } finally {
+            tile?.dispose();
+          }
+        }
+
+        final full = await decode(1);
+        final sampled = await decode(2);
+        for (var y = 0; y < height ~/ 2; y++) {
+          for (var x = 0; x < width ~/ 2; x++) {
+            final a = (y * 2 * width + x * 2) * 4;
+            final b = (y * (width ~/ 2) + x) * 4;
+            expect(full.sublist(a, a + 4), sampled.sublist(b, b + 4));
+            expect(sampled[b + 3], 255);
+          }
+        }
+      },
+    );
+
     testWidgets('local JPEG in the paged reader paints both halves', (
       tester,
     ) async {

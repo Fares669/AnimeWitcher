@@ -3532,7 +3532,11 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  Future<bool> _isStreamCandidateHealthy(StreamResult stream) async {
+  Future<bool> _isStreamCandidateHealthy(
+    StreamResult stream,
+    http.Client client,
+    bool Function() isAbandoned,
+  ) async {
     if (AppUtils.isLocalFile(stream.url)) {
       return true;
     }
@@ -3541,7 +3545,7 @@ class PlayerController extends Notifier<PlayerState> {
     final headers = <String, String>{...?stream.headers};
 
     try {
-      final resp = await http
+      final resp = await client
           .head(uri, headers: headers)
           .timeout(const Duration(seconds: 3));
       final contentType = resp.headers['content-type'];
@@ -3558,7 +3562,7 @@ class PlayerController extends Notifier<PlayerState> {
       // Fall back to a ranged GET below.
     }
 
-    final client = http.Client();
+    if (isAbandoned()) return false;
     try {
       final request = http.Request('GET', uri);
       request.headers.addAll(headers);
@@ -3582,8 +3586,6 @@ class PlayerController extends Notifier<PlayerState> {
       );
     } catch (_) {
       return false;
-    } finally {
-      client.close();
     }
   }
 
@@ -4462,6 +4464,9 @@ class PlayerController extends Notifier<PlayerState> {
 
     if (candidates.length <= 1) return start;
 
+    http.Client? probeClient;
+    var abandoned = false;
+    bool isAbandoned() => abandoned;
     try {
       if (sourceSessionId != null &&
           !_isCurrentSourceSession(sourceSessionId)) {
@@ -4477,12 +4482,13 @@ class PlayerController extends Notifier<PlayerState> {
       // Example with [0,1,2]: if 0 passes → done immediately (don't wait for 1,2).
       // If 0 fails and 1 passes → done (don't wait for 2).
       // If 0 and 2 have results but 1 is still in flight → wait (1 outranks 2).
+      final client = probeClient = http.Client();
       final completer = Completer<int>();
       final results = <int, bool>{}; // idx → isHealthy
 
       for (final idx in candidates) {
         unawaited(
-          _isStreamCandidateHealthy(streams[idx])
+          _isStreamCandidateHealthy(streams[idx], client, isAbandoned)
               .then((isHealthy) {
                 if (completer.isCompleted) return;
                 if (!isHealthy) {
@@ -4529,6 +4535,11 @@ class PlayerController extends Notifier<PlayerState> {
       return winner;
     } catch (e) {
       if (kDebugMode) _debugPrint("Parallel check failed: $e");
+    } finally {
+      // Only this batch owns the client. A resolved priority winner does not
+      // need the remaining HEAD requests or ranged bodies to keep running.
+      abandoned = true;
+      probeClient?.close();
     }
 
     return start; // Fallback to initial
