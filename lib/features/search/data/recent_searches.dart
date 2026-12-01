@@ -37,12 +37,14 @@ List<String> withRecentSearch(
   if (max <= 0) return const <String>[];
 
   final folded = trimmed.toLowerCase();
-  final kept = <String>[
-    trimmed,
-    for (final entry in existing)
-      if (entry.trim().toLowerCase() != folded) entry,
-  ];
-  return kept.length <= max ? kept : kept.sublist(0, max);
+  final kept = <String>[trimmed];
+  if (max == 1) return kept;
+  for (final entry in existing) {
+    if (entry.trim().toLowerCase() == folded) continue;
+    kept.add(entry);
+    if (kept.length == max) break;
+  }
+  return kept;
 }
 
 /// The list with [query] taken out, matched the same way it was added.

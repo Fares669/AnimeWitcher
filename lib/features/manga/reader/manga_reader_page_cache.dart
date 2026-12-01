@@ -18,6 +18,7 @@ class MangaReaderPageCache {
   static const int maxCacheSizeBytes = 100 * 1024 * 1024;
 
   final Directory? _customCacheDirectory;
+  Future<Directory>? _temporaryCacheDirectory;
   _PageCacheMaintenance? _lastMaintenance;
   static int _temporaryFileId = 0;
 
@@ -27,10 +28,25 @@ class MangaReaderPageCache {
       if (!await custom.exists()) await custom.create(recursive: true);
       return custom;
     }
+    // The app's temp path is stable while this controller is alive. Share
+    // resolution, but recheck the directory on each use because cache
+    // clearing may remove it (and don't cache a transient failure).
+    final pending = _temporaryCacheDirectory ??= _resolveCacheDirectory();
+    try {
+      final directory = await pending;
+      if (!await directory.exists()) await directory.create(recursive: true);
+      return directory;
+    } catch (_) {
+      if (identical(_temporaryCacheDirectory, pending)) {
+        _temporaryCacheDirectory = null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<Directory> _resolveCacheDirectory() async {
     final root = await getTemporaryDirectory();
-    final directory = Directory(p.join(root.path, cacheFolderName));
-    if (!await directory.exists()) await directory.create(recursive: true);
-    return directory;
+    return Directory(p.join(root.path, cacheFolderName));
   }
 
   Future<File> _file(String mangaId, MangaChapter chapter) async {

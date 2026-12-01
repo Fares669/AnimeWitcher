@@ -367,7 +367,9 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   /// known to be unreachable. Waiting for that request to time out is the
   /// difference between a poster appearing at once and appearing late.
   void _resolveWhenNothingToShow() {
-    if (!_lookupAllowed || _fallbackUrl != null) return;
+    // A cached miss is already an answer. Don't schedule a no-op callback
+    // on every blank card in a cached row.
+    if (_lookedUp || !_lookupAllowed || _fallbackUrl != null) return;
     final url = widget.imageUrl.trim();
     final doomed =
         url.isEmpty || (malArtworkUnreachable.value && isMalArtworkUrl(url));

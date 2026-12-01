@@ -1235,17 +1235,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
 
     Future<void> downloadSelected() async {
-      final state = ref.read(
-        detailsControllerProvider(detailsControllerKey(widget.item)),
+      final provider = detailsControllerProvider(
+        detailsControllerKey(widget.item),
       );
-      final episodes = state.seasonMap.values
-          .expand((season) => season)
-          .where(
-            (episode) => state.selectedEpisodeKeys.contains(
-              episodeSelectionKey(episode),
-            ),
-          )
-          .toList();
+      final state = ref.read(provider);
+      final episodes = ref.read(provider.notifier).selectedEpisodes();
       if (episodes.isEmpty) return;
       final item = state.item ?? widget.item;
       await ref

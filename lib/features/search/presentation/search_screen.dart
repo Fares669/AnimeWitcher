@@ -59,14 +59,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   ProviderSubscription<int>? _clearRequestSub;
   ProviderSubscription<int>? _focusRequestSub;
   bool _isLoadingProviderFilters = false;
-  String _lastControllerText = '';
+  final _fieldText = ValueNotifier<String>('');
 
   @override
   void initState() {
     super.initState();
     // Restore any previously committed query into the text field.
     _controller.text = ref.read(searchQueryProvider);
-    _lastControllerText = _controller.text;
+    _fieldText.value = _controller.text;
     _clearRequestSub = ref.listenManual<int>(searchClearRequestProvider, (
       previous,
       next,
@@ -157,8 +157,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final text = _controller.text;
     // The field already owns cursor, selection and IME composition updates.
     // Search results and their overlay only depend on the text.
-    if (!mounted || text == _lastControllerText) return;
-    _lastControllerText = text;
+    if (!mounted || text == _fieldText.value) return;
+    _fieldText.value = text;
     setState(() {});
   }
 
@@ -181,6 +181,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _resultsScrollController.removeListener(_onResultsScroll);
     _resultsScrollController.dispose();
     _controller.dispose();
+    _fieldText.dispose();
     _focusNode.dispose();
     _clearButtonFocusNode.dispose();
     _firstSuggestionFocusNode.dispose();
@@ -538,9 +539,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       searchPagedResultsProvider.select((state) => state.isLoading),
     );
 
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: _controller,
-      builder: (context, value, child) {
+    return ValueListenableBuilder<String>(
+      valueListenable: _fieldText,
+      builder: (context, text, child) {
         Widget? suffix;
         if (searching) {
           suffix = Padding(
@@ -550,7 +551,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               constraints: BoxConstraints.tight(const Size(18, 18)),
             ),
           );
-        } else if (value.text.isNotEmpty) {
+        } else if (text.isNotEmpty) {
           suffix = IconButton(
             tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
             icon: const Icon(Icons.close_rounded, size: 18),
@@ -567,10 +568,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           controller: _controller,
           focusNode: _focusNode,
           hintText: searchPlaceholder,
-          textDirection: searchTextDirection(
-            value.text,
-            fallback: fieldDirection,
-          ),
+          textDirection: searchTextDirection(text, fallback: fieldDirection),
           onChanged: (val) {
             ref
                 .read(searchSuggestionControllerProvider.notifier)

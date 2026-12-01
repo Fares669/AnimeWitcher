@@ -735,33 +735,21 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
     int32_t w = pAImageDecoderHeaderInfo_getWidth(info);
     int32_t h = pAImageDecoderHeaderInfo_getHeight(info);
 
-    // Keep the decoder alive — recreating it per-tile (old code) was O(N_tiles) cost.
-    // The decoder is reused across all decode_region calls for this context.
-
-    // Pre-decode the full image to RGBA once — eliminates per-tile JPEG decompression.
-    // Tile requests become simple memory copies instead of full re-decompression.
-    pAImageDecoder_setAndroidBitmapFormat(decoder, 1); // ANDROID_BITMAP_FORMAT_RGBA_8888
-    size_t full_stride = (size_t)w * 4;
-    size_t full_buffer_size = full_stride * (size_t)h;
-    unsigned char* full_rgba = (unsigned char*)malloc(full_buffer_size);
-    if (full_rgba) {
-        int dr = pAImageDecoder_decodeImage(decoder, full_rgba, full_stride, full_buffer_size);
-        if (dr != 0) {
-            free(full_rgba);
-            full_rgba = NULL;
-        }
-    }
-    // Free the decoder — no longer needed after pre-decode
-    pAImageDecoder_delete(decoder);
-
     ImageDecoderContext* ctx = (ImageDecoderContext*)malloc(sizeof(ImageDecoderContext));
+    if (!ctx) {
+        pAImageDecoder_delete(decoder);
+        free(file_bytes);
+        return NULL;
+    }
     ctx->type = TYPE_NATIVE;
     ctx->width = w;
     ctx->height = h;
     ctx->android_mem.file_bytes = file_bytes;
     ctx->android_mem.file_size = size;
-    ctx->android_mem.cached_decoder = NULL;
-    ctx->android_mem.full_rgba = full_rgba;
+    // A dimensions-only request should not allocate a full-size RGBA image.
+    // Keep the metadata decoder (and its borrowed input) for the first tile.
+    ctx->android_mem.cached_decoder = decoder;
+    ctx->android_mem.full_rgba = NULL;
 
     if (crop_borders) {
         perform_android_autocrop(ctx);
@@ -772,18 +760,34 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
         ctx->crop_height = h;
     }
 
-    // A successful predecode needs only RGBA once optional crop analysis
-    // has finished and neither AImageDecoder borrows the compressed bytes.
-    // Keep the source buffer only when later tiles must use the fallback.
-    if (full_rgba) {
+    *out_width = ctx->crop_width;
+    *out_height = ctx->crop_height;
+    return ctx;
+}
+
+static void prepare_android_full_pixels(ImageDecoderContext* ctx) {
+    auto* decoder = ctx->android_mem.cached_decoder;
+    if (!decoder) return; // the cache already attempted a full decode
+
+    pAImageDecoder_setAndroidBitmapFormat(decoder, 1); // ANDROID_BITMAP_FORMAT_RGBA_8888
+    const size_t stride = (size_t)ctx->width * 4;
+    const size_t length = stride * (size_t)ctx->height;
+    auto* pixels = (unsigned char*)malloc(length);
+    if (pixels && pAImageDecoder_decodeImage(decoder, pixels, stride, length) != 0) {
+        free(pixels);
+        pixels = NULL;
+    }
+
+    // Only the fallback needs the compressed buffer once the first
+    // full-pixel attempt has ended. The decoder borrows it until deletion.
+    pAImageDecoder_delete(decoder);
+    ctx->android_mem.cached_decoder = NULL;
+    ctx->android_mem.full_rgba = pixels;
+    if (pixels) {
         free(ctx->android_mem.file_bytes);
         ctx->android_mem.file_bytes = NULL;
         ctx->android_mem.file_size = 0;
     }
-
-    *out_width = ctx->crop_width;
-    *out_height = ctx->crop_height;
-    return ctx;
 }
 
 bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int bottom, int sample_size, unsigned char* out_rgba_buffer) {
@@ -801,6 +805,8 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
     int dest_width  = (raw_right  - raw_left) / sample_size;
     int dest_height = (raw_bottom - raw_top)  / sample_size;
     if (dest_width <= 0 || dest_height <= 0) return false;
+
+    prepare_android_full_pixels(ctx);
 
     // Fast path: copy from pre-decoded RGBA buffer (no decompression)
     if (ctx->android_mem.full_rgba) {

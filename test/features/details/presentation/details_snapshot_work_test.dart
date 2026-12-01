@@ -35,10 +35,29 @@ class _History extends WatchHistory {
 
 class _Watch extends Fake implements EpisodeWatchRepository {
   bool firstWatched = false;
+  final updates = <List<Episode>>[];
+
+  @override
+  Future<void> setManyWatched(
+    String mainUrl,
+    Iterable<Episode> episodes,
+    bool watched,
+  ) async {
+    updates.add(episodes.toList(growable: false));
+    if (updates.last.any((e) => e.episode == 1)) firstWatched = watched;
+  }
 
   @override
   bool isWatched(String mainUrl, Episode episode) =>
       firstWatched && episode.url == 'episode://1';
+}
+
+class _Continue extends ContinueWatchingNotifier {
+  @override
+  List<HistoryItem> build() => const [];
+
+  @override
+  Future<void> remove(String url) async {}
 }
 
 class _Files extends DownloadedFiles {
@@ -97,6 +116,19 @@ class _CountedEpisode extends Episode {
   }
 }
 
+class _SelectionEpisode extends Episode {
+  _SelectionEpisode(int n, this.probe)
+    : super(name: 'Episode $n', url: 'episode://$n', season: 1, episode: n);
+
+  final _Reads probe;
+
+  @override
+  String get url {
+    probe.count++;
+    return super.url;
+  }
+}
+
 class _CountedProviderItem extends MultimediaItem {
   _CountedProviderItem(String url, this.reads)
     : super(
@@ -152,6 +184,7 @@ ProviderContainer _container(_Downloads downloads, _Watch watch, _Files files) {
       episodeSortAscendingProvider.overrideWith(_Sort.new),
       downloadsProvider.overrideWith(() => downloads),
       watchHistoryProvider.overrideWith(_History.new),
+      continueWatchingProvider.overrideWith(_Continue.new),
       episodeWatchRepositoryProvider.overrideWithValue(watch),
       downloadedFilesProvider.overrideWith(() => files),
     ],
@@ -313,4 +346,74 @@ void main() {
       expect(probe.count, stock ? 3202 : 2);
     },
   );
+  test(
+    'Details bulk watched action preserves an unchanged episode catalog',
+    () async {
+      final watch = _Watch();
+      final container = _container(_Downloads(), watch, _Files());
+      final episodes = [
+        for (var i = 1; i <= 1600; i++)
+          Episode(
+            name: 'Episode $i',
+            url: 'episode://$i',
+            episode: i,
+            season: 1,
+          ),
+      ];
+      final item = _title(episodes);
+      final controller = detailsControllerProvider(item.url);
+      addTearDown(container.listen(controller, (_, _) {}).close);
+      final notifier = container.read(controller.notifier);
+      await notifier.loadDetails(item);
+      final before = container.read(controller).seasonMap[1]!;
+      notifier.toggleEpisodeSelection(before.first);
+      await notifier.setSelectedEpisodesWatched(item.url, true);
+      final current = container.read(controller);
+      final replaced = identical(current.seasonMap[1], before) ? 0 : 1;
+      debugPrint(
+        'DETAILS0183 watched batch normalized row replacements=$replaced',
+      );
+      expect(
+        replaced,
+        const bool.fromEnvironment('AW_CYCLE0183_STOCK') ? 1 : 0,
+      );
+      expect(watch.updates.single.single, same(episodes.first));
+      expect(current.targetEpisode, same(episodes[1]));
+      expect(current.selectedEpisodeKeys, isEmpty);
+    },
+  );
+
+  test('Details bulk select all reuses the known complete selection', () async {
+    final watch = _Watch();
+    final container = _container(_Downloads(), watch, _Files());
+    final reads = _Reads();
+    final episodes = [
+      for (var i = 1; i <= 1600; i++) _SelectionEpisode(i, reads),
+    ];
+    final item = _title(episodes);
+    final controller = detailsControllerProvider(item.url);
+    addTearDown(container.listen(controller, (_, _) {}).close);
+    final notifier = container.read(controller.notifier);
+    await notifier.loadDetails(item);
+
+    notifier.selectAllEpisodes();
+    reads.count = 0;
+    await notifier.setSelectedEpisodesWatched(item.url, false);
+    debugPrint('DETAILS0184 all selected URL reads=${reads.count}');
+    expect(
+      reads.count,
+      const bool.fromEnvironment('AW_CYCLE0184_STOCK') ? 1600 : 0,
+    );
+    expect(watch.updates.single, orderedEquals(episodes));
+    expect(container.read(controller).selectedEpisodeKeys, isEmpty);
+
+    notifier.selectAllEpisodes();
+    notifier.toggleEpisodeSelection(episodes[12]);
+    notifier.toggleEpisodeSelection(episodes.last);
+    await notifier.setSelectedEpisodesWatched(item.url, false);
+    final partial = [...episodes]
+      ..removeAt(1599)
+      ..removeAt(12);
+    expect(watch.updates.last, orderedEquals(partial));
+  });
 }

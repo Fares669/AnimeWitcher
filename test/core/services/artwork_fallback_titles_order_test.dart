@@ -8,12 +8,14 @@ void main() {
   test('each queued title keeps its alias and original spelling across batches', () async {
     final titles = List.generate(26, (i) => 'MIXED-case عنوان ${790711 + i}');
     final requested = <List<String>>[];
+    final documents = <String>[];
     final dio = Dio()
       ..interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) {
             expect(options.uri.host, 'graphql.anilist.co');
             final body = options.data as Map<String, dynamic>;
+            documents.add(body['query'] as String);
             final vars = (body['variables'] as Map<String, dynamic>)
                 .cast<String, String>();
             requested.add(vars.values.toList());
@@ -54,5 +56,9 @@ void main() {
     ]);
     expect(requested.map((b) => b.length), [10, 10, 6]);
     expect(requested.expand((rows) => rows).toList(), titles);
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0027_BASELINE');
+    expect(documents[0], documents[1]);
+    expect(identical(documents[0], documents[1]), !baseline);
+    expect(documents[0], isNot(documents[2]));
   });
 }

@@ -67,6 +67,13 @@ List<MangaChapter> mangaChaptersInReadingOrder(
     chapters,
     reverseMixedNumbering: reverseMixedNumbering,
   );
+  return _detachedChapterOrder(chapters, order);
+}
+
+List<MangaChapter> _detachedChapterOrder(
+  List<MangaChapter> chapters,
+  _ChapterOrder order,
+) {
   switch (order) {
     case _ChapterOrder.source:
       return List<MangaChapter>.of(chapters);
@@ -95,7 +102,12 @@ List<List<MangaChapter>> mangaChapterRanges(
   List<MangaChapter> chapters, {
   int size = mangaChapterRangeSize,
 }) {
-  final ordered = mangaChaptersInReadingOrder(chapters);
+  final order = _chapterOrder(chapters, reverseMixedNumbering: true);
+  // A range sublist is itself detached. No need to copy the entire
+  // source-order catalog before taking its detached groups.
+  final ordered = order == _ChapterOrder.source
+      ? chapters
+      : _detachedChapterOrder(chapters, order);
   return <List<MangaChapter>>[
     for (var i = 0; i < ordered.length; i += size)
       ordered.sublist(i, (i + size).clamp(0, ordered.length)),
@@ -143,16 +155,30 @@ final class MangaChapterSearch {
   factory MangaChapterSearch(String query) {
     final needle = normalizeLocalizedDigits(query).trim().replaceAll(',', '.');
     final numeric = _numericQuery.hasMatch(needle);
+    final integerPrefix = numeric && needle.length < 10 && !needle.contains('.')
+        ? int.tryParse(needle)
+        : null;
     return MangaChapterSearch._(
       numeric ? needle : needle.toLowerCase(),
       numeric,
+      integerPrefix,
+      integerPrefix == null
+          ? null
+          : (integerPrefix == 0 ? 1 : integerPrefix * 10),
     );
   }
 
-  const MangaChapterSearch._(this._needle, this._numeric);
+  const MangaChapterSearch._(
+    this._needle,
+    this._numeric,
+    this._integerPrefix,
+    this._nextIntegerPrefix,
+  );
 
   final String _needle;
   final bool _numeric;
+  final int? _integerPrefix;
+  final int? _nextIntegerPrefix;
 
   /// An extension in the same mode cannot match a chapter omitted by [other].
   /// Switching modes is not monotonic: numbers and titles are different data.
@@ -163,6 +189,24 @@ final class MangaChapterSearch {
     if (_needle.isEmpty) return true;
     if (!_numeric) return chapter.name.toLowerCase().contains(_needle);
     final number = chapter.number;
+    final prefix = _integerPrefix;
+    if (prefix != null &&
+        number != null &&
+        number >= 0 &&
+        number <= 999999999 &&
+        number == number.truncateToDouble()) {
+      // Ordinary integer chapter numbers need no decimal string allocation.
+      // Keep fractional, signed, nonfinite and very large values on the
+      // exact formatting path used by the public matcher.
+      if (_needle.length > 1 && _needle.codeUnitAt(0) == 0x30) return false;
+      if (prefix == 0) return number == 0;
+      var candidate = number.toInt();
+      final upper = _nextIntegerPrefix!;
+      while (candidate >= upper) {
+        candidate ~/= 10;
+      }
+      return candidate == prefix;
+    }
     final label = number == null
         ? _numberInTitle
               .firstMatch(normalizeLocalizedDigits(chapter.name))

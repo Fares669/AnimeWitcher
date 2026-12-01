@@ -391,10 +391,14 @@ class _ScheduleGrid extends StatelessWidget {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: grid.padding,
           gridDelegate: grid.delegate,
+          // MoreCatalogCard already paints its image and labels in a boundary.
+          addRepaintBoundaries: false,
           itemCount: items.length + (isLoadingMore ? 1 : 0),
           itemBuilder: (context, index) {
             if (index >= items.length) {
-              return const Center(child: CircularProgressIndicator.adaptive());
+              return const RepaintBoundary(
+                child: Center(child: CircularProgressIndicator.adaptive()),
+              );
             }
             final item = items[index];
             return MoreCatalogCard(

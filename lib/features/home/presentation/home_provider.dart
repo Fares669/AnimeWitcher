@@ -126,8 +126,7 @@ class HomeData extends _$HomeData {
           if (entry.value is List)
             '${entry.key}': <MultimediaItem>[
               for (final item in entry.value as List)
-                if (item is Map)
-                  MultimediaItem.fromJson(Map<String, dynamic>.from(item)),
+                if (item is Map<String, dynamic>) MultimediaItem.fromJson(item),
             ],
       };
     } catch (_) {

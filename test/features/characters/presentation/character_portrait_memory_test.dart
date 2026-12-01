@@ -12,6 +12,7 @@ import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/characters/presentation/anime_characters_screen.dart';
 import 'package:animewitcher/features/characters/presentation/character_card.dart';
 import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
+import 'package:animewitcher/features/characters/presentation/character_portrait_image.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
@@ -564,6 +565,74 @@ void main() {
       expect(cache.statusForKey(standardKey).tracked, isTrue);
       expect(await _paintedColors(tester, _photos), (_top, _bottom));
     },
+  );
+
+  testWidgets(
+    'portraits share desktop image keys and respond to a different viewport width',
+    (tester) async {
+      final originalMode = highQualityArtwork.value;
+      highQualityArtwork.value = true;
+      tester.view.physicalSize = const Size(2560, 1440);
+      tester.view.devicePixelRatio = 2;
+      final cache = PaintingBinding.instance.imageCache;
+      void clear() => cache
+        ..clear()
+        ..clearLiveImages();
+      clear();
+      addTearDown(() {
+        tester.view.reset();
+        highQualityArtwork.value = originalMode;
+        clear();
+      });
+
+      const url = 'https://character.fixture.invalid/shared-desktop.png';
+      await tester.runAsync(() async {
+        await manager.putFile(
+          url,
+          await _png(1800, 2700),
+          fileExtension: 'png',
+        );
+      });
+      debugPrint('ARTWORK_0026_TEST_BEGIN');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Wrap(
+              children: [
+                for (var i = 0; i < 24; i++)
+                  SizedBox(
+                    width: 84,
+                    height: 120,
+                    child: CharacterPortraitImage(
+                      url: url,
+                      name: 'Character $i',
+                      radius: 8,
+                      standardWidth: 84,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      bool allExactly(int w, int h) {
+        final images = tester.widgetList<RawImage>(_photos).toList();
+        return images.length == 24 &&
+            images.every(
+              (image) => image.image!.width == w && image.image!.height == h,
+            );
+      }
+
+      await _waitFor(tester, () => allExactly(598, 896));
+      expect(cache.currentSize, 1);
+
+      tester.view.physicalSize = const Size(1960, 1440);
+      await _waitFor(tester, () => allExactly(512, 768));
+      expect(cache.currentSize, 2);
+      debugPrint('ARTWORK_0026_TEST_END');
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 
   testWidgets('bad and missing art keep the labelled fallback', (tester) async {

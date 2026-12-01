@@ -163,7 +163,11 @@ final homeMalRankingPageProvider =
     FutureProvider.family<ProviderMediaPage, MalRanking>((ref, ranking) async {
       final active = ref.watch(activeProviderProvider);
       if (active is! AnimeWitcherNativeProvider) {
-        return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
+        return const ProviderMediaPage(
+          items: [],
+          nextOffset: 0,
+          hasMore: false,
+        );
       }
       final storage = ref.read(storageServiceProvider);
       // Older snapshots did not preserve the source cursor after sparse pages.
@@ -270,7 +274,9 @@ final malTopTenProvider = FutureProvider<List<MultimediaItem>>((ref) async {
       final more = await loadMalRankingPage(ref, MalRanking.airing, offset);
       offset = more.nextOffset;
       for (final item in more.items) {
-        if (seen.add(item.url)) items.add(item);
+        if (!seen.add(item.url)) continue;
+        items.add(item);
+        if (items.length == 10) break;
       }
       if (!more.hasMore) break;
     }

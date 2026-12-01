@@ -51,6 +51,36 @@ class _Catalogue extends AnimeWitcherNativeProvider {
   }
 }
 
+class _RankReadCountingItem extends MultimediaItem {
+  _RankReadCountingItem(this.id)
+    : super(
+        title: 'Anime $id',
+        url: 'https://fixture.invalid/watch/$id',
+        posterUrl: '',
+      );
+
+  final int id;
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
+class _CountedTopTenCatalogue extends _Catalogue {
+  _CountedTopTenCatalogue() : super({for (var i = 1; i <= 20; i++) i});
+
+  final nextPage = [for (var i = 11; i <= 20; i++) _RankReadCountingItem(i)];
+
+  @override
+  Future<List<MultimediaItem>> getAnimesByMalIds(List<int> malIds) async {
+    if (malIds.first == 11) return nextPage;
+    return super.getAnimesByMalIds(malIds);
+  }
+}
+
 class _Alternate extends AnimeWitcherProvider {
   @override String get packageName => 'alternate';
   @override String get name => 'Alternate';
@@ -124,6 +154,45 @@ String _keptTop(String title, {String poster = ''}) => jsonEncode({
 });
 
 void main() {
+  test(
+    'search top ten does not inspect the suffix after filling its tenth spot',
+    () async {
+      final catalog = _CountedTopTenCatalogue();
+      final adapter = _RankingsAdapter((options) {
+        final page = (options.data as Map)['variables']['page'] as int;
+        return _rankingPage(
+          page == 1
+              ? [for (var i = 1; i <= 9; i++) i]
+              : [for (var i = 11; i <= 20; i++) i],
+          hasMore: true,
+        );
+      });
+      final dio = Dio()..httpClientAdapter = adapter;
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          activeProviderProvider.overrideWithValue(catalog),
+          dioClientProvider.overrideWithValue(dio),
+        ],
+      );
+      addTearDown(dio.close);
+      addTearDown(container.dispose);
+      final items = await container.read(malTopTenProvider.future);
+      expect(items.map((item) => item.title), [
+        for (var i = 1; i <= 9; i++) 'Anime $i',
+        'Anime 11',
+      ]);
+      expect(adapter.requests, hasLength(2));
+      final reads = catalog.nextPage.fold(
+        0,
+        (total, item) => total + item.urlReads,
+      );
+      // ignore: avoid_print
+      print('NAV0692 supplemental_rank_url_reads=$reads');
+      expect(reads, 1);
+    },
+  );
+
   test('native ranking is hidden when another anime provider is active', () async {
     final native = _Catalogue({1});
     final alternate = _Alternate();

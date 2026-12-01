@@ -12,6 +12,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/features/more/presentation/broadcast_schedule_screen.dart';
+import 'package:animewitcher/features/more/presentation/more_catalog_card.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
@@ -86,6 +87,61 @@ Future<void> _choose(WidgetTester tester, String day) async {
 }
 
 void main() {
+  testWidgets(
+    'broadcast grid does not add a repaint layer around each bounded card',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final provider = _ScheduleProvider();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [activeProviderProvider.overrideWithValue(provider)],
+          child: const MaterialApp(
+            locale: Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: BroadcastScheduleScreen(),
+          ),
+        ),
+      );
+      await _frames(tester);
+      final current = provider.calls.single;
+      provider.finish(current, 'layer');
+      await tester.pumpAndSettle();
+      final cards = find
+          .byType(MoreCatalogCard)
+          .hitTestable()
+          .evaluate()
+          .toList();
+      expect(cards.length, greaterThan(1));
+      expect(find.text('${current.day} layer 0').hitTestable(), findsWidgets);
+      final redundantLayers = <int>[];
+      for (final card in cards) {
+        var layers = 0;
+        card.visitAncestorElements((ancestor) {
+          if (ancestor.widget is GridView) return false;
+          if (ancestor.widget is RepaintBoundary) layers++;
+          return true;
+        });
+        redundantLayers.add(layers);
+      }
+      debugPrint(
+        'NAV0693 broadcast_visible_cards=${cards.length} '
+        'extra_grid_boundaries=${redundantLayers.join(",")}',
+      );
+      expect(redundantLayers.every((count) => count == 0), isTrue);
+      expect(
+        find.descendant(
+          of: find.byType(MultimediaCard).first,
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
+      expect(provider.calls, hasLength(1));
+    },
+  );
+
   _addAppendCase();
   _addAppendCase(changeMetadata: true);
   for (final size in [const Size(390, 844), const Size(1260, 900)]) {

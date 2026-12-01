@@ -1,0 +1,87 @@
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/search/presentation/search_provider.dart';
+import 'package:animewitcher/features/search/presentation/search_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_search_field.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
+
+class _FixtureResults extends PagedSearchNotifier {
+  @override
+  SearchAggregateState build() => const SearchAggregateState();
+}
+
+void main() {
+  testWidgets('handset cursor updates do not rebuild the search field shell', (
+    tester,
+  ) async {
+    final original = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.reset();
+      debugDefaultTargetPlatformOverride = original;
+    });
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(null),
+        extensionManagerProvider.overrideWithValue(const []),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        searchPagedResultsProvider.overrideWith(_FixtureResults.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(searchQueryProvider.notifier).set('fixture');
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: SearchScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final shell = find.byType(AppSearchField);
+    final field = find.byType(EditableText);
+    final controller = tester.widget<EditableText>(field).controller;
+    var previous = tester.widget<AppSearchField>(shell);
+    expect(previous.textDirection, TextDirection.ltr);
+    var replacements = 0;
+    for (var offset = 1; offset <= 6; offset++) {
+      controller.selection = TextSelection.collapsed(offset: offset);
+      await tester.pump();
+      final current = tester.widget<AppSearchField>(shell);
+      if (!identical(previous, current)) replacements++;
+      previous = current;
+      expect(
+        tester.widget<EditableText>(field).controller.selection.baseOffset,
+        offset,
+      );
+    }
+    debugPrint(
+      'NAV0691 selection_moves=6 field_shell_replacements=$replacements',
+    );
+    expect(replacements, 0);
+    controller.value = const TextEditingValue(
+      text: 'ناروتو',
+      selection: TextSelection.collapsed(offset: 6),
+    );
+    await tester.pump();
+    expect(
+      tester.widget<AppSearchField>(shell).textDirection,
+      TextDirection.rtl,
+    );
+  });
+}

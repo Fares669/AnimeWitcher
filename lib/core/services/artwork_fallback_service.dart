@@ -641,6 +641,26 @@ class ArtworkFallbackService {
     return (covers: covers, banners: banners);
   }
 
+  // Every title alias uses the same fields. Cache at most one document for
+  // each batch length; titles themselves always live in fresh variables.
+  static final _titleDocuments = List<String?>.filled(
+    _titlesPerQuery + 1,
+    null,
+  );
+
+  static String _titleDocument(int count) {
+    final params = <String>[];
+    final fields = <String>[];
+    for (var i = 0; i < count; i++) {
+      params.add('\$t$i: String');
+      fields.add(
+        't$i: Page(perPage: 1) { media(search: \$t$i, type: ANIME) { '
+        'coverImage { extraLarge large medium } } }',
+      );
+    }
+    return 'query (${params.join(', ')}) { ${fields.join(' ')} }';
+  }
+
   /// Searches are aliased into one document. `Page` is used rather than a bare
   /// `Media` because a search that matches nothing then yields an empty list
   /// instead of a 404, which would discard every other result in the batch.
@@ -648,21 +668,12 @@ class ArtworkFallbackService {
     List<String> keys,
     List<String> texts,
   ) async {
-    final params = <String>[];
-    final fields = <String>[];
-    final variables = <String, dynamic>{};
-    for (var i = 0; i < keys.length; i++) {
-      params.add('\$t$i: String');
-      fields.add(
-        't$i: Page(perPage: 1) { media(search: \$t$i, type: ANIME) { '
-        'coverImage { extraLarge large medium } } }',
-      );
-      variables['t$i'] = texts[i];
-    }
-
+    final count = keys.length;
     final response = await _post(<String, dynamic>{
-      'query': 'query (${params.join(', ')}) { ${fields.join(' ')} }',
-      'variables': variables,
+      'query': _titleDocuments[count] ??= _titleDocument(count),
+      'variables': <String, dynamic>{
+        for (var i = 0; i < count; i++) 't$i': texts[i],
+      },
     });
     final data = response?['data'];
     final out = <String, String>{};
@@ -718,6 +729,9 @@ class ArtworkFallbackService {
     // since TVDB sometimes refuses poster requests.
     final images = data['images'];
     final banner = needBanner ? _pickWideAniZipImage(images) : null;
+    // A wide-only request is complete if AniZip has its backdrop. Kitsu
+    // metadata cannot change that preference, and no poster was requested.
+    if (!needCover && banner != null) return (cover: null, banner: banner);
     final needKitsuCover = needBanner && banner == null;
     final mappings = data['mappings'];
     final kitsuId = mappings is Map ? mappings['kitsu_id'] : null;

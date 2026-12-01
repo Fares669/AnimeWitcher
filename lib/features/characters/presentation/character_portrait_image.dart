@@ -32,6 +32,21 @@ class CharacterPortraitImage extends StatelessWidget {
   final double standardWidth;
   final ui.FilterQuality filterQuality;
 
+  // The hero and cast cards use the same desktop viewport budget. Retain
+  // only its latest column count across simultaneous mounts.
+  static double? _desktopWidth;
+  static int _desktopColumns = ResponsiveBreakpoints.desktopAnimeMinColumns;
+
+  static int _desktopColumnsFor(double width) {
+    if (_desktopWidth == width) return _desktopColumns;
+    final columns = ResponsiveBreakpoints.desktopLandscapeColumnsFor(
+      width - ResponsiveBreakpoints.desktopReferenceHorizontalPadding * 2,
+      spacing: ResponsiveBreakpoints.desktopReferenceSpacing,
+    );
+    _desktopWidth = width;
+    return _desktopColumns = columns;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (url.isEmpty) return ThumbnailErrorPlaceholder(label: name);
@@ -73,7 +88,7 @@ class CharacterPortraitImage extends StatelessWidget {
         final columns = view == null
             ? null
             : ResponsiveBreakpoints.isDesktopLandscape(context)
-            ? ResponsiveBreakpoints.desktopLandscapeColumnsForViewport(context)
+            ? _desktopColumnsFor(view.width)
             : ResponsiveBreakpoints.isHandsetLandscape(context)
             ? ResponsiveBreakpoints.handsetLandscapeAnimeColumns
             : ResponsiveBreakpoints.isHandset(context)

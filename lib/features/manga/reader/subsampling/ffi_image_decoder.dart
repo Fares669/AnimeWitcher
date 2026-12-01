@@ -379,10 +379,7 @@ class FfiImageDecoder {
         final action = message['action'] as String?;
         final params = message['params'];
         if (params is! DecodeParams) {
-          responsePort.send(<String, dynamic>{
-            'success': false,
-            'error': 'Invalid decode params',
-          });
+          responsePort.send(const _DecodeReply(error: 'Invalid decode params'));
           return;
         }
 
@@ -414,11 +411,12 @@ class FfiImageDecoder {
               hPtr,
             );
             if (newCtx.address == 0) {
-              responsePort.send({
-                'success': false,
-                'error':
-                    "Failed to initialize decoder for file: ${params.filePath}",
-              });
+              responsePort.send(
+                _DecodeReply(
+                  error:
+                      "Failed to initialize decoder for file: ${params.filePath}",
+                ),
+              );
               return;
             }
             ctx = newCtx;
@@ -428,10 +426,9 @@ class FfiImageDecoder {
             imgHeight = hPtr.value;
             cachedDimensions[key] = [imgWidth, imgHeight];
           } catch (e) {
-            responsePort.send({
-              'success': false,
-              'error': "Error initializing FFI decoder: $e",
-            });
+            responsePort.send(
+              _DecodeReply(error: "Error initializing FFI decoder: $e"),
+            );
             return;
           } finally {
             calloc.free(pathPtr);
@@ -448,11 +445,7 @@ class FfiImageDecoder {
         }
 
         if (action == 'getDimensions') {
-          responsePort.send({
-            'success': true,
-            'width': imgWidth,
-            'height': imgHeight,
-          });
+          responsePort.send(_DecodeReply(width: imgWidth, height: imgHeight));
           return;
         }
 
@@ -478,19 +471,22 @@ class FfiImageDecoder {
 
           if (!success) {
             calloc.free(rgbaBuffer);
-            responsePort.send({'error': "Region decoding failed."});
+            responsePort.send(
+              const _DecodeReply(error: "Region decoding failed."),
+            );
             return;
           }
 
-          responsePort.send({
-            'success': true,
-            'pointerAddress': rgbaBuffer.address,
-            'width': imgWidth,
-            'height': imgHeight,
-          });
+          responsePort.send(
+            _DecodeReply(
+              pointerAddress: rgbaBuffer.address,
+              width: imgWidth,
+              height: imgHeight,
+            ),
+          );
         } catch (e) {
           calloc.free(rgbaBuffer);
-          responsePort.send({'success': false, 'error': "FFI error: $e"});
+          responsePort.send(_DecodeReply(error: "FFI error: $e"));
         }
       } else if (message == 'clearCache' || message == 'dispose') {
         clearCache();
@@ -570,17 +566,7 @@ class FfiImageDecoder {
     // Sort once before dispatching, not per iteration.
     // Priority: getDimensions first, then high sampleSize (base layer), LIFO within.
     if (_queue.length > 1) {
-      _queue.sort((a, b) {
-        final aPriority = a.action == 'getDimensions'
-            ? 1000
-            : a.params.sampleSize;
-        final bPriority = b.action == 'getDimensions'
-            ? 1000
-            : b.params.sampleSize;
-        return bPriority.compareTo(
-          aPriority,
-        ); // descending: highest priority last for removeLast
-      });
+      _queue.sort((a, b) => b.priority.compareTo(a.priority));
     }
 
     while (_activeJobs < _maxConcurrent && _queue.isNotEmpty) {
@@ -608,15 +594,13 @@ class FfiImageDecoder {
         final current = generation == _workerGeneration;
         if (current) _activeJobs--;
         var transferred = false;
-        if (response is Map<String, dynamic> && response['success'] == true) {
+        if (response is _DecodeReply && response.error == null) {
           if (job.action == 'getDimensions') {
             job.completer.complete(
-              current
-                  ? [response['width'] as int, response['height'] as int]
-                  : null,
+              current ? [response.width, response.height] : null,
             );
           } else {
-            final pointerAddress = response['pointerAddress'] as int?;
+            final pointerAddress = response.pointerAddress;
             if (current && pointerAddress != null) {
               transferred = true;
               job.completer.complete(
@@ -629,8 +613,8 @@ class FfiImageDecoder {
                   },
                   job.params.pixelWidth,
                   job.params.pixelHeight,
-                  width: response['width'] as int,
-                  height: response['height'] as int,
+                  width: response.width,
+                  height: response.height,
                 ),
               );
             } else {
@@ -640,16 +624,14 @@ class FfiImageDecoder {
               job.completer.complete(null);
             }
           }
-        } else if (response is Map<String, dynamic>) {
+        } else if (response is _DecodeReply) {
           if (kDebugMode && current) {
-            debugPrint('Image job failed: ${response['error']}');
+            debugPrint('Image job failed: ${response.error}');
           }
           if (job.action == 'getDimensions' || !current) {
             job.completer.complete(null);
           } else {
-            job.completer.complete(
-              DecodeResult(error: response['error'] as String?),
-            );
+            job.completer.complete(DecodeResult(error: response.error));
           }
         } else {
           job.completer.complete(null);
@@ -733,20 +715,37 @@ class FfiImageDecoder {
   }
 }
 
+// Only these same-code isolates consume the reply. A typed payload
+// avoids building and probing a string-keyed map for every decoded tile.
+final class _DecodeReply {
+  const _DecodeReply({
+    this.width = 0,
+    this.height = 0,
+    this.pointerAddress,
+    this.error,
+  });
+
+  final int width;
+  final int height;
+  final int? pointerAddress;
+  final String? error;
+}
+
 class _DecodeJob {
   final DecodeParams params;
   final Completer<dynamic> completer;
   final Object? cancelToken;
   final String? action;
+  final int priority;
 
-  int get pixelBytes => action == 'getDimensions' ? 0 : params.pixelBytes;
+  late final int pixelBytes = action == 'getDimensions' ? 0 : params.pixelBytes;
 
   _DecodeJob({
     required this.params,
     required this.completer,
     this.cancelToken,
     this.action,
-  });
+  }) : priority = action == 'getDimensions' ? 1000 : params.sampleSize;
 }
 
 final ffiImageDecoder = FfiImageDecoder();

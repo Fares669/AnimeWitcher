@@ -175,6 +175,7 @@ class DetailsController extends _$DetailsController {
   int _loadGeneration = 0;
   int _catalogFilterGeneration = 0;
   bool? _hidesEcchiAtLoad;
+  ({Map<int, List<Episode>> catalog, Set<String> keys})? _completeSelection;
   List<Episode>? _lastPlaybackInput;
   List<Episode>? _canonicalPlaybackRows;
 
@@ -264,6 +265,7 @@ class DetailsController extends _$DetailsController {
   }
 
   void toggleEpisodeSelection(Episode episode) {
+    _completeSelection = null;
     final next = Set<String>.from(state.selectedEpisodeKeys);
     final key = episodeSelectionKey(episode);
 
@@ -275,19 +277,37 @@ class DetailsController extends _$DetailsController {
   }
 
   void selectAllEpisodes() {
-    final allEpisodeKeys = state.seasonMap.values
+    final catalog = state.seasonMap;
+    final allEpisodeKeys = catalog.values
         .expand((episodes) => episodes)
         .map(episodeSelectionKey)
         .toSet();
 
-    if (allEpisodeKeys.isEmpty) {
-      return;
-    }
+    if (allEpisodeKeys.isEmpty) return;
 
+    _completeSelection = (catalog: catalog, keys: allEpisodeKeys);
     state = state.copyWith(selectedEpisodeKeys: allEpisodeKeys);
   }
 
+  /// Materialize the user's chosen rows in the catalog's original order.
+  List<Episode> selectedEpisodes() {
+    final catalog = state.seasonMap;
+    final keys = state.selectedEpisodeKeys;
+    if (keys.isEmpty) return const <Episode>[];
+    final rows = catalog.values.expand((episodes) => episodes);
+    final complete = _completeSelection;
+    if (complete != null &&
+        identical(complete.catalog, catalog) &&
+        identical(complete.keys, keys)) {
+      return rows.toList(growable: false);
+    }
+    return rows
+        .where((episode) => keys.contains(episodeSelectionKey(episode)))
+        .toList(growable: false);
+  }
+
   void clearEpisodeSelection() {
+    _completeSelection = null;
     if (state.selectedEpisodeKeys.isEmpty) {
       return;
     }
@@ -300,14 +320,9 @@ class DetailsController extends _$DetailsController {
       return;
     }
 
-    final selectedKeys = Set<String>.from(state.selectedEpisodeKeys);
+    final selection = selectedEpisodes();
 
-    final selectedEpisodes = state.seasonMap.values
-        .expand((episodes) => episodes)
-        .where((episode) => selectedKeys.contains(episodeSelectionKey(episode)))
-        .toList(growable: false);
-
-    if (selectedEpisodes.isEmpty) {
+    if (selection.isEmpty) {
       clearEpisodeSelection();
       return;
     }
@@ -315,15 +330,10 @@ class DetailsController extends _$DetailsController {
     final contextItem = state.item;
     final watchRepo = ref.read(episodeWatchRepositoryProvider);
     if (contextItem == null) {
-      await watchRepo.setManyWatched(mainUrl, selectedEpisodes, watched);
+      await watchRepo.setManyWatched(mainUrl, selection, watched);
       await ref.read(continueWatchingProvider.notifier).remove(mainUrl);
     } else {
-      await setEpisodesWatchedFor(
-        watchRepo,
-        contextItem,
-        selectedEpisodes,
-        watched,
-      );
+      await setEpisodesWatchedFor(watchRepo, contextItem, selection, watched);
       await ref
           .read(continueWatchingProvider.notifier)
           .removeForItem(contextItem);
@@ -333,14 +343,10 @@ class DetailsController extends _$DetailsController {
       return;
     }
 
-    state = state.copyWith(selectedEpisodeKeys: const <String>{});
+    clearEpisodeSelection();
 
-    final currentDetails = state.details.asData?.value;
-    if (currentDetails != null) {
-      final currentEpisodes =
-          state.episodes.asData?.value ?? currentDetails.episodes;
-      _processEpisodes(currentEpisodes, currentDetails, isInitial: false);
-    }
+    // The local batch changed watch flags, not the episode catalog.
+    _refreshPlaybackTarget();
   }
 
   void setDubStatus(DubStatus status) {
@@ -1156,6 +1162,7 @@ class DetailsController extends _$DetailsController {
     MultimediaItem contextItem, {
     bool isInitial = false,
   }) {
+    _completeSelection = null;
     if (episodes == null || episodes.isEmpty) {
       _lastPlaybackInput = null;
       _canonicalPlaybackRows = null;
