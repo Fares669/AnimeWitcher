@@ -963,6 +963,46 @@ void main() {
     );
   });
 
+  test('repeated chapter pause samples each settled child once per scan', () async {
+    final temp = await Directory.systemTemp.createTemp('aw_manga_paused_');
+    addTearDown(() => temp.delete(recursive: true));
+    final starter = _FakePageStarter();
+    final transport = MangaChapterTransportV2(startPage: starter.start);
+    final handle = await transport.start(
+      MangaChapterTransportSpecV2(
+        taskId: 'chapter-paused',
+        mangaId: 'm1',
+        chapterId: 'paused',
+        destinationDirectory: temp.path,
+        pages: List.generate(
+          4,
+          (index) => MangaPage(
+            index: index,
+            imageUrl: 'https://cdn.test/$index.webp',
+          ),
+        ),
+        maxConcurrentPages: 4,
+        retries: 2,
+      ),
+    );
+    addTearDown(handle.dispose);
+    await starter.waitUntilStarted(3);
+    expect(await handle.pause(), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(handle.current.status, DownloadTransportStatus.paused);
+    for (final page in starter.handles.values) {
+      page.currentReads = 0;
+    }
+
+    expect(await handle.pause(), isTrue);
+    expect(handle.current.status, DownloadTransportStatus.paused);
+    expect(
+      starter.handles.values.map((page) => page.currentReads),
+      everyElement(lessThanOrEqualTo(3)),
+    );
+    expect(await handle.cancel(), isTrue);
+  });
+
   test('canceled early page reopens the earliest available slot', () async {
     final temp = await Directory.systemTemp.createTemp('aw_manga_rewind_');
     addTearDown(() => temp.delete(recursive: true));

@@ -798,9 +798,11 @@ List<List<int>> mangaReaderPageSpreads({
 }) {
   if (pageCount <= 0) return const <List<int>>[];
   final result = <List<int>>[];
-  final boundaries = <int>[0, ...sectionStarts.where((i) => i > 0 && i < pageCount), pageCount]
-    ..sort();
-  final starts = boundaries.toSet().toList()..sort();
+  final starts = <int>{
+    0,
+    ...sectionStarts.where((i) => i > 0 && i < pageCount),
+    pageCount,
+  }.toList()..sort();
   for (var section = 0; section + 1 < starts.length; section++) {
     final end = starts[section + 1];
     var index = starts[section];

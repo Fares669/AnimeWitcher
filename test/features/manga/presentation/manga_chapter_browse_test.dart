@@ -73,6 +73,29 @@ void main() {
       expect(mangaChapterRangeLabel(ranges[2], 2), '101–120');
     });
 
+    test('reading order matches numeric sort with ties and shuffled input', () {
+      final chapters = [
+        for (var i = 48; i >= 0; i--) _chapter((i * 13) % 17),
+      ];
+      final expected = [...chapters]
+        ..sort((a, b) => a.number!.compareTo(b.number!));
+      expect(mangaChaptersInReadingOrder(chapters), orderedEquals(expected));
+    });
+
+    test('descending numbered ends still reverse an unnumbered special', () {
+      const special = MangaChapter(
+        id: 'special',
+        mangaId: 'm1',
+        url: 'https://example.test/special',
+        name: 'Special',
+      );
+      final descending = [_chapter(2), special, _chapter(1)];
+      expect(
+        mangaChaptersInReadingOrder(descending),
+        orderedEquals(descending.reversed),
+      );
+    });
+
     test('a typed number finds that chapter, or the next one there is', () {
       final gappy = <MangaChapter>[_chapter(1), _chapter(2), _chapter(5)];
       expect(mangaChapterForNumber(gappy, 2)?.id, 'c2');

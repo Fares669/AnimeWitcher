@@ -709,11 +709,10 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
 
   bool _allPagesPaused() =>
       _startingIndexes.isEmpty &&
-      _pageHandles.values.every(
-        (handle) =>
-            handle.current.isFinal ||
-            handle.current.status == DownloadTransportStatus.paused,
-      );
+      _pageHandles.values.every((handle) {
+        final page = handle.current;
+        return page.isFinal || page.status == DownloadTransportStatus.paused;
+      });
 
   Future<void> _cancelPageAndWaitForSettlement(
     DownloadTransportHandle handle,
@@ -760,13 +759,13 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
     await Future.wait(_startingPages.values.toList(growable: false));
     if (_current.isFinal) return false;
 
-    final handles = _pageHandles.values
-        .where((handle) => !handle.current.isFinal)
-        .toList(growable: false);
-    final handlesToPause = handles
-        .where((handle) =>
-            handle.current.status != DownloadTransportStatus.paused)
-        .toList(growable: false);
+    final handlesToPause = <DownloadTransportHandle>[];
+    for (final handle in _pageHandles.values) {
+      final page = handle.current;
+      if (!page.isFinal && page.status != DownloadTransportStatus.paused) {
+        handlesToPause.add(handle);
+      }
+    }
     final results = await Future.wait<bool>(
       handlesToPause.map((handle) => handle.pause()),
     );

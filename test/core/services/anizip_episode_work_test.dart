@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:dio/dio.dart';
@@ -102,4 +104,77 @@ void main() {
       }
     },
   );
+  test(
+    'concurrent seasons and artwork share the same AniList mapping request',
+    () async {
+      const id = 196027635;
+      final dio = Dio();
+      addTearDown(() => dio.close(force: true));
+      final started = Completer<void>();
+      final requests =
+          <({RequestOptions options, RequestInterceptorHandler handler})>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            requests.add((options: options, handler: handler));
+            if (!started.isCompleted) started.complete();
+          },
+        ),
+      );
+      final service = AniZipService(dio: dio);
+      final season = service.fetchSeasonMapping(id);
+      final artwork = service.enrichEpisodes(
+        MultimediaItem(
+          title: 'fixture',
+          url: '',
+          posterUrl: '',
+          syncData: {'anilist_id': '$id'},
+        ),
+        [Episode(name: 'fixture', url: 'fixture:1', season: 1, episode: 1)],
+      );
+      await started.future.timeout(const Duration(seconds: 4));
+      await Future<void>.delayed(Duration.zero);
+
+      final count = requests.length;
+      for (final request in requests) {
+        expect(request.options.path, '/mappings');
+        expect(request.options.queryParameters['anilist_id'].toString(), '$id');
+        request.handler.resolve(
+          Response<Map<String, dynamic>>(
+            requestOptions: request.options,
+            statusCode: 200,
+            data: {
+              'episodes': {
+                '1': {
+                  'seasonNumber': 4,
+                  'episodeNumber': 1,
+                  'image': 'fixture-poster',
+                },
+              },
+            },
+          ),
+        );
+      }
+      expect((await season)?.seasonNumber, 4);
+      expect((await artwork)?.single.posterUrl, 'fixture-poster');
+      expect(count, 1);
+    },
+  );
+  test('ordered TV season selection skips unusable or later episode rows', () {
+    final episodes = <String, dynamic>{
+      '10': {'seasonNumber': 8},
+      '2': {'seasonNumber': 0},
+      '5': {'seasonNumber': 4, 'episodeNumber': 20},
+      '6': {'seasonNumber': 'malformed later episode'},
+    };
+    final mapping = aniZipMappingFromJson({'episodes': episodes});
+    expect(mapping?.seasonNumber, 4);
+    expect(mapping?.episodeNumber, 20);
+
+    episodes['1'] = {'seasonNumber': 'malformed earlier episode'};
+    expect(
+      () => aniZipMappingFromJson({'episodes': episodes}),
+      throwsA(isA<TypeError>()),
+    );
+  });
 }

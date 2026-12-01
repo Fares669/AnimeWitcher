@@ -23,9 +23,9 @@ MangaPageImageTier mangaPageImageTier({
   required MangaPage page,
   required bool expand,
 }) {
-  final uri = Uri.tryParse(page.imageUrl);
-  final path = (uri?.path ?? page.imageUrl).toLowerCase();
-  if (path.endsWith('.gif')) return MangaPageImageTier.animated;
+  if (_isAnimatedMangaPage(page.imageUrl, Uri.tryParse(page.imageUrl))) {
+    return MangaPageImageTier.animated;
+  }
   return expand
       ? MangaPageImageTier.pagedSubsampling
       : MangaPageImageTier.continuousSubsampling;
@@ -42,10 +42,18 @@ ScaleType mangaReaderMinimumScaleType(MangaReaderScaleType scaleType) =>
       MangaReaderScaleType.smartFit => ScaleType.smartFit,
     };
 
-ImageProvider<Object> mangaPageImageProvider(MangaPage page) {
-  final uri = Uri.tryParse(page.imageUrl);
-  return uri != null && uri.scheme == 'file'
-      ? FileImage(File.fromUri(uri))
+bool _isAnimatedMangaPage(String url, Uri? uri) =>
+    (uri?.path ?? url).toLowerCase().endsWith('.gif');
+
+File? _mangaPageFile(Uri? uri) =>
+    uri != null && uri.scheme == 'file' ? File.fromUri(uri) : null;
+
+ImageProvider<Object> mangaPageImageProvider(MangaPage page) =>
+    _providerForMangaPage(page, _mangaPageFile(Uri.tryParse(page.imageUrl)));
+
+ImageProvider<Object> _providerForMangaPage(MangaPage page, File? file) {
+  return file != null
+      ? FileImage(file)
       : CachedNetworkImageProvider(
           page.imageUrl,
           headers: mangaImageRequestHeaders(page.headers),
@@ -84,12 +92,14 @@ class _MangaPageImageState extends State<MangaPageImage> {
   Size? _imageSize;
   int _retryEpoch = 0;
   bool _loadSettledNotified = false;
-  late ImageProvider<Object> _provider;
+  late ImageProvider<Object> _imageProvider;
+  File? _localFile;
+  late bool _useSubsampling;
 
   @override
   void initState() {
     super.initState();
-    _provider = _createImageProvider(widget.page);
+    _updateSource();
   }
 
   // A strip — webtoon, the continuous modes — is always as wide as the
@@ -109,18 +119,13 @@ class _MangaPageImageState extends State<MangaPageImage> {
               MangaReaderScaleType.smartFit => BoxFit.contain,
             });
 
-  bool get _useSubsampling =>
-      mangaPageImageTier(page: widget.page, expand: widget.expand) !=
-      MangaPageImageTier.animated;
-
-  ImageProvider<Object> _createImageProvider(MangaPage page) =>
-      mangaPageImageProvider(page);
-
-  ImageProvider<Object> get _imageProvider => _provider;
-
-  String? get _resolvedFilePath {
-    final uri = Uri.tryParse(widget.page.imageUrl);
-    return uri != null && uri.scheme == 'file' ? File.fromUri(uri).path : null;
+  void _updateSource() {
+    // Props such as zoom and filters may rebuild an unchanged page.
+    final page = widget.page;
+    final uri = Uri.tryParse(page.imageUrl);
+    _localFile = _mangaPageFile(uri);
+    _useSubsampling = !_isAnimatedMangaPage(page.imageUrl, uri);
+    _imageProvider = _providerForMangaPage(page, _localFile);
   }
 
   @override
@@ -134,7 +139,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.page.imageUrl != widget.page.imageUrl ||
         !mapEquals(oldWidget.page.headers, widget.page.headers)) {
-      _provider = _createImageProvider(widget.page);
+      _updateSource();
       _imageSize = null;
       _loadSettledNotified = false;
       _retryEpoch++;
@@ -200,8 +205,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
   }
 
   Future<void> _retry() async {
-    final uri = Uri.tryParse(widget.page.imageUrl);
-    if (uri == null || uri.scheme != 'file') {
+    if (_localFile == null) {
       await CachedNetworkImage.evictFromCache(widget.page.imageUrl);
     }
     if (!mounted) return;
@@ -236,10 +240,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
 
   @override
   Widget build(BuildContext context) {
-    final uri = Uri.tryParse(widget.page.imageUrl);
-    final localFile = uri != null && uri.scheme == 'file'
-        ? File.fromUri(uri)
-        : null;
+    final localFile = _localFile;
     if (localFile != null && !localFile.existsSync()) {
       return _errorView(context);
     }
@@ -268,7 +269,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
             'reader-subsampling-${widget.page.imageUrl}-$_retryEpoch',
           ),
           image: _imageProvider,
-          resolvedFilePath: _resolvedFilePath,
+          resolvedFilePath: localFile?.path,
           cropBorders: widget.settings.cropBorders,
           minimumScaleType: mangaReaderMinimumScaleType(
             widget.settings.scaleType,
@@ -292,7 +293,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
       } else {
         image = MangaMinSubsamplingImage(
           image: _imageProvider,
-          resolvedFilePath: _resolvedFilePath,
+          resolvedFilePath: localFile?.path,
           settings: widget.settings,
           minimumScaleType: ScaleType.fitWidth,
           rotation: quarterTurns * 90,

@@ -85,6 +85,16 @@ void main() {
     expect(target?.chapter.id, 'a');
   });
 
+  test('resume keeps mixed numbering in source order even when descending', () {
+    final firstListed = _chapter('later', 9);
+    final target = mangaResumeTarget(
+      [firstListed, _chapter('special', null), _chapter('earlier', 1)],
+      (_) => null,
+    );
+    expect(target?.chapter, same(firstListed));
+    expect(target?.kind, MangaResumeKind.start);
+  });
+
   test('resume only queries progress until the target is definitive', () {
     final observed = <String>[];
     final progress = {'1': _progress('1', read: true), '2': _progress('2')};

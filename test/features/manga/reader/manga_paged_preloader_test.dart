@@ -38,6 +38,29 @@ void main() {
   );
 
   test(
+    'the capped window preserves order and reuses the bounded overlap',
+    () async {
+      final fetched = <int>[];
+      final loader = MangaPagedPreloader(
+        fetch: (page) async {
+          fetched.add(page.index);
+        },
+      );
+      addTearDown(loader.dispose);
+      final chapter = _chapter(50);
+
+      loader.update(chapter, firstVisible: 48, lastVisible: 49, distance: 30);
+      await _yield();
+      expect(fetched, [for (var index = 47; index >= 28; index--) index]);
+
+      fetched.clear();
+      loader.update(chapter, firstVisible: 46, lastVisible: 47, distance: 30);
+      await _yield();
+      expect(fetched, [48, 49, 27, 26]);
+    },
+  );
+
+  test(
     'rapid jumps replace queued work without overlapping transfers',
     () async {
       final requested = <String>[];

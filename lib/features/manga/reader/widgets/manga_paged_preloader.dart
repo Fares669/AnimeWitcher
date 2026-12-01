@@ -35,13 +35,20 @@ class MangaPagedPreloader {
     if (!identical(_pages, pages)) _ready.clear();
     _pages = pages;
     final window = distance.clamp(0, 20);
-    _wanted = [
-      for (var step = 1; step <= window; step++) ...[
-        if (lastVisible + step < pages.length) lastVisible + step,
-        if (firstVisible - step >= 0) firstVisible - step,
-      ],
-    ];
-    _ready.retainAll(_wanted.toSet());
+    final wanted = <int>[];
+    for (var step = 1; step <= window; step++) {
+      final forward = lastVisible + step;
+      final backward = firstVisible - step;
+      if (forward < pages.length) wanted.add(forward);
+      if (backward >= 0) wanted.add(backward);
+    }
+    _wanted = wanted;
+    _ready.removeWhere((index) {
+      final forward = index - lastVisible;
+      final backward = firstVisible - index;
+      return !(forward > 0 && forward <= window && index < pages.length) &&
+          !(backward > 0 && backward <= window && index >= 0);
+    });
     if (!_running && _wanted.isNotEmpty) _drain();
   }
 

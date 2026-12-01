@@ -9,18 +9,51 @@ const int mangaChapterRangeSize = 50;
 
 /// The chapters in reading order, lowest number first. A source that leaves
 /// any chapter without a number keeps its own order, reversed when it lists
-/// the newest first.
-List<MangaChapter> mangaChaptersInReadingOrder(List<MangaChapter> chapters) {
+/// the newest first, unless [reverseMixedNumbering] is disabled.
+List<MangaChapter> mangaChaptersInReadingOrder(
+  List<MangaChapter> chapters, {
+  bool reverseMixedNumbering = true,
+}) {
+  var ascending = true;
+  var descending = true;
+  double? previous;
+  for (final chapter in chapters) {
+    final number = chapter.number;
+    if (number == null) {
+      final first = chapters.first.number;
+      final last = chapters.last.number;
+      return reverseMixedNumbering &&
+              first != null &&
+              last != null &&
+              first > last
+          ? chapters.reversed.toList(growable: false)
+          : List<MangaChapter>.of(chapters);
+    }
+    if (previous != null && (ascending || descending)) {
+      final order = previous.compareTo(number);
+      ascending = ascending && order < 0;
+      descending = descending && order > 0;
+    }
+    previous = number;
+  }
+
   final ordered = List<MangaChapter>.of(chapters);
-  if (ordered.every((chapter) => chapter.number != null)) {
-    ordered.sort((a, b) => a.number!.compareTo(b.number!));
+  if (ascending) return ordered;
+  if (descending) {
+    for (
+      var left = 0, right = ordered.length - 1;
+      left < right;
+      left++, right--
+    ) {
+      final first = ordered[left];
+      ordered[left] = ordered[right];
+      ordered[right] = first;
+    }
     return ordered;
   }
-  final first = ordered.isEmpty ? null : ordered.first.number;
-  final last = ordered.isEmpty ? null : ordered.last.number;
-  if (first != null && last != null && first > last) {
-    return ordered.reversed.toList(growable: false);
-  }
+  // Sorting ties and irregular lists through the old path preserves which
+  // edition comes first for sources with repeated chapter numbers.
+  ordered.sort((a, b) => a.number!.compareTo(b.number!));
   return ordered;
 }
 

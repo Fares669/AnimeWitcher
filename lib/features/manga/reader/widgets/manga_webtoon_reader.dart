@@ -52,7 +52,8 @@ class MangaWebtoonReader extends StatefulWidget {
   final VoidCallback? onDoubleTap;
 
   /// Dividers inserted into the stream, keyed by the page index they
-  /// precede — the seams of a connected chapter stream.
+  /// precede — the seams of a connected chapter stream. Supply a new map
+  /// when the divider positions or widgets change.
   final Map<int, Widget> sectionDividers;
 
   @override
@@ -73,6 +74,9 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   MangaReaderLoadBatchController? _loadBatches;
   MangaReaderLoadBatchController? _deferredLoadBatchUpdate;
   bool _replayingSettledLoads = false;
+  ({int pageCount, bool singleFirst, Map<int, Widget> dividers, int startPage})?
+  _doublePageKey;
+  ({List<_WebtoonItem> items, int start})? _doublePageProjection;
 
   @override
   ScrollController get trailingScrollController => _controller;
@@ -84,7 +88,16 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   VoidCallback? get trailingAdvanceCallback => widget.onTrailingAdvance;
 
   /// Double-page spreads must honor the first page and chapter boundaries.
-  List<_WebtoonItem> get _doublePageItems {
+  ({List<_WebtoonItem> items, int start}) get _doublePageLayout {
+    final key = (
+      pageCount: widget.pages.length,
+      singleFirst: widget.settings.doublePageSingleFirstPage,
+      dividers: widget.sectionDividers,
+      startPage: _startPage,
+    );
+    final cached = _doublePageProjection;
+    if (cached != null && _doublePageKey == key) return cached;
+
     final items = <_WebtoonItem>[];
     for (final spread in mangaReaderPageSpreads(
       pageCount: widget.pages.length,
@@ -95,7 +108,11 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       if (divider != null) items.add(_WebtoonItem.dividerItem(divider));
       items.add(_WebtoonItem.spread(spread));
     }
-    return items;
+    _doublePageKey = key;
+    return _doublePageProjection = (
+      items: items,
+      start: _startItemIndex(items),
+    );
   }
 
   /// Only chapter dividers need entries in single-page mode. Each seam's
@@ -223,6 +240,10 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   @override
   void didUpdateWidget(covariant MangaWebtoonReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.doublePage || widget.pages.isEmpty) {
+      _doublePageKey = null;
+      _doublePageProjection = null;
+    }
     if (oldWidget.pages.length != widget.pages.length ||
         oldWidget.settings.pagePreloadAmount !=
             widget.settings.pagePreloadAmount) {
@@ -316,14 +337,13 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
 
     // A single-page stream stays lazy after another chapter joins it:
     // a seam adds one row, not a descriptor for every page in the stream.
-    final items = widget.doublePage ? _doublePageItems : null;
+    final doubleLayout = widget.doublePage ? _doublePageLayout : null;
+    final items = doubleLayout?.items;
     final dividers = widget.sectionDividers;
     final dividerRows = items == null
         ? _singlePageDividerRows(dividers)
         : const <int>[];
-    final start = items == null
-        ? _singlePageStartRow(dividerRows)
-        : _startItemIndex(items);
+    final start = doubleLayout?.start ?? _singlePageStartRow(dividerRows);
     final itemCount = items?.length ?? widget.pages.length + dividerRows.length;
 
     Widget buildRow(BuildContext context, int index) {

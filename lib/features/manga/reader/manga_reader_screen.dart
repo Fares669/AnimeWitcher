@@ -99,6 +99,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// reaches them — no chapter jumps, and nothing connected above.
   List<_StreamSegment> _streamSegments = const <_StreamSegment>[];
   List<MangaPage>? _streamPageProjection;
+  ({String mangaName, Map<int, Widget> dividers})? _streamDividerProjection;
+  MangaChapter? _streamNextProjection;
+  bool _streamNextResolved = false;
   bool _streamReady = false;
   String? _streamAnchorChapterId;
   bool _streamAppending = false;
@@ -194,6 +197,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         _controller.isLoading ||
         _controller.error != null) {
       _streamPageProjection = null;
+      _streamDividerProjection = null;
     }
     setState(() {});
     _maybeAssembleStream();
@@ -255,6 +259,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   void _replaceStreamSegments(List<_StreamSegment> segments) {
     _streamSegments = segments;
     _streamPageProjection = null;
+    _streamDividerProjection = null;
+    _streamNextResolved = false;
+    _streamNextProjection = null;
   }
 
   List<MangaPage> get _streamFlatPages =>
@@ -276,38 +283,57 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   Map<int, Widget> _streamDividers() {
+    if (_streamSegments.length < 2) return const <int, Widget>{};
+    final mangaName = widget.manga.title;
+    final cached = _streamDividerProjection;
+    if (cached != null && cached.mangaName == mangaName) {
+      return cached.dividers;
+    }
+
+    // Reading progress and controls can rebuild the screen without changing
+    // chapter seams. Only rebuild dividers for a new stream or manga title.
     final dividers = <int, Widget>{};
+    var offset = 0;
     for (var i = 1; i < _streamSegments.length; i++) {
-      dividers[_streamSegmentStart(i)] = MangaReaderChapterDivider(
-        currentChapter: _streamSegments[i - 1].chapter,
+      final previous = _streamSegments[i - 1];
+      offset += previous.pages.length;
+      dividers[offset] = MangaReaderChapterDivider(
+        currentChapter: previous.chapter,
         nextChapter: _streamSegments[i].chapter,
-        mangaName: widget.manga.title,
+        mangaName: mangaName,
       );
     }
+    _streamDividerProjection = (mangaName: mangaName, dividers: dividers);
     return dividers;
   }
 
-  MangaChapter? _chapterAfter(_StreamSegment segment) {
+  MangaChapter? get _streamNextChapter {
+    if (_streamSegments.isEmpty) return null;
+    if (_streamNextResolved) return _streamNextProjection;
+
+    final last = _streamSegments.last.chapter;
     final chapters = _controller.chapters;
     final index = chapters.indexWhere(
       (value) =>
-          value.id == segment.chapter.id ||
-          (value.url.isNotEmpty && value.url == segment.chapter.url),
+          value.id == last.id ||
+          (value.url.isNotEmpty && value.url == last.url),
     );
-    if (index < 0 || index + 1 >= chapters.length) return null;
-    return chapters[index + 1];
+    _streamNextProjection = index >= 0 && index + 1 < chapters.length
+        ? chapters[index + 1]
+        : null;
+    _streamNextResolved = true;
+    return _streamNextProjection;
   }
 
-  bool get _streamCanAppend =>
-      _streamSegments.isNotEmpty && _chapterAfter(_streamSegments.last) != null;
+  bool get _streamCanAppend => _streamNextChapter != null;
 
   Widget _streamTrailingPage() {
-    final last = _streamSegments.last;
+    final next = _streamNextChapter;
     return MangaReaderChapterDivider(
-      currentChapter: last.chapter,
-      nextChapter: _chapterAfter(last),
+      currentChapter: _streamSegments.last.chapter,
+      nextChapter: next,
       mangaName: widget.manga.title,
-      onContinue: _streamCanAppend ? _appendNextStreamSegment : null,
+      onContinue: next != null ? _appendNextStreamSegment : null,
     );
   }
 
@@ -315,8 +341,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// resolved and appended, the scroll never moves and nothing is
   /// reloaded — reading just continues into it.
   Future<void> _appendNextStreamSegment() async {
-    if (_streamAppending || !_streamCanAppend) return;
-    final next = _chapterAfter(_streamSegments.last)!;
+    if (_streamAppending) return;
+    final next = _streamNextChapter;
+    if (next == null) return;
     if (_streamSegments.any((segment) => segment.chapter.id == next.id)) {
       return;
     }
@@ -366,6 +393,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
               segment.pages,
               local,
               autoReadDuplicateChapters: settings.autoReadDuplicateChapters,
+              retainPageSnapshot: true,
             )
             .whenComplete(() {
               if (request == _streamAdoptionRequest) _streamAdopting = false;

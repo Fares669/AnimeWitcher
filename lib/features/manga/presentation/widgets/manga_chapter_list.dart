@@ -88,6 +88,41 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   ({int index, List<MangaChapter> chapters})? _rangeMembers;
   ({int? range, String query, List<MangaChapter> chapters})? _narrowed;
 
+  ({
+    List<MangaChapter> source,
+    MangaReadingRepository repository,
+    int revision,
+    List<MangaChapter> chapters,
+  })?
+  _unread;
+
+  List<MangaChapter> _unreadChapters(
+    List<MangaChapter> source,
+    MangaReadingRepository repository,
+    int revision,
+  ) {
+    final cached = _unread;
+    if (cached != null &&
+        identical(cached.source, source) &&
+        identical(cached.repository, repository) &&
+        cached.revision == revision) {
+      return cached.chapters;
+    }
+    final chapters = source
+        .where(
+          (chapter) =>
+              repository.get(chapter.mangaId, chapter.id)?.isRead != true,
+        )
+        .toList(growable: false);
+    _unread = (
+      source: source,
+      repository: repository,
+      revision: revision,
+      chapters: chapters,
+    );
+    return chapters;
+  }
+
   List<List<MangaChapter>> get _chapterRanges =>
       _ranges ??= mangaChapterRanges(widget.chapters);
 
@@ -195,6 +230,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _ranges = null;
       _rangeMembers = null;
       _narrowed = null;
+      _unread = null;
     }
   }
 
@@ -786,7 +822,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(mangaReadingRevisionProvider);
+    final readingRevision = ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
     final progressById = ref.watch(downloadProgressProvider);
     final l10n = AppLocalizations.of(context);
@@ -805,17 +841,14 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ? _rangeIndex
         : null;
     final narrowed = _chaptersForRangeAndQuery(range);
-    // Reading and download eligibility can change in-place. Only the
-    // chapter snapshot's range/query projection is safe to reuse.
+    if (_filter != MangaChapterFilter.unread) _unread = null;
     final chapters = switch (_filter) {
       MangaChapterFilter.all => narrowed,
-      MangaChapterFilter.unread =>
-        narrowed
-            .where(
-              (chapter) =>
-                  repository.get(chapter.mangaId, chapter.id)?.isRead != true,
-            )
-            .toList(growable: false),
+      MangaChapterFilter.unread => _unreadChapters(
+        narrowed,
+        repository,
+        readingRevision,
+      ),
       MangaChapterFilter.downloaded =>
         narrowed
             .where((chapter) => _isDownloaded(chapter, progressById))

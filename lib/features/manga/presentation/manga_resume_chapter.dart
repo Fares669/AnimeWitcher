@@ -1,5 +1,6 @@
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/storage/manga_reading_repository.dart';
+import 'widgets/manga_chapter_browse.dart';
 
 /// What the read button on a manga's page does next.
 enum MangaResumeKind {
@@ -34,11 +35,10 @@ MangaResumeTarget? mangaResumeTarget(
   MangaReadingProgress? Function(MangaChapter chapter) progressOf,
 ) {
   if (chapters.isEmpty) return null;
-  final ordered = List<MangaChapter>.of(chapters);
-  final numbered = ordered.every((chapter) => chapter.number != null);
-  if (numbered) {
-    ordered.sort((a, b) => a.number!.compareTo(b.number!));
-  }
+  final ordered = mangaChaptersInReadingOrder(
+    chapters,
+    reverseMixedNumbering: false,
+  );
 
   var someFinished = false;
   MangaChapter? firstUnfinished;
