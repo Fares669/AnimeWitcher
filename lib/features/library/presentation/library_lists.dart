@@ -75,6 +75,16 @@ Iterable<HistoryItem> libraryRecentEntries(
     ? history.where((entry) => kind.accepts(entry.item))
     : const <HistoryItem>[];
 
+/// Count the anime tab's history without constructing a filtered iterable
+/// and a predicate for every published progress snapshot.
+int animeLibraryRecentCount(Iterable<HistoryItem> history) {
+  var count = 0;
+  for (final entry in history) {
+    if (LibraryMediaKind.anime.accepts(entry.item)) count++;
+  }
+  return count;
+}
+
 /// How a shelf orders its titles.
 enum LibrarySort { added, name, year }
 

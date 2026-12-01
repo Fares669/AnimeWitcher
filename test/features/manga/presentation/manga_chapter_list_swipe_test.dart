@@ -260,8 +260,10 @@ void main() {
       await tester.pump();
       final original = debugPrint;
       final work = <String>[];
+      var comparisons = 0;
       debugPrint = (String? message, {int? wrapWidth}) {
         if (message?.startsWith('DETAILS0203_') ?? false) work.add(message!);
+        if (message == 'DETAILS0235_MANGA_BATCH_COMPARE') comparisons++;
       };
       try {
         await tester.tap(find.byKey(const ValueKey('batch-download-chapters')));
@@ -278,6 +280,11 @@ void main() {
         const stock = bool.fromEnvironment('AW_CYCLE0203_STOCK');
         expect(work, ['DETAILS0203_SELECTED_REFERENCES=${stock ? count : 0}']);
         debugPrint('DETAILS0203 selected intermediate references=$work');
+      }
+      if (const bool.fromEnvironment('AW_CYCLE0235_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0235_STOCK');
+        debugPrint('DETAILS0235 Manga batch sort comparisons=$comparisons');
+        expect(comparisons, stock ? greaterThanOrEqualTo(1597) : 0);
       }
       await tester.pump(const Duration(seconds: 1));
     },

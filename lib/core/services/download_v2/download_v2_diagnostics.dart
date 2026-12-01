@@ -96,6 +96,21 @@ extension DownloadSnapshotDiagnosticsV2 on DownloadDiagnosticsV2 {
     return sink is! FileDownloadDiagnosticsV2 || sink._enabled();
   }
 
+  /// Builds costly ancillary fields only for a sink that will record them.
+  void recordTransportLazy(
+    String event,
+    Map<String, Object?> Function() fields,
+  ) {
+    final sink = this;
+    if (sink is NoopDownloadDiagnosticsV2) return;
+    if (sink is FileDownloadDiagnosticsV2) {
+      if (!_safeDiagnosticToken(event) || !sink._enabled()) return;
+      sink._recordTransportEnabled(event, fields());
+    } else {
+      sink.recordTransport(event, fields());
+    }
+  }
+
   /// Build event fields only when the sink would actually record this sample.
   /// The manager's presentation listeners remain independent of diagnostics.
   void recordSnapshot(
@@ -254,6 +269,10 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
   @override
   void recordTransport(String event, Map<String, Object?> fields) {
     if (!_safeDiagnosticToken(event) || !_enabled()) return;
+    _recordTransportEnabled(event, fields);
+  }
+
+  void _recordTransportEnabled(String event, Map<String, Object?> fields) {
     _enqueue(<String, Object?>{
       'recordType': 'transport',
       'event': event,

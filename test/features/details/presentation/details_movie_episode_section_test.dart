@@ -651,13 +651,27 @@ void main() {
         posterUrl: '',
       );
       final shared = extra('both');
+      final fallback = MultimediaItem(
+        url: '',
+        title: 'Label',
+        posterUrl: '',
+        provider: 'url:odd',
+        contentType: MultimediaContentType.anime,
+      );
+      final rawCollision = MultimediaItem(
+        url: 'odd|label||anime',
+        title: 'Legacy collision',
+        posterUrl: '',
+      );
       final related = [
         shared,
-        for (var i = 0; i < 239; i++) extra('relation-$i'),
+        fallback,
+        for (var i = 0; i < 238; i++) extra('relation-$i'),
       ];
       final similar = [
         shared,
-        for (var i = 0; i < 239; i++) extra('similar-$i'),
+        rawCollision,
+        for (var i = 0; i < 238; i++) extra('similar-$i'),
       ];
       final details = _ExtraProjectionDetails(item, related, similar);
       final container = ProviderContainer(
@@ -676,6 +690,12 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
+      var urlKeyCopies = 0;
+      final previousDebugPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) {
+        if (message == 'DETAILS0236_EXTRA_URL_KEY') urlKeyCopies++;
+      };
+      addTearDown(() => debugPrint = previousDebugPrint);
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
@@ -694,7 +714,15 @@ void main() {
       await tester.pumpAndSettle();
       final original = tester.widget<DetailsExtraTabs>(finder);
       expect(original.related.value!.first, same(shared));
+      expect(original.related.value![1], same(fallback));
       expect(original.similar.value!.contains(shared), isFalse);
+      expect(original.similar.value!.contains(rawCollision), isFalse);
+      debugPrint = previousDebugPrint;
+      if (const bool.fromEnvironment('AW_CYCLE0236_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0236_STOCK');
+        debugPrint('DETAILS0236 cold extra-tab prefixed URL keys=$urlKeyCopies');
+        expect(urlKeyCopies, stock ? 479 : 0);
+      }
       var identities = 0;
       final print = debugPrint;
       debugPrint = (String? message, {int? wrapWidth}) {
@@ -712,7 +740,7 @@ void main() {
       const stock = bool.fromEnvironment('AW_CYCLE0209_STOCK');
       expect(identical(original.similar, current.similar), !stock);
       expect(current.related.value!.first, same(shared));
-      expect(current.similar.value!.length, 239);
+      expect(current.similar.value!.length, 238);
       if (const bool.fromEnvironment('AW_CYCLE0209_INSTRUMENTED')) {
         expect(identities, stock ? 480 * 8 : 0);
         debugPrint('DETAILS0209 unchanged media identities=$identities');

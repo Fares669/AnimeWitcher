@@ -179,10 +179,35 @@ String? _safeServerFilenameV2(String? value) {
         caseSensitive: false,
       ).hasMatch(value))
     return null;
-  final bytes = utf8.encode(value);
   // Existing staging paths append ".assembling" to this leaf (11 bytes).
-  if (bytes.length > 244 || utf8.decode(bytes) != value) return null;
-  return value;
+  return _fitsRoundTripUtf8Leaf(value, 244) ? value : null;
+}
+
+// Match strict UTF-8 round-trip validation without encoding into a temporary
+// byte buffer and decoding a second String. The decoder strips a leading BOM.
+bool _fitsRoundTripUtf8Leaf(String value, int maxBytes) {
+  final length = value.length;
+  if (length > maxBytes || (length > 0 && value.codeUnitAt(0) == 0xfeff)) {
+    return false;
+  }
+  var bytes = length;
+  for (var index = 0; index < length; index++) {
+    final unit = value.codeUnitAt(index);
+    if (unit <= 0x7f) continue;
+    if (unit <= 0x7ff) {
+      bytes++;
+    } else if (unit < 0xd800 || unit > 0xdfff) {
+      bytes += 2;
+    } else {
+      // Only a well-formed pair is preserved by UTF-8 encoding.
+      if (unit > 0xdbff || ++index == length) return false;
+      final low = value.codeUnitAt(index);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+      bytes += 2; // The two UTF-16 code units were already counted.
+    }
+    if (bytes > maxBytes) return false;
+  }
+  return true;
 }
 
 String _downloadFolderName(String value, {required String fallback}) {
@@ -217,8 +242,7 @@ bool _safeLegacyDownloadLeafV2(String value) {
       p.windows.basename(value) != value) {
     return false;
   }
-  final bytes = utf8.encode(value);
-  return bytes.length <= 255 && utf8.decode(bytes) == value;
+  return _fitsRoundTripUtf8Leaf(value, 255);
 }
 
 /// Keep the preferred location when it permits actual writes. Scoped Android

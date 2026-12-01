@@ -469,7 +469,7 @@ final class IosDownloadContinuedProcessingObserverV2
         final key = _pendingObservations.keys.first;
         final pending = _pendingObservations.remove(key)!;
         try {
-          await _observeNow(pending.entry.record, pending.entry.snapshot);
+          await _observeNow(pending.entry);
           for (final waiter in pending.waiters) { waiter.complete(); }
         } catch (error, stack) {
           for (final waiter in pending.waiters) { waiter.completeError(error, stack); }
@@ -480,10 +480,9 @@ final class IosDownloadContinuedProcessingObserverV2
     }
   }
 
-  Future<void> _observeNow(
-    LogicalDownloadRecordV2 record,
-    DownloadTransportSnapshot snapshot,
-  ) async {
+  Future<void> _observeNow(_ContinuedEntryV2 entry) async {
+    final record = entry.record;
+    final snapshot = entry.snapshot;
     if (record.taskId != snapshot.taskId) return;
     final terminal = switch (snapshot.status) {
       DownloadTransportStatus.complete ||
@@ -497,7 +496,6 @@ final class IosDownloadContinuedProcessingObserverV2
     // owns the overlay. New events are rejected synchronously by observe().
     if (_disposed && (!terminal || !_service.ownsCurrentHandler)) return;
     final logicalId = record.logicalId.value;
-    final entry = _ContinuedEntryV2(record, snapshot);
     if (record.mediaKind == DownloadMediaKind.mangaChapter &&
         snapshot.transferredBytes != null) {
       _mangaBandwidth.observe(snapshot.taskId, snapshot.transferredBytes!);
@@ -750,7 +748,7 @@ final class IosDownloadContinuedProcessingObserverV2
         multipartPlans: plans,
       );
 
-      _diagnostics.recordTransport('background.checkpoint', {
+      _diagnostics.recordTransportLazy('background.checkpoint', () => {
         'taskId': snapshot.taskId,
         'count': plans.length,
         'manifestPartCount': plans.fold<int>(0, (count, plan) {

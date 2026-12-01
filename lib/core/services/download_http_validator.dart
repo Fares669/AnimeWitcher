@@ -57,3 +57,39 @@ DateTime? _parseValidatorDate(String? raw) {
     return null;
   }
 }
+
+final _wideOwnedDownloadRange = RegExp(r'^bytes=(\d+)-(\d+)$');
+
+/// Parses the exact single range format used by durable download task headers.
+/// This is intentionally narrower than a general HTTP Range parser.
+(int, int)? parseOwnedDownloadRangeHeaderV2(String? value) {
+  const prefix = 'bytes=';
+  if (value == null || !value.startsWith(prefix)) return null;
+  final length = value.length;
+  final divider = value.indexOf('-', prefix.length);
+  if (divider <= prefix.length || divider == length - 1) return null;
+  // Keep the existing parse semantics for wider numbers, including leading
+  // zeros and overflow. At most 15 digits can be accumulated exactly even
+  // on a Dart target backed by IEEE-754 doubles.
+  if (divider - prefix.length > 15 || length - divider - 1 > 15) {
+    final match = _wideOwnedDownloadRange.firstMatch(value);
+    if (match == null) return null;
+    final start = int.tryParse(match[1]!);
+    final end = int.tryParse(match[2]!);
+    if (start == null || end == null || start < 0 || end < start) return null;
+    return (start, end);
+  }
+  var start = 0;
+  for (var index = prefix.length; index < divider; index++) {
+    final digit = value.codeUnitAt(index) - 0x30;
+    if (digit < 0 || digit > 9) return null;
+    start = start * 10 + digit;
+  }
+  var end = 0;
+  for (var index = divider + 1; index < length; index++) {
+    final digit = value.codeUnitAt(index) - 0x30;
+    if (digit < 0 || digit > 9) return null;
+    end = end * 10 + digit;
+  }
+  return end < start ? null : (start, end);
+}

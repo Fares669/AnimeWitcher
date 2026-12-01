@@ -165,6 +165,8 @@ class MangaChapterList extends ConsumerStatefulWidget {
   ConsumerState<MangaChapterList> createState() => _MangaChapterListState();
 }
 
+enum _ChapterRangeAlignment { source, reversed, none }
+
 class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   final Set<String> _selectedChapterIds = <String>{};
   List<DownloadItem>? _indexedDownloads;
@@ -223,21 +225,66 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   List<List<MangaChapter>> get _chapterRanges =>
       _ranges ??= mangaChapterRanges(widget.chapters);
 
+  int _newRangeRequests = 0;
+  _ChapterRangeAlignment? _rangeAlignment;
+
+  _ChapterRangeAlignment _proveRangeAlignment() {
+    final source = widget.chapters;
+    final groups = _chapterRanges;
+    final firstOfRange = groups.first.first;
+    final reversed = !identical(source.first, firstOfRange);
+    if (reversed && !identical(source.last, firstOfRange)) {
+      return _ChapterRangeAlignment.none;
+    }
+
+    // Only keep the proof. A duplicate anywhere in the catalog still
+    // expands matching ranges exactly as the legacy membership scan did.
+    final ids = <String>{};
+    final count = source.length;
+    for (var i = 0; i < count; i++) {
+      final chapter = source[i];
+      final flat = reversed ? count - 1 - i : i;
+      if (!ids.add(chapter.id) ||
+          !identical(
+            chapter,
+            groups[flat ~/ mangaChapterRangeSize][flat % mangaChapterRangeSize],
+          )) {
+        return _ChapterRangeAlignment.none;
+      }
+    }
+    return reversed
+        ? _ChapterRangeAlignment.reversed
+        : _ChapterRangeAlignment.source;
+  }
+
   List<MangaChapter> _membersForRange(int range) {
     final previous = _rangeMembers.remove(range);
     if (previous != null) {
       _rangeMembers[range] = previous;
       return previous;
     }
-    final allowedIds = _chapterRanges[range]
-        .map((chapter) => chapter.id)
-        .toSet();
-    // The menu groups use reading order, but the list has always displayed
-    // membership in source order (including any repeated chapter IDs).
-    final chapters = <MangaChapter>[
-      for (final chapter in widget.chapters)
-        if (allowedIds.contains(chapter.id)) chapter,
-    ];
+    final group = _chapterRanges[range];
+    // One or two visits are already served by the small recent cache.
+    // Prove the larger catalog only for more dispersed range navigation.
+    if (_rangeAlignment == null && ++_newRangeRequests >= 3) {
+      _rangeAlignment = _proveRangeAlignment();
+    }
+    final List<MangaChapter> chapters;
+    switch (_rangeAlignment) {
+      case _ChapterRangeAlignment.source:
+        chapters = group;
+      case _ChapterRangeAlignment.reversed:
+        chapters = group.reversed.toList(growable: false);
+      case _ChapterRangeAlignment.none:
+      case null:
+        final allowedIds = group.map((chapter) => chapter.id).toSet();
+        // Groups use reading order but visible membership uses source order,
+        // which also includes a duplicate ID from any other range.
+        chapters = <MangaChapter>[
+          for (final chapter in widget.chapters)
+            if (allowedIds.contains(chapter.id)) chapter,
+        ];
+    }
     // Duplicate IDs can expand a nominal 50-row range. In that case
     // retain only one group, as before, rather than a second large list.
     if (chapters.length > mangaChapterRangeSize ||
@@ -354,6 +401,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _ranges = null;
       _rangeReadCache = null;
       _rangeMembers.clear();
+      _newRangeRequests = 0;
+      _rangeAlignment = null;
       _narrowed = null;
       _unread = null;
       _downloaded = null;
@@ -739,6 +788,25 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }
   }
 
+  static int _strictMangaBatchDirection(List<MangaChapter> chapters) {
+    if (chapters.length < 2) return 1;
+    final first = chapters[0].number;
+    final second = chapters[1].number;
+    if (first == null || second == null) return 0;
+    final ascending = first < second;
+    if (!ascending && !(first > second)) return 0;
+    var previous = second;
+    for (var i = 2; i < chapters.length; i++) {
+      final number = chapters[i].number;
+      if (number == null ||
+          !(ascending ? previous < number : previous > number)) {
+        return 0;
+      }
+      previous = number;
+    }
+    return ascending ? 1 : -1;
+  }
+
   Future<void> _downloadSelected() async {
     final action = widget.onDownloadSelected;
     if (action == null) return;
@@ -755,15 +823,28 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         chapters.add(chapter);
       }
     }
-    chapters.sort((a, b) {
-      if (a.number != null && b.number == null) return -1;
-      if (a.number == null && b.number != null) return 1;
-      if (a.number != null && b.number != null) {
-        final result = a.number!.compareTo(b.number!);
-        if (result != 0) return result;
+    final direction = _strictMangaBatchDirection(chapters);
+    if (direction < 0) {
+      for (
+        var left = 0, right = chapters.length - 1;
+        left < right;
+        left++, right--
+      ) {
+        final first = chapters[left];
+        chapters[left] = chapters[right];
+        chapters[right] = first;
       }
-      return a.displayName.compareTo(b.displayName);
-    });
+    } else if (direction == 0) {
+      chapters.sort((a, b) {
+        if (a.number != null && b.number == null) return -1;
+        if (a.number == null && b.number != null) return 1;
+        if (a.number != null && b.number != null) {
+          final result = a.number!.compareTo(b.number!);
+          if (result != 0) return result;
+        }
+        return a.displayName.compareTo(b.displayName);
+      });
+    }
     _clearSelection();
     var failed = 0;
     if (chapters.isNotEmpty) {

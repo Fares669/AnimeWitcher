@@ -1943,7 +1943,9 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
     final request = await client.getUrl(Uri.parse(task.url));
     checkInterrupted();
     for (final header in task.headers.entries) {
-      if (!{'range', 'accept-encoding'}.contains(header.key.toLowerCase())) {
+      final name = header.key.toLowerCase();
+      if (name != HttpHeaders.rangeHeader &&
+          name != HttpHeaders.acceptEncodingHeader) {
         request.headers.set(header.key, header.value);
       }
     }
@@ -2375,12 +2377,7 @@ Map<String, Object> _nativeBackgroundWaiterPayloadV2(
       break;
     }
   }
-  final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(value ?? '');
-  if (match == null) return null;
-  final start = int.tryParse(match[1]!);
-  final end = int.tryParse(match[2]!);
-  if (start == null || end == null || start < 0 || end < start) return null;
-  return (start, end);
+  return parseOwnedDownloadRangeHeaderV2(value);
 }
 
 DownloadTransportStatus durableParallelProgressStatusV2({

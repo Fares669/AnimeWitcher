@@ -10,6 +10,7 @@ import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/localized_text.dart';
 import 'account_crop_raster.dart';
+import 'account_crop_rgba.dart';
 
 const double _minimumCropScale = 0.2;
 const double _initialCropScale = 0.88;
@@ -99,8 +100,15 @@ class _AnimeWitcherAccountImageCropScreenState
     }
 
     try {
-      final codec = await ui.instantiateImageCodec(bytes);
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      if (!mounted) {
+        buffer.dispose();
+        return;
+      }
+      // Same default target and buffer ownership as instantiateImageCodec.
+      final codec = await ui.instantiateImageCodecWithSize(buffer);
       try {
+        if (!mounted) return;
         final frame = await codec.getNextFrame();
         if (!mounted) {
           frame.image.dispose();
@@ -128,25 +136,12 @@ class _AnimeWitcherAccountImageCropScreenState
     final image = _image;
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(
-          appText(
-            context,
-            english: _isAvatar ? 'Crop account picture' : 'Crop cover',
-            arabic: _isAvatar ? 'قص صورة الحساب' : 'قص الغلاف',
-          ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-            onPressed: _saving ? null : () => Navigator.of(context).pop(),
-            icon: const Icon(Icons.close_rounded),
-          ),
-        ],
-      ),
+      appBar: switch ((_isAvatar, _saving)) {
+        (true, false) => const _AccountCropAppBar(isAvatar: true),
+        (true, true) => const _AccountCropAppBar(isAvatar: true, saving: true),
+        (false, false) => const _AccountCropAppBar(),
+        (false, true) => const _AccountCropAppBar(saving: true),
+      },
       body: SafeArea(
         top: false,
         child: image == null
@@ -528,6 +523,43 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 }
 
+// Crop slider and gesture samples don't change the title or close action.
+// Keep this independent of the editor's live viewport state and controllers.
+final class _AccountCropAppBar extends StatelessWidget
+    implements PreferredSizeWidget {
+  const _AccountCropAppBar({this.isAvatar = false, this.saving = false});
+
+  final bool isAvatar;
+  final bool saving;
+
+  // Preserve AppBar's theme-aware preferred-height marker for Scaffold.
+  static final _stockPreferredSize = AppBar().preferredSize;
+
+  @override
+  Size get preferredSize => _stockPreferredSize;
+
+  @override
+  Widget build(BuildContext context) => AppBar(
+    automaticallyImplyLeading: false,
+    backgroundColor: Colors.black,
+    foregroundColor: Colors.white,
+    title: Text(
+      appText(
+        context,
+        english: isAvatar ? 'Crop account picture' : 'Crop cover',
+        arabic: isAvatar ? 'قص صورة الحساب' : 'قص الغلاف',
+      ),
+    ),
+    actions: [
+      IconButton(
+        tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+        onPressed: saving ? null : () => Navigator.of(context).pop(),
+        icon: const Icon(Icons.close_rounded),
+      ),
+    ],
+  );
+}
+
 class _AccountCropBackground extends CustomPainter {
   const _AccountCropBackground(this.image, this.imageRect);
 
@@ -685,13 +717,7 @@ Uint8List _encodeAccountCrop(Map<String, Object> request) {
   final width = request['width'];
   final height = request['height'];
   final decoded = width is int && height is int
-      ? img.Image.fromBytes(
-          width: width,
-          height: height,
-          bytes: raw.buffer,
-          bytesOffset: raw.offsetInBytes,
-          order: img.ChannelOrder.rgba,
-        )
+      ? accountCropImageFromRgba(raw, width, height)
       : img.decodeImage(raw);
   if (decoded == null) throw const FormatException('Invalid image.');
   final isAvatar = kind == AnimeWitcherProfileImageKind.avatar.name;

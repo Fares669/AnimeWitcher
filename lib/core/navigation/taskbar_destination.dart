@@ -70,19 +70,25 @@ const List<String> defaultTaskbarOrderIds = <String>[
   'downloads',
 ];
 
-TaskbarDestination? taskbarDestinationFromId(String id) {
-  for (final destination in TaskbarDestination.values) {
-    if (destination.id == id) return destination;
-  }
-  return null;
-}
+TaskbarDestination? taskbarDestinationFromId(String id) => switch (id) {
+  'home' => TaskbarDestination.home,
+  'search' => TaskbarDestination.search,
+  'library' => TaskbarDestination.library,
+  'downloads' => TaskbarDestination.downloads,
+  'settings' => TaskbarDestination.settings,
+  'manga' => TaskbarDestination.manga,
+  _ => null,
+};
 
-TaskbarDestination? taskbarDestinationForRoute(String route) {
-  for (final destination in TaskbarDestination.values) {
-    if (destination.route == route) return destination;
-  }
-  return null;
-}
+TaskbarDestination? taskbarDestinationForRoute(String route) => switch (route) {
+  '/home' => TaskbarDestination.home,
+  '/search' => TaskbarDestination.search,
+  '/library' => TaskbarDestination.library,
+  '/downloads' => TaskbarDestination.downloads,
+  '/settings' => TaskbarDestination.settings,
+  '/manga' => TaskbarDestination.manga,
+  _ => null,
+};
 
 List<TaskbarDestination> normalizeTaskbarOrder(Iterable<String> storedIds) {
   final result = <TaskbarDestination>[];

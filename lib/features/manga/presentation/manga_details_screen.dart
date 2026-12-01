@@ -81,21 +81,27 @@ final class _ChapterDownloadSnapshot {
   int get hashCode => Object.hashAll(rows.map(identityHashCode));
 }
 
-/// Reading a long series is independent of download progress and the rest of
-/// the details screen. Re-project only when the chapter list or reading state
-/// changes, while the Read control needs its target.
-final _mangaDetailsResumeTargetProvider = Provider.autoDispose
-    .family<MangaResumeTarget?, String>((ref, itemUrl) {
+/// Keep the same reading-order plan while the published catalog is current.
+final _mangaDetailsResumeOrderProvider = Provider.autoDispose
+    .family<MangaResumeChapterPlan?, String>((ref, itemUrl) {
       final chapters = ref.watch(
         mangaDetailsControllerProvider(itemUrl)
             .select((state) => state.chapters.asData?.value),
       );
-      if (chapters == null || chapters.isEmpty) return null;
+      return chapters == null || chapters.isEmpty
+          ? null
+          : MangaResumeChapterPlan(chapters);
+    });
+
+/// The Read button should still react immediately to current saved progress.
+final _mangaDetailsResumeTargetProvider = Provider.autoDispose
+    .family<MangaResumeTarget?, String>((ref, itemUrl) {
+      final order = ref.watch(_mangaDetailsResumeOrderProvider(itemUrl));
+      if (order == null) return null;
 
       ref.watch(mangaReadingRevisionProvider);
       final repository = ref.watch(mangaReadingRepositoryProvider);
-      return mangaResumeTarget(
-        chapters,
+      return order.resolve(
         (chapter) => repository.get(chapter.mangaId, chapter.id),
       );
     });
@@ -140,7 +146,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   bool _loadingUserRating = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingMangaId;
-  Widget? _chapterSelectionBar;
+  final _chapterSelectionBar = ValueNotifier<Widget?>(null);
   bool _chaptersExpanded = false;
   bool _chaptersVisible = false;
   late final AnimationController _chaptersRevealController;
@@ -170,6 +176,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 
   @override
   void dispose() {
+    _chapterSelectionBar.dispose();
     _chaptersRevealController.dispose();
     super.dispose();
   }
@@ -660,7 +667,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       _chaptersExpanded = false;
       // The selection bar belongs to the chapter section; it disappears as
       // soon as the section starts folding away.
-      _chapterSelectionBar = null;
+      _chapterSelectionBar.value = null;
     });
     unawaited(
       _chaptersRevealController.reverse().then((_) {
@@ -717,12 +724,15 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: buildDesktopArtworkBackBar(context),
-      bottomNavigationBar: _chapterSelectionBar == null
-          ? null
-          : KeyedSubtree(
-              key: const ValueKey<String>('manga-selection-bottom-bar'),
-              child: _chapterSelectionBar!,
-            ),
+      bottomNavigationBar: ValueListenableBuilder<Widget?>(
+        valueListenable: _chapterSelectionBar,
+        builder: (_, bar, _) => bar == null
+            ? const SizedBox.shrink()
+            : KeyedSubtree(
+                key: const ValueKey<String>('manga-selection-bottom-bar'),
+                child: bar,
+              ),
+      ),
       body: DetailsDesktopHero(
         displayItem: item,
         details: state.details.asData?.value,
@@ -818,10 +828,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                     ),
                   ),
                   onSelectionBarChanged: (bar) {
-                    if (!mounted || identical(_chapterSelectionBar, bar)) {
-                      return;
-                    }
-                    setState(() => _chapterSelectionBar = bar);
+                    if (mounted) _chapterSelectionBar.value = bar;
                   },
                   downloads: chapterRef.watch(
                     downloadsProvider.select(

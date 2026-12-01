@@ -4,10 +4,16 @@ import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart'
-    show SynchronousFuture, kIsWeb, visibleForTesting;
+    show
+        SynchronousFuture,
+        TargetPlatform,
+        defaultTargetPlatform,
+        kIsWeb,
+        visibleForTesting;
 import 'package:flutter/widgets.dart';
 
 import '../network/poster_cache.dart';
+import '../network/queued_poster_image_provider.dart';
 
 /// Width-only cover decode, bounded by its source and optional memory cap.
 ui.TargetImageSizeCallback coverDecodeTarget(int width, int height, int? cap) =>
@@ -54,7 +60,11 @@ class ImageUtils {
     final ImageProvider<Object> provider =
         kIsWeb || imageCache.statusForKey(source).tracked
         ? source
-        : _PosterOrientationProbe(source);
+        : _PosterOrientationProbe(
+            defaultTargetPlatform == TargetPlatform.windows
+                ? source
+                : QueuedPosterImageProvider.orientationOnly(url),
+          );
     final stream = provider.resolve(const ImageConfiguration());
 
     late final ImageStreamListener listener;

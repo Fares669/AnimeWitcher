@@ -22,7 +22,17 @@ import 'poster_decode_queue.dart';
 /// entirely, preserving the existing completer's ordering and lifecycle.
 class QueuedPosterImageProvider extends CachedNetworkImageProvider {
   QueuedPosterImageProvider(super.url, {this.reportProgress = true})
-    : super(cacheManager: posterCacheManager);
+    : _queueFreshFirstFrame = true,
+      super(cacheManager: posterCacheManager);
+
+  /// Reuses native cache-file loading for a private orientation marker, not
+  /// the full-resolution first-frame permit queue for displayed images.
+  QueuedPosterImageProvider.orientationOnly(super.url)
+    : reportProgress = false,
+      _queueFreshFirstFrame = false,
+      super(cacheManager: posterCacheManager);
+
+  final bool _queueFreshFirstFrame;
 
   /// Disable chunk events when the consumer has only a static placeholder.
   final bool reportProgress;
@@ -38,7 +48,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     super.maxWidth,
     super.maxHeight,
     this.reportProgress = true,
-  });
+  }) : _queueFreshFirstFrame = true;
 
   CachedNetworkImageProvider _provider(BaseCacheManager manager) =>
       CachedNetworkImageProvider(
@@ -67,6 +77,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     if (!kIsWeb && defaultTargetPlatform != TargetPlatform.windows) {
       return _loadLocalFiles(key, cache, decode);
     }
+    if (!_queueFreshFirstFrame) return super.loadImage(key, decode);
     final manager = _PosterResolutionCache(
       cache,
       reportProgress: reportProgress,
@@ -107,7 +118,9 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
             );
           } else if (response is FileInfo) {
             // Capture eligibility for this file, not a later refresh event.
-            final mayQueue = _canQueueFile(response, seenFile: seenFile);
+            final mayQueue =
+                _queueFreshFirstFrame &&
+                _canQueueFile(response, seenFile: seenFile);
             seenFile = true;
             final buffer = await _openPosterBuffer(response.file);
             if (disposed) {
@@ -159,7 +172,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     CachedNetworkImageProvider key,
     DecoderBufferCallback decode,
   ) {
-    if (maxWidth != null || maxHeight != null) {
+    if (!_queueFreshFirstFrame || maxWidth != null || maxHeight != null) {
       return super.loadBuffer(key, decode);
     }
     final manager = _PosterResolutionCache(

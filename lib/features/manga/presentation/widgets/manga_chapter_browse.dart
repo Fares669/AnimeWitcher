@@ -58,6 +58,29 @@ Iterable<MangaChapter> mangaChapterReadingOrderView(
   _ChapterOrder.sorted => _sortChapterCopy(chapters),
 };
 
+/// Reuse the order proof only for a published catalog. The uncommon sort
+/// still builds its own list for each read so opening the read controls does
+/// not retain a second catalog for the lifetime of Details.
+Iterable<MangaChapter> Function() planMangaChapterReadingOrder(
+  List<MangaChapter> chapters, {
+  bool reverseMixedNumbering = true,
+}) {
+  final order = _chapterOrder(
+    chapters,
+    reverseMixedNumbering: reverseMixedNumbering,
+  );
+  switch (order) {
+    case _ChapterOrder.source:
+      return () => chapters;
+    case _ChapterOrder.reversed:
+    case _ChapterOrder.reversedMixed:
+      final reversed = chapters.reversed;
+      return () => reversed;
+    case _ChapterOrder.sorted:
+      return () => _sortChapterCopy(chapters);
+  }
+}
+
 /// A detached reading-order snapshot for callers that retain or index it.
 List<MangaChapter> mangaChaptersInReadingOrder(
   List<MangaChapter> chapters, {

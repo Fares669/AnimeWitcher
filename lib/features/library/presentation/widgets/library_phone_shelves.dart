@@ -18,6 +18,7 @@ import '../history_provider.dart';
 import '../library_lists.dart';
 import '../library_media_kind.dart';
 import '../library_provider.dart';
+import '../library_state.dart';
 import 'bookmarks_tab.dart';
 
 String _t(BuildContext context, String en, String ar) => ar;
@@ -38,9 +39,7 @@ LibraryMediaKind? _sectionKind(LibraryPhoneSection section) =>
       LibraryPhoneSection.characters => null,
     };
 
-final _animeHistoryCount = watchHistoryProvider.select(
-  (history) => libraryRecentEntries(history, LibraryMediaKind.anime).length,
-);
+final _animeHistoryCount = watchHistoryProvider.select(animeLibraryRecentCount);
 
 typedef _LibraryListTab = ({
   String key,
@@ -127,14 +126,31 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     super.dispose();
   }
 
-  List<MultimediaItem> _list(LibraryMediaKind kind, LibraryCategory category) =>
-      _lists.putIfAbsent(
-        (kind, category),
-        () => sortLibraryItems(
-          ref.read(libraryProvider.notifier).itemsForCategory(kind, category),
-          _prefs.sort,
-        ),
-      );
+  List<MultimediaItem> _list(
+    LibraryMediaKind kind,
+    LibraryCategory category, {
+    LibraryState? published,
+  }) => _lists.putIfAbsent((kind, category), () {
+    final library = ref.read(libraryProvider.notifier);
+    // The stock notifier hydrates its selected shelf for this revision.
+    // Leave custom shelf implementations and stale/lazy tab builders on the
+    // normal accessor, since their source may differ from the captured state.
+    final selected =
+        library.runtimeType == Library &&
+            published?.mediaKind == kind &&
+            published?.category == category &&
+            identical(published, ref.read(libraryProvider))
+        ? switch (published) {
+            LibrarySuccess(:final items) => items,
+            LibraryEmpty() => const <MultimediaItem>[],
+            _ => null,
+          }
+        : null;
+    return sortLibraryItems(
+      selected ?? library.itemsForCategory(kind, category),
+      _prefs.sort,
+    );
+  });
 
   Iterable<MultimediaItem> _entries(
     LibraryMediaKind kind,
@@ -278,6 +294,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     LibraryMediaKind kind,
     _LibraryListTab tab, {
     required bool isActive,
+    required LibraryState published,
   }) {
     if (tab.key == LibraryShelfPrefs.recentKey) {
       return RecentWatchedBody(
@@ -287,7 +304,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       );
     }
     final category = tab.category!;
-    final items = _list(kind, category);
+    final items = _list(kind, category, published: published);
     final page = ref
         .read(libraryProvider.notifier)
         .pageInfo(kind, category, loadedLocalCount: items.length);
@@ -458,6 +475,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                               kind!,
                               tab,
                               isActive: tab.key == selected?.key,
+                              published: library,
                             ),
                           ),
                       ],

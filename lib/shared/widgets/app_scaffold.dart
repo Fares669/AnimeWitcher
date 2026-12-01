@@ -153,6 +153,41 @@ class _SideRailScaffold extends StatelessWidget {
   }
 }
 
+// Keep the dock and side menu stable while the active branch receives IME
+// and adjusted safe-area metrics. Only this viewport depends on full MediaQuery.
+class _DockScaffold extends StatelessWidget {
+  const _DockScaffold({required this.navigationBar, required this.child});
+
+  final Widget navigationBar;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = CustomBottomNavBar.bottomInsetFor(context);
+    final navBarTotalHeight = CustomBottomNavBar.height + bottomInset;
+    final mq = MediaQuery.of(context);
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      extendBody: true,
+      body: MediaQuery(
+        data: mq.copyWith(
+          padding: mq.padding.copyWith(
+            bottom: mq.padding.bottom + navBarTotalHeight,
+          ),
+          viewPadding: mq.viewPadding.copyWith(
+            bottom: mq.viewPadding.bottom + navBarTotalHeight,
+          ),
+        ),
+        child: child,
+      ),
+      bottomNavigationBar: Padding(
+        padding: EdgeInsets.only(left: 24, right: 24, bottom: bottomInset),
+        child: navigationBar,
+      ),
+    );
+  }
+}
+
 class _AppScaffoldState extends ConsumerState<AppScaffold> {
   bool _askedForLayout = false;
   int? _previousBranchIndex;
@@ -315,37 +350,17 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
       );
     }
 
-    // The dock rewrites the full page MediaQuery. The top bar only uses
-    // window size and its top safe area, so leave keyboard/view-inset updates
-    // to its Scaffold and pages instead of rebuilding the navigation shell.
-    final bottomInset = CustomBottomNavBar.bottomInsetFor(context);
-    final navBarTotalHeight = CustomBottomNavBar.height + bottomInset;
-    final mq = MediaQuery.of(context);
-    final dock = Scaffold(
-      resizeToAvoidBottomInset: false,
-      extendBody: true,
-      body: MediaQuery(
-        data: mq.copyWith(
-          padding: mq.padding.copyWith(
-            bottom: mq.padding.bottom + navBarTotalHeight,
-          ),
-          viewPadding: mq.viewPadding.copyWith(
-            bottom: mq.viewPadding.bottom + navBarTotalHeight,
-          ),
-        ),
-        child: widget.navigationShell,
-      ),
-      bottomNavigationBar: Padding(
-        padding: EdgeInsets.only(left: 24, right: 24, bottom: bottomInset),
-        child: CustomBottomNavBar(
+    return withSideMenu(
+      _DockScaffold(
+        navigationBar: CustomBottomNavBar(
           currentBranchIndex: currentIndex,
           destinations: taskbarDestinations,
           showMenu: layoutsAvailable,
           onTap: onDestination,
           onNews: layoutsAvailable ? () => openNewsScreen(context, ref) : null,
         ),
+        child: widget.navigationShell,
       ),
     );
-    return withSideMenu(dock);
   }
 }

@@ -39,7 +39,34 @@ MangaResumeTarget? mangaResumeTarget(
     chapters,
     reverseMixedNumbering: false,
   );
+  return _resumeFromReadingOrder(ordered, progressOf);
+}
 
+/// Reading order for one published manga chapter catalog, independent of
+/// subsequent local or cloud reading progress updates.
+final class MangaResumeChapterPlan {
+  MangaResumeChapterPlan(List<MangaChapter> chapters)
+    : _ordered = planMangaChapterReadingOrder(
+        chapters,
+        reverseMixedNumbering: false,
+      );
+
+  final Iterable<MangaChapter> Function() _ordered;
+
+  MangaResumeTarget? resolve(
+    MangaReadingProgress? Function(MangaChapter chapter) progressOf,
+  ) {
+    final ordered = _ordered();
+    return ordered.isEmpty
+        ? null
+        : _resumeFromReadingOrder(ordered, progressOf);
+  }
+}
+
+MangaResumeTarget _resumeFromReadingOrder(
+  Iterable<MangaChapter> ordered,
+  MangaReadingProgress? Function(MangaChapter chapter) progressOf,
+) {
   var someFinished = false;
   MangaChapter? firstUnfinished;
   for (final chapter in ordered) {

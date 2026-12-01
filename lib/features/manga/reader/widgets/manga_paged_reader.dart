@@ -6,6 +6,7 @@ import 'manga_chapter_transition_page.dart';
 import 'manga_page_image.dart';
 import 'manga_paged_double_layout.dart';
 import 'manga_paged_preloader.dart';
+import 'manga_paged_split_layout.dart';
 import 'manga_zoomable_page.dart';
 
 class MangaPagedReader extends StatefulWidget {
@@ -42,13 +43,6 @@ class MangaPagedReader extends StatefulWidget {
   State<MangaPagedReader> createState() => _MangaPagedReaderState();
 }
 
-class _MangaPageUnit {
-  const _MangaPageUnit(this.pageIndex, this.slice);
-
-  final int pageIndex;
-  final MangaReaderPageSlice slice;
-}
-
 class _MangaPagedReaderState extends State<MangaPagedReader> {
   late final PageController _controller;
   final Set<int> _widePages = <int>{};
@@ -59,9 +53,8 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   final _preloader = MangaPagedPreloader();
   bool _preloadScheduled = false;
 
-  ({int pageCount, bool rtl, bool invertWidePages, int widePageCount})?
-  _spreadLayoutKey;
-  List<List<_MangaPageUnit>>? _cachedSpreads;
+  int _splitWidePageCount = -1;
+  MangaPagedSplitLayout? _cachedSplitLayout;
   MangaPagedDoubleLayout? _cachedDoubleLayout;
 
   MangaPagedDoubleLayout? get _doublePageLayout {
@@ -80,45 +73,26 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     );
   }
 
-  List<List<_MangaPageUnit>>? get _splitSpreads {
-    // Ordinary single pages map directly to their PageView index. In
-    // this mode only mounted pages need a widget, not a chapter-sized
-    // table of single-element spreads.
+  MangaPagedSplitLayout? get _splitLayout {
     if (widget.doublePage || !widget.settings.splitWidePages) {
-      _spreadLayoutKey = null;
-      _cachedSpreads = null;
+      _cachedSplitLayout = null;
       return null;
     }
-    // Navigation repaints the reader without changing how pages are grouped.
-    // Only the layout settings, page count or newly split pages can do that.
-    final key = (
-      pageCount: widget.pages.length,
-      rtl: widget.rtl,
-      invertWidePages: widget.settings.dualPageInvert,
-      // _widePages only grows, so its count also records revisions.
-      widePageCount: _widePages.length,
+    final pageCount = widget.pages.length;
+    final widePageCount = _widePages.length;
+    final cached = _cachedSplitLayout;
+    // The set only grows, so its count tracks revisions. RTL/invert changes
+    // flip which half is painted but do not change the page-to-row mapping.
+    if (cached != null &&
+        cached.pageCount == pageCount &&
+        _splitWidePageCount == widePageCount) {
+      return cached;
+    }
+    _splitWidePageCount = widePageCount;
+    return _cachedSplitLayout = MangaPagedSplitLayout(
+      pageCount: pageCount,
+      widePages: _widePages,
     );
-    if (_spreadLayoutKey != key) {
-      _cachedSpreads = _buildSpreads();
-      _spreadLayoutKey = key;
-    }
-    return _cachedSpreads;
-  }
-
-  List<List<_MangaPageUnit>> _buildSpreads() {
-    final result = <List<_MangaPageUnit>>[];
-    for (var index = 0; index < widget.pages.length; index++) {
-      final slices = mangaReaderWidePageSlices(
-        settings: widget.settings,
-        isWide: _widePages.contains(index),
-        isRtl: widget.rtl,
-        doublePageActive: false,
-      );
-      for (final slice in slices) {
-        result.add(<_MangaPageUnit>[_MangaPageUnit(index, slice)]);
-      }
-    }
-    return result;
   }
 
   int get _safeInitialPage => widget.pages.isEmpty
@@ -128,27 +102,8 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   int _spreadForPage(int page) {
     final doubleLayout = _doublePageLayout;
     if (doubleLayout != null) return doubleLayout.spreadForPage(page);
-    final spreads = _splitSpreads;
-    if (spreads == null) {
-      return page >= 0 && page < widget.pages.length ? page : 0;
-    }
-    if (page < 0 || page >= widget.pages.length) return 0;
-    // Unit indices are ordered and a split page may repeat. Find the first
-    // spread ending at or after this page, not its later split half.
-    var lo = 0;
-    var hi = spreads.length;
-    while (lo < hi) {
-      final mid = (lo + hi) ~/ 2;
-      if (spreads[mid].last.pageIndex < page) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    return lo < spreads.length &&
-            spreads[lo].any((unit) => unit.pageIndex == page)
-        ? lo
-        : 0;
+    return _splitLayout?.spreadForPage(page) ??
+        (page >= 0 && page < widget.pages.length ? page : 0);
   }
 
   @override
@@ -174,9 +129,9 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
       _preloadScheduled = false;
       if (!mounted) return;
       final doubleLayout = _doublePageLayout;
-      final spreads = _splitSpreads;
+      final splitLayout = _splitLayout;
       final spreadCount =
-          doubleLayout?.length ?? spreads?.length ?? widget.pages.length;
+          doubleLayout?.length ?? splitLayout?.length ?? widget.pages.length;
       if (widget.pageBuilder != null ||
           _onTrailingPage ||
           _currentSpreadIndex >= spreadCount) {
@@ -190,7 +145,7 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
       }
       final firstPage =
           doubleLayout?.firstPage(_currentSpreadIndex) ??
-          spreads?[_currentSpreadIndex].first.pageIndex ??
+          splitLayout?.at(_currentSpreadIndex).page ??
           _currentSpreadIndex;
       final lastPage =
           doubleLayout?.secondPage(_currentSpreadIndex) ?? firstPage;
@@ -323,9 +278,9 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   @override
   Widget build(BuildContext context) {
     final doubleLayout = _doublePageLayout;
-    final spreads = _splitSpreads;
+    final splitLayout = _splitLayout;
     final spreadCount =
-        doubleLayout?.length ?? spreads?.length ?? widget.pages.length;
+        doubleLayout?.length ?? splitLayout?.length ?? widget.pages.length;
     return NotificationListener<OverscrollNotification>(
       onNotification: _handleOverscroll,
       child: PageView.builder(
@@ -345,7 +300,7 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
           }
           final actual =
               doubleLayout?.firstPage(spreadIndex) ??
-              spreads?[spreadIndex].first.pageIndex ??
+              splitLayout?.at(spreadIndex).page ??
               spreadIndex;
           setState(() {
             _currentSpreadIndex = spreadIndex;
@@ -361,16 +316,22 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
           final navigation = index == _currentSpreadIndex
               ? widget.navigationController
               : null;
-          final unit = spreads?[index].first;
-          final first =
-              doubleLayout?.firstPage(index) ?? unit?.pageIndex ?? index;
+          final unit = splitLayout?.at(index);
+          final first = doubleLayout?.firstPage(index) ?? unit?.page ?? index;
           final second = doubleLayout?.secondPage(index);
-          if (second != null)
+          if (second != null) {
             return _doubleSpread(context, first, second, navigation);
+          }
+          final part = unit?.part ?? 0;
+          final rightFirst = widget.rtl ^ widget.settings.dualPageInvert;
           return _page(
             context,
             first,
-            unit?.slice ?? MangaReaderPageSlice.full,
+            part == 0
+                ? MangaReaderPageSlice.full
+                : (part == 1) == rightFirst
+                ? MangaReaderPageSlice.right
+                : MangaReaderPageSlice.left,
             navigationController: navigation,
           );
         },

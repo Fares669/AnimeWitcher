@@ -45,6 +45,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   bool _hasMore = true;
   bool _isLoading = false;
   int _nextOffset = 0;
+  int _sourceGeneration = 0;
   _PendingFirstNewsPage? _pendingFirstPage;
 
   @override
@@ -63,7 +64,9 @@ class _NewsListScreenState extends State<NewsListScreen> {
   void didUpdateWidget(NewsListScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.loadPage, widget.loadPage)) {
+      _sourceGeneration++;
       _pendingFirstPage = null;
+      _isLoading = false;
     }
   }
 
@@ -105,19 +108,21 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   Future<void> _loadMore() async {
     if (_isLoading || !_hasMore) return;
+    final generation = _sourceGeneration;
+    bool isCurrent() => mounted && generation == _sourceGeneration;
     setState(() => _isLoading = true);
     try {
       final page = await _requestPage(_nextOffset);
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _appendItems(page.items);
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (mounted) setState(() => _hasMore = false);
+      if (isCurrent()) setState(() => _hasMore = false);
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (isCurrent()) setState(() => _isLoading = false);
     }
   }
 
@@ -155,9 +160,12 @@ class _NewsListScreenState extends State<NewsListScreen> {
   }
 
   Future<void> _refresh() async {
+    final generation = _sourceGeneration;
     try {
       final page = await _requestPage(0);
-      if (!mounted) return;
+      // The callback can change while a pull is pending. Its old result
+      // cannot replace the selected source's list or pagination state.
+      if (!mounted || generation != _sourceGeneration) return;
       setState(() {
         _items = page.items;
         _canAppendInPlace = false;

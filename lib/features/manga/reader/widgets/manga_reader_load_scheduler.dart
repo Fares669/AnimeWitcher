@@ -108,8 +108,14 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
     if (_settled[byte] & bit != 0) return;
     _settled[byte] |= bit;
     final previousCount = admittedPageCount;
-    _advanceBackward();
-    _advanceForward();
+    // A single new bit can only open the active batch containing it.
+    // Previously completed future batches are still replayed when their
+    // frontier arrives; unrelated completions do not need to rescan it.
+    if (pageIndex >= _forwardStart && pageIndex < _unlockedEnd) {
+      _advanceForward();
+    } else if (pageIndex >= _unlockedStart && pageIndex < _backwardEnd) {
+      _advanceBackward();
+    }
     if (admittedPageCount != previousCount) notifyListeners();
   }
 

@@ -8,6 +8,50 @@ import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('lazy transport skips disabled fields and retains the exact allowlist', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-v2-lazy-log-');
+    addTearDown(() => directory.delete(recursive: true));
+    var fieldsBuilt = 0;
+    var fileChecks = 0;
+    var fileEnabled = false;
+    final file = FileDownloadDiagnosticsV2(
+      directoryProvider: () async => directory,
+      enabled: () {
+        fileChecks++;
+        return fileEnabled;
+      },
+    );
+    Map<String, Object?> fields() {
+      fieldsBuilt++;
+      return {'manifestPartCount': 77, 'nativeLive': true, 'headers': 'hidden'};
+    }
+
+    const NoopDownloadDiagnosticsV2()
+        .recordTransportLazy('background.checkpoint', fields);
+    file.recordTransportLazy('bad/event', fields);
+    file.recordTransportLazy('background.checkpoint', fields);
+    expect(fieldsBuilt, 0);
+    expect(fileChecks, 1);
+    fileEnabled = true;
+    final memory = InMemoryDownloadDiagnosticsV2();
+    memory.recordTransportLazy('background.checkpoint', fields);
+    file.recordTransportLazy('background.checkpoint', fields);
+    expect(fieldsBuilt, 2);
+    expect(fileChecks, 2);
+    await file.flush();
+    final onDisk = jsonDecode(
+      await (await file.listFiles()).single.readAsString(),
+    ) as Map<String, dynamic>;
+    expect(memory.transportEvents.single, {
+      'event': 'background.checkpoint',
+      'manifestPartCount': 77,
+      'nativeLive': true,
+    });
+    expect(onDisk, containsPair('manifestPartCount', 77));
+    expect(onDisk, containsPair('nativeLive', true));
+    expect(onDisk.keys, isNot(contains('headers')));
+  });
+
   test('verification timeout diagnostics retain bounded byte and phase evidence', () {
     final diagnostics = InMemoryDownloadDiagnosticsV2();
     diagnostics.recordTransport('parallel.sourceVerificationSettled', {

@@ -45,6 +45,17 @@ void main() {
     );
   });
 
+  test('a tied reading-order plan does not retain a sorted catalog', () {
+    final first = _chapter('a', 1);
+    final second = _chapter('b', 1);
+    final later = _chapter('z', 2);
+    final source = [later, first, second];
+    final expected = mangaChaptersInReadingOrder(source);
+    final readOrder = planMangaChapterReadingOrder(source);
+    expect(readOrder(), orderedEquals(expected));
+    expect(readOrder(), isNot(same(readOrder())));
+  });
+
   // Listed newest first, the way sources often do.
   final chapters = <MangaChapter>[
     _chapter('3', 3),

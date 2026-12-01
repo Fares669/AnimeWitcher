@@ -1166,6 +1166,27 @@ void main() {
         );
     await tester.pump();
     expect(find.text('تابع · الفصل 1'), findsOneWidget);
+
+    var orderProofs = 0;
+    final originalDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0233_RESUME_ORDER') orderProofs++;
+    };
+    try {
+      final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
+      for (var i = 0; i < 8; i++) {
+        revision.bump();
+        await tester.pump();
+        expect(find.text('تابع · الفصل 1'), findsOneWidget);
+      }
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0233_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0233_STOCK');
+      debugPrint('DETAILS0233 repeated resume reading-order proofs=$orderProofs');
+      expect(orderProofs, stock ? 8 : 0);
+    }
     await tester.tap(readPill.hitTestable());
     await tester.pump();
     expect(opened, ['1']);
@@ -1718,6 +1739,31 @@ void main() {
       );
       final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
       expect(scaffold.bottomNavigationBar, isNotNull);
+
+      final addable = find
+          .byWidgetPredicate(
+            (widget) => widget is MangaChapterRow && !widget.selected,
+          )
+          .hitTestable();
+      final candidateKey = tester.widget<MangaChapterRow>(addable.first).key!;
+      final candidate = find.byKey(candidateKey);
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is MangaDetailsScreen) pageBuilds++;
+      };
+      try {
+        for (var i = 0; i < 8; i++) {
+          expect(candidate.hitTestable(), findsOneWidget);
+          await tester.tap(candidate.hitTestable());
+          await tester.pumpAndSettle();
+          expect(find.text('تم تحديد ${i.isEven ? 2 : 1}'), findsOneWidget);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = null;
+      }
+      debugPrint('DETAILS0234 manga page rebuilds during eight selection updates=$pageBuilds');
+      const stock = bool.fromEnvironment('AW_CYCLE0234_STOCK');
+      expect(pageBuilds, stock ? 8 : 0);
 
       await tester.drag(page, const Offset(0, -400));
       await tester.pumpAndSettle();

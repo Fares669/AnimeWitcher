@@ -34,6 +34,7 @@ import 'package:animewitcher/shared/widgets/app_navigation_bars.dart';
 import 'package:animewitcher/shared/widgets/app_scaffold.dart';
 import 'package:animewitcher/shared/widgets/app_search_field.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+import 'package:animewitcher/shared/widgets/custom_bottom_nav.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -481,6 +482,44 @@ void main() {
         tester.view.resetViewInsets();
         await _pumpNavigation(tester);
         expect((railReplacements, shellReplacements), (0, 0));
+      }
+
+      if (layout == AppLayoutStyle.dock) {
+        const keyboardInsets = <double>[40, 120, 226, 260, 194, 88, 24, 0];
+        final dock = find.byType(CustomBottomNavBar);
+        final chrome = find.byType(AppSideMenuShell);
+        final pane = find.byKey(const ValueKey('/search')).hitTestable();
+        final dockRect = tester.getRect(dock);
+        final paneSize = tester.getSize(pane);
+        var dockReplacements = 0;
+        var shellReplacements = 0;
+        for (final bottom in keyboardInsets) {
+          final oldDock = tester.widget<CustomBottomNavBar>(dock);
+          final oldShell = tester.widget<AppSideMenuShell>(chrome);
+          tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 48));
+          if (!identical(oldDock, tester.widget<CustomBottomNavBar>(dock)))
+            dockReplacements++;
+          if (!identical(oldShell, tester.widget<AppSideMenuShell>(chrome)))
+            shellReplacements++;
+          final media = tester
+              .element(pane)
+              .getInheritedWidgetOfExactType<MediaQuery>()!
+              .data;
+          expect(media.viewInsets.bottom, bottom);
+          expect(tester.getRect(dock), dockRect);
+          expect(tester.getSize(pane), paneSize);
+          expect(tester.state(find.byType(SearchScreen)), same(search));
+          expect(tester.widget<AppSearchField>(field).focusNode, same(focus));
+          expect(focus.hasFocus, isTrue);
+        }
+        debugPrint(
+          'NAV0761 dock_keyboard_ticks=${keyboardInsets.length} dock=$dockReplacements shell=$shellReplacements',
+        );
+        tester.view.resetViewInsets();
+        await _pumpNavigation(tester);
+        expect((dockReplacements, shellReplacements), (0, 0));
       }
 
       final container = ProviderScope.containerOf(tester.element(field));

@@ -1,3 +1,4 @@
+import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
 import 'dart:collection';
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
@@ -18,17 +19,19 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../../support/memory_storage_service.dart';
 
 class _CountedChapterList extends ListBase<MangaChapter> {
-  _CountedChapterList(int size)
+  _CountedChapterList(int size, {bool descending = false, bool alias = false})
     : _rows = [
-        for (var n = 1; n <= size; n++)
-          MangaChapter(
-            id: 'c$n',
-            mangaId: 'manga',
-            url: 'https://manga.fixture/c$n',
-            name: 'Fictional Chapter $n',
-            number: n.toDouble(),
-          ),
+        for (var i = 0; i < size; i++)
+          _chapter(descending ? size - i : i + 1, alias),
       ];
+
+  static MangaChapter _chapter(int n, bool alias) => MangaChapter(
+    id: alias && n == 1550 ? 'c2' : 'c$n',
+    mangaId: 'manga',
+    url: 'https://manga.fixture/c$n',
+    name: 'Fictional Chapter $n',
+    number: n.toDouble(),
+  );
 
   final List<MangaChapter> _rows;
   int reads = 0;
@@ -290,6 +293,52 @@ void main() {
     progress.publish({first.url: _status(TaskStatus.complete)});
     await tester.pumpAndSettle();
     expect(_row(1), findsOneWidget);
+  });
+
+  testWidgets('distant Manga ranges keep source order without new catalog scans', (
+    tester,
+  ) async {
+    final chapters = _CountedChapterList(1600, descending: true);
+    await _mount(tester, chapters);
+
+    Future<void> choose(int group) async {
+      await tester.tap(
+        find.byKey(const ValueKey('manga-chapter-range-menu')),
+      );
+      await tester.pumpAndSettle();
+      final option = find.text('الفصول ${group * 50 + 1}–${(group + 1) * 50}').last;
+      await Scrollable.ensureVisible(tester.element(option), alignment: .35);
+      await tester.pumpAndSettle();
+      await tester.tap(option.hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    for (var group = 0; group < 3; group++) {
+      await choose(group);
+    }
+    chapters.reads = 0;
+    for (var group = 3; group < 11; group++) {
+      await choose(group);
+      expect(_row((group + 1) * 50), findsOneWidget);
+      expect(_row(group * 50), findsNothing);
+    }
+    debugPrint('DETAILS0237 Manga source reads on eight new ranges=${chapters.reads}');
+    const stock = bool.fromEnvironment('AW_CYCLE0237_STOCK');
+    expect(chapters.reads, stock ? 12800 : 0);
+
+    await tester.pumpWidget(const SizedBox());
+    await _mount(tester, _CountedChapterList(1600, descending: true, alias: true));
+    await choose(1);
+    await choose(2);
+    await choose(0);
+    // The highest row shares an ID with chapter 2 and is legitimately
+    // displayed by the old Manga range filter despite being outside it.
+    final alias = find.byWidgetPredicate(
+      (widget) => widget is MangaChapterRow && widget.chapter.number == 1550,
+    );
+    expect(alias.hitTestable(), findsOneWidget);
+    expect(_row(50), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

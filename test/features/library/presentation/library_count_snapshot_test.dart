@@ -399,8 +399,11 @@ void main() {
     debugPrint('library-phone-badge-profile $profiles');
     expect(profiles.map((profile) => profile.scans), everyElement(1));
     expect(profiles.map((profile) => profile.reads), everyElement(0));
-    expect(profiles.map((profile) => profile.boundedReads), everyElement(2));
-    expect(profiles.map((profile) => profile.cards), everyElement(60));
+    debugPrint(
+      'NAV0760 bounded_reads=${profiles.map((p) => p.boundedReads).join(",")} hydrated_cards=${profiles.map((p) => p.cards).join(",")}',
+    );
+    expect(profiles.map((profile) => profile.boundedReads), everyElement(1));
+    expect(profiles.map((profile) => profile.cards), everyElement(30));
     LibraryItemsGrid currentGrid() =>
         tester.widget<LibraryItemsGrid>(find.byType(LibraryItemsGrid));
     expect(currentGrid().items, hasLength(30));

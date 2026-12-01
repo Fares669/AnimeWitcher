@@ -39,7 +39,7 @@ static int classify_pixel(unsigned char r, unsigned char g, unsigned char b, uns
     return 3;                                          // Other
 }
 
-static void find_margins_rgba(unsigned char* pixels, int w, int h, int* out_left, int* out_top, int* out_right, int* out_bottom) {
+static void find_margins_rgba(const unsigned char* pixels, int w, int h, int* out_left, int* out_top, int* out_right, int* out_bottom) {
     // Sample 8 points: 4 corners + 4 edge midpoints (more robust than corners alone)
     int sample_indices[8] = {
         0,                               // top-left corner
@@ -103,28 +103,30 @@ static void find_margins_rgba(unsigned char* pixels, int w, int h, int* out_left
 
     int top = 0, bottom = h, left = 0, right = w;
     for (int y = 0; y < h; y++) {
-        if (row_has_content(y)) {
-            top = y;
-            break;
+        if (!row_has_content(y)) continue;
+        top = y;
+        // This is a known matching row, and everything before it failed.
+        // On a blank axis no reverse scan can yield a different answer.
+        bottom = top + 1;
+        for (int last = h - 1; last > top; last--) {
+            if (row_has_content(last)) {
+                bottom = last + 1;
+                break;
+            }
         }
-    }
-    for (int y = h - 1; y >= 0; y--) {
-        if (row_has_content(y)) {
-            bottom = y + 1;
-            break;
-        }
+        break;
     }
     for (int x = 0; x < w; x++) {
-        if (column_has_content(x)) {
-            left = x;
-            break;
+        if (!column_has_content(x)) continue;
+        left = x;
+        right = left + 1;
+        for (int last = w - 1; last > left; last--) {
+            if (column_has_content(last)) {
+                right = last + 1;
+                break;
+            }
         }
-    }
-    for (int x = w - 1; x >= 0; x--) {
-        if (column_has_content(x)) {
-            right = x + 1;
-            break;
-        }
+        break;
     }
 
     if (right - left < w / 4 || bottom - top < h / 4) {
@@ -152,12 +154,22 @@ struct BmpDecoderContext {
     bool is_top_down;
 };
 
-static BmpDecoderContext* init_bmp_decoder(const char* file_path) {
+struct ImageHeaderProbe {
+    unsigned char bytes[12];
+    size_t length;
+};
+
+static BmpDecoderContext* init_bmp_decoder(const char* file_path, ImageHeaderProbe* probe) {
     FILE* f = fopen(file_path, "rb");
     if (!f) return NULL;
 
     unsigned char header[54];
-    if (fread(header, 1, 54, f) != 54) {
+    const size_t read = fread(header, 1, sizeof(header), f);
+    if (probe) {
+        probe->length = read < sizeof(probe->bytes) ? read : sizeof(probe->bytes);
+        memcpy(probe->bytes, header, probe->length);
+    }
+    if (read != sizeof(header)) {
         fclose(f);
         return NULL;
     }
@@ -321,8 +333,9 @@ struct ImageDecoderContext {
 };
 
 // All platform selectors try the same BMP fast path before their native codecs.
-static ImageDecoderContext* try_bmp_decoder(const char* file_path, bool crop_borders, int* out_width, int* out_height) {
-    BmpDecoderContext* bmp = init_bmp_decoder(file_path);
+static ImageDecoderContext* try_bmp_decoder(const char* file_path, bool crop_borders, int* out_width, int* out_height,
+                                            ImageHeaderProbe* probe = nullptr) {
+    BmpDecoderContext* bmp = init_bmp_decoder(file_path, probe);
     if (!bmp) return NULL;
 
     ImageDecoderContext* ctx = (ImageDecoderContext*)malloc(sizeof(ImageDecoderContext));
@@ -1725,12 +1738,9 @@ struct LinuxImageSignatures {
     bool jpeg, png, avif;
 };
 
-static LinuxImageSignatures linux_image_signatures(const char* file_path) {
-    FILE* f = fopen(file_path, "rb");
-    if (!f) return {};
-    unsigned char header[12];
-    const size_t n = fread(header, 1, sizeof(header), f);
-    fclose(f);
+static LinuxImageSignatures linux_image_signatures(const ImageHeaderProbe& probe) {
+    const auto* header = probe.bytes;
+    const auto n = probe.length;
     return {
         n >= 2 && header[0] == 0xFF && header[1] == 0xD8,
         n >= 8 && memcmp(header, "\x89PNG\r\n\x1a\n", 8) == 0,
@@ -1753,29 +1763,43 @@ static void perform_linux_autocrop(ImageDecoderContext* ctx) {
     if (thumb_h <= 0) thumb_h = 1;
 
     const auto& pixels = ctx->linux_ctx;
-    unsigned char* temp = thumb_h <= INT_MAX / (thumb_w * 4)
-        ? (unsigned char*)malloc((size_t)thumb_w * thumb_h * 4) : NULL;
-    if (!temp) {
-        ctx->crop_left = 0; ctx->crop_top = 0;
-        ctx->crop_width = w; ctx->crop_height = h;
-        return;
-    }
-
-    for (int dy = 0; dy < thumb_h; dy++) {
-        int sy = (int)((long long)dy * h / thumb_h);
-        const auto* row = pixels.bytes + (size_t)sy * pixels.row_stride;
-        for (int dx = 0; dx < thumb_w; dx++) {
-            int sx = (int)((long long)dx * w / thumb_w);
-            const unsigned char* src = row + (size_t)sx * pixels.channels;
-            unsigned char* dst = temp + ((size_t)dy * thumb_w + dx) * 4;
-            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-            dst[3] = pixels.channels == 4 ? src[3] : 255;
-        }
-    }
-
+    const bool indexable = thumb_h <= INT_MAX / (thumb_w * 4);
     int left = 0, top = 0, right = thumb_w, bottom = thumb_h;
-    find_margins_rgba(temp, thumb_w, thumb_h, &left, &top, &right, &bottom);
-    free(temp);
+    if (indexable && w == thumb_w && pixels.channels == 4 &&
+        pixels.row_stride == (size_t)w * 4) {
+        // With identical dimensions and no row padding the thumbnail
+        // would be byte-for-byte identical. Borrow its pixels only for
+        // this synchronous, read-only scan.
+        find_margins_rgba(pixels.bytes, w, h, &left, &top, &right, &bottom);
+    } else {
+        unsigned char* temp = indexable
+            ? (unsigned char*)malloc((size_t)thumb_w * thumb_h * 4) : NULL;
+        if (!temp) {
+            ctx->crop_left = 0; ctx->crop_top = 0;
+            ctx->crop_width = w; ctx->crop_height = h;
+            return;
+        }
+
+        // Every thumbnail row samples the same source columns. Derive
+        // their exact byte offsets once rather than divide per pixel.
+        size_t source_columns[256];
+        for (int dx = 0; dx < thumb_w; dx++) {
+            source_columns[dx] = (size_t)((long long)dx * w / thumb_w) * pixels.channels;
+        }
+        for (int dy = 0; dy < thumb_h; dy++) {
+            int sy = (int)((long long)dy * h / thumb_h);
+            const auto* row = pixels.bytes + (size_t)sy * pixels.row_stride;
+            for (int dx = 0; dx < thumb_w; dx++) {
+                const unsigned char* src = row + source_columns[dx];
+                unsigned char* dst = temp + ((size_t)dy * thumb_w + dx) * 4;
+                dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+                dst[3] = pixels.channels == 4 ? src[3] : 255;
+            }
+        }
+
+        find_margins_rgba(temp, thumb_w, thumb_h, &left, &top, &right, &bottom);
+        free(temp);
+    }
 
     ctx->crop_left   = (int)((long long)left * w / thumb_w);
     ctx->crop_top    = (int)((long long)top * h / thumb_h);
@@ -1787,16 +1811,17 @@ static void perform_linux_autocrop(ImageDecoderContext* ctx) {
 // Public API — init / decode_region / free
 // ---------------------------------------------------------------------------
 ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int* out_width, int* out_height) {
-    if (auto* bmp = try_bmp_decoder(file_path, crop_borders, out_width, out_height)) return bmp;
+    ImageHeaderProbe probe{};
+    if (auto* bmp = try_bmp_decoder(file_path, crop_borders, out_width, out_height, &probe)) return bmp;
 
     // Try JPEG / PNG / AVIF via system libraries
     int w = 0, h = 0;
     unsigned char* rgba = NULL;
 
-    // Sniffing is unconditional (cheap header check, no library dependency),
-    // so we know the file's actual format even if we can't decode it — this
-    // is what lets the error path below name the specific missing package.
-    const auto format = linux_image_signatures(file_path);
+    // Use the bytes already read by the regional BMP probe. Short files
+    // still provide their partial signature, but other formats don't need
+    // a separate open just to identify the native codec.
+    const auto format = linux_image_signatures(probe);
 
 #ifdef HAVE_LIBJPEG
     if (!rgba && format.jpeg) {

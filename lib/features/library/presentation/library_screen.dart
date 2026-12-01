@@ -145,10 +145,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     builder: (context, ref, _) {
                       final recentCount = ref.watch(
                         watchHistoryProvider.select(
-                          (history) => libraryRecentEntries(
-                            history,
-                            LibraryMediaKind.anime,
-                          ).length,
+                          animeLibraryRecentCount,
                         ),
                       );
                       return LibrarySideList(

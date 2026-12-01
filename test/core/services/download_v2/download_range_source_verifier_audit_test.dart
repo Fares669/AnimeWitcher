@@ -153,6 +153,14 @@ void main() {
             request.headers.value('Authorization'),
             'Bearer current-source',
           );
+          expect(request.headers.value('Cookie'), 'source=local-fixture');
+          expect(request.headers.value('Referer'), 'http://localhost/source');
+          expect(
+            request.headers.value('If-Range'),
+            name == 'lastModified'
+                ? 'Wed, 21 Oct 2015 07:28:00 GMT'
+                : '"resource"',
+          );
           request.response.statusCode = whole || name == 'rangeIgnored'
               ? HttpStatus.ok
               : HttpStatus.partialContent;
@@ -213,9 +221,13 @@ void main() {
           url: 'http://${server.address.address}:${server.port}/resource',
           filename: 'range.chunk',
           headers: {
-            'Range': 'bytes=$from-${whole ? 7 : 5}',
+            'RaNgE': 'bytes=$from-${whole ? 7 : 5}',
+            'range': 'bytes=100-199',
             'Accept-Encoding': 'gzip',
+            'accept-encoding': 'br',
             'Authorization': 'Bearer current-source',
+            'Cookie': 'source=local-fixture',
+            'Referer': 'http://localhost/source',
             'If-Range': name == 'lastModified'
                 ? 'Wed, 21 Oct 2015 07:28:00 GMT'
                 : '"resource"',

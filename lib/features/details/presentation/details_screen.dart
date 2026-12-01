@@ -1389,18 +1389,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   //  DESKTOP / TV  — Immersive hero layout
   // ─────────────────────────────────────────────────────────────────
 
-  String _mediaIdentity(MultimediaItem item) {
-    final url = item.url.trim();
-    if (url.isNotEmpty) return 'url:$url';
-
-    return [
-      item.provider ?? '',
-      item.title.trim().toLowerCase(),
-      item.year?.toString() ?? '',
-      item.contentType.name,
-    ].join('|');
-  }
-
   MultimediaItem _inheritProvider(MultimediaItem parent, MultimediaItem child) {
     final childProvider = child.provider?.trim();
     if (childProvider != null && childProvider.isNotEmpty) {
@@ -1417,12 +1405,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   List<MultimediaItem> _uniqueMediaItems(
     List<MultimediaItem>? items,
-    Set<String> seen,
+    _ExtraMediaSeen seen,
   ) {
     if (items == null || items.isEmpty) return const <MultimediaItem>[];
-    return items
-        .where((item) => seen.add(_mediaIdentity(item)))
-        .toList(growable: false);
+    return items.where(seen.add).toList(growable: false);
   }
 
   void _openExtraAnime(MultimediaItem parent, MultimediaItem child) {
@@ -1497,7 +1483,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     if (snapshot == null ||
         !identical(sourceRelated, snapshot.sourceRelated) ||
         !identical(recommendationsState, snapshot.sourceSimilar)) {
-      final seen = <String>{};
+      final seen = _ExtraMediaSeen();
       snapshot = (
         sourceRelated: sourceRelated,
         sourceSimilar: recommendationsState,
@@ -1905,5 +1891,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ],
       ],
     );
+  }
+}
+
+// The common case stores provider URLs as-is, with no prefixed string for
+// every row. The rare URL-less legacy token keeps its old equality rules.
+final class _ExtraMediaSeen {
+  final _urls = <String>{};
+  Set<String>? _fallbacks;
+
+  bool add(MultimediaItem item) {
+    final url = item.url.trim();
+    if (url.isNotEmpty) return _urls.add(url);
+    final legacyKey = [
+      item.provider ?? '',
+      item.title.trim().toLowerCase(),
+      item.year?.toString() ?? '',
+      item.contentType.name,
+    ].join('|');
+    const prefix = 'url:';
+    if (legacyKey.startsWith(prefix) && legacyKey.length > prefix.length) {
+      return _urls.add(legacyKey.substring(prefix.length));
+    }
+    return (_fallbacks ??= <String>{}).add(legacyKey);
   }
 }

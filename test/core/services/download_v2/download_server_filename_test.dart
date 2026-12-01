@@ -195,6 +195,29 @@ void main() {
     });
   }
 
+  test('server leaf exactly bounds UTF-8 Unicode and rejects lossy names', () async {
+    final cases = <String, bool>{
+      '${'ط' * 120}.mkv': true,
+      '${'ط' * 121}.mkv': false,
+      '${'😀' * 60}.mkv': true,
+      '${'😀' * 61}.mkv': false,
+      '${'界' * 80}.mkv': true,
+      '${'界' * 81}.mkv': false,
+      '﻿name.mkv': false,
+      'name﻿.mkv': true,
+      'name${String.fromCharCode(0xd800)}.mkv': false,
+      'name${String.fromCharCode(0xdc00)}.mkv': false,
+    };
+    for (final entry in cases.entries) {
+      final result = await _probe(
+        url: 'https://cdn.test/',
+        get: 'attachment; filename="${entry.key}"',
+      );
+      expect(result!.filename, entry.value ? entry.key : null,
+        reason: 'UTF-16 code units: ${entry.key.codeUnits}');
+    }
+  });
+
   test('server leaf leaves room for existing staging suffixes', () async {
     final name = '${List.filled(240, 'a').join()}.mkv';
     final metadata = await _probe(get: 'attachment; filename="$name"');
