@@ -239,12 +239,8 @@ final class DownloadArtworkStoreV2 {
     bool Function() allowed,
   ) async {
     Directory? staging;
-    Future<File?> publishBytes(List<int>? bytes) async {
-      if (!allowed() ||
-          bytes == null ||
-          bytes.isEmpty ||
-          bytes.length > _maxBytes)
-        return null;
+    Future<File?> stageAndPublish(Future<bool> Function(File) stage) async {
+      if (!allowed()) return null;
       final directory = await _ownedDirectory(logicalId, create: true);
       if (!allowed() || directory == null) return null;
       if (staging == null) {
@@ -253,8 +249,11 @@ final class DownloadArtworkStoreV2 {
       }
       if (!allowed() || !await _ownedStaging(logicalId, staging!)) return null;
       final temporary = File(p.join(staging!.path, 'pending.img'));
-      await temporary.writeAsBytes(bytes, flush: true);
-      if (!allowed() || !await _validImage(temporary)) return null;
+      if (!await stage(temporary) ||
+          !allowed() ||
+          !await _validImage(temporary)) {
+        return null;
+      }
       return _publish(
         logicalId,
         temporary,
@@ -263,13 +262,24 @@ final class DownloadArtworkStoreV2 {
       );
     }
 
+    Future<File?> publishBytes(List<int>? bytes) async {
+      if (bytes == null || bytes.isEmpty || bytes.length > _maxBytes) {
+        return null;
+      }
+      return stageAndPublish((temporary) async {
+        await temporary.writeAsBytes(bytes, flush: true);
+        return true;
+      });
+    }
+
+    Future<File?> publishLocal(File file) =>
+        stageAndPublish((temporary) => _stageLocalCopy(file, temporary, allowed));
+
     try {
       if (kind == DownloadArtworkKindV2.episode && legacyTaskId != null) {
         final legacy = await existingLegacy(legacyTaskId);
         if (legacy != null) {
-          final saved = await publishBytes(
-            await _collectBytes(legacy.openRead()),
-          );
+          final saved = await publishLocal(legacy);
           if (saved != null) return saved;
         }
       }
@@ -280,9 +290,7 @@ final class DownloadArtworkStoreV2 {
           final cached = await _cachedFileForUrl(remote)
               .timeout(const Duration(seconds: 2));
           if (cached != null && await _validImage(cached)) {
-            final saved = await publishBytes(
-              await _collectBytes(cached.openRead()),
-            );
+            final saved = await publishLocal(cached);
             if (saved != null) return saved;
           }
         } catch (_) {
@@ -444,6 +452,36 @@ final class DownloadArtworkStoreV2 {
       } catch (_) {}
     }
     return null;
+  }
+
+  static Future<bool> _stageLocalCopy(
+    File source,
+    File target,
+    bool Function() allowed,
+  ) async {
+    final output = await target.open(mode: FileMode.writeOnly);
+    var length = 0;
+    try {
+      // Staging is set up after the earlier image check. Refuse a source
+      // that ceased to be a regular file while those checks were pending.
+      if (!allowed() ||
+          await FileSystemEntity.type(source.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+        return false;
+      }
+      // Await each write before requesting more input: do not accumulate a
+      // full image or concatenate its chunks on the calling isolate.
+      await for (final chunk in source.openRead()) {
+        if (!allowed() || chunk.length > _maxBytes - length) return false;
+        await output.writeFrom(chunk);
+        length += chunk.length;
+      }
+      if (length == 0 || !allowed()) return false;
+      await output.flush();
+      return true;
+    } finally {
+      await output.close();
+    }
   }
 
   static Future<List<int>?> _collectBytes(Stream<List<int>> stream) async {

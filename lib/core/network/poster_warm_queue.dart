@@ -41,7 +41,7 @@ final class PosterWarmQueue {
       accepted++;
       if (_active < _maxWorkers) {
         _active++;
-        unawaited(_work());
+        unawaited(_work(justAdmitted: url));
       }
     }
   }
@@ -53,13 +53,15 @@ final class PosterWarmQueue {
     }
   }
 
-  Future<void> _work() async {
+  Future<void> _work({required String? justAdmitted}) async {
     try {
       while (_pending.isNotEmpty) {
         final url = _pending.removeFirst();
-        // A host can be marked unreachable after admission. Allow this URL to
-        // be warmed on a later call if it was never actually attempted.
-        if (isBlocked(url)) {
+        // A newly admitted URL may dispatch in the same synchronous turn.
+        // Queued URLs still need a fresh check when reachability can change.
+        final checkedThisTurn = identical(url, justAdmitted);
+        justAdmitted = null;
+        if (!checkedThisTurn && isBlocked(url)) {
           _admitted.remove(url);
           continue;
         }

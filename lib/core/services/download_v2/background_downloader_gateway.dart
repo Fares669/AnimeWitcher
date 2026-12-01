@@ -313,16 +313,23 @@ List<String> mangaChildTaskIdsForParentV2(
       continue;
     }
     final id = record.taskId;
-    if (!id.startsWith(prefix)) continue;
-    final child = parseDownloadTaskIdentityV2(id);
-    if (child != null &&
-        child.pageIndex != null &&
-        child.logicalId == parent.logicalId &&
-        child.generation == parent.generation) {
+    if (id.startsWith(prefix) &&
+        _hasPositiveMangaPageSuffix(id, prefix.length)) {
       ids.add(id);
     }
   }
   return ids..sort();
+}
+
+// The complete logical ID and generation were verified in the parent and
+// matched as an exact prefix. Only the decimal page token remains to check.
+bool _hasPositiveMangaPageSuffix(String id, int start) {
+  if (id.length - start < 4) return false;
+  for (var index = start; index < id.length; index++) {
+    final digit = id.codeUnitAt(index) - 0x30;
+    if (digit < 0 || digit > 9) return false;
+  }
+  return (int.tryParse(id.substring(start)) ?? 0) > 0;
 }
 
 Future<void> configurePackageNotificationsV2(
@@ -634,7 +641,7 @@ final class PackageBackgroundDownloaderGateway
     await initialize();
     final cached = _mangaHandles[parentTaskId];
     if (cached != null) return cached;
-    final records = await _downloader.database.allRecords();
+    final records = await _mangaChildCandidates(parentTaskId);
     final children = <DownloadTransportHandle>[];
     for (final id in mangaChildTaskIdsForParentV2(records, parentTaskId)) {
       final handle = await attach(id);
@@ -937,11 +944,19 @@ final class PackageBackgroundDownloaderGateway
     }
   }
 
+  Future<List<TaskRecord>> _mangaChildCandidates(String parentTaskId) {
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
+    return storage is DownloadPersistentStorageV2
+        ? storage.retrieveMangaChildCandidates(parentTaskId)
+        : _downloader.database.allRecords();
+  }
+
   Future<void> _cleanupMangaChildTracking(String parentTaskId) async {
     // The selector accepts only exact generated Manga parents, never video
     // parents or page task IDs; there cannot be work for any other identity.
     if (_mangaParentIdentity(parentTaskId) == null) return;
-    final records = await _downloader.database.allRecords();
+    final records = await _mangaChildCandidates(parentTaskId);
     final ids = mangaChildTaskIdsForParentV2(records, parentTaskId);
     if (ids.isEmpty) return;
     // Paused recovery rows are not active native writers.
@@ -1340,6 +1355,8 @@ final class PackageBackgroundDownloaderGateway
         _durableHandles[parentTaskId]?.sourceExpired();
       },
       diagnosticEvent: _diagnostics.recordTransport,
+      shouldRecordChildDiagnostics: () =>
+          _diagnostics.isTransportRecordingEnabled,
     );
     _durableParallel = coordinator;
     _durableUpdatesSubscription ??= _downloader.updates.listen(_acceptDurableUpdate);

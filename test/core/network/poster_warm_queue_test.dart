@@ -46,10 +46,14 @@ void main() {
     for (var i = 0; i < 10; i++) {
       queue.enqueue(urls);
     }
-    expect(checks, 27, reason: '24 admissions plus 3 active dispatches');
+    expect(
+      checks,
+      24,
+      reason: 'immediate dispatches reuse the admission check',
+    );
 
     await fetches.drain();
-    expect(checks, 48, reason: 'every dispatched URL still rechecks its host');
+    expect(checks, 45, reason: '21 delayed URLs still recheck the host');
     expect(fetches.started, urls);
     expect(fetches.peak, 3);
   });

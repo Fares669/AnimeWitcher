@@ -10,6 +10,14 @@ import 'package:video_view/video_view.dart' as vv;
 
 import 'player_pip.dart';
 
+typedef _PipUpdate = ({
+  bool active,
+  bool enabled,
+  bool isPlaying,
+  int? width,
+  int? height,
+});
+
 class PlayerPlatformService {
   PlayerPlatformService({MethodChannel? pipChannel, bool? nativePip})
     : _pipChannel = pipChannel ?? PlayerPip.channel,
@@ -17,6 +25,8 @@ class PlayerPlatformService {
 
   final MethodChannel _pipChannel;
   final bool? _nativePip;
+
+  ({_PipUpdate value, Future<void> result})? _pendingPipUpdate;
 
   /// Owns the secondary VideoView controller configuration for the player.
   vv.VideoController createAdaptiveController() =>
@@ -102,6 +112,8 @@ class PlayerPlatformService {
     int? height,
   }) async {
     if (!_usesNativePip) return false;
+    // Manual entry can change the native parameters independently.
+    _pendingPipUpdate = null;
     try {
       final result = await _pipChannel.invokeMethod<bool>(
         'enterPip',
@@ -124,15 +136,34 @@ class PlayerPlatformService {
     int? height,
   }) async {
     if (!_usesNativePip) return;
+    final update = (
+      active: active,
+      enabled: enabled,
+      isPlaying: isPlaying,
+      width: width,
+      height: height,
+    );
+    final pending = _pendingPipUpdate;
+    if (pending != null && pending.value == update) return pending.result;
+
+    final result = _sendPipUpdate(update);
+    _pendingPipUpdate = (value: update, result: result);
+    await result;
+    if (identical(_pendingPipUpdate?.result, result)) {
+      _pendingPipUpdate = null;
+    }
+  }
+
+  Future<void> _sendPipUpdate(_PipUpdate update) async {
     try {
       await _pipChannel.invokeMethod<void>(
         'updatePip',
         _pipPayload(
-          isPlaying: isPlaying,
-          active: active,
-          enabled: enabled,
-          width: width,
-          height: height,
+          isPlaying: update.isPlaying,
+          active: update.active,
+          enabled: update.enabled,
+          width: update.width,
+          height: update.height,
         ),
       );
     } catch (e) {

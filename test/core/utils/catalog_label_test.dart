@@ -10,6 +10,7 @@ MultimediaItem _item({
   int? year = 2012,
   bool isDubbed = false,
   String? relationLabel,
+  String? description,
 }) {
   return MultimediaItem(
     title: 'عنوان',
@@ -22,6 +23,7 @@ MultimediaItem _item({
     year: year,
     isDubbed: isDubbed,
     relationLabel: relationLabel,
+    description: description,
   );
 }
 
@@ -58,9 +60,39 @@ void main() {
 
   test('prefers the relation badge when requested', () {
     final item = _item(relationLabel: 'السابق', isDubbed: true);
+    expect(multimediaCardPosterBadge(item, showRelationBadge: true), 'السابق');
+  });
+
+  test('relation badges distinguish short legacy codes from prose', () {
+    String? badge(String description, {String? explicit, bool dubbed = true}) =>
+        multimediaCardPosterBadge(
+          _item(
+            description: description,
+            relationLabel: explicit,
+            isDubbed: dubbed,
+          ),
+          showRelationBadge: true,
+        );
+    expect(badge('  SIDE StOrY '), 'SIDE StOrY');
+    expect(badge('عمل مرتبط بالشخصيات'), 'عمل مرتبط بالشخصيات');
     expect(
-      multimediaCardPosterBadge(item, showRelationBadge: true),
-      'السابق',
+      badge('In a long Synopsis there are more words than a relation badge.'),
+      'مدبلج',
     );
+    expect(
+      badge(
+        'هذه قصة طويلة عن عالم تحكمه قوى متصارعة خارج المدن.',
+        dubbed: false,
+      ),
+      isNull,
+    );
+    expect(
+      badge(
+        'A long story still permits an explicit custom relationship.',
+        explicit: 'Custom Label',
+      ),
+      'Custom Label',
+    );
+    expect(badge('远方的秘密在黄昏中慢慢消失了远方的秘密在黄昏中慢慢消失了'), 'مدبلج');
   });
 }

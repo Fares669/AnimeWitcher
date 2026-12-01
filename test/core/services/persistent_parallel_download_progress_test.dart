@@ -117,6 +117,73 @@ void main() {
     },
   );
 
+  test('child diagnostics follow a live switch without dropping progress', () async {
+    final directory = await Directory.systemTemp.createTemp('parallel-child-diagnostics-');
+    final starts = <DownloadTask>[];
+    final updates = <TaskUpdate>[];
+    final childEvents = <Map<String, Object?>>[];
+    var enabled = false;
+    var statusChecks = 0;
+    final parent = ParallelDownloadTask(
+      taskId: 'parallel-child-diagnostics',
+      url: 'https://fixture.invalid/episode',
+      filename: 'video.bin',
+      directory: directory.path,
+      baseDirectory: BaseDirectory.root,
+      chunks: 2,
+      allowPause: true,
+    );
+    final coordinator = PersistentParallelDownload(
+      startPart: (task, _, _) async {
+        starts.add(task);
+        return true;
+      },
+      pausePart: (_) async {},
+      cancelParts: (_) async {},
+      saveRecord: (_) async {},
+      recordForId: (_) async => null,
+      onUpdate: updates.add,
+      onPartProgress: (_, _, _) {},
+      diagnosticEvent: (event, fields) {
+        if (event == 'parallel.childState') childEvents.add(fields);
+      },
+      shouldRecordChildDiagnostics: () {
+        statusChecks++;
+        return enabled;
+      },
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await directory.delete(recursive: true);
+    });
+
+    expect(await coordinator.start(parent, 1024 * 1024), isTrue);
+    final first = starts.single;
+    for (var index = 0; index < 64; index++) {
+      expect(coordinator.handleUpdate(TaskStatusUpdate(first, TaskStatus.running)), isTrue);
+    }
+    await waitUntil(() => statusChecks == 64);
+    expect(childEvents, isEmpty);
+
+    enabled = true;
+    for (var index = 0; index < 64; index++) {
+      coordinator.handleUpdate(TaskStatusUpdate(first, TaskStatus.running));
+    }
+    await waitUntil(() => statusChecks == 128 && childEvents.length == 64);
+    for (final fields in childEvents) {
+      expect(fields['taskId'], parent.taskId);
+      expect(fields['childTaskId'], first.taskId);
+      expect(fields['status'], 'running');
+      expect(fields['slotReserved'], isTrue);
+    }
+    expect(
+      updates.whereType<TaskStatusUpdate>().any(
+        (update) => update.status == TaskStatus.running,
+      ),
+      isTrue,
+    );
+  });
+
   for (final bridgeCount in [1, 2]) {
     test(
       'large range snapshot keeps $bridgeCount native bridge inputs',

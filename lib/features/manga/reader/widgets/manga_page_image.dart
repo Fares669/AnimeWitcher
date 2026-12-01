@@ -151,10 +151,14 @@ class _MangaPageImageState extends State<MangaPageImage> {
     final oldListener = _sizeListener;
     if (oldListener != null) _sizeStream?.removeListener(oldListener);
 
-    // Animated pages read dimensions from the first frame. A local GIF
-    // keeps the same logical canvas even while its pixels change.
-    final localAnimation = _imageProvider is FileImage;
-    if (_useSubsampling || (localAnimation && _imageSize != null)) {
+    // Local GIFs have a fixed logical canvas. A hidden network page needs
+    // its initial layout, but must not keep an extra animation listener
+    // alive after that. Once visible, listen again for a refreshed remote
+    // file whose dimensions may differ from the cached version.
+    final measureOnce =
+        !_useSubsampling &&
+        (_imageProvider is FileImage || !TickerMode.valuesOf(context).enabled);
+    if (_useSubsampling || (measureOnce && _imageSize != null)) {
       _sizeStream = null;
       _sizeListener = null;
       return;
@@ -170,7 +174,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
         // Only dimensions are needed, not this cloned frame handle.
         info.dispose();
       }
-      if (localAnimation && identical(_sizeListener, listener)) {
+      if (measureOnce && identical(_sizeListener, listener)) {
         stream.removeListener(listener);
         _sizeListener = null;
         _sizeStream = null;

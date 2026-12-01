@@ -178,11 +178,13 @@ class _History extends Fake implements HistoryRepository {
 class _Watched extends Fake implements EpisodeWatchRepository {
   int reads = 0;
   bool firstWatched = false;
+  bool allWatched = false;
 
   @override
   bool isWatched(String mainUrl, Episode episode) {
     reads++;
-    return firstWatched && episode.season == 1 && episode.episode == 1;
+    return allWatched ||
+        (firstWatched && episode.season == 1 && episode.episode == 1);
   }
 }
 
@@ -240,6 +242,72 @@ class _NavigationPlayer extends _Player {
 }
 
 void main() {
+  testWidgets('watched drawer rows skip stale progress storage reads', (
+    tester,
+  ) async {
+    final episodes = [
+      for (var i = 1; i <= 4; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local-watched:$i',
+          season: 1,
+          episode: i,
+        ),
+    ];
+    final show = _DrawerShow(episodes);
+    final watched = _Watched()..allWatched = true;
+    final history = _History();
+    final container = ProviderContainer(
+      overrides: [
+        playerControllerProvider.overrideWith(
+          () => _Player(show, episodes.first),
+        ),
+        detailsControllerProvider(detailsControllerKey(show))
+            .overrideWith(_Details.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        historyRepositoryProvider.overrideWithValue(history),
+        episodeWatchRepositoryProvider.overrideWithValue(watched),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlayerEpisodesPanel(item: show, onClose: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final progress = find.byWidgetPredicate(
+      (w) => w is LinearProgressIndicator && w.value == 1,
+    );
+    expect(progress, findsNWidgets(4));
+    debugPrint(
+      'PLAYBACK0846_WATCHED_HISTORY_READS ${history.positions + history.durations}',
+    );
+    expect(history.positions + history.durations, 0);
+
+    watched.allWatched = false;
+    container.read(episodeWatchRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is LinearProgressIndicator && w.value == .25,
+      ),
+      findsOneWidget,
+    );
+    expect(history.positions, greaterThan(0));
+    expect(history.durations, greaterThan(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('watch revisions do not project the full episode drawer again', (
     tester,
   ) async {

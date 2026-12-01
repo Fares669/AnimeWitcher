@@ -211,6 +211,55 @@ void main() {
     expect(second.status, TaskStatus.complete);
   });
 
+  test('manga IPC keeps only scoped candidates, including legacy duplicate IDs', () async {
+    const parent = 'aw_v2_manga_0123456789abcdef0123456789abcdef_g1';
+    await storage.initialize();
+    final folder = Directory(p.join(
+      support.path,
+      DownloadPersistentStorageV2.taskRecordsPath,
+    ))..createSync();
+    void write(String name, String id, {String group = 'other', bool running = false}) {
+      final child = DownloadTask(
+        taskId: id,
+        url: 'https://fixture.invalid/page',
+        group: group,
+        creationTime: DateTime.utc(2025),
+      );
+      File(p.join(folder.path, name)).writeAsStringSync(jsonEncode(
+        TaskRecord(child, running ? TaskStatus.running : TaskStatus.complete, 1, 200).toJson(),
+      ));
+    }
+
+    for (var index = 0; index < 1175; index++) {
+      write('unrelated-$index', 'unrelated-$index');
+    }
+    for (var index = 1; index <= 24; index++) {
+      final digits = index.toString().padLeft(4, '0');
+      write('page-$digits', '${parent}_p$digits', group: 'manga');
+    }
+    write('Old-Alias', '${parent}_p0010', running: true);
+    File(p.join(folder.path, '.aw-persistence-unpublished.tmp')).writeAsStringSync('{}');
+    File(p.join(folder.path, 'torn')).writeAsStringSync('{');
+    if (!Platform.isWindows) {
+      Link(p.join(folder.path, 'symlink')).createSync(p.join(folder.path, 'Old-Alias'));
+    }
+    final all = await storage.retrieveAllTaskRecords();
+    final scoped = await storage.retrieveMangaChildCandidates(parent);
+    expect(all.length, 1200);
+    expect(scoped.length, 25);
+    expect(scoped.map((record) => record.toJson()),
+        all.where((record) => record.taskId.startsWith('${parent}_p')).map((record) => record.toJson()));
+    expect(scoped.where((record) => record.taskId == '${parent}_p0010').map((record) => record.status),
+        unorderedEquals([TaskStatus.complete, TaskStatus.running]));
+    File(p.join(folder.path, 'unrelated-invalid-task')).writeAsStringSync('{}');
+    await expectLater(storage.retrieveAllTaskRecords(), throwsArgumentError);
+    await expectLater(
+      storage.retrieveMangaChildCandidates(parent),
+      throwsArgumentError,
+    );
+    expect(await storage.retrieveTaskRecord('unrelated-1'), isNotNull);
+  });
+
   test('reads existing extensionless v1 JSON and survives reopening', () async {
     await seedLegacy(support);
     await writeJson(support, 'backgroundDownloaderDatabase', 'metaData', {

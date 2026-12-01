@@ -716,9 +716,7 @@ class ArtworkFallbackService {
     // AniZip's TVDB backgrounds lead for banners; Kitsu leads for posters
     // since TVDB sometimes refuses poster requests.
     final images = data['images'];
-    final banner = needBanner
-        ? _imageOfType(images, const ['fanart', 'background', 'banner'])
-        : null;
+    final banner = needBanner ? _pickWideAniZipImage(images) : null;
     final needKitsuCover = needBanner && banner == null;
     final mappings = data['mappings'];
     final kitsuId = mappings is Map ? mappings['kitsu_id'] : null;
@@ -746,6 +744,29 @@ class ArtworkFallbackService {
                 ])
               : null),
     );
+  }
+
+  /// Fanart wins over background, which wins over banner. Keep the first
+  /// value at each priority and continue just far enough for higher ones.
+  String? _pickWideAniZipImage(Object? images) {
+    if (images is! List) return null;
+    String? background;
+    String? banner;
+    for (final raw in images) {
+      if (raw is! Map) continue;
+      switch ('${raw['coverType']}'.toLowerCase()) {
+        case 'fanart':
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) return url;
+        case 'background' when background == null:
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) background = url;
+        case 'banner' when background == null && banner == null:
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) banner = url;
+      }
+    }
+    return background ?? banner;
   }
 
   /// The first image whose `coverType` is one of [types], in that order.

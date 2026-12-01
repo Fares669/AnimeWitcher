@@ -58,6 +58,9 @@ import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
 import '../data/anime4k_shader_library.dart';
 import '../data/anime4k_performance.dart';
+import '../data/anime4k_video_dimensions_probe.dart';
+import '../data/hls_master_rewriter.dart';
+import '../data/playback_live_url.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
 
@@ -438,6 +441,7 @@ class PlayerController extends Notifier<PlayerState> {
   Timer? _stallRecoveryGuardTimer;
 
   DateTime? _latestBufferDepletionTime;
+  final _liveUrlClassifier = PlaybackLiveUrl();
 
   // Seek/buffer watchdog. The silent-stall watchdog below deliberately ignores
   // buffering, so a seek that lands outside the cache could sit on the
@@ -705,6 +709,7 @@ class PlayerController extends Notifier<PlayerState> {
     // Safety net: if the provider is somehow disposed without
     // disposeController() being called, clean up subscriptions.
     ref.onDispose(() {
+      _liveUrlClassifier.clear();
       _isDisposed = true;
       _clearVideoViewListeners();
       _skipDuration.cancel();
@@ -787,6 +792,7 @@ class PlayerController extends Notifier<PlayerState> {
     VideoController? videoViewController,
     Future<void>? localPlaybackReady,
   }) async {
+    _liveUrlClassifier.clear();
     _localPlaybackReady = localPlaybackReady;
     _cancelAutoSubtitleSelection();
     _isDisposed = false;
@@ -3103,23 +3109,14 @@ class PlayerController extends Notifier<PlayerState> {
       }
     }
 
-    int? sourceWidth;
-    int? sourceHeight;
-    int? drawableWidth;
-    int? drawableHeight;
-    // mpv may expose dimensions a few frames after open(). Anime4K setup is
-    // already unawaited by playback, so a short bounded retry avoids treating
-    // normal decoder startup as permanent Metal unavailability.
-    for (var attempt = 0; attempt < 5; attempt++) {
-      sourceWidth = await positiveProperty('width');
-      sourceHeight = await positiveProperty('height');
-      drawableWidth = await positiveProperty('dwidth');
-      drawableHeight = await positiveProperty('dheight');
-      if (sourceWidth != null && sourceHeight != null) break;
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      if (_isDisposed) return null;
-    }
-    if (sourceWidth == null || sourceHeight == null) return null;
+    // mpv can expose source dimensions a few frames after open().
+    final dimensions = await probeAnime4kVideoDimensions(
+      readPositiveProperty: positiveProperty,
+      isDisposed: () => _isDisposed,
+    );
+    if (dimensions == null) return null;
+    final (:sourceWidth, :sourceHeight, :drawableWidth, :drawableHeight) =
+        dimensions;
 
     final sourceDimensions = Anime4kProcessingDimensions(
       width: sourceWidth,
@@ -4411,6 +4408,7 @@ class PlayerController extends Notifier<PlayerState> {
     // A departing route can finish its animation after another player opens.
     if (player != null && _isInitialized && !identical(_player, player)) return;
     if (_isDisposed) return;
+    _liveUrlClassifier.clear();
     _isDisposed = true;
     _clearVideoViewListeners();
     _skipDuration.cancel();
@@ -4921,131 +4919,34 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  /// Fetches [masterUrl], proxies all audio rendition URIs and variant stream
-  /// URLs through localhost, and returns a rewritten playlist.
-  ///
-  /// Keeps up to [_kMaxProxiedAudioTracks] audio renditions. When there are
-  /// more renditions than that limit, only the highest-priority ones are kept —
-  /// which prevents FFmpeg from probing every rendition (11 tracks × ~5 s =
-  /// 55 s startup delay).
-  ///
-  /// Priority scoring:
-  ///   lang param match  +4   (e.g. URL has ?lang=eng → prefer LANGUAGE="en*")
-  ///   DEFAULT=YES       +2
-  ///   AUTOSELECT=YES    +1
-  ///
-  /// The top-ranked track is emitted first and forced to DEFAULT=YES so mpv
-  /// selects it automatically. This prevents picking an HE-AAC/5.1 original-
-  /// language track when the user requested a stereo AAC-LC dubbed track.
-  ///
-  /// Returns null if the master playlist can't be fetched.
+  /// Fetches and rewrites an HLS master with its existing local proxy policy.
+  /// Every audio rendition is retained so auth reaches each playlist.
   Future<String?> _buildSimplifiedMasterPlaylist(
     String masterUrl,
     Map<String, String> headers,
     ProxyOptions proxyOptions,
   ) async {
-    // No hard limit on audio tracks — we proxy ALL renditions so auth cookies
-    // reach every track. Probe time is controlled by demuxer-lavf-analyzeduration
-    // (set to 2 s for HLS below); worst case N tracks × 2 s = manageable startup.
-
     try {
-      final response = await http.get(Uri.parse(masterUrl), headers: headers);
+      final baseUri = Uri.parse(masterUrl);
+      final response = await http.get(baseUri, headers: headers);
       if (response.statusCode < 200 || response.statusCode >= 300) return null;
 
-      final baseUri = Uri.parse(masterUrl);
-      final lines = response.body.split('\n');
-
-      // Extract the lang hint from the URL (e.g. ?lang=eng → 'eng').
-      final langHint = baseUri.queryParameters['lang']?.toLowerCase();
-
-      // Score every audio rendition line so we can rank them.
-      final allAudio = <(String line, int score)>[];
-      for (final line in lines) {
-        final t = line.trim();
-        if (!t.startsWith('#EXT-X-MEDIA:') || !t.contains('TYPE=AUDIO')) {
-          continue;
-        }
-        int score = 0;
-        if (t.contains('DEFAULT=YES')) score += 2;
-        if (t.contains('AUTOSELECT=YES')) score += 1;
-        if (langHint != null) {
-          final m = RegExp(
-            r'LANGUAGE="([^"]*)"',
-            caseSensitive: false,
-          ).firstMatch(t);
-          if (m != null) {
-            // Match across ISO 639-1/2 variants: 'eng' matches 'en' and vice-versa.
-            final lang = m.group(1)!.toLowerCase();
-            if (lang.startsWith(langHint) || langHint.startsWith(lang)) {
-              score += 4;
-            }
-          }
-        }
-        allAudio.add((t, score));
-      }
-
-      // Sort descending by score; keep all (lang-preferred first, then DEFAULT)
-      allAudio.sort((a, b) => b.$2.compareTo(a.$2));
-      final kept = allAudio;
-
-      // Rebuild the playlist, replacing audio lines in score-sorted order.
-      final result = <String>[];
-      int audioEmitted = 0;
-      for (final line in lines) {
-        final t = line.trim();
-
-        if (t.startsWith('#EXT-X-MEDIA:') && t.contains('TYPE=AUDIO')) {
-          if (audioEmitted < kept.length) {
-            // Proxy the URI= attribute.
-            var out = kept[audioEmitted].$1.replaceAllMapped(
-              RegExp(r'URI="([^"]+)"'),
-              (m) {
-                final resolved = baseUri.resolve(m.group(1)!).toString();
-                return 'URI="${LocalProxyService.instance.getChildProxyUrl(resolved, parentUrl: baseUri, headers: headers, options: proxyOptions)}"';
-              },
-            );
-            if (audioEmitted == 0) {
-              // Top-ranked track must be DEFAULT so mpv picks it first.
-              out = out.contains('DEFAULT=')
-                  ? out.replaceFirst(RegExp(r'DEFAULT=\w+'), 'DEFAULT=YES')
-                  : out.replaceFirst(
-                      '#EXT-X-MEDIA:',
-                      '#EXT-X-MEDIA:DEFAULT=YES,',
-                    );
-            } else {
-              // Non-primary tracks must not override the top track as default.
-              out = out.replaceFirst(RegExp(r'DEFAULT=YES'), 'DEFAULT=NO');
-            }
-            result.add(out);
-            audioEmitted++;
-          }
-          // Any audio line beyond our limit is dropped.
-          continue;
-        }
-
-        // Non-comment, non-empty lines are variant stream URLs — proxy them.
-        if (t.isNotEmpty && !t.startsWith('#')) {
-          final resolved = baseUri.resolve(t).toString();
-          result.add(
-            LocalProxyService.instance.getChildProxyUrl(
-              resolved,
-              parentUrl: baseUri,
-              headers: headers,
-              options: proxyOptions,
-            ),
-          );
-          continue;
-        }
-
-        result.add(line);
-      }
-
+      final (:playlist, :audioTracks) = rewriteHlsMasterPlaylist(
+        response.body,
+        baseUri,
+        (url) => LocalProxyService.instance.getChildProxyUrl(
+          url,
+          parentUrl: baseUri,
+          headers: headers,
+          options: proxyOptions,
+        ),
+      );
       if (kDebugMode) {
         _debugPrint(
-          '[PLAYER] Simplified HLS master: kept ${kept.length}/${allAudio.length} audio tracks',
+          '[PLAYER] Simplified HLS master: kept $audioTracks audio tracks',
         );
       }
-      return result.join('\n');
+      return playlist;
     } catch (e) {
       if (kDebugMode) {
         _debugPrint('[PLAYER] _buildSimplifiedMasterPlaylist error: $e');
@@ -5126,32 +5027,8 @@ class PlayerController extends Notifier<PlayerState> {
     // Items explicitly marked as livestream in provider metadata
     if (_item.contentType == MultimediaContentType.livestream) return true;
 
-    final lower = url.toLowerCase();
-
-    // Local files are definitely VOD.
-    if (lower.startsWith('/')) {
-      return false;
-    }
-
-    // Live protocols
-    if (lower.startsWith('rtmp://') ||
-        lower.startsWith('rtsp://') ||
-        lower.startsWith('mms://') ||
-        lower.startsWith('udp://') ||
-        lower.startsWith('rtp://')) {
-      return true;
-    }
-
-    // IPTV specific path/query patterns
-    if (lower.contains('/live/') || lower.contains('/iptv/')) {
-      return true;
-    }
-
-    // HLS file names and output formats describe a transport, not whether
-    // an episode is live. In particular stream.m3u8/chunklist are also VOD.
-
-    // Default to VOD for bandwidth protection
-    return false;
+    // HLS filenames themselves describe transport, not a live program.
+    return _liveUrlClassifier.isLive(url);
   }
 
   Future<int?> _safeSeekTo(int position) async {

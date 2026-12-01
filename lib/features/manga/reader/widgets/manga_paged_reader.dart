@@ -137,10 +137,23 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     if (spreads == null) {
       return page >= 0 && page < widget.pages.length ? page : 0;
     }
-    for (var i = 0; i < spreads.length; i++) {
-      if (spreads[i].any((unit) => unit.pageIndex == page)) return i;
+    if (page < 0 || page >= widget.pages.length) return 0;
+    // Unit indices are ordered and a split page may repeat. Find the first
+    // spread ending at or after this page, not its later split half.
+    var lo = 0;
+    var hi = spreads.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (spreads[mid].last.pageIndex < page) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
     }
-    return 0;
+    return lo < spreads.length &&
+            spreads[lo].any((unit) => unit.pageIndex == page)
+        ? lo
+        : 0;
   }
 
   @override

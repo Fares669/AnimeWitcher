@@ -196,11 +196,17 @@ class RenderSubsamplingImage extends RenderBox {
     canvas.save();
 
     // Applies the offset specific to the RenderBox
-    canvas.translate(offset.dx, offset.dy);
+    if (offset != ui.Offset.zero) {
+      canvas.translate(offset.dx, offset.dy);
+    }
 
     // 1. Applies base transformations (pan & zoom)
-    canvas.translate(_vTranslate.dx, _vTranslate.dy);
-    canvas.scale(_scale, _scale);
+    if (_vTranslate != ui.Offset.zero) {
+      canvas.translate(_vTranslate.dx, _vTranslate.dy);
+    }
+    if (_scale != 1) {
+      canvas.scale(_scale, _scale);
+    }
 
     // 2. Handles the image rotation around its logical origin
     if (_rotation == 90) {

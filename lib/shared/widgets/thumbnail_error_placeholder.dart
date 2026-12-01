@@ -80,7 +80,9 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
             ? (maxHeight > 10 ? maxHeight * 0.8 : 10.0)
             : size;
 
-        return Container(
+        // The icon-only branch needs no Container composition: it builds
+        // this same ColoredBox and Center for an absent artwork label.
+        return ColoredBox(
           color: bg,
           child: Center(
             child: Icon(

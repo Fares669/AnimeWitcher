@@ -56,6 +56,37 @@ void main() {
     }
   });
 
+  test('large cached artwork is preserved byte for byte without fetching', () async {
+    final cache = File('${root.path}/large-cache.png');
+    final output = await cache.open(mode: FileMode.writeOnly);
+    const length = 10 * 1024 * 1024;
+    try {
+      await output.writeFrom(tinyMangaPng);
+      await output.truncate(length);
+      await output.setPosition(length - 1);
+      await output.writeByte(0x9a);
+    } finally {
+      await output.close();
+    }
+    var fetches = 0;
+    final artwork = store(
+      cachedFileForUrl: (_) async => cache,
+      fetchBytes: (_) async {
+        fetches++;
+        return null;
+      },
+    );
+    final saved = await artwork.ensure(
+      logicalId: 'large-cached-artwork',
+      kind: DownloadArtworkKindV2.episode,
+      url: 'https://fixture.invalid/large-cache.png',
+    );
+    expect(saved, isNotNull);
+    expect(await saved!.length(), length);
+    expect(await saved.readAsBytes(), await cache.readAsBytes());
+    expect(fetches, 0);
+  });
+
   test('a richer caller retains its cached fallback after an older shared write fails', () async {
     final started = Completer<void>();
     final release = Completer<List<int>?>();

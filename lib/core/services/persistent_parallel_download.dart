@@ -417,6 +417,7 @@ class PersistentParallelDownload {
   PersistentParallelDownload({
     this.diagnosticLog,
     this.diagnosticEvent,
+    this.shouldRecordChildDiagnostics,
     required this.startPart,
     required this.pausePart,
     required this.cancelParts,
@@ -450,6 +451,9 @@ class PersistentParallelDownload {
   final DownloadDiagnosticLog? diagnosticLog;
   final void Function(String event, Map<String, Object?> fields)?
   diagnosticEvent;
+  /// Dynamic switch for expensive child status diagnostics only.
+  /// A directly supplied legacy diagnostic log always receives events.
+  final bool Function()? shouldRecordChildDiagnostics;
   final Future<bool> Function(DownloadTask task, double progress, int size)
   startPart;
   final Future<void> Function(DownloadTask task) pausePart;
@@ -543,6 +547,10 @@ class PersistentParallelDownload {
     diagnosticLog?.record(event, fields);
     diagnosticEvent?.call(event, fields);
   }
+
+  bool get _recordsChildDiagnostics =>
+      diagnosticLog != null ||
+      (diagnosticEvent != null && (shouldRecordChildDiagnostics?.call() ?? true));
 
   void _recordSessionAnomaly(
     _ParallelSession session,
@@ -3568,15 +3576,17 @@ class PersistentParallelDownload {
           if (callbackAttempt != null &&
               part.attemptGeneration > 0 &&
               callbackAttempt != part.attemptGeneration) {
-            _recordDiagnostic('parallel.staleChildCallback', {
-              'taskId': session.task.taskId,
-              'childTaskId': part.task.taskId,
-              'callbackAttempt': callbackAttempt,
-              'currentAttempt': part.attemptGeneration,
-            });
+            if (_recordsChildDiagnostics) {
+              _recordDiagnostic('parallel.staleChildCallback', {
+                'taskId': session.task.taskId,
+                'childTaskId': part.task.taskId,
+                'callbackAttempt': callbackAttempt,
+                'currentAttempt': part.attemptGeneration,
+              });
+            }
             return;
           }
-          if (update is TaskStatusUpdate) {
+          if (update is TaskStatusUpdate && _recordsChildDiagnostics) {
             _recordDiagnostic('parallel.childState', {
               'taskId': session.task.taskId,
               'childTaskId': part.task.taskId,

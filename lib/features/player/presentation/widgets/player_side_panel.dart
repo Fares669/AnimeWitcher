@@ -540,29 +540,31 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
       final row = rows[index];
       if (row is int) return _PanelSubheader(title: l10n.seasonWithNumber(row));
       final ep = row as Episode;
-      final pos = historyPositionForItem(
-        historyRepo,
-        widget.item,
-        episodeUrl: ep.url,
-        season: ep.season,
-        episode: ep.episode,
-      );
-      final dur = historyDurationForItem(
-        historyRepo,
-        widget.item,
-        episodeUrl: ep.url,
-        season: ep.season,
-        episode: ep.episode,
-      );
       final isWatched = episodeIsWatchedFor(episodeWatchRepo, widget.item, ep);
+      var progress = 1.0;
+      if (!isWatched) {
+        final pos = historyPositionForItem(
+          historyRepo,
+          widget.item,
+          episodeUrl: ep.url,
+          season: ep.season,
+          episode: ep.episode,
+        );
+        final dur = historyDurationForItem(
+          historyRepo,
+          widget.item,
+          episodeUrl: ep.url,
+          season: ep.season,
+          episode: ep.episode,
+        );
+        progress = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+      }
       return _EpisodeRow(
         parentItem: widget.item,
         episode: ep,
         isCurrent: ep.url == currentUrl,
         isWatched: isWatched,
-        progress: isWatched
-            ? 1.0
-            : (dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0),
+        progress: progress,
         isTv: widget.isTv,
         focusNode: index == anchorIndex ? _anchorNode : null,
         onTap: () async {

@@ -129,6 +129,13 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   Future<List<TaskRecord>> retrieveAllTaskRecords() =>
       _retrieveAll(taskRecordsPath, TaskRecord.fromJson);
 
+  /// Keeps unrelated package rows and their decoding off the Flutter isolate.
+  Future<List<TaskRecord>> retrieveMangaChildCandidates(String parentTaskId) async =>
+      await _run('local.mangaChildCandidates', [
+        taskRecordsPath,
+        parentTaskId,
+      ]) as List<TaskRecord>;
+
   /// Scoped read over the worker's locally owned package task files.
   Future<List<TaskRecord>> retrieveDurableChildRecords(
     String parentTaskId,

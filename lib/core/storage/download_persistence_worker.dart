@@ -293,12 +293,20 @@ Future<dynamic> _dispatch(
         return _readJson(_localFile(directory, collection, args[1] as String));
       case 'local.all':
         final folder = _localDirectory(directory, collection);
-        if (!folder.existsSync()) return <Map<String, dynamic>>[];
-        return [
-          for (final file
-              in folder.listSync(followLinks: false).whereType<File>())
-            if (!p.basename(file.path).startsWith('.aw-persistence-'))
-              if (_readJson(file) case final Map<String, dynamic> value) value,
+        return _localJsonRows(folder);
+      case 'local.mangaChildCandidates':
+        if (collection != LocalStorePersistentStorage.taskRecordsPath) {
+          throw StateError('Manga lookup requires task records');
+        }
+        final prefix = '${args[1] as String}_p';
+        // Validate every TaskRecord as in allRecords(), but send only rows
+        // relevant to the caller. Don't filter by group here: ownership
+        // cleanup also examines duplicate IDs stored under legacy filenames.
+        return <TaskRecord>[
+          for (final json in _localJsonRows(_localDirectory(directory, collection)))
+            if (TaskRecord.fromJson(json) case final record
+                when record.taskId.startsWith(prefix))
+              record,
         ];
       case 'local.countResumeData':
         if (collection != LocalStorePersistentStorage.resumeDataPath) {
@@ -522,13 +530,23 @@ File _localFile(String root, String collection, String id) {
   return file;
 }
 
+List<Map<String, dynamic>> _localJsonRows(Directory folder) {
+  if (!folder.existsSync()) return <Map<String, dynamic>>[];
+  return [
+    for (final file in folder.listSync(followLinks: false).whereType<File>())
+      if (!p.basename(file.path).startsWith('.aw-persistence-'))
+        if (_readJson(file) case final Map<String, dynamic> value) value,
+  ];
+}
+
 Map<String, dynamic>? _readJson(File file) {
   if (!file.existsSync()) return null;
   // Localstore created empty files even for missing reads and ignored malformed
   // JSON rows. Keep that legacy read behavior; filesystem/write errors surface.
   try {
     final value = jsonDecode(file.readAsStringSync());
-    return value is Map ? Map<String, dynamic>.from(value) : null;
+    // jsonDecode owns a fresh String-keyed map for each JSON object.
+    return value is Map<String, dynamic> ? value : null;
   } on FormatException {
     return null;
   }
