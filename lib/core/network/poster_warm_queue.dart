@@ -24,9 +24,11 @@ final class PosterWarmQueue {
     for (final raw in urls) {
       if (accepted >= limit || _pending.length >= _maxPending) break;
       final url = raw.trim();
+      // An active or queued URL will not be admitted again. Its host is
+      // still checked before the original speculative fetch is dispatched.
       if (!url.startsWith('http') ||
-          isBlocked(url) ||
-          _admitted.contains(url)) {
+          _admitted.contains(url) ||
+          isBlocked(url)) {
         continue;
       }
       // Keep hot rows recent; no cache or network work is needed for them.

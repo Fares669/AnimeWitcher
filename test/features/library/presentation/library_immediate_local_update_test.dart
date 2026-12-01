@@ -147,6 +147,7 @@ class _FakeNativeAccount extends AnimeWitcherAccountService {
   Completer<void>? countGate;
   Completer<void>? saveWriteGate;
   List<MultimediaItem>? nextAnimePage;
+  int remainingAnimeCount = 0;
   bool failMangaSave = false;
 
   @override
@@ -180,14 +181,17 @@ class _FakeNativeAccount extends AnimeWitcherAccountService {
     final list = List<MultimediaItem>.of(
       cursor == null ? source[category]! : next!,
     );
-    final total = source[category]!.length + (next?.length ?? 0);
+    final total = source[category]!.length + (next?.length ?? 0) +
+        (manga ? 0 : remainingAnimeCount);
     if (pageGate != null) {
       await pageGate!.future;
     }
     return AnimeWitcherLibraryPage(
       items: list,
       total: total,
-      nextCursor: cursor == null && next != null ? _FakeLibraryCursor() : null,
+      nextCursor: next != null && (cursor == null || remainingAnimeCount > 0)
+          ? _FakeLibraryCursor()
+          : null,
     );
   }
 
@@ -522,6 +526,38 @@ void main() {
     await notifier.refreshVisibleFromServer(category: shelf, mediaKind: kind);
     expect(notifier.itemsForCategory(kind, shelf), isEmpty);
     expect(account.remoteAnime[LibraryCategory.favorite], [show]);
+  });
+
+  test('Native: loaded shelf membership survives pagination and removal', () async {
+    final storage = _InMemoryLibraryStorage();
+    const shelf = LibraryCategory.continueLater;
+    const kind = LibraryMediaKind.anime;
+    final account = _FakeNativeAccount(storage)
+      ..remainingAnimeCount = 40
+      ..nextAnimePage = [for (var i = 30; i < 60; i++) _anime('membership-$i')];
+    account.remoteAnime[shelf] = [
+      for (var i = 0; i < 30; i++) _anime('membership-$i'),
+    ];
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+      ],
+    );
+    addTearDown(container.dispose);
+    final notifier = container.read(libraryProvider.notifier);
+    await notifier.refreshVisibleFromServer(category: shelf, mediaKind: kind);
+    await notifier.loadNextPage(mediaKind: kind, category: shelf);
+    expect(notifier.itemsForCategory(kind, shelf), hasLength(60));
+
+    final url = _anime('membership-59').url;
+    final alias = url.replaceFirst('animewitcher.com', 'www.animewitcher.com');
+    expect(notifier.itemCategory(alias), shelf);
+    expect(notifier.itemCategory(_anime('not-loaded').url), isNull);
+
+    await notifier.clearItemCategory(url);
+    expect(notifier.itemCategory(alias), isNull);
+    expect(notifier.itemCategory(_anime('membership-58').url), shelf);
   });
 
   test(

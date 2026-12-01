@@ -21,6 +21,32 @@ void main() {
     expect(keysRead, 12, reason: 'last page released the index');
   });
 
+  test('membership reuses append keys without retaining extra shelves', () {
+    final index = LibraryPageIdentityIndex<String>();
+    final rows = ['A', 'b', 'c'];
+    var keysRead = 0;
+    String key(String row) {
+      keysRead++;
+      return row.toLowerCase();
+    }
+
+    expect(index.contains(rows, 'b', key), isTrue);
+    expect(keysRead, 2, reason: 'cold lookups do not build a set');
+    index.append(rows, ['d'], key, hasMore: true);
+    expect(keysRead, 6);
+    expect(index.contains(rows, 'd', key), isTrue);
+    expect(index.contains(rows, 'missing', key), isFalse);
+    expect(keysRead, 6, reason: 'already normalized by append');
+    final otherShelf = ['D'];
+    expect(index.contains(otherShelf, 'd', key), isTrue);
+    expect(keysRead, 7);
+    index.invalidate(rows);
+    rows[0] = 'new';
+    expect(index.contains(rows, 'a', key), isFalse);
+    expect(index.contains(rows, 'new', key), isTrue);
+    expect(keysRead, 12);
+  });
+
   test('replacement and cross-shelf loads never reuse stale keys', () {
     final index = LibraryPageIdentityIndex<String>();
     String key(String row) => row.toLowerCase();

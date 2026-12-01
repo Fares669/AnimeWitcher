@@ -274,6 +274,9 @@ class HomeData extends _$HomeData {
         }
         final current = state;
         if (current is! HomeSuccess) return;
+        // An optional source with no headlines must not rebuild the whole
+        // Home page. Still publish when an empty page clears old headlines.
+        if (current.news.isEmpty && page.items.isEmpty) return;
         state = HomeSuccess(
           current.data,
           news: page.items,

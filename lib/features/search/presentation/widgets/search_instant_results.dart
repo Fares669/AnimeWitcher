@@ -93,6 +93,24 @@ class SearchInstantResults extends StatefulWidget {
 }
 
 typedef _PreviewRows = (String, String, List<MultimediaItem>);
+typedef _PreviewAnime = ({
+  List<MultimediaItem> series,
+  List<MultimediaItem> movies,
+  bool canReuse,
+});
+
+_PreviewAnime _partitionPreviewAnime(List<MultimediaItem> items) {
+  final series = <MultimediaItem>[];
+  final movies = <MultimediaItem>[];
+  var canReuse = true;
+  for (final item in items) {
+    (SearchInstantResults.isMovie(item) ? movies : series).add(item);
+    // A provider subclass can override contentType. Keep the existing
+    // projection behavior for those items when a preview tab changes.
+    canReuse = canReuse && item.runtimeType == MultimediaItem;
+  }
+  return (series: series, movies: movies, canReuse: canReuse);
+}
 
 class _SearchInstantProjection {
   _SearchInstantProjection({
@@ -100,14 +118,9 @@ class _SearchInstantProjection {
     required this.items,
     required this.animation,
     required this.manga,
+    required this.anime,
   }) {
-    final series = <MultimediaItem>[];
-    final movies = <MultimediaItem>[];
-    for (final item in items) {
-      (SearchInstantResults.isMovie(item) ? movies : series).add(item);
-    }
-    seriesCount = series.length;
-    movieCount = movies.length;
+    final (:series, :movies, canReuse: _) = anime;
 
     // The best match comes from the kind shown, anime first.
     final List<MultimediaItem> pool = switch (kind) {
@@ -155,8 +168,9 @@ class _SearchInstantProjection {
   final List<MultimediaItem> items;
   final List<MultimediaItem> animation;
   final List<MultimediaItem> manga;
-  late final int seriesCount;
-  late final int movieCount;
+  final _PreviewAnime anime;
+  int get seriesCount => anime.series.length;
+  int get movieCount => anime.movies.length;
   late final MultimediaItem? top;
   late final List<MultimediaItem> related;
   final sections = <_PreviewRows>[];
@@ -177,8 +191,15 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
     final colors = Theme.of(context).colorScheme;
     var projection = _projection;
     if (projection == null || !projection.matches(widget, _kind)) {
+      final anime =
+          projection != null &&
+              identical(projection.items, widget.items) &&
+              projection.anime.canReuse
+          ? projection.anime
+          : _partitionPreviewAnime(widget.items);
       _projection = projection = _SearchInstantProjection(
         kind: _kind,
+        anime: anime,
         items: widget.items,
         animation: widget.animation,
         manga: widget.manga,

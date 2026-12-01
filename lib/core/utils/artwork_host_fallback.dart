@@ -33,6 +33,9 @@ void applyArtworkFallbackEnabled(bool enabled) {
 
 bool isMalArtworkUrl(String url) {
   if (url.isEmpty) return false;
+  // The overwhelmingly common MAL poster host has an unambiguous authority
+  // with this exact prefix. Keep URI parsing for all noncanonical forms.
+  if (url.startsWith('https://cdn.myanimelist.net/')) return true;
   final host = Uri.tryParse(url)?.host.toLowerCase();
   if (host == null || host.isEmpty) return url.contains('myanimelist.net');
   return host.endsWith('myanimelist.net');

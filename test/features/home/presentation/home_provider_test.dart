@@ -8,6 +8,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -108,6 +109,17 @@ class _DeferredNewsSource extends _FakeHomeSource {
       news.future;
 }
 
+class _SteppedNewsSource extends _FakeHomeSource {
+  final news = <Completer<ProviderNewsPage>>[];
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) {
+    final request = Completer<ProviderNewsPage>();
+    news.add(request);
+    return request.future;
+  }
+}
+
 class _SwitchableActiveProvider extends ActiveProvider {
   _SwitchableActiveProvider(this.initial);
   final AnimeWitcherProvider initial;
@@ -152,6 +164,56 @@ void main() {
       storage.getString('home_snapshot_${source.packageName}'),
       contains('"year":2026'),
     );
+  });
+
+  test('empty Home news does not publish an identical visible state', () async {
+    final source = _SteppedNewsSource();
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(source),
+        extensionManagerProvider.overrideWith(_EmptyManager.new),
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final successes = <HomeSuccess>[];
+    container.listen(homeDataProvider, (_, next) {
+      if (next is HomeSuccess) successes.add(next);
+    });
+    final home = container.read(homeDataProvider.notifier);
+    await _flush();
+    const empty = ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+    source.news.single.complete(empty);
+    await _flush();
+    for (var i = 0; i < 10; i++) {
+      await home.fetch(keepCurrent: true);
+      source.news.last.complete(empty);
+      await _flush();
+    }
+    debugPrint(
+      'NAV0671 news_requests=${source.news.length} '
+      'success_notifications=${successes.length}',
+    );
+    expect(source.news, hasLength(11));
+    expect(successes, hasLength(11));
+
+    await home.fetch(keepCurrent: true);
+    source.news.last.complete(
+      const ProviderNewsPage(
+        items: [NewsItem(id: '1', title: 'Fresh', imageUrl: '')],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+    await _flush();
+    expect(
+      (container.read(homeDataProvider) as HomeSuccess).news.single.title,
+      'Fresh',
+    );
+    await home.fetch(keepCurrent: true);
+    source.news.last.complete(empty);
+    await _flush();
+    expect((container.read(homeDataProvider) as HomeSuccess).news, isEmpty);
   });
 
   test('a news response after home disposal is ignored', () async {

@@ -17,6 +17,19 @@ class LibraryPageIdentityIndex<T> {
     _indexedLength = 0;
   }
 
+  /// Membership can reuse the most recent append's bounded set. Other
+  /// shelves still scan rather than retaining a second membership index.
+  bool contains(List<T> target, String key, String Function(T) keyOf) {
+    final cached = identical(target, _target) && target.length == _indexedLength
+        ? _keys
+        : null;
+    if (cached != null) return cached.contains(key);
+    for (final row in target) {
+      if (keyOf(row) == key) return true;
+    }
+    return false;
+  }
+
   void append(
     List<T> target,
     Iterable<T> incoming,

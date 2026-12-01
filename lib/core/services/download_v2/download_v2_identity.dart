@@ -111,12 +111,14 @@ String taskIdForGeneration(DownloadLogicalId logicalId, int generation) {
   return 'aw_v2_${logicalId.value}_g$generation';
 }
 
+final _downloadTaskIdentityPatternV2 = RegExp(
+  r'^aw_v2_((dl|manga)_[0-9a-f]{32})_g([1-9][0-9]*)(?:_p([0-9]{4,}))?$',
+);
+
 /// Parses only application-generated parent and Manga page identities.
 ({DownloadLogicalId logicalId, int generation, int? pageIndex})?
 parseDownloadTaskIdentityV2(String taskId) {
-  final match = RegExp(
-    r'^aw_v2_((dl|manga)_[0-9a-f]{32})_g([1-9][0-9]*)(?:_p([0-9]{4,}))?$',
-  ).firstMatch(taskId);
+  final match = _downloadTaskIdentityPatternV2.firstMatch(taskId);
   if (match == null) return null;
   final generation = int.tryParse(match.group(3)!);
   final page = match.group(4);

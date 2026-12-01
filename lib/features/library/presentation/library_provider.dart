@@ -871,7 +871,11 @@ class Library extends _$Library {
     for (final category in LibraryCategory.primaryValues) {
       final page = _pages[_pageKey(kind, category)];
       if (page != null &&
-          page.items.any((item) => _mediaIdentity(item.url) == id)) {
+          _pageIdentityIndex.contains(
+            page.items,
+            id,
+            (item) => _mediaIdentity(item.url),
+          )) {
         yield category;
       }
     }

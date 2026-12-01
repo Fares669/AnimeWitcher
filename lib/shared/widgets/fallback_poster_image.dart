@@ -322,10 +322,12 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
 
     String? cached;
     if (widget.manga) {
-      if (!service.hasResolvedManga(malId, title)) return;
-      _lookedUp = true;
+      // The record is non-null even for a cached miss, so this single
+      // lookup distinguishes unresolved manga without rebuilding its key.
       final art = service.cachedManga(malId, title);
-      cached = widget.preferBanner ? art?.banner : art?.cover;
+      if (art == null) return;
+      _lookedUp = true;
+      cached = widget.preferBanner ? art.banner : art.cover;
       if (cached == null || cached.isEmpty) return;
       _fallbackUrl = cached;
       return;

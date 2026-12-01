@@ -367,7 +367,11 @@ class ArtworkFallbackService {
     // learned nothing about these ids — see [_runIdBatch]'s use below.
     var answered = true;
     try {
-      final result = await _aniListByMalIds(ids);
+      final result = await _aniListByMalIds(
+        ids,
+        needCovers: waiting.isNotEmpty,
+        needBanners: bannerWaiting.isNotEmpty,
+      );
       found = result.covers;
       banners = result.banners;
     } catch (e) {
@@ -597,7 +601,11 @@ class ArtworkFallbackService {
   /// Unknown ids are simply absent from the page, so one bad id cannot cost
   /// the rest of the screen its artwork.
   Future<({Map<int, String> covers, Map<int, String> banners})>
-  _aniListByMalIds(List<int> ids) async {
+  _aniListByMalIds(
+    List<int> ids, {
+    required bool needCovers,
+    required bool needBanners,
+  }) async {
     const query =
         'query (\$ids: [Int]) { Page(perPage: $_idsPerQuery) { '
         'media(idMal_in: \$ids, type: ANIME) { '
@@ -608,18 +616,25 @@ class ArtworkFallbackService {
       'variables': <String, dynamic>{'ids': ids},
     });
     final media = ((response?['data'] as Map?)?['Page'] as Map?)?['media'];
-    final covers = <int, String>{};
-    final banners = <int, String>{};
+    // The response can carry both kinds, but a cover-only rail has no
+    // reason to materialize a second map for unused backgrounds (and vice
+    // versa). Mixed batches still read both fields in the same pass.
+    final covers = needCovers ? <int, String>{} : const <int, String>{};
+    final banners = needBanners ? <int, String>{} : const <int, String>{};
     if (media is! List) return (covers: covers, banners: banners);
     for (final raw in media) {
       if (raw is! Map) continue;
       final idMal = raw['idMal'];
       if (idMal is! num) continue;
       final id = idMal.toInt();
-      final url = _coverUrl(raw['coverImage']);
-      if (url != null) covers[id] = url;
-      final banner = '${raw['bannerImage'] ?? ''}'.trim();
-      if (banner.isNotEmpty && banner != 'null') banners[id] = banner;
+      if (needCovers) {
+        final url = _coverUrl(raw['coverImage']);
+        if (url != null) covers[id] = url;
+      }
+      if (needBanners) {
+        final banner = '${raw['bannerImage'] ?? ''}'.trim();
+        if (banner.isNotEmpty && banner != 'null') banners[id] = banner;
+      }
     }
     return (covers: covers, banners: banners);
   }

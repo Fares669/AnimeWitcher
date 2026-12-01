@@ -121,6 +121,23 @@ void main() {
     },
   );
 
+  test('generated task parser still rejects malformed ownership IDs', () {
+    final video = 'aw_v2_dl_${'a' * 32}';
+    final manga = 'aw_v2_manga_${'b' * 32}';
+    for (final id in [
+      '${video}_g0',
+      '${video}_g1_p0001',
+      '${manga}_g7_p0000',
+      '${manga}_g7_p001',
+      '${manga}_g07',
+      '${manga}_g${'9' * 25}',
+      '${manga}_g5_p${'9' * 25}',
+      '${manga}_g7_x',
+    ]) {
+      expect(parseDownloadTaskIdentityV2(id), isNull, reason: id);
+    }
+  });
+
   test('provider scopes isolate native, witanime, and anime3rb identities', () {
     expect(downloadProviderScopeV2(null), isNull);
     expect(downloadProviderScopeV2('com.fares669.animewitcher.native'), isNull);

@@ -68,6 +68,15 @@ void main() {
     expect(await worker.run('hive.get', ['fixture', 'same']), {'value': 2});
   });
 
+  test('hot box uses case-insensitive names and can be reopened after deletion', () async {
+    await worker.run('hive.put', ['Mixed_Case', 'key', 21]);
+    expect(await worker.run('hive.get', ['MIXED_CASE', 'key']), 21);
+    await worker.run('hive.deleteBox', ['mixed_case']);
+    expect(await worker.run('hive.get', ['MIXED_CASE', 'key']), isNull);
+    await worker.run('hive.put', ['mixed_case', 'key', 22]);
+    expect(await worker.run('hive.get', ['Mixed_Case', 'key']), 22);
+  });
+
   test('conditional deletion preserves newer metadata at the same key', () async {
     final original = {'timestamp': 1, 'item': {'title': 'Episode'}};
     final replacement = {'timestamp': 2, 'item': {'title': 'Episode'}};

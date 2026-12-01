@@ -199,11 +199,12 @@ class _BroadcastScheduleScreenState
         cancelToken: token,
       );
       if (!mounted || !identical(_requestTokens[day], token)) return;
-      final merged = refresh
-          ? page.items
-          : <MultimediaItem>[...previous.items, ...page.items];
+      // The map preserves each URL's first position and final payload.
+      // Feed the two pages directly, without copying a combined input list.
       final deduped = <String, MultimediaItem>{
-        for (final item in merged) item.url: item,
+        if (!refresh)
+          for (final item in previous.items) item.url: item,
+        for (final item in page.items) item.url: item,
       }.values.toList(growable: false);
       state.value = _BroadcastScheduleDayState(
         items: deduped,

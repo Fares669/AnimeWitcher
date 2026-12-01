@@ -428,6 +428,9 @@ final class _DurableRecordFiles {
 }
 
 Future<Box<dynamic>> _openHiveBox(String name) async {
+  // The serialized worker owns every open/close, so an already-open box
+  // needs no coalesced open futures. Keep the paired cold path for Hive errors.
+  if (Hive.isBoxOpen(name)) return Hive.box<dynamic>(name);
   final opening = Hive.openBox<dynamic>(name);
   // Hive 2 also errors an internal coalescing future on a failed open. Observe
   // that future through a second coalesced call so it cannot kill the worker;

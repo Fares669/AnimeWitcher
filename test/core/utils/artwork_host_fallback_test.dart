@@ -38,6 +38,26 @@ void main() {
     expect(actual, const [aniList, backup, aniList, mal, secondMal]);
   });
 
+  test('canonical artwork host fast path retains URI classifier semantics', () {
+    expect(isMalArtworkUrl(mal), isTrue);
+    expect(isMalArtworkUrl('https://CDN.MYANIMELIST.NET:443/art'), isTrue);
+    expect(isMalArtworkUrl('//user@cdn.myanimelist.net/art'), isTrue);
+    expect(
+      isMalArtworkUrl('https://cdn.myanimelist.net/art/user@other.test'),
+      isTrue,
+    );
+    expect(
+      isMalArtworkUrl('https://cdn.myanimelist.net@other.test/art'),
+      isFalse,
+    );
+    expect(
+      isMalArtworkUrl('https://cdn.myanimelist.net.other.test/art'),
+      isFalse,
+    );
+    expect(isMalArtworkUrl('https://other.test/?ref=$mal'), isFalse);
+    expect(isMalArtworkUrl(aniList), isFalse);
+  });
+
   test('turning the lookup setting off does not forget the block', () {
     malArtworkUnreachable.value = true;
     applyArtworkFallbackEnabled(false);

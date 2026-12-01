@@ -75,8 +75,14 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
   int _backwardRangeStart(int end) => end < _width ? 0 : end - _width;
 
   bool _isRangeSettled(int start, int end) {
-    for (var index = start; index < end; index++) {
-      if (_settled[index ~/ 8] & (1 << (index & 7)) == 0) return false;
+    // Check whole bytes instead of visiting the same byte for every page.
+    final bits = _settled;
+    while (start < end) {
+      final offset = start & 7;
+      final count = end - start < 8 - offset ? end - start : 8 - offset;
+      final needed = ((1 << count) - 1) << offset;
+      if (bits[start >> 3] & needed != needed) return false;
+      start += count;
     }
     return true;
   }

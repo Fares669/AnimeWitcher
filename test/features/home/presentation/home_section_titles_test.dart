@@ -1,4 +1,5 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/home_section_titles.dart';
 import 'package:animewitcher/features/home/presentation/home_section_titles.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,6 +12,19 @@ MultimediaItem _item(String title) {
 }
 
 void main() {
+  test('folds Arabic marks without breaking contiguous ASCII spaces', () {
+    expect(
+      normalizeHomeSectionTitle('\u00a0  آخِر  \u064b الأعمال المضافة  \ufeff'),
+      'اخر الاعمال المضافه',
+    );
+    expect(normalizeHomeSectionTitle('\u064b  \u0670'), '');
+    expect(
+      normalizeHomeSectionTitle('  NEW  \t EPISODES 🎞️  '),
+      'new \t episodes 🎞️',
+    );
+    expect(normalizeHomeSectionTitle('الأنْمية وإآة'), 'الانميه وااه');
+  });
+
   test('detects فصول جديدة without matching الحلقات الجديدة', () {
     expect(isNewChaptersHomeSectionTitle('فصول جديدة'), isTrue);
     expect(isNewChaptersHomeSectionTitle('الفصول الجديدة'), isTrue);

@@ -31,6 +31,29 @@ void main() {
     expect(fetches.peak, 3);
   });
 
+  test('overlapping batches avoid rechecking already admitted URLs', () async {
+    final fetches = _Fetches();
+    var checks = 0;
+    final queue = PosterWarmQueue(
+      fetch: fetches.fetch,
+      isBlocked: (_) {
+        checks++;
+        return false;
+      },
+    );
+    final urls = List.generate(24, _url);
+    queue.enqueue(urls);
+    for (var i = 0; i < 10; i++) {
+      queue.enqueue(urls);
+    }
+    expect(checks, 27, reason: '24 admissions plus 3 active dispatches');
+
+    await fetches.drain();
+    expect(checks, 48, reason: 'every dispatched URL still rechecks its host');
+    expect(fetches.started, urls);
+    expect(fetches.peak, 3);
+  });
+
   test('caps the waiting list at 72 without warming discarded URLs', () async {
     final fetches = _Fetches();
     final queue = PosterWarmQueue(

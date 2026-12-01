@@ -89,6 +89,62 @@ void main() {
     expect(find.text('A different show'), findsOneWidget);
   });
 
+  testWidgets('changing preview tabs does not reclassify the anime results', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final items = _ReadCountedItems(
+      List.generate(
+        30,
+        (index) => _item(
+          'Hit $index',
+          type: index.isEven
+              ? MultimediaContentType.series
+              : MultimediaContentType.movie,
+        ),
+      ),
+    );
+    final replacement = _ReadCountedItems([
+      _item('New movie', type: MultimediaContentType.movie),
+    ]);
+    Widget overlay(List<MultimediaItem> results) => _app(
+      SearchInstantResults(
+        items: results,
+        loading: false,
+        onOpen: (_) {},
+        onSeeAll: () {},
+      ),
+    );
+    Finder topMatch(String label) => find.descendant(
+      of: find.byKey(const ValueKey('search-instant-top')),
+      matching: find.text(label),
+    );
+
+    await tester.pumpWidget(overlay(items));
+    final initialReads = items.reads;
+    await tester.tap(find.byKey(const ValueKey('search-instant-tab-movies')));
+    await tester.pumpAndSettle();
+    expect(topMatch('Hit 1'), findsOneWidget);
+    expect(find.text('أفلام  15'), findsOneWidget);
+    final movieReads = items.reads - initialReads;
+    await tester.tap(find.byKey(const ValueKey('search-instant-tab-series')));
+    await tester.pumpAndSettle();
+    expect(topMatch('Hit 0'), findsOneWidget);
+    expect(find.text('مسلسلات  15'), findsOneWidget);
+    final seriesReads = items.reads - initialReads - movieReads;
+    debugPrint('NAV0669 movie_reads=$movieReads series_reads=$seriesReads');
+    expect(movieReads + seriesReads, 0);
+
+    await tester.tap(find.byKey(const ValueKey('search-instant-tab-movies')));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(overlay(replacement));
+    expect(topMatch('New movie'), findsOneWidget);
+    expect(find.text('أفلام  1'), findsOneWidget);
+    expect(replacement.reads, greaterThan(0));
+  });
+
   final items = <MultimediaItem>[
     _item('Naruto', year: 2002, score: 8.4, description: 'A young ninja.'),
     _item('Naruto: Shippuuden', year: 2007, score: 8.5),
