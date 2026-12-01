@@ -17,7 +17,9 @@ class MangaReferenceSection extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Material(
-        key: ValueKey(item.url),
+        // ExpansionTile stores a bool. Give it its own slot instead of
+        // sharing the surrounding details scroll view's double offset.
+        key: PageStorageKey<String>('manga-other-names:${item.url}'),
         color: colors.surfaceContainerHighest.withValues(alpha: 0.55),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),

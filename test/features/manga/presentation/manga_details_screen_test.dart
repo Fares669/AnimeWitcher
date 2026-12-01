@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -56,9 +57,11 @@ final class _MangaProvider extends AnimeWitcherProvider {
     this.chapterName = 'الفصل 12.5',
     this.packageName = 'test.manga',
     this.referenceData,
+    this.detailsGate,
   });
 
   final Map<String, String>? referenceData;
+  final Future<void>? detailsGate;
 
   /// Serves this many chapters instead of the single 12.5.
   final int? chapterCount;
@@ -112,6 +115,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
   Future<MultimediaItem> getMangaDetails(String url) async {
     detailsCalls += 1;
     await Future<void>.delayed(Duration.zero);
+    if (detailsGate case final gate?) await gate;
     detailsFinished = true;
     return MultimediaItem(
       title: 'Solo Leveling',
@@ -1810,4 +1814,63 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('other names do not read or overwrite the page scroll offset', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final details = Completer<void>();
+    final provider = _MangaProvider(
+      referenceData: const {'awOtherNames': 'اسم بديل'},
+      detailsGate: details.future,
+    );
+    await tester.pumpWidget(_app(provider));
+    final page = tester.element(find.byType(CustomScrollView));
+    final bucket = PageStorage.of(page);
+    // The page can store its position before the asynchronously loaded names
+    // panel mounts. ExpansionTile restores a bool, not this scroll offset.
+    bucket.writeState(page, 80.0);
+    details.complete();
+    await _pumpUntil(tester, () => provider.detailsFinished);
+    expect(tester.takeException(), isNull);
+
+    final header = find.text('أسماء أخرى');
+    await tester.ensureVisible(header);
+    await tester.pumpAndSettle();
+    final offset = bucket.readState(page);
+    expect(offset, isA<double>());
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(find.text('اسم بديل'), findsOneWidget);
+    expect(bucket.readState(page), offset);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('chapter search ignores stale expansion state in page storage', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final provider = _MangaProvider(chapterCount: 22);
+    await tester.pumpWidget(_app(provider));
+    await _pumpUntil(tester, () => provider.detailsFinished);
+    final page = tester.element(find.byType(CustomScrollView));
+    final toggle = find.byKey(const ValueKey<String>('manga-chapters-toggle'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    // The old names panel wrote its expansion bool into this same page slot.
+    PageStorage.of(page).writeState(page, true);
+    await tester.tap(toggle);
+    await _pumpUntil(tester, () => provider.chaptersCalls > 0);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final search = find.byKey(const ValueKey<String>('manga-chapter-go-to'));
+    await tester.ensureVisible(search);
+    await tester.enterText(search, '١٢');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('manga-chapter-row-12')), findsOneWidget);
+    expect(find.byKey(const ValueKey('manga-chapter-row-13')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

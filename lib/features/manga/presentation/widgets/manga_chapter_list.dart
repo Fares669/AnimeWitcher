@@ -182,6 +182,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   MangaChapterFilter _filter = MangaChapterFilter.all;
   String _query = '';
   final TextEditingController _goToController = TextEditingController();
+  // The text field's horizontal scroll is transient. Do not have it read or
+  // write the details page's vertical scroll slot through the inherited key.
+  final ScrollController _goToScrollController = ScrollController(
+    keepScrollOffset: false,
+  );
   final ScrollController _scrollController = ScrollController();
   Animation<double>? _routeSecondaryAnimation;
   AnimationStatusListener? _routeStatusListener;
@@ -228,6 +233,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _routeSecondaryAnimation?.removeStatusListener(listener);
     }
     _goToController.dispose();
+    _goToScrollController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -350,6 +356,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       child: TextField(
         key: const ValueKey<String>('manga-chapter-go-to'),
         controller: _goToController,
+        scrollController: _goToScrollController,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         textInputAction: TextInputAction.go,
         onChanged: _search,

@@ -356,7 +356,10 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
           if (start > 0)
             SliverList(
               delegate: SliverChildBuilderDelegate(
-                buildRow,
+                // This sliver grows backward from the center. Its first
+                // child must be the row immediately before the jump target.
+                (context, localIndex) =>
+                    buildRow(context, start - 1 - localIndex),
                 childCount: start,
                 addAutomaticKeepAlives: false,
                 addRepaintBoundaries: false,
