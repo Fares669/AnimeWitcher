@@ -342,8 +342,8 @@ final class _ExtraProjectionDetails extends _ReadyDetailsController {
         recommendations: AsyncData(similar),
       );
 
-  void publishTitle(String title) {
-    final updated = item.copyWith(title: title);
+  void publishTitle(String title, {List<String>? tags}) {
+    final updated = item.copyWith(title: title, tags: tags);
     state = state.copyWith(item: updated, details: AsyncData(updated));
   }
 
@@ -352,6 +352,178 @@ final class _ExtraProjectionDetails extends _ReadyDetailsController {
 }
 
 void main() {
+  testWidgets(
+    'Details hero only normalizes genres when their snapshot changes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final tags = [
+        'أكشن / خيال',
+        'أكشن، دراما',
+        'Action',
+        'action',
+        for (var i = 1; i <= 8; i++) 'Genre $i | Other $i',
+      ];
+      final item = _projectionItem().copyWith(
+        provider: 'fixture.extension',
+        tags: tags,
+      );
+      final details = _ExtraProjectionDetails(item, const [], const []);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: ThemeData.dark(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('أكشن'), findsOneWidget);
+      expect(find.text('Action'), findsOneWidget);
+      expect(find.text('action'), findsNothing);
+      final print = debugPrint;
+      var tagReads = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0217_RAW_TAG') tagReads++;
+      };
+      try {
+        for (var i = 0; i < 8; i++) {
+          details.publishTitle('New heading $i');
+          await tester.pumpAndSettle();
+        }
+      } finally {
+        debugPrint = print;
+      }
+      if (const bool.fromEnvironment('AW_CYCLE0217_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0217_STOCK');
+        expect(tagReads, stock ? tags.length * 8 : 0);
+        debugPrint('DETAILS0217 unchanged genre tokenizations=$tagReads');
+      }
+      details.publishTitle('Revised genres', tags: const ['Short / Adventure']);
+      await tester.pumpAndSettle();
+      expect(find.text('أكشن'), findsNothing);
+      expect(find.text('Adventure'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a large episode list classifies and filters language in one pass',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      episodeRangeIndex.value = 0;
+      episodeSearchQuery.value = '1';
+      const count = 1600;
+      final item = MultimediaItem(
+        title: 'Anime',
+        url: '/long-language',
+        posterUrl: '',
+        provider: 'fixture.extension',
+        contentType: MultimediaContentType.anime,
+        episodes: [
+          for (var i = 1; i <= count; i++)
+            Episode(
+              name: 'Episode $i',
+              url: '/episode/$i',
+              season: 1,
+              episode: i,
+              dubStatus: i == count ? DubStatus.dubbed : DubStatus.subbed,
+            ),
+        ],
+      );
+      final details = _ProjectionDetails(item);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      final print = debugPrint;
+      var reads = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0214_DUB_READ') reads++;
+      };
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              theme: ThemeData.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: DetailsDesktopEpisodeColumn(
+                    parentItem: item,
+                    itemUrl: item.url,
+                    isMovie: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      } finally {
+        debugPrint = print;
+      }
+      expect(_shownProjection(tester), [
+        1,
+        for (var n = 10; n <= 19; n++) n,
+        100,
+      ]);
+      expect(find.text('دبلجة'), findsOneWidget);
+      if (const bool.fromEnvironment('AW_CYCLE0214_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0214_STOCK');
+        expect(reads, stock ? count * 2 + 1 : count);
+        debugPrint('DETAILS0214 dub status reads=$reads');
+      }
+      episodeSearchQuery.value = '';
+      await tester.pumpAndSettle();
+      final initial = _shownProjection(tester);
+      expect(initial, isNotEmpty);
+      expect(initial.first, 1);
+      expect(initial, isNot(contains(count)));
+      details.setDubStatus(DubStatus.dubbed);
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [count]);
+    },
+  );
+
   testWidgets(
     'Details reuses unchanged extra-tab identities on header updates',
     (tester) async {

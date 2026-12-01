@@ -209,6 +209,34 @@ void main() {
     );
   });
 
+
+  test('ordinary device volume HUD samples avoid volume boost capability lookups', () async {
+    var reads = 0;
+    handler.getMaxVolumeLevel = () {
+      reads++;
+      return 2.0;
+    };
+    for (var i = 0; i < 20; i++) {
+      handler.syncDeviceVolume(0.9);
+    }
+    debugPrint('PLAYBACK0894_VOLUME_CAPABILITY_READS $reads');
+    final normalReads = reads;
+    final ordinary = container.read(playerGestureHandlerProvider);
+    expect(ordinary.osdIcon, Icons.volume_up);
+    expect(ordinary.osdValue, 0.9);
+    expect(ordinary.osdLabel, 'Volume 90%');
+
+    reads = 0;
+    handler.onVolumeChange = (_) async => 1.4;
+    await handler.changeVolume(.5);
+    final boosted = container.read(playerGestureHandlerProvider);
+    expect(boosted.osdIcon, Icons.campaign);
+    expect(boosted.osdLabel, 'Volume 140%');
+    expect(boosted.osdValue, 1.4);
+    expect(normalReads, 0);
+    expect(reads, 1);
+  });
+
   test('hardware volume updates UI without writing device settings', () {
     handler.syncDeviceVolume(0.4);
     expect(container.read(playerGestureHandlerProvider).osdValue, 0.4);

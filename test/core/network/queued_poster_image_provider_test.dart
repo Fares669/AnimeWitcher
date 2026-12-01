@@ -286,6 +286,55 @@ void main() {
     );
   }
 
+  test('static poster rows share no progress channels or listeners', () async {
+    debugPrint('ARTWORK_0061_STATIC_BEGIN');
+    for (var index = 0; index < 12; index++) {
+      final cache = _Cache();
+      final file = MemoryFileSystem().file('/poster')
+        ..writeAsBytesSync([11, 12, 13]);
+      final native = _Codec();
+      final provider = QueuedPosterImageProvider.withCache(
+        'https://fixture.invalid/static-$index',
+        cacheManager: cache,
+        reportProgress: false,
+      );
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final completer = provider.loadImage(key, (
+        buffer, {
+        getTargetSize,
+      }) async {
+        expect(buffer.length, 3);
+        buffer.dispose();
+        return native;
+      });
+      var chunks = 0;
+      final visible = Completer<int>();
+      final listener = ImageStreamListener((info, _) {
+        visible.complete(info.image.width);
+        info.dispose();
+      }, onChunk: (_) => chunks++);
+      completer.addListener(listener);
+      cache.events.add(
+        FileInfo(
+          file,
+          FileSource.Cache,
+          DateTime.now().add(const Duration(days: 1)),
+          provider.url,
+        ),
+      );
+      await _flush();
+      expect(cache.requestedProgress, isFalse);
+      final image = _image(3);
+      native.finish(image);
+      expect(await visible.future.timeout(const Duration(seconds: 5)), 3);
+      expect(chunks, 0);
+      completer.removeListener(listener);
+      await cache.events.close();
+      image.dispose();
+    }
+    debugPrint('ARTWORK_0061_STATIC_END');
+  });
+
   for (final (source, fresh, eligible) in <(FileSource, bool, bool)>[
     (FileSource.Cache, true, true),
     (FileSource.Online, true, true),

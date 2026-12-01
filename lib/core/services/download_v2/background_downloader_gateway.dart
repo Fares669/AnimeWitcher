@@ -876,6 +876,7 @@ final class PackageBackgroundDownloaderGateway
     final evidence = await discoverParallelManifestRecoveryEvidence(
       roots,
       manifestFileResolver: privateParallelManifestFileV2,
+      exactParentTaskId: exactTaskId,
     );
     for (final checkpoint in evidence) {
       final parent = checkpoint.parentTask;

@@ -82,7 +82,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     _PosterResolutionCache manager,
     ImageDecoderCallback decode,
   ) {
-    final chunks = StreamController<ImageChunkEvent>();
+    final chunks = reportProgress ? StreamController<ImageChunkEvent>() : null;
 
     Stream<Codec> codecs() async* {
       try {
@@ -93,7 +93,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
           withProgress: true,
         )) {
           if (response is DownloadProgress) {
-            chunks.add(
+            chunks?.add(
               ImageChunkEvent(
                 cumulativeBytesLoaded: response.downloaded,
                 expectedTotalBytes: response.totalSize,
@@ -113,7 +113,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
         scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
         yield* Stream<Codec>.error(error, stack);
       } finally {
-        await chunks.close();
+        if (chunks != null) await chunks.close();
       }
     }
 
@@ -121,7 +121,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       codec: codecs(),
       scale: key.scale,
       debugLabel: key.url,
-      chunkEvents: chunks.stream,
+      chunkEvents: chunks?.stream,
       informationCollector: () => [
         DiagnosticsProperty<ImageProvider>('Image provider', this),
         DiagnosticsProperty<CachedNetworkImageProvider>('Image key', key),

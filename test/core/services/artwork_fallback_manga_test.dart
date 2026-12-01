@@ -109,12 +109,28 @@ void main() {
             service.mangaArtwork(title: ' $value '),
       ];
       debugPrint('ARTWORK_0043_QUEUE_END');
+      debugPrint('ARTWORK_0065_DRAIN_BEGIN');
       final result = await Future.wait(active);
+      debugPrint('ARTWORK_0065_DRAIN_END');
       final batches = anilist.bodies
           .map((body) => (body['variables'] as Map).values.toList())
           .toList();
       expect(batches.map((batch) => batch.length), [10, 10, 6]);
       expect(batches.expand((b) => b), fixtures);
+      for (var batch = 0; batch < batches.length; batch++) {
+        final query = anilist.bodies[batch]['query'] as String;
+        for (var index = 0; index < batches[batch].length; index++) {
+          final binding = batches[batch][index];
+          expect(
+            query,
+            contains(
+              binding is int
+                  ? 'idMal: \$m$index, type: MANGA'
+                  : 'search: \$m$index, type: MANGA',
+            ),
+          );
+        }
+      }
       for (var i = 0; i < result.length; i++) {
         expect(
           result[i].cover,

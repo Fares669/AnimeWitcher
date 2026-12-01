@@ -16,8 +16,11 @@ part 'downloaded_file_provider.g.dart';
 String downloadedFileKey(MultimediaItem item, {Episode? episode}) {
   final url = episode?.url ?? item.url;
   final scope = downloadProviderScopeV2(item.provider);
-  return scope == null ? url : jsonEncode([scope, url]);
+  return downloadedFileKeyInScope(url, providerScope: scope);
 }
+
+String downloadedFileKeyInScope(String url, {required String? providerScope}) =>
+    providerScope == null ? url : jsonEncode([providerScope, url]);
 
 /// Tracks completed files from V2 logical records only.
 @Riverpod(keepAlive: true)

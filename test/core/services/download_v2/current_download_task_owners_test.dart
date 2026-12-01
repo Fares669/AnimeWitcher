@@ -42,4 +42,28 @@ void main() {
     expect(owners.ownerOf('moved'), const DownloadLogicalId('logical-0'));
     expect(owners.ownerOf('task-11'), const DownloadLogicalId('logical-11'));
   });
+  test('legacy ownership remains ambiguous until every other alias moves', () {
+    final owners = LegacyDownloadTaskOwners();
+    const first = DownloadLogicalId('first');
+    const second = DownloadLogicalId('second');
+    const third = DownloadLogicalId('third');
+    const fourth = DownloadLogicalId('fourth');
+    final canonical = DownloadLogicalId('dl_${'a' * 32}');
+    owners.add(first, 'old');
+    owners.add(second, 'old');
+    owners.add(third, 'old');
+    final generated = taskIdForGeneration(canonical, 1);
+    owners.add(canonical, generated);
+    expect(owners.contains(generated), isFalse);
+    expect(owners.canControl(first, 'old'), isFalse);
+    expect(owners.canControl(fourth, 'old'), isFalse);
+    owners.remove('old', () => [(first, 'old'), (third, 'old')]);
+    expect(owners.canControl(first, 'old'), isFalse);
+    owners.remove('old', () => [(first, 'old'), (third, 'new')]);
+    expect(owners.canControl(first, 'old'), isTrue);
+    expect(owners.canControl(third, 'old'), isFalse);
+    owners.remove('old', () => throw StateError('unique owner never scans'));
+    expect(owners.canControl(fourth, 'old'), isTrue);
+  });
+
 }

@@ -170,12 +170,12 @@ class Anime4kShaderManifestCache {
 
     final folder = Directory(path);
     try {
-      if (!await folder.exists()) {
+      final directoryStat = await folder.stat();
+      if (directoryStat.type != FileSystemEntityType.directory) {
         _cache.remove(path);
         return Anime4kShaderManifest.empty;
       }
 
-      final directoryStat = await folder.stat();
       final cached = _cache[path];
       if (cached != null && cached.directoryMatches(directoryStat)) {
         if (await _knownFilesUnchanged(path, cached.files)) {

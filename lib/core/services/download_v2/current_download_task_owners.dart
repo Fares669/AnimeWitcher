@@ -37,3 +37,40 @@ final class CurrentDownloadTaskOwners {
     return null;
   }
 }
+
+/// Reverse ownership for repeatedly looked-up opaque legacy package ids.
+/// A null entry means the persisted alias has multiple owners, not that it
+/// is absent. Modern task IDs are checked by their embedded identity alone.
+final class LegacyDownloadTaskOwners {
+  final _owners = <String, DownloadLogicalId?>{};
+
+  bool canControl(DownloadLogicalId logicalId, String taskId) {
+    final owner = _owners[taskId];
+    return owner == logicalId || (owner == null && !_owners.containsKey(taskId));
+  }
+
+  void add(DownloadLogicalId logicalId, String taskId) {
+    if (parseDownloadTaskIdentityV2(taskId) != null) return;
+    if (_owners.containsKey(taskId)) {
+      if (_owners[taskId] != logicalId) _owners[taskId] = null;
+    } else {
+      _owners[taskId] = logicalId;
+    }
+  }
+
+  /// The canonical record table already reflects this removal/replacement.
+  /// Only a formerly ambiguous alias needs to inspect that table again.
+  void remove(
+    String taskId,
+    Iterable<(DownloadLogicalId, String)> Function() remainingRecords,
+  ) {
+    if (_owners.remove(taskId) != null) return;
+    for (final (id, otherId) in remainingRecords()) {
+      if (otherId != taskId) continue;
+      add(id, taskId);
+      if (_owners[taskId] == null) break;
+    }
+  }
+
+  bool contains(String taskId) => _owners.containsKey(taskId);
+}

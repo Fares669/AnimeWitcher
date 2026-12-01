@@ -176,6 +176,24 @@ void main() {
       expect((await cache.load('   ')).isEmpty, isTrue);
     });
 
+
+    test('ordinary files and no-longer-directories do not leave a warm manifest', () async {
+      final shader = _write('one.glsl', '// one');
+      final cache = Anime4kShaderManifestCache();
+      expect((await cache.load(shader.path)).isEmpty, isTrue);
+      final original = await cache.load(_folder.path);
+      expect(original.names, ['one.glsl']);
+      expect(await cache.load(_folder.path), same(original));
+      _folder.deleteSync(recursive: true);
+      expect((await cache.load(_folder.path)).isEmpty, isTrue);
+      final nonFolder = File(_folder.path)..writeAsStringSync('not a folder');
+      try {
+        expect((await cache.load(_folder.path)).isEmpty, isTrue);
+      } finally {
+        nonFolder.deleteSync();
+      }
+    });
+
     test('explicit invalidation forces a rebuild', () async {
       _write('one.glsl', '// one');
       final cache = Anime4kShaderManifestCache();

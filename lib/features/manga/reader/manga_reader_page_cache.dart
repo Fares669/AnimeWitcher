@@ -23,6 +23,13 @@ class MangaReaderPageCache {
   _PageCacheMaintenance? _lastMaintenance;
   static int _temporaryFileId = 0;
 
+  // Repeated visits and preloads of neighbouring chapters reuse only the
+  // filename digest. Directory existence and content are still read afresh.
+  final _recentFileNames = List<({String id, String url, String name})?>.filled(
+    8,
+    null,
+  );
+
   Future<Directory> _directory() async {
     final custom = _customCacheDirectory;
     if (custom != null) {
@@ -50,11 +57,23 @@ class MangaReaderPageCache {
     return Directory(p.join(root.path, cacheFolderName));
   }
 
+  String _fileName(String mangaId, String url) {
+    // Fixed slots avoid a hash-map entry and eviction on unrelated cold
+    // chapters. A collision simply recalculates the exact filename.
+    final slot = url.hashCode & 7;
+    final prior = _recentFileNames[slot];
+    if (prior != null && prior.id == mangaId && prior.url == url) {
+      return prior.name;
+    }
+    final hash = md5.convert(utf8.encode('${mangaId.trim()}_$url')).toString();
+    final name = '$hash.json';
+    _recentFileNames[slot] = (id: mangaId, url: url, name: name);
+    return name;
+  }
+
   Future<File> _file(String mangaId, MangaChapter chapter) async {
     final directory = await _directory();
-    final key = '${mangaId.trim()}_${chapter.url}';
-    final hash = md5.convert(utf8.encode(key)).toString();
-    return File(p.join(directory.path, '$hash.json'));
+    return File(p.join(directory.path, _fileName(mangaId, chapter.url)));
   }
 
   Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async {

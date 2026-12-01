@@ -478,7 +478,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   ui.Offset? _quickScaleSCenter;
 
   // Animation
-  late AnimationController _animationController;
+  AnimationController? _animationController;
   Animation<double>? _scaleAnimation;
   Animation<ui.Offset>? _translateAnimation;
 
@@ -500,16 +500,15 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     }
   }
 
-  @override
-  void initState() {
-    super.initState();
-    _updateDecoderCacheRetention();
-    _tilingEngine = TilingEngine();
-    _animationController = AnimationController(
+  AnimationController get _animation =>
+      _animationController ??= _createAnimationController();
+
+  AnimationController _createAnimationController() {
+    final animation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
-    _animationController.addListener(() {
+    animation.addListener(() {
       if (_scaleAnimation != null && _translateAnimation != null) {
         setState(() {
           _scale = _scaleAnimation!.value;
@@ -519,11 +518,19 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         _refreshTiles(load: false);
       }
     });
-    _animationController.addStatusListener((status) {
+    animation.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
         _refreshTiles(load: true);
       }
     });
+    return animation;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _updateDecoderCacheRetention();
+    _tilingEngine = TilingEngine();
     widget.controller?._attach(this);
 
     // Starts loading after the first frame
@@ -538,7 +545,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     _clearPendingProgress();
     _cancelImageStream();
     widget.controller?._detach();
-    _animationController.dispose();
+    _animationController?.dispose();
     _tilingEngine.dispose();
     _releaseDecoderCache?.call();
     super.dispose();
@@ -705,8 +712,13 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     _sourceWidth = _sourceHeight = 0;
     _resolvedFilePath = null;
     _isInitialized = false;
-    _tilingEngine.dispose();
-    _tilingEngine = TilingEngine();
+    // An empty grid has never issued a tile request. Keep its identity
+    // while the first source metadata resolves; only a populated grid
+    // needs a new identity to invalidate its pending async replies.
+    if (_tilingEngine.tileMap.isNotEmpty) {
+      _tilingEngine.dispose();
+      _tilingEngine = TilingEngine();
+    }
   }
 
   Future<void> _loadFromProvider({bool evictCache = false}) async {
@@ -1094,17 +1106,18 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     Duration duration, {
     Curve curve = Curves.easeOutCubic,
   }) {
+    final animation = _animation;
     _scaleAnimation = Tween<double>(
       begin: fromScale,
       end: toScale,
-    ).animate(CurvedAnimation(parent: _animationController, curve: curve));
+    ).animate(CurvedAnimation(parent: animation, curve: curve));
     _translateAnimation = Tween<ui.Offset>(
       begin: fromTranslate,
       end: toTranslate,
-    ).animate(CurvedAnimation(parent: _animationController, curve: curve));
-    _animationController.duration = duration;
-    _animationController.reset();
-    _animationController.forward();
+    ).animate(CurvedAnimation(parent: animation, curve: curve));
+    animation.duration = duration;
+    animation.reset();
+    animation.forward();
   }
 
   // ── State Callbacks ────────────────────────────────────────────────────────
@@ -1236,8 +1249,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     // Tiles describe raw pixels; rotation, viewport size, and fit change
     // only the painter's transform. Keep both decoded and in-flight tiles.
     if (_tilingEngine.tileMap.isEmpty || _tileSourceRect != sourceRect) {
-      _tilingEngine.dispose();
-      _tilingEngine = TilingEngine();
+      if (_tilingEngine.tileMap.isNotEmpty) {
+        _tilingEngine.dispose();
+        _tilingEngine = TilingEngine();
+      }
       _tileSourceRect = sourceRect;
       _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
       _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
@@ -1252,16 +1267,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       );
     }
 
-    final transformer = CoordinateTransformer(
-      scale: 1.0,
-      vTranslate: ui.Offset.zero,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
-
-    final effWidth = transformer.effectiveSWidth.toDouble();
-    final effHeight = transformer.effectiveSHeight.toDouble();
+    final swapsAxes = _swapsSourceAxes;
+    final effWidth = (swapsAxes ? _sHeight : _sWidth).toDouble();
+    final effHeight = (swapsAxes ? _sWidth : _sHeight).toDouble();
 
     _scale = _calcMinScaleForType(effWidth, effHeight);
 
@@ -1319,38 +1327,27 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     }
   }
 
+  bool get _swapsSourceAxes => widget.rotation == 90 || widget.rotation == 270;
+
   double _getMinScale() {
-    final transformer = CoordinateTransformer(
-      scale: 1.0,
-      vTranslate: ui.Offset.zero,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
+    final swapsAxes = _swapsSourceAxes;
     return _calcMinScaleForType(
-      transformer.effectiveSWidth.toDouble(),
-      transformer.effectiveSHeight.toDouble(),
+      (swapsAxes ? _sHeight : _sWidth).toDouble(),
+      (swapsAxes ? _sWidth : _sHeight).toDouble(),
     );
   }
 
-  double _getMaxScale() => widget.maxScale ?? _getMinScale() * 8.0;
-
-  double _clampScale(double scale) =>
-      max(_getMinScale(), min(_getMaxScale(), scale));
+  double _clampScale(double scale) {
+    final minimum = _getMinScale();
+    return max(minimum, min(widget.maxScale ?? minimum * 8.0, scale));
+  }
 
   // ── Pan clamping ─────────────────────────────────────────────────────────────
 
   ui.Offset _clampTranslate(ui.Offset translate, double scale) {
-    final transformer = CoordinateTransformer(
-      scale: scale,
-      vTranslate: translate,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
-
-    final double imageWidth = transformer.effectiveSWidth * scale;
-    final double imageHeight = transformer.effectiveSHeight * scale;
+    final swapsAxes = _swapsSourceAxes;
+    final double imageWidth = (swapsAxes ? _sHeight : _sWidth) * scale;
+    final double imageHeight = (swapsAxes ? _sWidth : _sHeight) * scale;
 
     double tx = translate.dx;
     double ty = translate.dy;
@@ -1545,9 +1542,8 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   // ── Gesture handlers ─────────────────────────────────────────────────────────
 
   void _handleScaleStart(ScaleStartDetails details) {
-    if (_animationController.isAnimating) {
-      _animationController.stop();
-    }
+    final animation = _animationController;
+    if (animation != null && animation.isAnimating) animation.stop();
     _scaleStart = _scale;
     _vTranslateStart = _vTranslate;
     _focalPointStart = details.localFocalPoint;
@@ -1672,7 +1668,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
     final double minScale = _getMinScale();
     final double dtScale = widget.doubleTapZoomScale ?? (minScale * 2.5);
-    final double clampedDtScale = min(_getMaxScale(), dtScale);
+    final double clampedDtScale = min(
+      widget.maxScale ?? minScale * 8.0,
+      dtScale,
+    );
     final double targetScale = (_scale > minScale * 1.5)
         ? minScale
         : clampedDtScale;
@@ -1698,21 +1697,17 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       targetScale,
     );
 
-    _scaleAnimation = Tween<double>(begin: _scale, end: targetScale).animate(
-      CurvedAnimation(
-        parent: _animationController,
-        curve: Curves.easeInOutCubic,
-      ),
-    );
-    _translateAnimation =
-        Tween<ui.Offset>(begin: _vTranslate, end: targetTranslate).animate(
-          CurvedAnimation(
-            parent: _animationController,
-            curve: Curves.easeInOutCubic,
-          ),
-        );
-    _animationController.duration = widget.doubleTapZoomDuration;
-    _animationController.forward(from: 0.0);
+    final animation = _animation;
+    _scaleAnimation = Tween<double>(
+      begin: _scale,
+      end: targetScale,
+    ).animate(CurvedAnimation(parent: animation, curve: Curves.easeInOutCubic));
+    _translateAnimation = Tween<ui.Offset>(
+      begin: _vTranslate,
+      end: targetTranslate,
+    ).animate(CurvedAnimation(parent: animation, curve: Curves.easeInOutCubic));
+    animation.duration = widget.doubleTapZoomDuration;
+    animation.forward(from: 0.0);
   }
 
   // ── Build ────────────────────────────────────────────────────────────────────

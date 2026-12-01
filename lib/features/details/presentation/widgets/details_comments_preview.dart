@@ -32,9 +32,16 @@ const int kDetailsCommentsPageSize = 6;
 const double kDetailsCommentsLoadMargin = 700;
 
 class DetailsCommentsPreview extends ConsumerStatefulWidget {
-  const DetailsCommentsPreview({super.key, required this.item});
+  const DetailsCommentsPreview({
+    super.key,
+    required this.item,
+    this.sliver = false,
+  });
 
   final MultimediaItem item;
+
+  /// Use the host viewport to mount only nearby review rows.
+  final bool sliver;
 
   @override
   ConsumerState<DetailsCommentsPreview> createState() =>
@@ -46,6 +53,7 @@ class _DetailsCommentsPreviewState
   // Keep each page's rows stable across pagination and parent rebuilds. A
   // fresh backend read replaces the snapshot, including its action targets.
   final List<Widget> _reviewRows = <Widget>[];
+  late final GlobalKey _sliverRevealKey = GlobalKey();
   bool _loading = true;
   bool _startedLoading = false;
   bool _initialCheckScheduled = false;
@@ -102,7 +110,10 @@ class _DetailsCommentsPreviewState
   }
 
   bool _isSectionOnScreen() {
-    final object = context.findRenderObject();
+    final revealContext = widget.sliver
+        ? _sliverRevealKey.currentContext
+        : context;
+    final object = revealContext?.findRenderObject();
     if (object is! RenderBox || !object.hasSize || !object.attached) {
       return false;
     }
@@ -253,73 +264,103 @@ class _DetailsCommentsPreviewState
     ),
   );
 
+  Widget _asCurrentLayout(Widget child) =>
+      widget.sliver ? SliverToBoxAdapter(child: child) : child;
+
   @override
   Widget build(BuildContext context) {
     if (widget.item.provider == Anime3rbProvider.id) {
-      return Anime3rbDetailsCommentsPreview(item: widget.item);
+      return _asCurrentLayout(
+        Anime3rbDetailsCommentsPreview(item: widget.item),
+      );
     }
-    if (_target == null) return const SizedBox.shrink();
+    if (_target == null) return _asCurrentLayout(const SizedBox.shrink());
     if (!_startedLoading) {
       _scheduleInitialVisibility();
     }
 
     final theme = Theme.of(context);
     final title = appText(context, english: 'Reviews', arabic: 'المراجعات');
+    final heading = Row(
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const Spacer(),
+        HomeViewAllButton(onTap: _openAll),
+      ],
+    );
+    final Widget? notice;
+    if (!_startedLoading) {
+      notice = const SizedBox(height: 84);
+    } else if (_loading) {
+      notice = const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    } else if (_error != null) {
+      notice = _PreviewNotice(
+        text: appText(
+          context,
+          english: 'Reviews could not be loaded',
+          arabic: 'تعذر تحميل المراجعات',
+        ),
+        onTap: _load,
+      );
+    } else if (_reviewRows.isEmpty) {
+      notice = _PreviewNotice(
+        text: appText(
+          context,
+          english: 'No published reviews yet.',
+          arabic: 'لا توجد مراجعات منشورة بعد.',
+        ),
+        onTap: _openAll,
+      );
+    } else {
+      notice = null;
+    }
+    const progress = Padding(
+      padding: EdgeInsets.symmetric(vertical: 16),
+      child: Center(child: CircularProgressIndicator()),
+    );
 
     return KeyedSubtree(
       key: kDetailsCommentsPreviewKey,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
+      child: widget.sliver
+          ? SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    key: _sliverRevealKey,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [heading, const SizedBox(height: 12), ?notice],
+                  ),
                 ),
-              ),
-              const Spacer(),
-              // The same pill as home's rows.
-              HomeViewAllButton(onTap: _openAll),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (!_startedLoading)
-            const SizedBox(height: 84)
-          else if (_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: CircularProgressIndicator()),
+                if (notice == null)
+                  SliverList.builder(
+                    itemCount: _reviewRows.length + (_loadingMore ? 1 : 0),
+                    itemBuilder: (context, index) => index < _reviewRows.length
+                        ? _reviewRows[index]
+                        : progress,
+                  ),
+              ],
             )
-          else if (_error != null)
-            _PreviewNotice(
-              text: appText(
-                context,
-                english: 'Reviews could not be loaded',
-                arabic: 'تعذر تحميل المراجعات',
-              ),
-              onTap: _load,
-            )
-          else if (_reviewRows.isEmpty)
-            _PreviewNotice(
-              text: appText(
-                context,
-                english: 'No published reviews yet.',
-                arabic: 'لا توجد مراجعات منشورة بعد.',
-              ),
-              onTap: _openAll,
-            )
-          else ...[
-            ..._reviewRows,
-            if (_loadingMore)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-          ],
-        ],
-      ),
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                heading,
+                const SizedBox(height: 12),
+                if (notice != null)
+                  notice
+                else ...[
+                  ..._reviewRows,
+                  if (_loadingMore) progress,
+                ],
+              ],
+            ),
     );
   }
 }

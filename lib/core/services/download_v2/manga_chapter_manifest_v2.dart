@@ -6,6 +6,61 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+// Only one long chapter uses the isolated filesystem pass at a time. Other
+// chapters keep the ordinary per-file asynchronous path.
+bool _mangaLengthWorkerBusy = false;
+
+/// Read live lengths after the selected pages have been validated. Keep the
+/// same file order, recheck every path rather than caching the digest read's
+/// length, and propagate the first filesystem error to the caller.
+Future<int> sumVerifiedMangaPageLengthsV2(Iterable<File> pages) async {
+  const batchSize = 64;
+  if (pages.length < 16 ||
+      _mangaLengthWorkerBusy ||
+      IOOverrides.current != null) {
+    var bytes = 0;
+    for (final page in pages) {
+      bytes += await page.length();
+    }
+    return bytes;
+  }
+
+  _mangaLengthWorkerBusy = true;
+  try {
+    var bytes = 0;
+    final paths = <String>[];
+    for (final page in pages) {
+      paths.add(page.path);
+      if (paths.length == batchSize) {
+        bytes += await _measureMangaLengthBatch(paths);
+        paths.clear();
+      }
+    }
+    if (paths.isNotEmpty) bytes += await _measureMangaLengthBatch(paths);
+    return bytes;
+  } finally {
+    _mangaLengthWorkerBusy = false;
+  }
+}
+
+Future<int> _measureMangaLengthBatch(List<String> paths) async {
+  try {
+    return await Isolate.run(() {
+      var bytes = 0;
+      for (final path in paths) {
+        bytes += File(path).lengthSync();
+      }
+      return bytes;
+    });
+  } on IsolateSpawnException {
+    var bytes = 0;
+    for (final path in paths) {
+      bytes += await File(path).length();
+    }
+    return bytes;
+  }
+}
+
 /// Supported image signature only; decoding remains the reader's job.
 Future<bool> isMangaPageImageV2(File file) async {
   RandomAccessFile? input;

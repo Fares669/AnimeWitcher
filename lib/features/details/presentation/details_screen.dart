@@ -1054,10 +1054,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                   l10n,
                 ),
                 const SizedBox(height: 24),
-                DetailsCommentsPreview(item: item),
               ],
             ),
           ),
+          DetailsCommentsPreview(item: item, sliver: true),
         ],
       ),
     );
@@ -1685,23 +1685,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
+  List<String>? _lastGenreTags;
+  List<String> _lastGenres = const <String>[];
+  static final _genreSeparators = RegExp(r'[,،|/]');
+
   List<String> _normalizedGenres(MultimediaItem item) {
+    final tags = item.tags;
+    if (identical(tags, _lastGenreTags)) return _lastGenres;
     final seen = <String>{};
     final genres = <String>[];
 
-    for (final rawTag in item.tags ?? const <String>[]) {
-      for (final candidate in rawTag.split(RegExp(r'[,،|/]'))) {
+    for (final rawTag in tags ?? const <String>[]) {
+      for (final candidate in rawTag.split(_genreSeparators)) {
         final genre = candidate.trim();
         if (genre.isEmpty) continue;
 
         final key = genre.toLowerCase();
-        if (seen.add(key)) {
-          genres.add(genre);
-        }
+        if (seen.add(key)) genres.add(genre);
       }
     }
 
-    return genres;
+    _lastGenreTags = tags;
+    return _lastGenres = genres;
   }
 
   void _openGenreResults(

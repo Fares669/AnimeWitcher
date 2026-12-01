@@ -89,19 +89,47 @@ class _EpisodePresentation {
             (episode) => (serverName: episode.serverName, name: episode.name),
           ),
         );
-    showLanguageToggle =
-        !isMovie &&
-        !standalone &&
-        episodes.any((episode) => episode.dubStatus == DubStatus.dubbed) &&
-        episodes.any((episode) => episode.dubStatus == DubStatus.subbed);
-    final filter =
-        !isMovie && !standalone && selectedDubStatus != DubStatus.none;
-    ordered = episodesInDisplayOrder(
-      filter
-          ? episodes.where((episode) => episode.dubStatus == selectedDubStatus)
-          : episodes,
-      ascending: ascending,
-    );
+    if (isMovie || standalone) {
+      showLanguageToggle = false;
+      ordered = episodesInDisplayOrder(episodes, ascending: ascending);
+      return;
+    }
+
+    var hasDubbed = false;
+    var hasSubbed = false;
+    final matching = selectedDubStatus == DubStatus.none ? null : <Episode>[];
+    var index = 0;
+    while (index < episodes.length && !(hasDubbed && hasSubbed)) {
+      final episode = episodes[index++];
+      final status = episode.dubStatus;
+      hasDubbed |= status == DubStatus.dubbed;
+      hasSubbed |= status == DubStatus.subbed;
+      if (matching != null && status == selectedDubStatus)
+        matching.add(episode);
+    }
+    showLanguageToggle = hasDubbed && hasSubbed;
+    if (matching == null) {
+      ordered = episodesInDisplayOrder(episodes, ascending: ascending);
+    } else {
+      for (; index < episodes.length; index++) {
+        final episode = episodes[index];
+        if (episode.dubStatus == selectedDubStatus) matching.add(episode);
+      }
+      // The exact filtered display list is already owned by this projection.
+      // Reverse it in place instead of materializing another set of rows.
+      if (!ascending) {
+        for (
+          var left = 0, right = matching.length - 1;
+          left < right;
+          left++, right--
+        ) {
+          final first = matching[left];
+          matching[left] = matching[right];
+          matching[right] = first;
+        }
+      }
+      ordered = matching;
+    }
   }
 
   final DubStatus selectedDubStatus;

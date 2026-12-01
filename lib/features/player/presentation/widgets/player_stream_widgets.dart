@@ -11,6 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:video_view/video_view.dart' as vv;
 
 import '../playback_chrome_deadline.dart';
+import '../playback_timeline_labels.dart';
 import '../player_controller.dart';
 import '../player_gesture_handler.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
@@ -145,20 +146,10 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     super.dispose();
   }
 
-  String _formatDuration(Duration duration) =>
-      formatPlayerDuration(duration.abs());
-
-  String _formatRemaining(Duration duration, Duration position) {
-    final remaining = duration - position;
-    final clamped = remaining.isNegative ? Duration.zero : remaining;
-    return '-${_formatDuration(clamped)}';
-  }
-
   Widget _buildTimeHeader({
     required bool isLive,
     required bool showRemaining,
-    required Duration duration,
-    required Duration displayDuration,
+    String? label,
   }) {
     if (isLive) {
       return Padding(
@@ -197,11 +188,6 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       );
     }
 
-    final shown = showRemaining
-        ? _formatRemaining(duration, displayDuration)
-        : _formatDuration(displayDuration);
-    final label = '$shown / ${_formatDuration(duration)}';
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
       child: Align(
@@ -218,7 +204,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
             child: Padding(
               padding: const EdgeInsets.only(bottom: 2),
               child: Text(
-                label,
+                label!,
                 maxLines: 1,
                 softWrap: false,
                 overflow: TextOverflow.clip,
@@ -285,8 +271,6 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
               _buildTimeHeader(
                 isLive: true,
                 showRemaining: false,
-                duration: Duration.zero,
-                displayDuration: Duration.zero,
               )
             else
               _TimelineTime(
@@ -294,11 +278,10 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                 position: signals.position,
                 fixedPosition: fixedPosition,
                 showRemaining: showRemaining,
-                builder: (position) => _buildTimeHeader(
+                builder: (label) => _buildTimeHeader(
                   isLive: false,
                   showRemaining: showRemaining,
-                  duration: duration,
-                  displayDuration: position,
+                  label: label,
                 ),
               ),
             SizedBox(
@@ -362,7 +345,7 @@ class _TimelineTime extends StatefulWidget {
   final ValueListenable<Duration> position;
   final Duration? fixedPosition;
   final bool showRemaining;
-  final Widget Function(Duration position) builder;
+  final Widget Function(String label) builder;
 
   @override
   State<_TimelineTime> createState() => _TimelineTimeState();
@@ -375,6 +358,7 @@ class _TimelineTimeState extends State<_TimelineTime> {
       widget.fixedPosition == null ? widget.position : null;
 
   late int _second;
+  late PlaybackTimelineLabels _labels;
 
   int _displayedSecond() {
     final position = _position;
@@ -391,6 +375,7 @@ class _TimelineTimeState extends State<_TimelineTime> {
   @override
   void initState() {
     super.initState();
+    _labels = PlaybackTimelineLabels(widget.duration);
     _second = _displayedSecond();
     _livePosition?.addListener(_onSample);
   }
@@ -398,6 +383,9 @@ class _TimelineTimeState extends State<_TimelineTime> {
   @override
   void didUpdateWidget(_TimelineTime oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.duration != widget.duration) {
+      _labels = PlaybackTimelineLabels(widget.duration);
+    }
     final previous = oldWidget.fixedPosition == null
         ? oldWidget.position
         : null;
@@ -416,7 +404,9 @@ class _TimelineTimeState extends State<_TimelineTime> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(_position);
+  Widget build(BuildContext context) => widget.builder(
+    _labels.at(_position, showRemaining: widget.showRemaining),
+  );
 }
 
 /// Listens to the backend clock only while the chrome can be seen.
@@ -870,6 +860,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       if (!next.showOSD || next.osdValue == null) return;
       if (!_volumeOsdIcons.contains(next.osdIcon)) return;
       final clamped = next.osdValue!.clamp(0.0, _maxVolume);
+      if (clamped == _volume) return;
       setState(() {
         _volume = clamped;
         if (clamped > 0) _lastNonZero = clamped;

@@ -457,6 +457,9 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 
   Future<void> _finishCrop() async {
+    // The disabled button is built next frame. Ignore a second submit that
+    // arrived before that frame, instead of starting another native raster.
+    if (_saving) return;
     final image = _image;
     if (image == null) return;
     setState(() => _saving = true);
@@ -553,16 +556,15 @@ class _AccountImageCropPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final mask = Path()
-      ..fillType = PathFillType.evenOdd
-      ..addRect(Offset.zero & size);
-    if (isCircle) {
-      mask.addOval(cropRect);
-    } else {
-      mask.addRect(cropRect);
-    }
-    canvas.drawPath(
-      mask,
+    final cropMask = isCircle
+        ? RRect.fromRectAndRadius(
+            cropRect,
+            Radius.elliptical(cropRect.width / 2, cropRect.height / 2),
+          )
+        : RRect.fromRectAndRadius(cropRect, Radius.zero);
+    canvas.drawDRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, Radius.zero),
+      cropMask,
       Paint()..color = Colors.black.withValues(alpha: 0.68),
     );
 

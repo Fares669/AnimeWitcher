@@ -112,6 +112,80 @@ class _CountedMarks extends EpisodeWatchRepository {
 }
 
 void main() {
+  testWidgets('stable watch redraws reuse scoped downloaded-file keys', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final files = _Files();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        downloadsProvider.overrideWith(_Downloads.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadedFilesProvider.overrideWith(() => files),
+        detailsControllerProvider.overrideWith2((_) => _Details()),
+        episodeWatchRepositoryProvider.overrideWith(
+          (ref) => _CountedMarks(
+            storage,
+            ref.watch(historyRepositoryProvider),
+            ref.watch(animeWitcherAccountServiceProvider),
+            () {},
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final item = MultimediaItem(
+      title: 'Anime',
+      url: 'show://extension',
+      provider: 'fictional.extension',
+      posterUrl: '',
+    );
+    final episode = Episode(
+      name: 'First',
+      url: ' raw|episode://1 ',
+      season: 1,
+      episode: 1,
+    );
+    final key = downloadedFileKey(item, episode: episode);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: EpisodeCard(episode: episode, parentItem: item),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final print = debugPrint;
+    var builds = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0216_FILE_KEY') builds++;
+    };
+    try {
+      for (var i = 0; i < 8; i++) {
+        container.read(episodeWatchRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+      }
+    } finally {
+      debugPrint = print;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0216_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0216_STOCK');
+      expect(builds, stock ? 8 : 0);
+      debugPrint('DETAILS0216 unchanged file key generations=$builds');
+    }
+    expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
+    files.publish(key, File('/mocked/final.mp4'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    expect(files.checks, 1);
+  });
+
   testWidgets('episode cards share extension download scope across watch ticks', (
     tester,
   ) async {

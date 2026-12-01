@@ -10,8 +10,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  for (final kind in AnimeWitcherProfileImageKind.values) {
+    _registerCropPaintFixture(kind);
+  }
+}
+
+void _registerCropPaintFixture(AnimeWitcherProfileImageKind kind) {
   testWidgets(
-    'crop slider frames keep identical pixels with one source layer',
+    'crop slider frames keep identical pixels with one source layer: ${kind.name}',
     (tester) async {
       final pixelFixture = Uint8List(360 * 300 * 4);
       for (var y = 0; y < 300; y++) {
@@ -42,7 +48,7 @@ void main() {
                   onPressed: () => showAnimeWitcherAccountImageCropper(
                     context,
                     bytes: encoded,
-                    kind: AnimeWitcherProfileImageKind.avatar,
+                    kind: kind,
                   ),
                   child: const Text('Open crop'),
                 ),
@@ -86,7 +92,7 @@ void main() {
       }
       debugPrint('ARTWORK_0059_SLIDER_END');
       expect(frames.toSet(), hasLength(7));
-      debugPrint('ARTWORK_0059_PIXELS ${frames.join(' ')}');
+      debugPrint('ARTWORK_0059_PIXELS ${kind.name} ${frames.join(' ')}');
       expect(tester.takeException(), isNull);
     },
   );

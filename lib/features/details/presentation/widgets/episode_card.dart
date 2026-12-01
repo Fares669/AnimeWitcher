@@ -241,7 +241,10 @@ class EpisodeCard extends HookConsumerWidget {
       }
     }
 
-    final fileKey = downloadedFileKey(parentItem, episode: episode);
+    final fileKey = useMemoized(
+      () => downloadedFileKeyInScope(episode.url, providerScope: scope.$1),
+      [episode.url, scope.$1],
+    );
     // Each visible row resolves its file asynchronously. Watching the whole
     // map rebuilds every row for every result as the user scrolls.
     final downloadedFile = ref.watch(

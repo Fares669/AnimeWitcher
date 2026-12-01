@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -92,6 +93,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.writes, [0.0, 0.2]);
     expect(find.byTooltip('20%'), findsOneWidget);
+  });
+
+
+  testWidgets('identical device level echoes do not replace the desktop slider', (
+    tester,
+  ) async {
+    final controller = _DeviceVolume();
+    await mount(tester, controller);
+    final widget = find.byType(PlayerVolumeControl);
+    final handler = ProviderScope.containerOf(
+      tester.element(widget),
+    ).read(playerGestureHandlerProvider.notifier);
+    final slider = find.byTooltip('20%');
+    expect(slider, findsOneWidget);
+    var replacements = 0;
+    for (var i = 0; i < 20; i++) {
+      final before = tester.widget(slider);
+      handler.syncDeviceVolume(0.2);
+      await tester.pump();
+      if (!identical(before, tester.widget(slider))) replacements++;
+    }
+    debugPrint('PLAYBACK0893_VOLUME_WIDGET_REPLACEMENTS $replacements');
+    handler.syncDeviceVolume(0.4);
+    await tester.pump();
+    expect(find.byTooltip('40%'), findsOneWidget);
+    expect(controller.writes, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    expect(replacements, 0);
   });
 
   testWidgets('failed device write restores the actual slider level', (

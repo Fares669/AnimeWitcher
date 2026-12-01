@@ -212,10 +212,8 @@ final class DownloadManagerV2 {
   final _destinationCommands = _KeyedCommandQueue<String>();
   final _admissionCommands = _KeyedCommandQueue<String>();
   final _currentTaskIds = CurrentDownloadTaskOwners();
-  final Map<DownloadLogicalId, int> _currentGenerations =
-      <DownloadLogicalId, int>{};
-  final Map<DownloadLogicalId, DownloadUserIntent> _currentIntents =
-      <DownloadLogicalId, DownloadUserIntent>{};
+  LegacyDownloadTaskOwners? _legacyTaskOwners;
+  int _legacyTaskScans = 0;
   final Map<DownloadLogicalId, LogicalDownloadRecordV2> _recordsByLogicalId =
       <DownloadLogicalId, LogicalDownloadRecordV2>{};
   final _snapshots = _DownloadSnapshotIndex();
@@ -1713,9 +1711,8 @@ final class DownloadManagerV2 {
           }
           await _store.remove(logicalId);
           _currentTaskIds.remove(logicalId);
-          _currentGenerations.remove(logicalId);
-          _currentIntents.remove(logicalId);
-          _recordsByLogicalId.remove(logicalId);
+          final removedRecord = _recordsByLogicalId.remove(logicalId);
+          if (removedRecord != null) _removeLegacyTaskOwner(removedRecord.taskId);
           _snapshots.remove(logicalId);
           _lastPositiveSpeedAtMillis.remove(logicalId);
           await _cleanupEmptyDownloadFolders(removed: deleting);
@@ -1806,7 +1803,7 @@ final class DownloadManagerV2 {
 
     final logicalId = _currentTaskIds.ownerOf(taskId);
     if (logicalId == null ||
-        _currentIntents[logicalId] != DownloadUserIntent.active) {
+        _recordsByLogicalId[logicalId]?.intent != DownloadUserIntent.active) {
       return;
     }
 
@@ -3534,12 +3531,8 @@ final class DownloadManagerV2 {
               .copyWith(completedIndexes: files.keys.toSet(), isComplete: true)
               .writeTo(directory);
         }
-        var bytes = 0;
-        for (final file in files.values) {
-          bytes += await file.length();
-        }
         return DownloadIntegrityResult.valid(
-          bytes,
+          await sumVerifiedMangaPageLengthsV2(files.values),
           completedPages: files.length,
           totalPages: manifest.pageCount,
         );
@@ -3609,10 +3602,28 @@ final class DownloadManagerV2 {
     if (record.intent != DownloadUserIntent.active) {
       _mangaPagePrefetches.remove(record.logicalId);
     }
+    final legacyOwners = _legacyTaskOwners;
+    final previous = legacyOwners == null
+        ? null
+        : _recordsByLogicalId[record.logicalId];
     _recordsByLogicalId[record.logicalId] = record;
+    if (legacyOwners != null && previous?.taskId != record.taskId) {
+      if (previous != null) _removeLegacyTaskOwner(previous.taskId);
+      legacyOwners.add(record.logicalId, record.taskId);
+    }
     _currentTaskIds[record.logicalId] = record.taskId;
-    _currentGenerations[record.logicalId] = record.generation;
-    _currentIntents[record.logicalId] = record.intent;
+  }
+
+  void _removeLegacyTaskOwner(String taskId) {
+    final owners = _legacyTaskOwners;
+    if (owners == null || !owners.contains(taskId)) return;
+    owners.remove(taskId, _persistedTaskIds);
+  }
+
+  Iterable<(DownloadLogicalId, String)> _persistedTaskIds() sync* {
+    for (final record in _recordsByLogicalId.values) {
+      yield (record.logicalId, record.taskId);
+    }
   }
 
   bool _taskBelongsToLogicalId(DownloadLogicalId logicalId, String taskId) {
@@ -3622,6 +3633,15 @@ final class DownloadManagerV2 {
     }
     // Preserve unambiguous legacy opaque IDs, but never let two persisted
     // records control the same transport when its owner cannot be determined.
+    final owners = _legacyTaskOwners;
+    if (owners != null) return owners.canControl(logicalId, taskId);
+    if (_recordsByLogicalId.length >= 32 && ++_legacyTaskScans >= 4) {
+      final index = _legacyTaskOwners = LegacyDownloadTaskOwners();
+      for (final record in _recordsByLogicalId.values) {
+        index.add(record.logicalId, record.taskId);
+      }
+      return index.canControl(logicalId, taskId);
+    }
     return !_recordsByLogicalId.values.any(
       (other) => other.logicalId != logicalId && other.taskId == taskId,
     );
@@ -3727,7 +3747,7 @@ final class DownloadManagerV2 {
         snapshot.status != DownloadTransportStatus.queued) {
       snapshot = _snapshotWithStatus(snapshot, DownloadTransportStatus.held);
     }
-    final intent = _currentIntents[logicalId];
+    final intent = _recordsByLogicalId[logicalId]?.intent;
     if (intent == DownloadUserIntent.failed ||
         intent == DownloadUserIntent.canceled) {
       final truth = _hasLiveOwnership(snapshot)
@@ -4292,13 +4312,12 @@ final class DownloadManagerV2 {
     DownloadV2SourceRefreshReason? sourceRefreshReason,
     DownloadV2IntegrityResult? integrityResult,
   }) {
-    final generation = _currentGenerations[logicalId];
-    if (generation == null || generation <= 0) return;
     final record = _recordsByLogicalId[logicalId];
+    if (record == null || record.generation <= 0) return;
     // Commands can race a terminal transport callback; only verified logical
     // completion may reach UI or the iOS session observer.
-    if (record?.mediaKind == DownloadMediaKind.mangaChapter &&
-        record?.completedAtMillis == null &&
+    if (record.mediaKind == DownloadMediaKind.mangaChapter &&
+        record.completedAtMillis == null &&
         snapshot.status == DownloadTransportStatus.complete) {
       snapshot = _snapshotWithStatus(snapshot, DownloadTransportStatus.held);
       if (snapshot.completedPages == null)
@@ -4307,13 +4326,12 @@ final class DownloadManagerV2 {
     }
     _diagnostics.recordSnapshot(
       logicalId,
-      generation,
+      record.generation,
       snapshot,
       sourceRefreshReason: sourceRefreshReason,
       integrityResult: integrityResult,
     );
-    if (record != null &&
-        record.taskId == snapshot.taskId &&
+    if (record.taskId == snapshot.taskId &&
         canAccessSourceDescriptor(record.sourceDescriptor)) {
       if (!_presentationChanges.isClosed) _presentationChanges.add(null);
       for (final observer in _presentationObservers) {
@@ -4388,6 +4406,8 @@ final class DownloadManagerV2 {
     _unsettledResumeAcks.clear();
     _pendingStopControls.clear();
     _recordsByLogicalId.clear();
+    _legacyTaskOwners = null;
+    _legacyTaskScans = 0;
     _lastPositiveSpeedAtMillis.clear();
     _lastNativeSpeedProjectionAtMillis.clear();
     _lastParentSpeedAtMillis.clear();

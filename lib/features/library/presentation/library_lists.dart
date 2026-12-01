@@ -159,10 +159,23 @@ class LibraryTitleQuery {
 
   List<MultimediaItem> filter(Iterable<MultimediaItem> items) {
     if (_words.isEmpty) return items.toList();
-    return items.where((item) {
+    final matches = <MultimediaItem>[];
+    if (_words.length == 1) {
+      final word = _words.single;
+      for (final item in items) {
+        if (item.title.toLowerCase().contains(word)) matches.add(item);
+      }
+      return matches;
+    }
+    candidate:
+    for (final item in items) {
       final title = item.title.toLowerCase();
-      return _words.every(title.contains);
-    }).toList();
+      for (final word in _words) {
+        if (!title.contains(word)) continue candidate;
+      }
+      matches.add(item);
+    }
+    return matches;
   }
 }
 
@@ -173,8 +186,9 @@ class LibraryShelfPrefs extends ChangeNotifier {
     _hidden = hidden == null
         ? <String>{}
         : hidden.split(',').where((key) => key.isNotEmpty).toSet();
+    final storedSort = _storage.getString(_sortKey);
     _sort = LibrarySort.values.firstWhere(
-      (value) => value.name == _storage.getString(_sortKey),
+      (value) => value.name == storedSort,
       orElse: () => LibrarySort.added,
     );
     _hideEmpty = _storage.getString(_hideEmptyKey) == 'true';

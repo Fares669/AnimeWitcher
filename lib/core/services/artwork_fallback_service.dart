@@ -546,24 +546,23 @@ class ArtworkFallbackService {
   void _flushManga() {
     _mangaFlushTimer = null;
     final keys = _pendingMangaQuery.keys.take(_titlesPerQuery).toList();
-    final queries = <Object, Object>{
-      for (final key in keys) key: _pendingMangaQuery.remove(key)!,
-    };
+    // Aliases and completion keys share stable indices. Keep each removed
+    // query at its index rather than building and probing a second hash map.
+    final queries = <Object>[
+      for (final key in keys) _pendingMangaQuery.remove(key)!,
+    ];
     unawaited(_runMangaBatch(keys, queries));
     if (_pendingMangaQuery.isNotEmpty) {
       _mangaFlushTimer = Timer(_batchWindow, _flushManga);
     }
   }
 
-  Future<void> _runMangaBatch(
-    List<Object> keys,
-    Map<Object, Object> queries,
-  ) async {
+  Future<void> _runMangaBatch(List<Object> keys, List<Object> queries) async {
     final params = <String>[];
     final fields = <String>[];
     final variables = <String, dynamic>{};
     for (var i = 0; i < keys.length; i++) {
-      final query = queries[keys[i]]!;
+      final query = queries[i];
       final byId = query is int;
       params.add(byId ? '\$m$i: Int' : '\$m$i: String');
       fields.add(

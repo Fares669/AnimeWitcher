@@ -23,6 +23,7 @@ import '../../search/presentation/search_text_direction.dart';
 import '../../settings/presentation/account_screen.dart';
 import 'character_card.dart';
 import 'character_details_screen.dart';
+import 'character_page_append.dart';
 
 class CharactersScreen extends ConsumerStatefulWidget {
   const CharactersScreen({
@@ -213,10 +214,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       final result = await provider.getCharactersPage(page: page);
       if (!mounted || !_catalogGeneration.isCurrent(generation)) return;
       setState(() {
-        final seen = _catalog.map((item) => item.id).toSet();
-        for (final hit in result.items) {
-          if (seen.add(hit.id)) _catalog.add(hit);
-        }
+        appendCharacterPage(_catalog, result.items, (item) => item.id);
         _catalogPage = result.page + 1;
         _catalogHasMore = result.hasMore;
         _catalogLoading = false;
@@ -260,10 +258,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       );
       if (!mounted || !_favoritesGeneration.isCurrent(generation)) return;
       setState(() {
-        final seen = _favorites.map((item) => item.malId).toSet();
-        for (final favorite in page.items) {
-          if (seen.add(favorite.malId)) _favorites.add(favorite);
-        }
+        appendCharacterPage(_favorites, page.items, (item) => item.malId);
         _favoritesCursor = page.cursor;
         _favoritesHasMore = page.hasMore;
         _favoritesLoading = false;
@@ -424,11 +419,11 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   Widget _buildFavoritesTab() {
     final signedIn =
-        ref
-            .watch(animeWitcherAccountControllerProvider)
-            .asData
-            ?.value
-            .isSignedIn ??
+        ref.watch(
+          animeWitcherAccountControllerProvider.select(
+            (state) => state.asData?.value.isSignedIn,
+          ),
+        ) ??
         ref.read(animeWitcherAccountServiceProvider).isSignedIn;
     if (!signedIn) {
       return _CharactersStatus(

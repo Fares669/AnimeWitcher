@@ -118,6 +118,7 @@ Future<List<ParallelManifestRecoveryEvidence>>
 discoverParallelManifestRecoveryEvidence(
   Iterable<Directory> roots, {
   ParallelManifestFileResolver? manifestFileResolver,
+  String? exactParentTaskId,
 }) async {
   final grouped = <String, List<_DiscoveredParallelManifestCandidate>>{};
 
@@ -139,7 +140,9 @@ discoverParallelManifestRecoveryEvidence(
         );
 
         try {
-          final decoded = jsonDecode(await localReadString(entity));
+          final decoded = exactParentTaskId == null
+              ? jsonDecode(await localReadString(entity))
+              : await _readRequestedParallelManifest(entity, exactParentTaskId);
           if (decoded is! Map) continue;
           final snapshot = Map<String, dynamic>.from(decoded);
           final schemaVersion =
@@ -305,6 +308,18 @@ discoverParallelManifestRecoveryEvidence(
   });
   return result;
 }
+
+// A point lookup still examines the checkpoint header under every trusted
+// root; neither the path nor the parent id alone grants recovery authority.
+// Keep unrelated descriptor maps on the file worker, and run every existing
+// ownership, child extent and sequence check on the matching manifest(s).
+Future<Map?> _readRequestedParallelManifest(File file, String taskId) =>
+    runLocalFileIo(() {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map) return null;
+      final parentTaskId = decoded['parentTaskId']?.toString().trim() ?? '';
+      return parentTaskId == taskId ? decoded : null;
+    });
 
 /// Validate response metadata from a native multipart child. A full HTTP
 /// 200 is safe only when this child already represents the entire resource;

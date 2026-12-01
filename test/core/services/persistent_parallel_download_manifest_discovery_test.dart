@@ -62,6 +62,90 @@ void main() {
     expect(found.childTasks, hasLength(2));
   });
 
+  test('point recovery validates the matched checkpoint and skips unrelated children', () async {
+    await coordinator.dispose();
+    final selected = parent.taskId;
+    // Keep the coordinator fixture as the selected record, with earlier
+    // checkpoints in other episode directories and a torn temporary record.
+    for (var index = 0; index < 120; index++) {
+      final taskId = 'episode-$index';
+      final other = ParallelDownloadTask(
+        taskId: taskId,
+        url: 'http://127.0.0.1/episode/$index',
+        filename: 'episode-$index.mp4',
+        directory: root.path,
+        baseDirectory: BaseDirectory.root,
+        chunks: 2,
+      );
+      final parts = Directory('${await other.filePath()}.parts');
+      await parts.create();
+      final child = DownloadTask(
+        taskId: '$taskId.part.1',
+        url: 'http://127.0.0.1/episode/$index',
+        filename: 'child',
+        directory: parts.path,
+        baseDirectory: BaseDirectory.root,
+      );
+      await File('${parts.path}/manifest.json').writeAsString(jsonEncode({
+        'schemaVersion': 6,
+        'generation': 1,
+        'parentTaskId': taskId,
+        'parentTask': other.toJson(),
+        'totalBytes': 20,
+        'parts': [
+          {'from': 0, 'to': 19, 'task': child.toJson(), 'durableBytes': 4},
+        ],
+      }));
+    }
+    await File('${(await manifestFile()).path}.tmp').writeAsString('{torn');
+    var resolverCalls = 0;
+    var before = 0;
+    var after = 0;
+    List<ParallelManifestRecoveryEvidence>? original;
+    const measure = bool.fromEnvironment('AW_LANE_BENCH');
+    for (var iteration = 0; iteration < (measure ? 4 : 1); iteration++) {
+      for (final exact in iteration.isEven ? [false, true] : [true, false]) {
+        resolverCalls = 0;
+        final timer = Stopwatch()..start();
+        final evidence = await discoverParallelManifestRecoveryEvidence(
+          [root],
+          exactParentTaskId: exact ? selected : null,
+          manifestFileResolver: (_) async {
+            resolverCalls++;
+            return File('${root.path}/not-the-canonical-manifest.json');
+          },
+        );
+        timer.stop();
+        if (exact) {
+          expect(resolverCalls, 1);
+          expect(evidence.map((entry) => entry.parentTaskId), [selected]);
+          expect(evidence.single.childTasks, hasLength(2));
+          if (original != null) {
+            final match = original!.singleWhere((entry) => entry.parentTaskId == selected);
+            expect(evidence.single.manifestFile.path, match.manifestFile.path);
+            expect(evidence.single.durableBytes, match.durableBytes);
+            expect(evidence.single.generation, match.generation);
+            expect(evidence.single.childTasks.map((task) => task.taskId),
+                match.childTasks.map((task) => task.taskId));
+          }
+          if (iteration > 0) after += timer.elapsedMicroseconds;
+        } else {
+          expect(resolverCalls, 121);
+          expect(evidence, hasLength(121));
+          original = evidence;
+          if (iteration > 0) before += timer.elapsedMicroseconds;
+        }
+      }
+    }
+    if (measure) {
+      // ignore: avoid_print
+      print('0397 real checkpoint discovery wall us / 3 paired 121-manifest scans: $before -> $after; descriptor resolver visits 121 -> 1 each');
+    }
+    expect(await discoverParallelManifestRecoveryEvidence(
+      [root], exactParentTaskId: 'absent',
+    ), isEmpty);
+  });
+
   test('recovery evidence exposes persisted generation provenance', () async {
     // Freeze the coordinator before editing the durable checkpoint so no
     // in-flight persist can replace this synthetic generation fixture.

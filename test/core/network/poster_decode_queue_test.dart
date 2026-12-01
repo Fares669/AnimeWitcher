@@ -123,6 +123,36 @@ void main() {
     },
   );
 
+  test('24 real native static poster decodes leave no waiters', () async {
+    final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+    final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+    final queue = PosterDecodeQueue(concurrency: 4);
+    debugPrint('ARTWORK_0063_NATIVE_BEGIN');
+    for (var batch = 0; batch < 6; batch++) {
+      final codecs = [
+        for (var index = 0; index < 4; index++)
+          PosterDecodeCodec.wrap(
+            await ui.instantiateImageCodec(bytes),
+            queue: queue,
+          ),
+      ];
+      final frames = [for (final codec in codecs) codec.getNextFrame()];
+      expect(queue.activeCount, 4);
+      expect(queue.queuedCount, 0);
+      for (final frame in await Future.wait(frames)) {
+        expect((frame.image.width, frame.image.height), (2, 2));
+        final rgba = (await frame.image.toByteData())!;
+        expect(rgba.getUint32(0), 0x123456ff);
+        frame.image.dispose();
+      }
+      for (final codec in codecs) {
+        codec.dispose();
+      }
+      expect(queue.activeCount, 0);
+    }
+    debugPrint('ARTWORK_0063_NATIVE_END');
+  });
+
   test('concurrent initial calls own distinct frames, cached calls bypass', () async {
     final queue = PosterDecodeQueue(concurrency: 1);
     final native = _Codec();

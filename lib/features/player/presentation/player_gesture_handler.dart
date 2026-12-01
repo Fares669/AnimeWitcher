@@ -99,7 +99,6 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   void Function(bool isLeft, Offset tapPos, int seekSeconds)?
   onDoubleTapAnimationStart;
 
-  double _boostLevel = 1.0;
   Timer? _osdTimer;
   int _deviceSession = 0;
   int _dragSerial = 0;
@@ -107,8 +106,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   bool _writingLevel = false;
   (PlayerGesture, double)? _pendingLevel;
 
-  bool get supportsVolumeBoost =>
-      getMaxVolumeLevel?.call() != null && getMaxVolumeLevel!() > 1.0;
+  bool get supportsVolumeBoost => (getMaxVolumeLevel?.call() ?? 1.0) > 1.0;
 
   @override
   PlayerGestureState build() {
@@ -511,16 +509,12 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   }
 
   void _showVolumeOsd(double value) {
-    _boostLevel = supportsVolumeBoost && value > 1.0 ? value : 1.0;
-    final double effectiveValue = (supportsVolumeBoost && _boostLevel > 1.0)
-        ? _boostLevel
-        : value;
-    final String label = "Volume ${(effectiveValue * 100).toInt()}%";
+    final String label = "Volume ${(value * 100).toInt()}%";
 
     state = state.copyWith(
       showOSD: true,
       osdIcon: _getIconForValue(PlayerGesture.volume, value),
-      osdValue: effectiveValue,
+      osdValue: value,
       osdLabel: label,
     );
     _triggerOSDTimer();
@@ -536,7 +530,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       if (value <= 0.0) return Icons.volume_off;
       if (value < 0.3) return Icons.volume_mute;
       if (value < 0.7) return Icons.volume_down;
-      if (!supportsVolumeBoost || value <= 1.0) return Icons.volume_up;
+      if (value <= 1.0 || !supportsVolumeBoost) return Icons.volume_up;
       return Icons.campaign;
     }
     return Icons.settings;

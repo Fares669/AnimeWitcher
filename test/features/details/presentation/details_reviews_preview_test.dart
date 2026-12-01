@@ -53,7 +53,130 @@ final class _CountedReviewItem extends MultimediaItem {
   }
 }
 
+final class _TenReviewPages extends AnimeWitcherAccountService {
+  _TenReviewPages()
+    : super(
+        storage: StorageService(),
+        secureStorage: SecureTokenStorage(StorageService()),
+      );
+
+  int loads = 0;
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) async {
+    const pageSize = 6;
+    final start = loads++ * pageSize;
+    return AnimeWitcherCommentPage(
+      items: [
+        for (var i = start; i < start + pageSize; i++)
+          AnimeWitcherComment(
+            id: '$i',
+            path: 'anime_list/fixture/reviews/$i',
+            text: 'Good season',
+            userId: 'uid-$i',
+            userName: 'fixture-review-$i',
+            likes: 0,
+            replies: 0,
+            spoiler: false,
+          ),
+      ],
+      cursor: null,
+      hasMore: loads < 10,
+    );
+  }
+}
+
 void main() {
+  testWidgets('long handset review feed mounts only nearby loaded cards', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(430, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final service = _TenReviewPages();
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    final item = MultimediaItem(
+      title: 'Anime',
+      url: 'https://animewitcher.com/anime/fixture',
+      posterUrl: '',
+    );
+    const stock = bool.fromEnvironment('AW_CYCLE0215_STOCK');
+    final Widget sliver = stock
+        ? SliverToBoxAdapter(child: DetailsCommentsPreview(item: item))
+        : Function.apply(DetailsCommentsPreview.new, const [], {
+            #item: item,
+            #sliver: true,
+          }) as Widget;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          animeWitcherAccountServiceProvider.overrideWithValue(service),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: CustomScrollView(
+              controller: controller,
+              slivers: [
+                const SliverToBoxAdapter(child: SizedBox(height: 1250)),
+                sliver,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(service.loads, 0);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(service.loads, 1);
+    for (var attempt = 0; attempt < 24 && service.loads < 10; attempt++) {
+      final max = controller.position.maxScrollExtent;
+      controller.jumpTo((max - 24).clamp(0.0, max).toDouble());
+      await tester.pumpAndSettle();
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
+    expect(service.loads, 10);
+    for (var attempt = 0; attempt < 4; attempt++) {
+      if (find.text('fixture-review-59').hitTestable().evaluate().isNotEmpty) {
+        break;
+      }
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
+    final nearEnd = find.byWidgetPredicate(
+      (widget) =>
+          widget is Text &&
+          (widget.data?.startsWith('fixture-review-') ?? false),
+      skipOffstage: false,
+    );
+    final mounted = nearEnd.evaluate().length;
+    if (stock) {
+      expect(mounted, 60);
+    } else {
+      expect(mounted, lessThan(24));
+    }
+    expect(find.text('fixture-review-59'), findsOneWidget);
+    if (const bool.fromEnvironment('AW_CYCLE0215_INSTRUMENTED')) {
+      debugPrint(
+        'DETAILS0215 terminal mounted review rows=$mounted after ${service.loads} pages',
+      );
+    }
+    controller.jumpTo(1250);
+    await tester.pumpAndSettle();
+    expect(find.text('fixture-review-0'), findsOneWidget);
+    expect(service.loads, 10);
+    expect(find.byKey(kDetailsCommentsPreviewKey), findsOneWidget);
+  });
+
   testWidgets('review preview does not reparse unchanged route target', (
     tester,
   ) async {

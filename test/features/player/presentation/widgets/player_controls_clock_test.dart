@@ -479,6 +479,33 @@ void main() {
     }
   });
 
+
+  testWidgets('hour-long labels preserve elapsed, remaining, and changed runtime', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()
+      ..tick(3723000, durationMs: 7322000);
+    final player = mk.Player(platformPlayer: source);
+    try {
+      await _mount(tester, player, _Controller(), tv: true);
+      expect(find.text('1:02:03 / 2:02:02'), findsOneWidget);
+      await tester.tap(find.text('1:02:03 / 2:02:02'));
+      await tester.pump();
+      expect(find.text('-59:59 / 2:02:02'), findsOneWidget);
+      source.tick(3728000);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('-59:54 / 2:02:02'), findsOneWidget);
+      source.tick(3728000, durationMs: 7324000);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('-59:56 / 2:02:04'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('unchanged playing samples do not rebuild player chrome', (
     tester,
   ) async {

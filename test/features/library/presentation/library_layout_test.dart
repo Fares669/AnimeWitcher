@@ -1,5 +1,7 @@
 import 'dart:collection';
 
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/features/library/presentation/widgets/library_side_list.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
@@ -42,7 +44,12 @@ final class _LibraryStorage extends MemoryStorageService {
   String selectedCategory = 'watching';
 
   @override
-  String? getString(String key) => strings[key];
+  String? getString(String key) {
+    if (key == 'library_shelves_sort') sortReads++;
+    return strings[key];
+  }
+
+  int sortReads = 0;
 
   @override
   Future<void> setString(String key, String? value) async {
@@ -160,6 +167,7 @@ Future<_LibraryStorage> _pump(
   int extraAnime = 0,
   Map<String, List<MultimediaItem>> extraLists = const {},
   Library Function()? libraryOverride,
+  Future<DeviceProfile> Function(Ref)? loadDeviceProfile,
 }) async {
   final storage =
       _LibraryStorage({
@@ -192,6 +200,8 @@ Future<_LibraryStorage> _pump(
         watchHistoryProvider.overrideWith(() => _History(history)),
         if (libraryOverride != null)
           libraryProvider.overrideWith(libraryOverride),
+        if (loadDeviceProfile != null)
+          deviceProfileProvider.overrideWith(loadDeviceProfile),
       ],
       child: MaterialApp(
         locale: const Locale('ar'),
@@ -212,7 +222,90 @@ Future<_LibraryStorage> _pump(
   return storage;
 }
 
+class _LibraryFixtureDevice extends Notifier<DeviceProfile> {
+  @override
+  DeviceProfile build() => const DeviceProfile();
+  void publish(DeviceProfile profile) => state = profile;
+}
+
+final _libraryFixtureDevice =
+    NotifierProvider<_LibraryFixtureDevice, DeviceProfile>(
+      _LibraryFixtureDevice.new,
+    );
+
 void main() {
+  testWidgets(
+    'phone Library reads saved shelf sort once per preferences snapshot',
+    (tester) async {
+      final storage = await _pump(
+        tester,
+        size: const Size(400, 860),
+        strings: const {'library_shelves_sort': 'year'},
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryPhoneShelves), findsOneWidget);
+      final items = tester
+          .widget<LibraryItemsGrid>(find.byType(LibraryItemsGrid))
+          .items;
+      expect(
+        items.map((item) => item.title),
+        orderedEquals(['Vagabond', 'Berserk']),
+      );
+      debugPrint('NAV0736 phone_prefs_sort_reads=${storage.sortReads}');
+      expect(storage.sortReads, 2);
+    },
+  );
+
+  testWidgets(
+    'desktop Library ignores six device profiles with the same TV mode',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(1440, 900),
+        loadDeviceProfile: (ref) async => ref.watch(_libraryFixtureDevice),
+      );
+      await tester.pumpAndSettle();
+      final finder = find.byType(LibrarySideList);
+      final grid = find.byType(LibraryItemsGrid);
+      final firstItems = tester.widget<LibraryItemsGrid>(grid).items;
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryScreen)),
+      );
+      final source = container.read(_libraryFixtureDevice.notifier);
+      var replacements = 0;
+      for (var index = 0; index < 6; index++) {
+        final previous = tester.widget<LibrarySideList>(finder);
+        final next = DeviceProfile(
+          isTablet: index.isEven,
+          isDesktopOS: index.isOdd,
+        );
+        source.publish(next);
+        await tester.pumpAndSettle();
+        expect(container.read(deviceProfileProvider).asData?.value, same(next));
+        if (!identical(tester.widget<LibrarySideList>(finder), previous))
+          replacements++;
+      }
+      debugPrint(
+        'NAV0737 non_tv_profiles=6 sidebar_replacements=$replacements',
+      );
+      expect(
+        tester.widget<LibraryItemsGrid>(grid).items,
+        orderedEquals(firstItems),
+      );
+      final priorTvChange = tester.widget<LibrarySideList>(finder);
+      const tv = DeviceProfile(isTv: true);
+      source.publish(tv);
+      await tester.pumpAndSettle();
+      expect(container.read(deviceProfileProvider).asData?.value, same(tv));
+      expect(
+        tester.widget<LibrarySideList>(finder),
+        isNot(same(priorTvChange)),
+      );
+      expect(tester.takeException(), isNull);
+      expect(replacements, 0);
+    },
+  );
+
   testWidgets('phone shelf rebuilds do not scan the published item URLs', (
     tester,
   ) async {
