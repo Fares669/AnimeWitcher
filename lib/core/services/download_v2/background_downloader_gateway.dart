@@ -156,6 +156,29 @@ const String kDownloadV2SilentPackageGroup = 'downloads_v2_silent';
 const String kDownloadV2DurableParallelGroup = 'downloads_v2_ranges';
 const _nativeControlAckTimeoutV2 = Duration(seconds: 5);
 
+({String? parentId, Object? generation}) _nativeRangeIdentity(Object? metadata) {
+  if (metadata is! Map) return (parentId: null, generation: null);
+  final value = metadata['parentTaskId'];
+  final parent = value is String ? value.trim() : '';
+  return (
+    parentId: parent.isEmpty ? null : parent,
+    generation: metadata['attemptGeneration'],
+  );
+}
+
+({String? parentId, Object? generation})? _nativeRangeRetryIdentity(Task task) {
+  try {
+    return _nativeRangeIdentity(jsonDecode(task.metaData));
+  } catch (_) {
+    // Preserve the legacy read order for non-JSON whitespace: a trimmed
+    // valid app parent reaches the strict raw decoder and still fails closed.
+    if (downloadInternalParentTaskId(task)?.startsWith('aw_v2_') == true) {
+      rethrow;
+    }
+    return null;
+  }
+}
+
 /// The supported iOS hook captures headers synchronously before the package's
 /// failed callback, whose wire format omits them. Resolve inside coordinator
 /// serialization, before any retry or generation change.
@@ -169,10 +192,10 @@ Future<TaskStatusUpdate> resolveNativeRangeFailureV2(
     return update;
   }
   final task = update.task;
-  final parent = downloadInternalParentTaskId(task);
+  final identity = _nativeRangeRetryIdentity(task);
+  final parent = identity?.parentId;
   if (parent == null || !parent.startsWith('aw_v2_')) return update;
-  final metadata = jsonDecode(task.metaData);
-  final generation = metadata is Map ? metadata['attemptGeneration'] : null;
+  final generation = identity?.generation;
   if (generation is! int || generation <= 0 ||
       !RegExp('^${RegExp.escape(parent)}\\.part\\.[0-9]+\$').hasMatch(task.taskId)) {
     throw StateError('Invalid retry metadata identity');
@@ -216,9 +239,7 @@ Future<bool> claimNativeRangeForDartV2(
   bool forceAvailableForTesting = false,
 }) async {
   if (!forceAvailableForTesting && !Platform.isIOS) return true;
-  final parentId = downloadInternalParentTaskId(task);
-  final metadata = jsonDecode(task.metaData);
-  final generation = metadata is Map ? metadata['attemptGeneration'] : null;
+  final (:parentId, :generation) = _nativeRangeIdentity(jsonDecode(task.metaData));
   if (task.group != kPersistentDownloadChunkGroup ||
       parentId == null ||
       !parentId.startsWith('aw_v2_') ||
@@ -1930,11 +1951,7 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
         response.headers.value(HttpHeaders.contentRangeHeader) != null) {
       throw invalidResponse;
     }
-    final responseHeaders = <String, String>{};
-    response.headers.forEach((name, values) {
-      responseHeaders[name] = values.join(', ');
-    });
-    final validator = downloadIfRangeValidator(responseHeaders);
+    final validator = _rangeResponseValidator(response.headers);
     for (final header in task.headers.entries) {
       if (header.key.toLowerCase() != 'if-range') continue;
       if (validator == null) throw invalidResponse;
@@ -1992,6 +2009,21 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
       if (interruption == null) throw localFileFailure;
     }
   }
+}
+
+String? _rangeResponseValidator(HttpHeaders headers) {
+  // HttpClient already normalizes names. Join all values for the same
+  // relevant name so combined/weak ETags retain the strict validator policy.
+  final validatorHeaders = <String, String>{};
+  for (final name in const [
+    HttpHeaders.etagHeader,
+    HttpHeaders.lastModifiedHeader,
+    HttpHeaders.dateHeader,
+  ]) {
+    final values = headers[name];
+    if (values != null) validatorHeaders[name] = values.join(', ');
+  }
+  return downloadIfRangeValidator(validatorHeaders);
 }
 
 /// The durable iOS assembler needs room for the final file while retaining its

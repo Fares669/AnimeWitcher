@@ -139,6 +139,31 @@ class _FakeHomeSource extends AnimeWitcherNativeProvider {
   }
 }
 
+class _CapabilityProbeSource extends _FakeHomeSource {
+  _CapabilityProbeSource(this.packageName);
+
+  @override
+  final String packageName;
+
+  @override
+  String get name => packageName;
+
+  int capabilityReads = 0;
+  int latestRequests = 0;
+
+  @override
+  Set<ProviderType> get supportedTypes {
+    capabilityReads++;
+    return const {ProviderType.anime};
+  }
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>> getLatestHomeEpisodes() async {
+    latestRequests++;
+    return MapEntry('الحلقات الجديدة', [_item('Secondary $packageName')]);
+  }
+}
+
 class _EmptyContinueWatching extends ContinueWatchingNotifier {
   @override
   List<HistoryItem> build() => const <HistoryItem>[];
@@ -153,6 +178,8 @@ Widget _app({
   int rankingOffset = 10,
   ProviderMediaPage Function(MalRanking)? loadRanking,
   AnimeWitcherProvider? secondarySource,
+  List<AnimeWitcherProvider> otherSources = const [],
+  bool mangaOnOwnTab = false,
   Future<DeviceProfile>? profile,
 }) {
   final source = _FakeHomeSource();
@@ -163,10 +190,11 @@ Widget _app({
       extensionManagerProvider.overrideWithValue(<AnimeWitcherProvider>[
         source,
         ?secondarySource,
+        ...otherSources,
       ]),
       if (secondarySource == null)
         activeProviderProvider.overrideWithValue(source),
-      mangaHasOwnTabProvider.overrideWithValue(false),
+      mangaHasOwnTabProvider.overrideWithValue(mangaOnOwnTab),
       continueWatchingProvider.overrideWith(_EmptyContinueWatching.new),
       homeMalRankingPageProvider.overrideWith(
         (ref, ranking) async =>
@@ -247,6 +275,49 @@ void main() {
       find.descendant(of: finder, matching: find.text('Hero Show')),
       findsWidgets,
     );
+  });
+
+  testWidgets('Home only checks capability of enabled secondary sources', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final disabled = [
+      for (var index = 0; index < 8; index++)
+        _CapabilityProbeSource('disabled-$index'),
+    ];
+    final enabled = _CapabilityProbeSource('enabled');
+    await tester.pumpWidget(
+      _app(otherSources: [...disabled, enabled], mangaOnOwnTab: true),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('الحلقات الجديدة'), findsOneWidget);
+    final initialCapabilityReads = disabled.fold<int>(
+      0,
+      (sum, source) => sum + source.capabilityReads,
+    );
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    await container
+        .read(latestEpisodesSettingsProvider.notifier)
+        .setEnabled(enabled.packageName, true);
+    await tester.pumpAndSettle();
+    expect(find.text('أحدث الحلقات (enabled)'), findsOneWidget);
+    expect(enabled.latestRequests, 1);
+    expect(disabled.every((source) => source.latestRequests == 0), isTrue);
+    final totalCapabilityReads = disabled.fold<int>(
+      0,
+      (sum, source) => sum + source.capabilityReads,
+    );
+    debugPrint(
+      'NAV0721 disabled_capability_reads_initial=$initialCapabilityReads '
+      'disabled_capability_reads_total=$totalCapabilityReads '
+      'enabled_latest_requests=${enabled.latestRequests}',
+    );
+    expect(initialCapabilityReads, 0);
+    expect(totalCapabilityReads, 0);
   });
 
   testWidgets('optional latest episodes follow the active rail and source', (

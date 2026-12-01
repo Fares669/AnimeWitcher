@@ -245,6 +245,43 @@ Map<String, String> _ratedSync({
 }
 
 void main() {
+  testWidgets(
+    'rate and review metadata only projects once per signed-in build',
+    (tester) async {
+      final service = _FakeAccountService(signedIn: true, userRating: 8);
+      final item = _item(syncData: _ratedSync());
+      Future<void> paint() async {
+        await tester.pumpWidget(
+          _app(
+            service: service,
+            child: DetailsRatingsRow(item: item),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await paint();
+      var projections = 0;
+      final original = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0205_RATINGS_PROJECTION') projections++;
+      };
+      try {
+        for (var i = 0; i < 8; i++) await paint();
+      } finally {
+        debugPrint = original;
+      }
+      expect(find.text('8/10'), findsOneWidget);
+      expect(find.text('المراجعات'), findsOneWidget);
+      expect(service.reads, ['test-anime']);
+      if (const bool.fromEnvironment('AW_CYCLE0205_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0205_STOCK');
+        expect(projections, stock ? 16 : 8);
+        debugPrint('DETAILS0205 ratings projections=$projections');
+      }
+    },
+  );
+
   testWidgets('a signed in rating row reads once per opened title', (
     tester,
   ) async {

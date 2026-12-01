@@ -20,6 +20,7 @@ import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -395,6 +396,89 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  testWidgets('TV scrub repeat commits its last target at the same deadline', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..tick(21030, durationMs: 120000);
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller();
+    final focus = FocusNode(debugLabel: 'fixture TV scrubber');
+    var seekStarts = 0;
+    var seekEnds = 0;
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerControllerProvider.overrideWith(() => controller),
+            playerSettingsProvider.overrideWith(_Settings.new),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: PlayerProgressBar(
+                player: player,
+                isTv: true,
+                focusNode: focus,
+                onSeekStart: () => seekStarts++,
+                onSeekEnd: () => seekEnds++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      final allocations = <Duration>[];
+      await runZoned(
+        () async {
+          for (var i = 0; i < 8; i++) {
+            await tester.sendKeyEvent(
+              i.isEven
+                  ? LogicalKeyboardKey.arrowRight
+                  : LogicalKeyboardKey.arrowLeft,
+            );
+            await tester.pump();
+            if (i < 7) await tester.pump(const Duration(milliseconds: 40));
+          }
+          expect(find.text('0:21 / 2:00'), findsOneWidget);
+          expect((seekStarts, seekEnds), (1, 0));
+          await tester.pump(const Duration(milliseconds: 499));
+          expect(controller.seeks, isEmpty);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(controller.seeks, [const Duration(milliseconds: 21030)]);
+          expect((seekStarts, seekEnds), (1, 1));
+          expect(focus.hasPrimaryFocus, isTrue);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            if (delay == const Duration(milliseconds: 500) ||
+                delay == const Duration(milliseconds: 280)) {
+              allocations.add(delay);
+            }
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+      debugPrintSynchronously(
+        'PLAYBACK0885_DPAD_TIMERS ${allocations.length} allocations=$allocations',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(controller.seeks, hasLength(1));
+      expect((seekStarts, seekEnds), (2, 1));
+      expect(allocations, [
+        const Duration(milliseconds: 500),
+        const Duration(milliseconds: 280),
+      ]);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      focus.dispose();
+      await player.dispose();
+    }
+  });
+
   testWidgets('unchanged playing samples do not rebuild player chrome', (
     tester,
   ) async {

@@ -147,17 +147,14 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     final episodeNumber = widget.historyItem.episode;
     final episodeTitleRaw = widget.historyItem.episodeTitle ?? '';
     final episodeServerName = widget.historyItem.episodeServerName ?? '';
-    final primaryLabel = continueWatchingPrimaryLabel(
+    final labels = continueWatchingLabels(
       episode: episodeNumber,
       episodeTitle: episodeTitleRaw,
       episodeServerName: episodeServerName,
       episodeServerNumber: widget.historyItem.episodeServerNumber,
     );
-    final secondaryTitle = continueWatchingSecondaryTitle(
-      episodeTitle: episodeTitleRaw,
-      episodeServerName: episodeServerName,
-      episode: episodeNumber,
-    );
+    final primaryLabel = labels.primary;
+    final secondaryTitle = labels.secondary;
     final hasPrimaryLabel = primaryLabel.isNotEmpty;
     final hasSecondaryTitle = secondaryTitle.isNotEmpty;
     return CardsWrapper(

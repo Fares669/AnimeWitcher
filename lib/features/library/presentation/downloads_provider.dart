@@ -12,10 +12,12 @@ import '../../../core/account/account_providers.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_v2/download_artwork_store_v2.dart';
+import '../../../core/services/download_v2/download_manager_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/storage_service.dart';
+import '../../../core/utils/download_progress_data.dart';
 import 'download_episode_artwork.dart';
 
 part 'downloads_provider.g.dart';
@@ -39,6 +41,31 @@ class DownloadItem {
   final int? totalBytes;
   final int? completedPages;
   final int? totalPages;
+
+  ({DownloadTransportSnapshot? snapshot, DownloadProgressData data})?
+  _progressView;
+
+  /// Memoize only the current projection of this display row. Releasing a row
+  /// releases its view, and a replaced snapshot still rebuilds exact values.
+  DownloadProgressData progressViewFor(DownloadTransportSnapshot? snapshot) {
+    final cached = _progressView;
+    if (cached != null && identical(cached.snapshot, snapshot)) {
+      return cached.data;
+    }
+    final progress = (snapshot?.progress ?? this.progress).clamp(0.0, 1.0);
+    final data = DownloadProgressData(
+      taskId: id,
+      progress: progress.toDouble(),
+      totalSize: snapshot?.totalBytes ?? totalBytes ?? -1,
+      completedPages: mediaKind == DownloadMediaKind.mangaChapter
+          ? (snapshot?.completedPages ?? completedPages ?? 0)
+          : null,
+      totalPages: snapshot?.totalPages ?? totalPages,
+      status: status,
+    );
+    _progressView = (snapshot: snapshot, data: data);
+    return data;
+  }
 
   DownloadItem({
     required this.task,
@@ -561,7 +588,8 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   Timer? _connectionRefreshTimer;
   Future<void>? _durableReloadInFlight;
   _DownloadProjectionOrder? _projectionOrder;
-  List<DownloadItem>? _lastZeroConnectionProjection;
+  List<DownloadItem>? _lastConnectionProjection;
+  List<DownloadItem> _lastMeasuredConnectionRows = const [];
 
   @override
   Future<List<DownloadItem>> build() async {
@@ -615,7 +643,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       },
       onError: (Object error, StackTrace stack) {
         if (!ref.mounted) return;
-        _lastZeroConnectionProjection = null;
+        _forgetConnectionProjection();
         state = AsyncError<List<DownloadItem>>(error, stack);
       },
     );
@@ -630,22 +658,9 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _connectionRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!ref.mounted) return;
       final visible = state.value;
-      if (visible == null ||
-          (identical(visible, _lastZeroConnectionProjection) &&
-              !manager.hasMeasuredConnections)) {
-        return;
-      }
-      for (final row in visible) {
-        final logicalId = row.logicalId;
-        if (logicalId == null) continue;
-        final connections = manager.activeConnectionsFor(
-          DownloadLogicalId(logicalId),
-          expectedTaskId: row.id,
-        );
-        if (connections != row.activeConnections) {
-          _refreshPresentationState();
-          break;
-        }
+      if (visible == null) return;
+      if (_connectionCountsChanged(manager, visible)) {
+        _refreshPresentationState();
       }
     });
     // Keep a much slower durable reconciliation as a lifecycle/race safety net.
@@ -667,10 +682,53 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       _durableRefreshTimer?.cancel();
       _connectionRefreshTimer?.cancel();
       _projectionOrder = null;
-      _lastZeroConnectionProjection = null;
+      _forgetConnectionProjection();
     });
 
     return _projectList();
+  }
+
+  void _forgetConnectionProjection() {
+    _lastConnectionProjection = null;
+    _lastMeasuredConnectionRows = const [];
+  }
+
+  bool _connectionCountsChanged(
+    DownloadManagerV2 manager,
+    List<DownloadItem> visible,
+  ) {
+    bool changed(DownloadItem row) {
+      final logicalId = row.logicalId;
+      return logicalId != null &&
+          manager.activeConnectionsFor(
+                DownloadLogicalId(logicalId),
+                expectedTaskId: row.id,
+              ) != row.activeConnections;
+    }
+
+    if (!identical(visible, _lastConnectionProjection)) {
+      return visible.any(changed);
+    }
+    final previous = _lastMeasuredConnectionRows;
+    if (previous.any(changed)) return true;
+    if (!manager.hasMeasuredConnections) return false;
+
+    // Already displayed measurements were checked above. A newly measured
+    // writer can affect the list only if its exact task is visible.
+    for (final task in manager.measuredConnectionTasks) {
+      final key = task.logicalId.value;
+      if (previous.any((row) => row.logicalId == key && row.id == task.taskId)) {
+        continue;
+      }
+      if (manager.activeConnectionsFor(
+            task.logicalId,
+            expectedTaskId: task.taskId,
+          ) != 0 &&
+          visible.any((row) => row.logicalId == key && row.id == task.taskId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _replaceMetadataSnapshot(Map<String, Map<String, dynamic>> metadata) {
@@ -735,7 +793,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         _indexMetadataByLogicalId();
 
     final items = <DownloadItem>[];
-    var hasNonzeroConnections = false;
+    List<DownloadItem>? measuredRows;
     for (final record in _records) {
       if (!manager.canAccessSourceDescriptor(record.sourceDescriptor)) continue;
       final observed = manager.snapshotFor(record.logicalId);
@@ -759,7 +817,9 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       final projected = parsed.project(metadata, record, snapshot);
       if (_isRemovalPending(projected)) continue;
       items.add(projected);
-      hasNonzeroConnections |= projected.activeConnections != 0;
+      if (projected.activeConnections != 0) {
+        (measuredRows ??= <DownloadItem>[]).add(projected);
+      }
       if (projected.status == TaskStatus.complete &&
           projected.mediaKind == DownloadMediaKind.videoEpisode &&
           projected.artworkMetadataVerified &&
@@ -776,7 +836,15 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     }
 
     List<DownloadItem> rememberConnections(List<DownloadItem> projected) {
-      _lastZeroConnectionProjection = hasNonzeroConnections ? null : projected;
+      _lastConnectionProjection = projected;
+      final measured = measuredRows;
+      _lastMeasuredConnectionRows = measured == null
+          ? const []
+          : projected.length == items.length
+          ? measured
+          : measured
+              .where((row) => projected.any((shown) => identical(shown, row)))
+              .toList(growable: false);
       return projected;
     }
 
@@ -834,7 +902,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _pendingRemovalBatches[operation] = toRemove.values
         .map(_removalKey)
         .toSet();
-    _lastZeroConnectionProjection = null;
+    _forgetConnectionProjection();
     state = AsyncData(
       current.where((item) => !_isRemovalPending(item)).toList(),
     );
@@ -907,7 +975,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       );
 
       if (state.value != null) {
-        _lastZeroConnectionProjection = null;
+        _forgetConnectionProjection();
         state = AsyncData(
           state.value!.where((item) => !droppedIds.contains(item.id)).toList(),
         );

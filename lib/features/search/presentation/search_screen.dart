@@ -773,13 +773,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // On a phone, a box of the first results drops under the field; the
       // page stays in view below it.
       if (!phone || suggestionState.query.trim().length < 2) return base;
-      // The phone preview only needs six cards. Traverse the category
-      // lists in order without copying every result into a combined list.
-      final everything = [
-        suggestionState.items,
-        suggestionState.animation,
-        suggestionState.manga,
-      ].expand((category) => category);
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -790,7 +783,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             right: 12,
             child: PhoneSuggestionBox(
               query: suggestionState.query.trim(),
-              items: everything,
+              items: suggestionState.items,
+              animation: suggestionState.animation,
+              manga: suggestionState.manga,
               loading: suggestionState.isLoading,
               onOpen: (item) => item.contentType == MultimediaContentType.manga
                   ? MangaDetailsRoute(

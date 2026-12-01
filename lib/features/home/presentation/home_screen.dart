@@ -512,18 +512,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (activeProvider == null) {
       return _buildNoProviderState(context, l10n, isWidescreen: isWidescreen);
     }
-    final secondarySources = ref
-        .watch(extensionManagerProvider)
-        .where(
-          (source) =>
-              source.packageName != activeProvider.packageName &&
-              source.supportedTypes.contains(ProviderType.anime),
-        );
+    final secondaryEnabled = ref.watch(latestEpisodesSettingsProvider);
+    final secondarySources = secondaryEnabled.isEmpty
+        ? const <AnimeWitcherProvider>[]
+        : ref.watch(extensionManagerProvider);
+    final activeId = activeProvider.packageName;
     final secondaryEpisodeRails = <Widget>[
       for (final source in secondarySources)
-        if (ref
-            .watch(latestEpisodesSettingsProvider)
-            .contains(source.packageName))
+        if (source.packageName case final id
+            when id != activeId &&
+                secondaryEnabled.contains(id) &&
+                source.supportedTypes.contains(ProviderType.anime))
           if (ref.watch(secondaryLatestEpisodesProvider(source)).value
               case final entry? when entry.value.isNotEmpty)
             _buildMediaSection(

@@ -55,9 +55,53 @@ final class _FixedDownloadsNotifier extends DownloadsNotifier {
 
   @override
   Future<List<DownloadItem>> build() async => rows;
+
+  void publish(List<DownloadItem> updated) => state = AsyncData(updated);
 }
 
 void main() {
+  test('a narrow live tick reuses all unchanged archive progress values', () async {
+    DownloadItem row(String id, double progress) => DownloadItem(
+      logicalId: id,
+      task: DownloadTask(taskId: id, url: 'https://example.invalid/fixture'),
+      item: MultimediaItem(title: id, url: 'anime://$id', posterUrl: ''),
+      status: progress == 1 ? TaskStatus.complete : TaskStatus.running,
+      timestamp: 1,
+      progress: progress,
+      trackingUrl: 'fixture://$id',
+    );
+    final rows = [
+      for (var index = 0; index < 500; index++) row('archive-$index', 1),
+      row('in-progress', .1),
+    ];
+    final notifier = _FixedDownloadsNotifier(rows);
+    final manager = DownloadManagerV2(
+      store: InMemoryLogicalDownloadStoreV2(), gateway: _ReaddGateway(),
+      sourceResolver: StaticSourceResolverV2(),
+    );
+    final container = ProviderContainer(overrides: [
+      downloadsProvider.overrideWith(() => notifier),
+      downloadManagerV2Provider.overrideWithValue(manager),
+    ]);
+    final listener = container.listen(downloadProgressProvider, (_, _) {});
+    addTearDown(() async {
+      listener.close();
+      container.dispose();
+      await manager.dispose();
+    });
+    await container.read(downloadsProvider.future);
+    final before = container.read(downloadProgressProvider);
+    notifier.publish([...rows.take(500), row('in-progress', .2)]);
+    final after = container.read(downloadProgressProvider);
+    expect(after['in-progress']!.progress, .2);
+    expect(before['in-progress']!.progress, .1);
+    expect(after['fixture://in-progress'], same(after['in-progress']));
+    expect([
+      for (var index = 0; index < 500; index++)
+        identical(before['archive-$index'], after['archive-$index']),
+    ], everyElement(isTrue));
+  });
+
   test('legacy progress projection visits each row only once', () async {
     const rowCount = 500;
     final legacy = DownloadItem(

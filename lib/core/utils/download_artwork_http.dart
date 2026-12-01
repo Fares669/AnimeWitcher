@@ -9,6 +9,7 @@ Future<bool> downloadArtworkResponseToStage(
   required int maxBytes,
   required Duration timeout,
   required bool Function() allowed,
+  bool Function(List<int>)? acceptsHeader,
 }) async {
   final client = HttpClient()..connectionTimeout = timeout;
   var expired = false;
@@ -26,11 +27,16 @@ Future<bool> downloadArtworkResponseToStage(
     }
 
     if (maxBytes <= 0) return false;
+    final headerSize = math.min(64, maxBytes);
     final capacity = math.min(
       512 * 1024,
-      response.contentLength > 0 ? response.contentLength : maxBytes,
+      math.max(
+        headerSize,
+        response.contentLength > 0 ? response.contentLength : maxBytes,
+      ),
     );
-    final buffer = Uint8List(capacity);
+    var headerChecked = acceptsHeader == null;
+    var buffer = Uint8List(headerChecked ? capacity : headerSize);
     var used = 0;
     var received = 0;
     var started = false;
@@ -62,13 +68,26 @@ Future<bool> downloadArtworkResponseToStage(
           if (!await writeBlock(flush: false)) return false;
           used = 0;
         }
-        final copied = math.min(capacity - used, chunk.length - offset);
+        final copied = math.min(buffer.length - used, chunk.length - offset);
         buffer.setRange(used, used + copied, chunk, offset);
         used += copied;
         offset += copied;
+        // An unsupported representation must not allocate the body buffer or
+        // write a staging file before the next artwork fallback is tried.
+        if (!headerChecked && used == headerSize) {
+          if (!acceptsHeader!(buffer)) return false;
+          headerChecked = true;
+          if (buffer.length < capacity) {
+            buffer = Uint8List(capacity)..setRange(0, used, buffer);
+          }
+        }
       }
     }
-    if (received == 0) return false;
+    if (received == 0 ||
+        (!headerChecked &&
+            !acceptsHeader!(Uint8List.sublistView(buffer, 0, used)))) {
+      return false;
+    }
     return writeBlock(flush: true);
   }
 

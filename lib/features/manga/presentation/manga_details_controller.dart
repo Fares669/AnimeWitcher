@@ -55,12 +55,17 @@ MultimediaItem mergeMangaDetails({
   );
 }
 
-Future<DownloadStartRequestV2> mangaChapterDownloadRequest(
+typedef _MangaDownloadIdentity = ({
+  String mangaId,
+  String chapterId,
+  String providerId,
+  DownloadLogicalId logicalId,
+});
+
+_MangaDownloadIdentity _downloadIdentity(
   MultimediaItem manga,
-  MangaChapter chapter, {
-  int parallelChunks = 4,
-  Iterable<LogicalDownloadRecordV2> existingDownloads = const [],
-}) async {
+  MangaChapter chapter,
+) {
   final mangaId = manga.syncData?['mangaId']?.trim().isNotEmpty == true
       ? manga.syncData!['mangaId']!.trim()
       : chapter.mangaId.trim();
@@ -70,13 +75,44 @@ Future<DownloadStartRequestV2> mangaChapterDownloadRequest(
     throw StateError('Manga download identity is incomplete.');
   }
 
-  final logicalId = logicalDownloadIdForMangaChapter(
+  return (
     mangaId: mangaId,
     chapterId: chapterId,
+    providerId: providerId,
+    logicalId: logicalDownloadIdForMangaChapter(
+      mangaId: mangaId,
+      chapterId: chapterId,
+    ),
   );
+}
+
+Future<DownloadStartRequestV2> mangaChapterDownloadRequest(
+  MultimediaItem manga,
+  MangaChapter chapter, {
+  int parallelChunks = 4,
+  Iterable<LogicalDownloadRecordV2> existingDownloads = const [],
+}) async {
+  final identity = _downloadIdentity(manga, chapter);
   final existing = existingDownloads
-      .where((record) => record.logicalId == logicalId)
+      .where((record) => record.logicalId == identity.logicalId)
       .firstOrNull;
+  return _planMangaDownload(
+    manga,
+    chapter,
+    identity,
+    existing: existing,
+    parallelChunks: parallelChunks,
+  );
+}
+
+Future<DownloadStartRequestV2> _planMangaDownload(
+  MultimediaItem manga,
+  MangaChapter chapter,
+  _MangaDownloadIdentity identity, {
+  required LogicalDownloadRecordV2? existing,
+  required int parallelChunks,
+}) async {
+  final (:mangaId, :chapterId, :providerId, :logicalId) = identity;
   final destination =
       existing?.destinationPath ??
       await mangaChapterDestinationDirectoryV2(manga, chapter);
@@ -174,18 +210,23 @@ class MangaDetailsController extends _$MangaDetailsController {
     return failed;
   }
 
-  Future<void> downloadChapter(MangaChapter chapter, {bool enqueueOnly = false}) async {
+  Future<void> downloadChapter(
+    MangaChapter chapter, {
+    bool enqueueOnly = false,
+  }) async {
     final item = state.item;
     if (item == null) {
       throw StateError('Manga details are not loaded.');
     }
     final storage = ref.read(storageServiceProvider);
     final manager = ref.read(downloadManagerV2Provider);
-    final existingDownloads = await manager.records.first;
-    final request = await mangaChapterDownloadRequest(
+    final identity = _downloadIdentity(item, chapter);
+    final existing = await manager.accessibleRecord(identity.logicalId);
+    final request = await _planMangaDownload(
       item,
       chapter,
-      existingDownloads: existingDownloads,
+      identity,
+      existing: existing,
       parallelChunks: mangaChapterPageConnectionsFromPreference(
         storage.getDownloadParallelParts(),
       ),

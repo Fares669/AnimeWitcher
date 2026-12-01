@@ -394,11 +394,9 @@ String episodeTitleForStorage({
   return '';
 }
 
-/// Primary label for continue-watching / history cards.
-///
-/// Prefer [episodeServerName] from AnimeWitcher. Fall back to markers that were
-/// previously stored in [episodeTitle], otherwise build "حلقة N".
-String continueWatchingPrimaryLabel({
+/// Display both continue-watching lines from the same normalized snapshot.
+/// The source's name and stored creative title keep their original spelling.
+EpisodeLabel continueWatchingLabels({
   required int? episode,
   String? episodeTitle,
   String? episodeServerName,
@@ -407,38 +405,52 @@ String continueWatchingPrimaryLabel({
   final number = episode ?? 0;
   final server = episodeServerName ?? '';
   final stored = episodeTitle ?? '';
-  // A stored creative title is a secondary line while there is a number to
-  // show; without one it is all the row has.
-  final catalogLabel = server.trim().isNotEmpty
-      ? server
-      : (stored.trim().isNotEmpty &&
-            (number <= 0 ||
-                isGenericEpisodeTitle(stored) ||
-                isStandaloneEpisodeLabel(stored) ||
-                hasFinalEpisodeSuffix(stored)))
-      ? stored
-      : '';
+  final trimmedServer = server.trim();
+  final trimmedStored = stored.trim();
 
-  if (catalogLabel.isNotEmpty) return catalogLabel;
-  if (episodeServerNumber?.trim().isNotEmpty ?? false) {
-    return episodeServerNumber!;
+  if (trimmedServer.isNotEmpty && trimmedStored == trimmedServer) {
+    return EpisodeLabel(primary: server, secondary: '');
   }
-  return formatEpisodePrimaryLabel(episode: number);
+  if (trimmedServer.isEmpty && trimmedStored.isNotEmpty && number <= 0) {
+    return EpisodeLabel(primary: stored, secondary: '');
+  }
+
+  final normalized = _normalizeEpisodeLabel(trimmedStored);
+  final catalogTitle = _isCatalogTitle(normalized);
+  final String primary;
+  if (trimmedServer.isNotEmpty) {
+    primary = server;
+  } else if (trimmedStored.isNotEmpty &&
+      (catalogTitle || _hasFinalSuffix(normalized))) {
+    primary = stored;
+  } else if (episodeServerNumber?.trim().isNotEmpty ?? false) {
+    primary = episodeServerNumber!;
+  } else {
+    primary = number > 0 ? 'حلقة $number' : '';
+  }
+  return EpisodeLabel(primary: primary, secondary: catalogTitle ? '' : stored);
 }
+
+/// Primary label for continue-watching / history cards.
+String continueWatchingPrimaryLabel({
+  required int? episode,
+  String? episodeTitle,
+  String? episodeServerName,
+  String? episodeServerNumber,
+}) => continueWatchingLabels(
+  episode: episode,
+  episodeTitle: episodeTitle,
+  episodeServerName: episodeServerName,
+  episodeServerNumber: episodeServerNumber,
+).primary;
 
 /// Secondary creative title for continue-watching / history cards.
 String continueWatchingSecondaryTitle({
   String? episodeTitle,
   String? episodeServerName,
   int? episode,
-}) {
-  final stored = episodeTitle ?? '';
-  final title = realEpisodeTitle(stored);
-  if (title.isEmpty) return '';
-  final server = episodeServerName ?? '';
-  if (server.trim().isNotEmpty && stored.trim() == server.trim()) return '';
-  // Without a number and without a server label, the stored text is already
-  // the primary line; showing it twice reads like a duplicate.
-  if (server.trim().isEmpty && (episode ?? 0) <= 0) return '';
-  return title;
-}
+}) => continueWatchingLabels(
+  episode: episode,
+  episodeTitle: episodeTitle,
+  episodeServerName: episodeServerName,
+).secondary;

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_shader_manifest.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,6 +101,47 @@ void main() {
       expect(withoutOne.names, <String>['two.glsl']);
       expect(identical(withoutOne, withTwo), isFalse);
     });
+
+    test(
+      'reuses ordered chains only within their exact shader manifest',
+      () async {
+        final source = _write(
+          'Anime4K_Restore_CNN_M.glsl',
+          '// initial shader',
+        );
+        _write('Anime4K_Clamp_Highlights.glsl', '// clamp');
+        final cache = Anime4kShaderManifestCache();
+        final first = await cache.load(_folder.path);
+        for (final mode in Anime4kMode.values) {
+          for (final quality in Anime4kQuality.values) {
+            final baseline = resolveAnime4kChainFromNames(
+              mode: mode,
+              quality: quality,
+              present: first.normalizedNames,
+            );
+            final memoized = first.resolveChain(mode, quality);
+            expect(memoized.files, baseline.files);
+            expect(memoized.missing, baseline.missing);
+            expect(memoized.hash, first.pipelineHash(baseline.files));
+            expect(
+              first.resolveChain(mode, quality).files,
+              same(memoized.files),
+            );
+            expect(
+              () => memoized.files.add('fake.glsl'),
+              throwsUnsupportedError,
+            );
+          }
+        }
+        final before = first.resolveChain(Anime4kMode.a, Anime4kQuality.m);
+        expect(before.hash, isNotEmpty);
+        source.writeAsStringSync('// a changed shader with different bytes');
+        final changed = await cache.load(_folder.path);
+        final after = changed.resolveChain(Anime4kMode.a, Anime4kQuality.m);
+        expect(after.files, before.files);
+        expect(after.hash, isNot(before.hash));
+      },
+    );
 
     test('pipeline hash is stable but intentionally order-sensitive', () async {
       _write('a.glsl', '// alpha');

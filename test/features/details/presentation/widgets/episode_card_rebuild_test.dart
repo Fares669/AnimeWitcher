@@ -1,6 +1,9 @@
 import 'dart:io';
 
+import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
+import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
@@ -92,7 +95,111 @@ class _Details extends DetailsController {
   DetailsState build(String itemUrl) => const DetailsState();
 }
 
+class _CountedMarks extends EpisodeWatchRepository {
+  _CountedMarks(super.storage, super.history, super.account, super.onChange);
+
+  final reads = <String, int>{};
+
+  @override
+  bool? getExplicitState(String mainUrl, Episode episode) {
+    reads.update(episode.url, (count) => count + 1, ifAbsent: () => 1);
+    return switch (episode.url) {
+      'e1' => true,
+      'e2' => false,
+      _ => null,
+    };
+  }
+}
+
 void main() {
+  testWidgets(
+    'explicit watched and unwatched episode cards resolve marks once',
+    (tester) async {
+      final storage = _Storage();
+      late _CountedMarks marks;
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          downloadsProvider.overrideWith(_Downloads.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          detailsControllerProvider.overrideWith2((_) => _Details()),
+          episodeWatchRepositoryProvider.overrideWith(
+            (ref) => marks = _CountedMarks(
+              storage,
+              ref.watch(historyRepositoryProvider),
+              ref.watch(animeWitcherAccountServiceProvider),
+              () {},
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final item = MultimediaItem(
+        title: 'Anime',
+        url: 'show://s',
+        posterUrl: '',
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ListView(
+                children: [
+                  for (var i = 1; i <= 3; i++)
+                    EpisodeCard(
+                      key: ValueKey('watch-card-$i'),
+                      episode: Episode(
+                        name: 'Episode $i',
+                        url: 'e$i',
+                        season: 1,
+                        episode: i,
+                      ),
+                      parentItem: item,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(EpisodeCard), findsNWidgets(3));
+      marks.reads.clear();
+      container.read(episodeWatchRevisionProvider.notifier).bump();
+      await tester.pumpAndSettle();
+      const stock = bool.fromEnvironment('AW_CYCLE0207_STOCK');
+      expect(
+        marks.reads,
+        stock ? {'e1': 2, 'e2': 2, 'e3': 2} : {'e1': 1, 'e2': 1, 'e3': 2},
+      );
+      final context = tester.element(
+        find.byKey(const ValueKey('watch-card-1')),
+      );
+      final watched = AppLocalizations.of(context)!.watched.toUpperCase();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch-card-1')),
+          matching: find.text(watched),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch-card-2')),
+          matching: find.text(watched),
+        ),
+        findsNothing,
+      );
+      if (const bool.fromEnvironment('AW_CYCLE0207_INSTRUMENTED')) {
+        debugPrint('DETAILS0207 explicit mark reads=${marks.reads}');
+      }
+    },
+  );
+
   testWidgets(
     'selection changes only the episode cards with new visual state',
     (tester) async {

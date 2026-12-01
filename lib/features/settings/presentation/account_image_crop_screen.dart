@@ -18,22 +18,31 @@ Future<Uint8List?> showAnimeWitcherAccountImageCropper(
   required Uint8List bytes,
   required AnimeWitcherProfileImageKind kind,
 }) {
+  // The route builder can outlive the decode. Capture an owner whose bytes
+  // are released once the editor has the native frame it actually uses.
+  final input = _AccountCropInput(bytes);
   return Navigator.of(context).push<Uint8List>(
     MaterialPageRoute<Uint8List>(
       fullscreenDialog: true,
       builder: (_) =>
-          _AnimeWitcherAccountImageCropScreen(bytes: bytes, kind: kind),
+          _AnimeWitcherAccountImageCropScreen(input: input, kind: kind),
     ),
   );
 }
 
+class _AccountCropInput {
+  _AccountCropInput(this.bytes);
+
+  Uint8List? bytes;
+}
+
 class _AnimeWitcherAccountImageCropScreen extends StatefulWidget {
   const _AnimeWitcherAccountImageCropScreen({
-    required this.bytes,
+    required this.input,
     required this.kind,
   });
 
-  final Uint8List bytes;
+  final _AccountCropInput input;
   final AnimeWitcherProfileImageKind kind;
 
   @override
@@ -78,6 +87,8 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 
   Future<void> _decodeImage() async {
+    final bytes = widget.input.bytes;
+    if (bytes == null) return;
     if (mounted) {
       setState(() {
         _decodeError = null;
@@ -86,13 +97,15 @@ class _AnimeWitcherAccountImageCropScreenState
     }
 
     try {
-      final codec = await ui.instantiateImageCodec(widget.bytes);
+      final codec = await ui.instantiateImageCodec(bytes);
       try {
         final frame = await codec.getNextFrame();
         if (!mounted) {
           frame.image.dispose();
           return;
         }
+        // Only failures offer another decode of the picked bytes.
+        widget.input.bytes = null;
         setState(() {
           _image = frame.image;
           _cropCenter = const Offset(0.5, 0.5);
@@ -459,12 +472,17 @@ class _AnimeWitcherAccountImageCropScreenState
       final picture = recorder.endRecording();
       final rendered = await picture.toImage(targetWidth, targetHeight);
       picture.dispose();
-      late final Uint8List pngBytes;
+      late final Uint8List pixels;
       try {
-        final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
-        if (data == null)
+        final data = await rendered.toByteData(
+          format: kIsWeb
+              ? ui.ImageByteFormat.png
+              : ui.ImageByteFormat.rawStraightRgba,
+        );
+        if (data == null) {
           throw const FormatException('Could not encode image.');
-        pngBytes = data.buffer.asUint8List(
+        }
+        pixels = data.buffer.asUint8List(
           data.offsetInBytes,
           data.lengthInBytes,
         );
@@ -472,8 +490,9 @@ class _AnimeWitcherAccountImageCropScreenState
         rendered.dispose();
       }
       final result = await compute(_encodeAccountCrop, <String, Object>{
-        'bytes': pngBytes,
+        'bytes': pixels,
         'kind': widget.kind.name,
+        if (!kIsWeb) ...{'width': targetWidth, 'height': targetHeight},
       });
       if (mounted) Navigator.of(context).pop(result);
     } catch (_) {
@@ -637,7 +656,17 @@ Uint8List _encodeAccountCrop(Map<String, Object> request) {
   final raw = request['bytes'];
   final kind = request['kind']?.toString();
   if (raw is! Uint8List) throw const FormatException('Missing image bytes.');
-  final decoded = img.decodeImage(raw);
+  final width = request['width'];
+  final height = request['height'];
+  final decoded = width is int && height is int
+      ? img.Image.fromBytes(
+          width: width,
+          height: height,
+          bytes: raw.buffer,
+          bytesOffset: raw.offsetInBytes,
+          order: img.ChannelOrder.rgba,
+        )
+      : img.decodeImage(raw);
   if (decoded == null) throw const FormatException('Invalid image.');
   final isAvatar = kind == AnimeWitcherProfileImageKind.avatar.name;
   return img.encodeJpg(decoded, quality: isAvatar ? 84 : 82);

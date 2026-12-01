@@ -161,7 +161,9 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
         return;
       }
 
-      final file = await _writeSample();
+      Future<File>? nativeSample;
+      Future<File> sample() => nativeSample ??= _writeSample();
+
       final pipeline = await const Anime4kShaderLibrary().pipeline(
         mode: widget.mode,
         quality: widget.quality,
@@ -170,10 +172,15 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
       if (!_isCurrentRequest(request)) return;
 
       if (pipeline.isEmpty) {
-        final bytes = await file.readAsBytes();
+        // An empty pipeline shows the bundled bytes unmodified. Keep the
+        // MemoryImage fallback, without a flushed write and reread first.
+        final bytes = await rootBundle.load(Anime4kSamplePreview.assetPath);
         if (_isCurrentRequest(request)) {
           setState(() {
-            _processedPreviewBytes = bytes;
+            _processedPreviewBytes = bytes.buffer.asUint8List(
+              bytes.offsetInBytes,
+              bytes.lengthInBytes,
+            );
             _ready = true;
           });
         }
@@ -183,14 +190,18 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
       if ((Platform.isIOS || Platform.isMacOS) &&
           await _startAppleMetalOneShot(
             request: request,
-            file: file,
+            sample: sample,
             pipeline: pipeline,
           )) {
         return;
       }
       if (!_isCurrentRequest(request)) return;
 
-      await _startMpvFallback(request: request, file: file, pipeline: pipeline);
+      await _startMpvFallback(
+        request: request,
+        sample: sample,
+        pipeline: pipeline,
+      );
     } catch (error) {
       if (!_isCurrentRequest(request)) return;
       setState(() => _error = '$error');
@@ -199,7 +210,7 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
 
   Future<bool> _startAppleMetalOneShot({
     required int request,
-    required File file,
+    required Future<File> Function() sample,
     required Anime4kPipeline pipeline,
   }) async {
     final key = Anime4kPreviewCacheKey(
@@ -227,6 +238,8 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
         .toList(growable: false);
     if (shaderPaths.isEmpty || pipeline.pipelineHash.isEmpty) return false;
 
+    final file = await sample();
+    if (!_isCurrentRequest(request)) return false;
     final directory = await getApplicationSupportDirectory();
     final outputFile = File(
       p.join(directory.path, 'anime4k_preview_metal_$request.png'),
@@ -281,7 +294,7 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
 
   Future<void> _startMpvFallback({
     required int request,
-    required File file,
+    required Future<File> Function() sample,
     required Anime4kPipeline pipeline,
   }) async {
     final key = Anime4kPreviewCacheKey(
@@ -302,6 +315,8 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
       return;
     }
 
+    final file = await sample();
+    if (!_isCurrentRequest(request)) return;
     final player = Player();
     final controller = VideoController(player);
     if (!_isCurrentRequest(request)) {

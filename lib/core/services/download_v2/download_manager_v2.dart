@@ -322,6 +322,22 @@ final class DownloadManagerV2 {
     }
   }
 
+  /// Read one durable record under the same source scope and readiness as
+  /// [records], without reading the whole inventory or opening a stream.
+  Future<LogicalDownloadRecordV2?> accessibleRecord(
+    DownloadLogicalId logicalId,
+  ) async {
+    try {
+      await _initializeForLocalAccess();
+    } on _DownloadManagerDisposedDuringStartup {
+      throw StateError('Download manager disposed before a record was read.');
+    }
+    final record = await _store.get(logicalId);
+    return record != null && canAccessSourceDescriptor(record.sourceDescriptor)
+        ? record
+        : null;
+  }
+
   /// Signals the same in-memory snapshot sent to the platform presentation.
   Stream<void> get presentationChanges => _presentationChanges.stream;
 
@@ -1753,6 +1769,15 @@ final class DownloadManagerV2 {
   /// True even for currently hidden writers so a visibility change can never
   /// bypass the exact per-record check when connection counts are nonzero.
   bool get hasMeasuredConnections => _snapshots.hasMeasuredConnections;
+
+  /// Small in-memory set of snapshots that can change the safety poll.
+  Iterable<({DownloadLogicalId logicalId, String taskId})>
+  get measuredConnectionTasks sync* {
+    for (final id in _snapshots.measuredIds) {
+      final snapshot = _snapshots[id];
+      if (snapshot != null) yield (logicalId: id, taskId: snapshot.taskId);
+    }
+  }
 
   /// The presentation safety poll only needs the exact task's current count.
   /// Missing, superseded, and zero-count snapshots contribute zero even under
@@ -4513,6 +4538,7 @@ final class _DownloadSnapshotIndex {
   final _measured = <DownloadLogicalId>{};
 
   bool get hasMeasuredConnections => _measured.isNotEmpty;
+  Iterable<DownloadLogicalId> get measuredIds => _measured;
 
   DownloadTransportSnapshot? operator [](DownloadLogicalId id) => _values[id];
 

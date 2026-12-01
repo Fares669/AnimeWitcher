@@ -12,6 +12,7 @@ import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import 'account_image_crop_screen.dart';
+import 'account_image_input.dart';
 import 'account_ui_helpers.dart';
 
 class AnimeWitcherProfileEditScreen extends ConsumerStatefulWidget {
@@ -334,19 +335,7 @@ class _AnimeWitcherProfileEditScreenState
     try {
       final selection = await FilePicker.pickFile(type: FileType.image);
       if (selection == null) return;
-      final raw = await selection.readAsBytes();
-      if (raw.isEmpty) {
-        throw const AnimeWitcherAccountException(
-          'invalid-image',
-          'The selected image could not be read.',
-        );
-      }
-      if (raw.length > 20 * 1024 * 1024) {
-        throw const AnimeWitcherAccountException(
-          'image-too-large',
-          'Choose an image smaller than 20 MB.',
-        );
-      }
+      final raw = await readAnimeWitcherAccountImage(selection);
       if (!mounted) return;
       final prepared = await showAnimeWitcherAccountImageCropper(
         context,

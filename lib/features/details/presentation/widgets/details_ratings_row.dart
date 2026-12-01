@@ -347,7 +347,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     }
 
     final service = ref.read(animeWitcherAccountServiceProvider);
-    final animeId = _ratings.animeId;
+    final animeId = animeWitcherAnimeIdFromItem(widget.item);
     if (!service.isSignedIn || animeId.isEmpty) {
       if (mounted) {
         setState(() {
@@ -489,14 +489,14 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
           account.asData?.value.isSignedIn ??
           ref.read(animeWitcherAccountServiceProvider).isSignedIn;
     }
-    final animeId = isAnime3rb ? widget.item.url : _ratings.animeId;
+    final ratings = _ratings;
+    final animeId = isAnime3rb ? widget.item.url : ratings.animeId;
     if (signedIn &&
         !_loadingRating &&
         (!_loadedRating || _loadedAnimeId != animeId)) {
       _scheduleUserRatingLoad();
     }
 
-    final ratings = _ratings;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final showExternal = ratings.showExternalColumn;

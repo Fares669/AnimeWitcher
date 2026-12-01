@@ -337,6 +337,7 @@ final class DownloadArtworkStoreV2 {
                           maxBytes: _maxBytes,
                           timeout: _fetchTimeout,
                           allowed: allowed,
+                          acceptsHeader: isMangaPageImageHeaderV2,
                         ),
                         allowed,
                       ) ??

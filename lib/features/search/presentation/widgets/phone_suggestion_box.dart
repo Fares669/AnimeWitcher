@@ -8,28 +8,62 @@ import '../../../../shared/widgets/poster_plate.dart';
 /// On a phone, the box under the search field while it is typed in: the
 /// first few results as compact rows, and a last row that runs the full
 /// search, as Enter does. The search page stays in view below it.
-class PhoneSuggestionBox extends StatelessWidget {
+class PhoneSuggestionBox extends StatefulWidget {
   const PhoneSuggestionBox({
     super.key,
     required this.query,
     required this.items,
+    this.animation = const <MultimediaItem>[],
+    this.manga = const <MultimediaItem>[],
     required this.loading,
     required this.onOpen,
     required this.onSeeAll,
   });
 
   final String query;
+
+  /// Use a new result snapshot when the contents change.
   final Iterable<MultimediaItem> items;
+  final List<MultimediaItem> animation;
+  final List<MultimediaItem> manga;
   final bool loading;
   final ValueChanged<MultimediaItem> onOpen;
   final VoidCallback onSeeAll;
 
+  @override
+  State<PhoneSuggestionBox> createState() => _PhoneSuggestionBoxState();
+}
+
+class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
   static const int _shown = 6;
+  late List<Widget> _rows = _buildRows();
+
+  @override
+  void didUpdateWidget(PhoneSuggestionBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.items, widget.items) ||
+        !identical(oldWidget.animation, widget.animation) ||
+        !identical(oldWidget.manga, widget.manga)) {
+      _rows = _buildRows();
+    }
+  }
+
+  List<Widget> _buildRows() {
+    final rows = <Widget>[];
+    for (final group in [widget.items, widget.animation, widget.manga]) {
+      for (final item in group.take(_shown - rows.length)) {
+        rows.add(_PhoneSuggestionRow(item: item, onOpen: _open));
+      }
+      if (rows.length == _shown) break;
+    }
+    return rows;
+  }
+
+  void _open(MultimediaItem item) => widget.onOpen(item);
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final shown = items.take(_shown).toList(growable: false);
     return Material(
       key: const ValueKey<String>('phone-suggestion-box'),
       color: colors.surfaceContainerHigh,
@@ -43,13 +77,15 @@ class PhoneSuggestionBox extends StatelessWidget {
         children: [
           SizedBox(
             height: 2,
-            child: loading ? const LinearProgressIndicator(minHeight: 2) : null,
+            child: widget.loading
+                ? const LinearProgressIndicator(minHeight: 2)
+                : null,
           ),
-          if (shown.isEmpty)
+          if (_rows.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 22),
               child: Text(
-                loading
+                widget.loading
                     ? appText(
                         context,
                         english: 'Searching…',
@@ -65,14 +101,14 @@ class PhoneSuggestionBox extends StatelessWidget {
               ),
             )
           else
-            for (final item in shown) _row(context, item),
+            ..._rows,
           Divider(
             height: 1,
             color: colors.outlineVariant.withValues(alpha: 0.4),
           ),
           InkWell(
             key: const ValueKey<String>('phone-suggestion-see-all'),
-            onTap: onSeeAll,
+            onTap: widget.onSeeAll,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
               child: Row(
@@ -81,8 +117,8 @@ class PhoneSuggestionBox extends StatelessWidget {
                     child: Text(
                       appText(
                         context,
-                        english: 'All results for "$query"',
-                        arabic: 'عرض كل النتائج لـ "$query"',
+                        english: 'All results for "${widget.query}"',
+                        arabic: 'عرض كل النتائج لـ "${widget.query}"',
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -98,8 +134,16 @@ class PhoneSuggestionBox extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _row(BuildContext context, MultimediaItem item) {
+class _PhoneSuggestionRow extends StatelessWidget {
+  const _PhoneSuggestionRow({required this.item, required this.onOpen});
+
+  final MultimediaItem item;
+  final ValueChanged<MultimediaItem> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final kind = switch (item.contentType) {
       MultimediaContentType.movie => appText(

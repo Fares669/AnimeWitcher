@@ -151,10 +151,13 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
                   _SidebarRow(
                     destination: widget.groups[g].items[i],
                     selected: g == _group && i == _item,
-                    onTap: () => setState(() {
-                      _group = g;
-                      _item = i;
-                    }),
+                    onTap: () {
+                      if (_group == g && _item == i) return;
+                      setState(() {
+                        _group = g;
+                        _item = i;
+                      });
+                    },
                   ),
               ],
             ],
@@ -264,9 +267,8 @@ class MoreSidebarHeader extends StatelessWidget {
                     name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: Theme.of(context).textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                   Text(
                     subtitle,

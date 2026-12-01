@@ -688,16 +688,19 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   Future<void> _downloadSelected() async {
     final action = widget.onDownloadSelected;
     if (action == null) return;
-    final selected = widget.chapters
-        .where((chapter) => _selectedChapterIds.contains(chapter.id))
-        .toList();
     // Batch add also needs active and paused records, unlike row actions.
     // Use the current snapshot at the time of this user action.
     final existing = MangaChapterDownloadIndex(widget.downloads);
-    final chapters = selected
-        .where((chapter) => !existing.alreadyPresent(chapter))
-        .toList();
-    final skipped = selected.length - chapters.length;
+    final chapters = <MangaChapter>[];
+    var skipped = 0;
+    for (final chapter in widget.chapters) {
+      if (!_selectedChapterIds.contains(chapter.id)) continue;
+      if (existing.alreadyPresent(chapter)) {
+        skipped++;
+      } else {
+        chapters.add(chapter);
+      }
+    }
     chapters.sort((a, b) {
       if (a.number != null && b.number == null) return -1;
       if (a.number == null && b.number != null) return 1;

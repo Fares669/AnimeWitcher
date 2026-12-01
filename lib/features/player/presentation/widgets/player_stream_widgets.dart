@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_view/video_view.dart' as vv;
 
+import '../playback_chrome_deadline.dart';
 import '../player_controller.dart';
 import '../player_gesture_handler.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
@@ -1053,6 +1054,8 @@ class _SeekBar extends StatefulWidget {
 
 class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   bool _isDragging = false;
+  double? _pendingDpadSeek;
+  PlaybackChromeDeadline? _dpadCommit;
 
   bool _isTrackHovered = false;
   double _hoverX = 0.0;
@@ -1070,13 +1073,24 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     }
     widget.onChanged?.call(newValue);
 
-    commitTimer?.cancel();
-    commitTimer = Timer(const Duration(milliseconds: 500), () {
-      widget.onChangeEnd?.call(newValue);
-      setState(() {
-        _isDragging = false;
-      });
-    });
+    _pendingDpadSeek = newValue;
+    (_dpadCommit ??= PlaybackChromeDeadline(
+      _commitDpadSeek,
+      const Duration(milliseconds: 500),
+    )).restart();
+  }
+
+  void _commitDpadSeek() {
+    final value = _pendingDpadSeek!;
+    _pendingDpadSeek = null;
+    widget.onChangeEnd?.call(value);
+    setState(() => _isDragging = false);
+  }
+
+  @override
+  void dispose() {
+    _dpadCommit?.cancel();
+    super.dispose();
   }
 
   double _getValueFromOffset(double localX, double trackWidth) {

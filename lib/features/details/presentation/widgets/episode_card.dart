@@ -175,11 +175,11 @@ class EpisodeCard extends HookConsumerWidget {
       parentItem,
       episode,
     );
-    final isWatched = episodeIsWatchedFor(
-      episodeWatchRepo,
-      parentItem,
-      episode,
-    );
+    // A visible explicit mark is authoritative, including false. Do not
+    // resolve the same local digest again just to find the watch status.
+    final isWatched =
+        explicitWatchState ??
+        episodeIsWatchedFor(episodeWatchRepo, parentItem, episode);
     final watch = episode.watchPresentation(
       l10n,
       historyItem,

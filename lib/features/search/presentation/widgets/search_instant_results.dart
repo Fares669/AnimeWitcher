@@ -81,13 +81,15 @@ class SearchInstantResults extends StatefulWidget {
   ) {
     final name = seriesNameOf(top.title);
     if (name.length < 3) return const <MultimediaItem>[];
-    return items
-        .where(
-          (item) =>
-              item.url != top.url && item.title.toLowerCase().contains(name),
-        )
-        .take(10)
-        .toList(growable: false);
+    final matches = <MultimediaItem>[];
+    for (final item in items) {
+      if (item.url == top.url || !item.title.toLowerCase().contains(name)) {
+        continue;
+      }
+      matches.add(item);
+      if (matches.length == 10) break;
+    }
+    return matches.toList(growable: false);
   }
 
   @override

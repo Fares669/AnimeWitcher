@@ -2501,13 +2501,14 @@ class PlayerController extends Notifier<PlayerState> {
       _maybeConfirmPlaybackStarted(pos.inMilliseconds);
 
       final now = DateTime.now();
+      var playback = _player.state;
       // A buffering overlay may outlive actual playback progress. Do not let
       // that stale UI phase retain an obsolete offline recovery checkpoint.
       if ((_midPlaybackRetryCount > 0 ||
               _waitingForNetworkRecovery ||
               _recoveryPositionMs != null) &&
           !_isReconnectingCurrentStream &&
-          _player.state.playing &&
+          playback.playing &&
           pos.inMilliseconds > (_recoveryPositionMs ?? 0)) {
         _midPlaybackRetryCount = 0;
         _recoveryPositionMs = null;
@@ -2517,7 +2518,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
 
       // --- Stall Watchdog Logic ---
-      if (_player.state.playing && !state.isBuffering && !state.isLoading) {
+      if (playback.playing && !state.isBuffering && !state.isLoading) {
         if (_lastPosition != null && _lastPosition == pos) {
           final stallDuration = _lastPositionUpdateTime != null
               ? now.difference(_lastPositionUpdateTime!)
@@ -2545,6 +2546,9 @@ class PlayerController extends Notifier<PlayerState> {
               _beginStallRecovery();
               _player.play();
             }
+            // Recovery may reset the engine snapshot synchronously. Read its
+            // duration after that transition, as the normal clock path did.
+            playback = _player.state;
           }
         } else {
           _lastPosition = pos;
@@ -2559,7 +2563,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (pos.inMilliseconds > 0) {
         _lastKnownPlaybackPositionMs = pos.inMilliseconds;
       }
-      final duration = _player.state.duration;
+      final duration = playback.duration;
       if (duration.inMilliseconds >= 30000) {
         _lastKnownPlaybackDurationMs = duration.inMilliseconds;
       }
@@ -4778,9 +4782,7 @@ class PlayerController extends Notifier<PlayerState> {
         // tags, so FFmpeg doesn't need deep probing to detect streams. The
         // global 32MB/30s values cause ~27s delay when all audio renditions are
         // probed through the local proxy before video starts.
-        final isHlsStream =
-            stream.url.toLowerCase().contains('.m3u8') ||
-            stream.url.toLowerCase().contains('/hls/');
+        final isHlsStream = isPlaybackNativeHlsStreamUrl(stream.url);
         if (isHlsStream) {
           // 5 MB covers a full 1080p fMP4 video segment for codec detection.
           // 2 s per rendition keeps startup fast even with many audio tracks

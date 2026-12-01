@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/utils/image_utils.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -117,6 +118,55 @@ void main() {
       PathProviderPlatform.instance = originalPaths;
     }
   });
+
+  test(
+    'a valid static probe frame stays cached without its retained native codec',
+    () async {
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+      const url = 'https://unused.invalid/codec-release-fixture.png';
+      debugPrint('ARTWORK_0054_NATIVE_BEGIN');
+      expect(await ImageUtils.isImagePortrait(url), isFalse);
+      expect(await ImageUtils.isImagePortrait(url), isFalse);
+      debugPrint('ARTWORK_0054_NATIVE_END');
+      expect(imageCache.currentSize, 1);
+      expect(requests[url], 1);
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+    },
+  );
+
+  test(
+    'orientation releases a static codec only after a successful frame',
+    () async {
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0054_BASELINE');
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder)
+          .drawColor(const ui.Color(0xff372a44), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final frame = picture.toImageSync(2, 1);
+      picture.dispose();
+      addTearDown(frame.dispose);
+      final native = _FixtureProbeCodec(frame);
+      final codec = ImageUtils.releaseStaticProbeCodecAfterFrame(native);
+      await expectLater(codec.getNextFrame(), throwsStateError);
+      expect(native.disposals, 0);
+      final result = await codec.getNextFrame();
+      expect((result.image.width, result.image.height), (2, 1));
+      expect(result.image.debugDisposed, isFalse);
+      expect(native.disposals, baseline ? 0 : 1);
+      result.image.dispose();
+      codec.dispose();
+      expect(native.disposals, 1);
+      final animated = _FixtureProbeCodec(frame, frameCount: 2);
+      expect(
+        ImageUtils.releaseStaticProbeCodecAfterFrame(animated),
+        same(animated),
+      );
+    },
+  );
 
   for (final (url, warm) in [(_coldUrl, false), (_warmUrl, true)]) {
     test(
@@ -295,4 +345,33 @@ final class _ListenerCountingCompleter extends OneFrameImageStreamCompleter {
     added++;
     super.addListener(listener);
   }
+}
+
+class _FixtureProbeFrame implements ui.FrameInfo {
+  _FixtureProbeFrame(this.image);
+  @override
+  final ui.Image image;
+  @override
+  Duration get duration => Duration.zero;
+}
+
+class _FixtureProbeCodec implements ui.Codec {
+  _FixtureProbeCodec(this._image, {this.frameCount = 1});
+
+  final ui.Image _image;
+  @override
+  final int frameCount;
+  @override
+  int get repetitionCount => frameCount == 1 ? 0 : -1;
+  int reads = 0;
+  int disposals = 0;
+
+  @override
+  Future<ui.FrameInfo> getNextFrame() async {
+    if (reads++ == 0) throw StateError('Retry native first frame.');
+    return _FixtureProbeFrame(_image.clone());
+  }
+
+  @override
+  void dispose() => disposals++;
 }

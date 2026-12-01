@@ -52,6 +52,31 @@ class Anime4kShaderManifest {
 
   bool get isEmpty => entries.isEmpty;
 
+  late final _resolvedChains =
+      <
+        (Anime4kMode, Anime4kQuality),
+        ({List<String> files, List<String> missing, String hash})
+      >{};
+
+  /// Resolves an exact chain once per mode and quality on this immutable
+  /// manifest. The enum pair bounds the cache, and directory revalidation
+  /// creates a new manifest (and cache) whenever shader metadata changes.
+  ({List<String> files, List<String> missing, String hash}) resolveChain(
+    Anime4kMode mode,
+    Anime4kQuality quality,
+  ) => _resolvedChains.putIfAbsent((mode, quality), () {
+    final chain = resolveAnime4kChainFromNames(
+      mode: mode,
+      quality: quality,
+      present: normalizedNames,
+    );
+    return (
+      files: List<String>.unmodifiable(chain.files),
+      missing: List<String>.unmodifiable(chain.missing),
+      hash: pipelineHash(chain.files),
+    );
+  });
+
   /// Stable key for an ordered shader pipeline.
   ///
   /// Shader order is part of Anime4K semantics, so the same files in a

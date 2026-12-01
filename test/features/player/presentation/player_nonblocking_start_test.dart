@@ -93,9 +93,13 @@ class _Player extends Fake implements media.Player {
   final seekSignal = Completer<void>();
   bool settleSeek = true;
   media.PlayerState value = const media.PlayerState();
+  int stateReads = 0;
 
   @override
-  media.PlayerState get state => value;
+  media.PlayerState get state {
+    stateReads++;
+    return value;
+  }
   @override
   media.PlayerStream get stream => _Streams(
     positions.stream,
@@ -579,6 +583,32 @@ void main() {
       expect(video.listenerCount, 0);
     },
   );
+
+  test('MediaKit controller reuses the healthy playback clock snapshot', () async {
+    void reportDuration(int seconds) {
+      final duration = Duration(seconds: seconds);
+      player.value = player.value.copyWith(duration: duration);
+      player.durations.add(duration);
+    }
+
+    await startSource();
+    reportDuration(120);
+    await flush();
+    player.stateReads = 0;
+    for (var i = 0; i < 30; i++) {
+      player.advance(Duration(milliseconds: 1000 + i * 40));
+    }
+    final reads = player.stateReads;
+    debugPrintSynchronously('PLAYBACK0887_MEDIAKIT_STATE_READS $reads');
+    expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isFalse);
+    reportDuration(80);
+    player.advance(const Duration(seconds: 63));
+    expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isFalse);
+    player.advance(const Duration(seconds: 66));
+    expect(container.read(playerControllerProvider).nextEpisodeTitle, _episode(2).name);
+    expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isTrue);
+    expect(reads, 30);
+  });
 
   test('player opens a prepared source without resolving it again', () async {
     final episode = _episode(1);

@@ -1,5 +1,6 @@
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_double_layout.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -75,5 +76,55 @@ void main() {
     ]);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+  test('paired Webtoon section math keeps every old row and resume anchor', () {
+    for (final pageCount in [0, 1, 2, 3, 8, 24, 155, 2400]) {
+      for (final singleFirst in [false, true]) {
+        final dividers = <int>{
+          -1,
+          0,
+          2,
+          5,
+          37,
+          51,
+          60,
+          pageCount,
+          pageCount + 2,
+        };
+        final legacy = <({int first, int? second, bool divider})>[
+          for (final spread in mangaReaderPageSpreads(
+            pageCount: pageCount,
+            singleFirst: singleFirst,
+            sectionStarts: dividers,
+          )) ...[
+            if (dividers.contains(spread.first))
+              (first: spread.first, second: null, divider: true),
+            (
+              first: spread.first,
+              second: spread.length == 2 ? spread[1] : null,
+              divider: false,
+            ),
+          ],
+        ];
+        final layout = MangaWebtoonDoubleLayout(
+          pageCount: pageCount,
+          singleFirst: singleFirst,
+          dividerPages: dividers,
+        );
+        expect(layout.rowCount, legacy.length);
+        for (var row = 0; row < legacy.length; row++) {
+          final ref = legacy[row];
+          expect(layout.rowAt(row), ref);
+          if (ref.divider) continue;
+          expect(layout.rowForPage(ref.first), row);
+          if (ref.second case final page?) {
+            expect(layout.rowForPage(page), row);
+          }
+        }
+        expect(layout.rowForPage(-1), 0);
+        expect(layout.rowForPage(pageCount), 0);
+        expect(() => layout.rowAt(layout.rowCount), throwsRangeError);
+      }
+    }
   });
 }

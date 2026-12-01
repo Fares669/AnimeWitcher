@@ -3,7 +3,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, kIsWeb, visibleForTesting;
 import 'package:flutter/widgets.dart';
 
 import '../network/poster_cache.dart';
@@ -35,6 +36,12 @@ class ImageUtils {
       }),
     );
   }
+
+  /// Orientation only needs the first decoded frame. Keep that valid frame
+  /// in ImageCache, but not the native decoder and its encoded source.
+  @visibleForTesting
+  static ui.Codec releaseStaticProbeCodecAfterFrame(ui.Codec codec) =>
+      codec.frameCount == 1 ? _StaticOrientationCodec(codec) : codec;
 
   static Future<bool> _probeOrientation(String url) {
     final completer = Completer<bool>();
@@ -93,16 +100,19 @@ class _PosterOrientationProbe extends ImageProvider<_PosterOrientationProbe> {
     _PosterOrientationProbe key,
     ImageDecoderCallback decode,
   ) {
-    final stream = key.source.loadImage(
-      key.source,
-      (buffer, {getTargetSize}) => decode(
+    final stream = key.source.loadImage(key.source, (
+      buffer, {
+      getTargetSize,
+    }) async {
+      final codec = await decode(
         buffer,
         // Even a one-pixel difference between natural dimensions is retained
         // in this marker. Decode the frame to keep the existing error path.
         getTargetSize: (width, height) =>
             ui.TargetImageSize(width: width > height ? 2 : 1, height: 1),
-      ),
-    );
+      );
+      return ImageUtils.releaseStaticProbeCodecAfterFrame(codec);
+    });
     stream.addEphemeralErrorListener(
       (_, _) => scheduleMicrotask(() => imageCache.evict(key)),
     );
@@ -115,4 +125,34 @@ class _PosterOrientationProbe extends ImageProvider<_PosterOrientationProbe> {
 
   @override
   int get hashCode => Object.hash(_PosterOrientationProbe, source);
+}
+
+/// The pinned image stream never requests a second frame once a static image
+/// is published. If its first decode fails, retain normal error/retry behavior.
+class _StaticOrientationCodec implements ui.Codec {
+  _StaticOrientationCodec(this._delegate);
+
+  ui.Codec? _delegate;
+
+  @override
+  int get frameCount => 1;
+
+  @override
+  int get repetitionCount => 0;
+
+  @override
+  Future<ui.FrameInfo> getNextFrame() async {
+    final codec = _delegate;
+    if (codec == null) throw StateError('Orientation probe codec disposed.');
+    final frame = await codec.getNextFrame();
+    dispose();
+    return frame;
+  }
+
+  @override
+  void dispose() {
+    final codec = _delegate;
+    _delegate = null;
+    codec?.dispose();
+  }
 }

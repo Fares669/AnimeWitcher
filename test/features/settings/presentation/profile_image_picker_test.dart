@@ -16,6 +16,15 @@ final class _SelectedImage extends PlatformFile {
   bool wasRead = false;
 
   @override
+  int lengthSync() => bytes.length;
+
+  @override
+  Stream<Uint8List> readAsByteStream() async* {
+    wasRead = true;
+    yield bytes;
+  }
+
+  @override
   Future<Uint8List> readAsBytes() async {
     wasRead = true;
     return bytes;
