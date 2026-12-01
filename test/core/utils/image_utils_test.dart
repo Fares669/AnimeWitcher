@@ -136,6 +136,43 @@ void main() {
     );
   }
 
+  test(
+    'overlapping orientation clients share a single image-stream listener',
+    () async {
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_BASELINE');
+      const url = 'https://unused.invalid/shared-orientation-cache-entry.png';
+      const key = CachedNetworkImageProvider(url);
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder)
+          .drawColor(const ui.Color(0xff134682), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(32, 21);
+      picture.dispose();
+      addTearDown(() {
+        imageCache.evict(key);
+        image.dispose();
+      });
+
+      final frame = Completer<ImageInfo>();
+      final counting = _ListenerCountingCompleter(frame.future);
+      imageCache.putIfAbsent(key, () => counting);
+      final bookkeeping = counting.added;
+      final probes = List.generate(24, (_) => ImageUtils.isImagePortrait(url));
+      expect(counting.added - bookkeeping, baseline ? 24 : 1);
+      expect(probes.toSet(), hasLength(baseline ? 24 : 1));
+      frame.complete(ImageInfo(image: image.clone()));
+      expect(await Future.wait(probes), List.filled(24, false));
+      final afterOneFlight = counting.added;
+      expect(await ImageUtils.isImagePortrait(url), isFalse);
+      expect(
+        counting.added - afterOneFlight,
+        1,
+        reason: 'flight must clear on completion',
+      );
+      expect(requests[url], isNull);
+    },
+  );
+
   test('near square and one-pixel posters preserve orientation', () async {
     for (final (width, height, portrait) in [
       (31, 30, false),
@@ -248,4 +285,14 @@ void main() {
       );
     },
   );
+}
+
+final class _ListenerCountingCompleter extends OneFrameImageStreamCompleter {
+  _ListenerCountingCompleter(super.image);
+  int added = 0;
+  @override
+  void addListener(ImageStreamListener listener) {
+    added++;
+    super.addListener(listener);
+  }
 }

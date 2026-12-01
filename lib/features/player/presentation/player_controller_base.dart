@@ -437,7 +437,7 @@ class PlayerController extends Notifier<PlayerState> {
   // recovery (H-PLAYER-2).
   Timer? _stallRecoveryGuardTimer;
 
-  final List<DateTime> _bufferDepletionTimes = [];
+  DateTime? _latestBufferDepletionTime;
 
   // Seek/buffer watchdog. The silent-stall watchdog below deliberately ignores
   // buffering, so a seek that lands outside the cache could sit on the
@@ -1796,9 +1796,15 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupRateListener() {
     _rateSub?.cancel();
-    _rateSub = _player.stream.rate.listen((rate) {
+    _rateSub = _player.stream.rate.listen(_publishPlaybackSpeed);
+  }
+
+  void _publishPlaybackSpeed(double rate) {
+    // The engine often echoes a user rate change before setRate completes.
+    // Avoid publishing a second full state snapshot for the same speed.
+    if (state.playbackSpeed != rate) {
       state = state.copyWith(playbackSpeed: rate);
-    });
+    }
   }
 
   void _setupDurationListener() {
@@ -1959,14 +1965,16 @@ class PlayerController extends Notifier<PlayerState> {
     if (_isLiveStream(_videoUrl)) return;
 
     final now = DateTime.now();
-    _bufferDepletionTimes.add(now);
+    final previous = _latestBufferDepletionTime;
+    // We only need to know whether any earlier stall is in the window.
+    // Keep the latest timestamp, including when the wall clock moved back.
+    if (previous == null || now.isAfter(previous)) {
+      _latestBufferDepletionTime = now;
+    }
 
-    // Keep only stalls in the last 60 seconds
-    _bufferDepletionTimes.removeWhere(
-      (t) => now.difference(t) > const Duration(seconds: 60),
-    );
-
-    if (_bufferDepletionTimes.length >= 2 && !state.isAdaptiveBufferingActive) {
+    if (!state.isAdaptiveBufferingActive &&
+        previous != null &&
+        now.difference(previous) <= const Duration(seconds: 60)) {
       if (kDebugMode) {
         _debugPrint(
           "Multiple buffer stalls detected. Activating adaptive buffering.",
@@ -4717,7 +4725,6 @@ class PlayerController extends Notifier<PlayerState> {
         // Live TV: small buffer to absorb network jitter, not the large VOD buffer
         await native.setProperty('demuxer-readahead-secs', '8');
         await native.setProperty('cache-secs', '8');
-        await native.setProperty('cache', 'yes');
         await native.setProperty('cache-pause-initial', 'yes');
         await native.setProperty('cache-pause-wait', '2');
 
@@ -4745,7 +4752,6 @@ class PlayerController extends Notifier<PlayerState> {
         final readahead = settings?.readaheadSeconds ?? 180;
         await native.setProperty('demuxer-readahead-secs', '$readahead');
         await native.setProperty('cache-secs', '$readahead');
-        await native.setProperty('cache', 'yes');
         await native.setProperty('cache-pause', 'yes');
         await native.setProperty('cache-pause-wait', '2');
         await native.setProperty('network-timeout', '30');
@@ -5332,11 +5338,10 @@ class PlayerController extends Notifier<PlayerState> {
 
     if (state.useExoPlayer && _videoViewController != null) {
       _videoViewController!.setSpeed(appliedRate);
-      state = state.copyWith(playbackSpeed: appliedRate);
     } else {
       await _player.setRate(appliedRate);
-      state = state.copyWith(playbackSpeed: appliedRate);
     }
+    _publishPlaybackSpeed(appliedRate);
 
     if (persist) {
       unawaited(

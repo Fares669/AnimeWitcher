@@ -133,6 +133,52 @@ void main() {
     expect(values.last, closeTo(0.55, 0.0001));
   });
 
+  test('a seek swipe at the endpoint publishes only real updates', () async {
+    handler.isTv = false;
+    handler.isDesktop = false;
+    handler.getPosition = () => const Duration(seconds: 9);
+    handler.getDuration = () => const Duration(seconds: 10);
+    handler.canSeek = () => true;
+    final seeks = <Duration>[];
+    handler.onSeekTo = (target) async => seeks.add(target);
+    await handler.handleHorizontalDragStart(
+      DragStartDetails(globalPosition: const Offset(150, 100)),
+      false,
+      600,
+      400,
+      0,
+    );
+    final published = <PlayerGestureState>[];
+    final listener = container.listen(
+      playerGestureHandlerProvider,
+      (_, next) => published.add(next),
+    );
+    addTearDown(listener.close);
+    void move(double delta) {
+      handler.handleHorizontalDragUpdate(
+        DragUpdateDetails(
+          globalPosition: const Offset(150, 100),
+          delta: Offset(delta, 0),
+          primaryDelta: delta,
+        ),
+      );
+    }
+
+    move(10);
+    for (var i = 0; i < 60; i++) {
+      move(2);
+    }
+    debugPrint('PLAYBACK0837_GESTURE_PUBLICATIONS ${published.length}');
+    expect(published, hasLength(1));
+    expect(published.single.swipeSeekValue, const Duration(seconds: 10));
+    expect(published.single.swipeSeekForward, isTrue);
+    move(-1);
+    expect(published.last.swipeSeekValue, const Duration(milliseconds: 9800));
+    expect(published.last.swipeSeekForward, isFalse);
+    handler.handleHorizontalDragEnd(DragEndDetails());
+    expect(seeks, [const Duration(milliseconds: 9800)]);
+  });
+
   test('permission denial stops drag and explains required grant', () async {
     permission = false;
     await startBrightness();

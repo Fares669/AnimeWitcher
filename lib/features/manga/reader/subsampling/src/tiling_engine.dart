@@ -8,7 +8,25 @@ class Tile {
   final int sampleSize;
   bool visible = false;
   bool loading = false;
-  ui.Image? image;
+  ({ui.Image image, ui.Rect sourceRect})? _pixels;
+
+  ({ui.Image image, ui.Rect sourceRect})? get pixels => _pixels;
+
+  ui.Image? get image => _pixels?.image;
+
+  set image(ui.Image? value) {
+    _pixels = value == null
+        ? null
+        : (
+            image: value,
+            sourceRect: ui.Rect.fromLTWH(
+              0,
+              0,
+              value.width.toDouble(),
+              value.height.toDouble(),
+            ),
+          );
+  }
 
   Tile({required this.sRect, required this.sampleSize});
 

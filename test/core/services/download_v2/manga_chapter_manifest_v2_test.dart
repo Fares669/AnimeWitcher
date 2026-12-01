@@ -38,6 +38,19 @@ void main() {
     });
   }
 
+  test('a common prefix cannot exclude a valid AVIF box fallback', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-avif-prefix-');
+    addTearDown(() => directory.delete(recursive: true));
+    final page = File(p.join(directory.path, 'page'));
+    final header = Uint8List(64)..[0] = 0x89
+      ..setRange(4, 12, ascii.encode('ftypavif'));
+    await page.writeAsBytes(header);
+    expect(await isMangaPageImageV2(page), isTrue);
+    header[8] = 0;
+    await page.writeAsBytes(header);
+    expect(await isMangaPageImageV2(page), isFalse);
+  });
+
   for (final body in <String, List<int>>{
     'HTML': utf8.encode('<html><body>Session expired</body></html>'),
     'unknown': <int>[1, 2, 3, 4],

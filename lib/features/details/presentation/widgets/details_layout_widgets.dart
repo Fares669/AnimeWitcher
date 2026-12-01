@@ -185,10 +185,18 @@ List<Episode> _browseDetailsEpisodes(
   WidgetRef ref, {
   required MultimediaItem parentItem,
   required _EpisodePresentation presentation,
+  EpisodeSearchQuery? search,
 }) {
   final filter = episodeListFilter.value;
   final candidates = presentation.rowsInBrowseRange(episodeRangeIndex.value);
-  if (filter == EpisodeListFilter.all) return candidates;
+  final bool Function(Episode)? matchesSearch = search == null || search.isEmpty
+      ? null
+      : (episode) => search.matches(episode.episode, episode.name);
+  if (filter == EpisodeListFilter.all) {
+    return matchesSearch == null
+        ? candidates
+        : candidates.where(matchesSearch).toList(growable: false);
+  }
   EpisodeWatchRepository? watchRepository;
   EpisodeDownloadMembership? completed;
   if (filter == EpisodeListFilter.unwatched) {
@@ -204,6 +212,7 @@ List<Episode> _browseDetailsEpisodes(
     ordered: candidates,
     rangeIndex: null,
     filter: filter,
+    matchesSearch: matchesSearch,
     isWatched: (episode) =>
         episodeIsWatchedFor(watchRepository!, parentItem, episode),
     isDownloaded: (episode) => completed!.contains(episode.url.trim()),
@@ -922,20 +931,12 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
       builder: (_, _) => Consumer(
         builder: (context, ref, _) {
           final query = episodeSearchQuery.value;
-          final browsed = _browseDetailsEpisodes(
+          final displayedEpisodes = _browseDetailsEpisodes(
             ref,
             parentItem: parentItem,
             presentation: presentation,
+            search: EpisodeSearchQuery(query),
           );
-          final search = EpisodeSearchQuery(query);
-          final displayedEpisodes = search.isEmpty
-              ? browsed
-              : browsed
-                    .where(
-                      (episode) =>
-                          search.matches(episode.episode, episode.name),
-                    )
-                    .toList(growable: false);
           return _buildEpisodesSection(
             context,
             displayedEpisodes,

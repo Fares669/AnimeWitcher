@@ -232,15 +232,14 @@ class RenderSubsamplingImage extends RenderBox {
     for (final sampleSize in sortedKeys) {
       final tiles = _tilingEngine.tileMap[sampleSize] ?? [];
       for (final tile in tiles) {
-        if (tile.visible && tile.image != null) {
-          final srcRect = ui.Rect.fromLTWH(
-            0.0,
-            0.0,
-            tile.image!.width.toDouble(),
-            tile.image!.height.toDouble(),
+        final pixels = tile.pixels;
+        if (tile.visible && pixels != null) {
+          canvas.drawImageRect(
+            pixels.image,
+            pixels.sourceRect,
+            tile.sRect,
+            _paint,
           );
-
-          canvas.drawImageRect(tile.image!, srcRect, tile.sRect, _paint);
         }
       }
     }

@@ -129,6 +129,12 @@ class MangaReadingRepository {
     }
   }
 
+  /// Use the merged read flag without loading local progress when cloud
+  /// membership already confirms completion.
+  bool isChapterRead(String mangaId, String chapterId) =>
+      (_isCloudRead?.call(mangaId, chapterId) ?? false) ||
+      (_local(mangaId, chapterId)?.isRead ?? false);
+
   MangaReadingProgress? get(String mangaId, String chapterId) {
     final local = _local(mangaId, chapterId);
     final cloudRead = _isCloudRead?.call(mangaId, chapterId) ?? false;

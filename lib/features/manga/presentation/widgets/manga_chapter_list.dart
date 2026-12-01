@@ -86,7 +86,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   );
   List<List<MangaChapter>>? _ranges;
   ({int index, List<MangaChapter> chapters})? _rangeMembers;
-  ({int? range, String query, List<MangaChapter> chapters})? _narrowed;
+  ({
+    int? range,
+    String query,
+    MangaChapterSearch search,
+    List<MangaChapter> chapters,
+  })?
+  _narrowed;
 
   ({
     List<MangaChapter> source,
@@ -111,7 +117,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final chapters = source
         .where(
           (chapter) =>
-              repository.get(chapter.mangaId, chapter.id)?.isRead != true,
+              !repository.isChapterRead(chapter.mangaId, chapter.id),
         )
         .toList(growable: false);
     _unread = (
@@ -155,13 +161,24 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         previous.query == query) {
       return previous.chapters;
     }
-    final candidates = range == null
+    final search = MangaChapterSearch(query);
+    final candidates =
+        previous != null &&
+            previous.range == range &&
+            search.refines(previous.search)
+        ? previous.chapters
+        : range == null
         ? widget.chapters
         : _membersForRange(range);
     final chapters = query.isEmpty
         ? candidates
-        : candidates.where(mangaChapterMatcher(query)).toList(growable: false);
-    _narrowed = (range: range, query: query, chapters: chapters);
+        : candidates.where(search.matches).toList(growable: false);
+    _narrowed = (
+      range: range,
+      query: query,
+      search: search,
+      chapters: chapters,
+    );
     return chapters;
   }
 
@@ -337,7 +354,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                       final read = ranges[i]
                           .where(
                             (c) =>
-                                repository.get(c.mangaId, c.id)?.isRead == true,
+                                repository.isChapterRead(c.mangaId, c.id),
                           )
                           .length;
                       if (read == ranges[i].length) {

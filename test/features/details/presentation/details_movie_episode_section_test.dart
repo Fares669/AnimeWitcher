@@ -936,6 +936,12 @@ void main() {
 
       await _tapProjection(tester, _projectionKey('episode-filter-unwatched'));
       expect(_shownProjection(tester), [891]);
+      await tester.enterText(field, '٨٨٨');
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [888]);
+      await tester.enterText(field, '٨٩١');
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [891]);
       watch.watched.add('https://example.test/long/891');
       container.read(episodeWatchRevisionProvider.notifier).bump();
       await tester.pumpAndSettle();

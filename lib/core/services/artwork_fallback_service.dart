@@ -606,10 +606,12 @@ class ArtworkFallbackService {
     required bool needCovers,
     required bool needBanners,
   }) async {
-    const query =
+    final query =
         'query (\$ids: [Int]) { Page(perPage: $_idsPerQuery) { '
-        'media(idMal_in: \$ids, type: ANIME) { '
-        'idMal bannerImage coverImage { extraLarge large medium } } } }';
+        'media(idMal_in: \$ids, type: ANIME) { idMal'
+        '${needBanners ? ' bannerImage' : ''}'
+        '${needCovers ? ' coverImage { extraLarge large medium }' : ''}'
+        ' } } }';
 
     final response = await _post(<String, dynamic>{
       'query': query,

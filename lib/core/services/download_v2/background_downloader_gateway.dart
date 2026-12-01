@@ -498,7 +498,9 @@ final class PackageBackgroundDownloaderGateway
       const Duration(milliseconds: 250),
       onTimeout: () {},
     );
-    await _recordStartupInventory();
+    if (_diagnostics.isTransportRecordingEnabled) {
+      await _recordStartupInventory();
+    }
   }
 
   void _acceptDurableUpdate(TaskUpdate update) {
@@ -856,15 +858,21 @@ final class PackageBackgroundDownloaderGateway
     final records = await _downloader.database.allRecords();
     final packageTasks = await _downloader.allTasks(allGroups: true);
     // ignore: invalid_use_of_visible_for_testing_member
-    final pausedTasks = await _downloader.database.storage
-        .retrieveAllPausedTasks();
-    var resumeDataCount = 0;
-    for (final task in pausedTasks) {
-      // ignore: invalid_use_of_visible_for_testing_member
-      if (await _downloader.database.storage.retrieveResumeData(task.taskId) !=
-          null) {
-        resumeDataCount++;
+    final storage = _downloader.database.storage;
+    // ignore: invalid_use_of_visible_for_testing_member
+    final pausedTasks = await storage.retrieveAllPausedTasks();
+    final int resumeDataCount;
+    if (storage is DownloadPersistentStorageV2) {
+      resumeDataCount = await storage.countResumeDataForTasks(
+        pausedTasks.map((task) => task.taskId),
+      );
+    } else {
+      var count = 0;
+      for (final task in pausedTasks) {
+        // ignore: invalid_use_of_visible_for_testing_member
+        if (await storage.retrieveResumeData(task.taskId) != null) count++;
       }
+      resumeDataCount = count;
     }
     final activeDurable = activeDurablePartTaskIdsV2(
       packageTasks: packageTasks,

@@ -23,6 +23,7 @@ import 'package:animewitcher/features/skip/data/intro_db_service.dart';
 import 'package:animewitcher/features/skip/data/skip_segment_cache.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -129,6 +130,7 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
   bool playEntered = false;
   int propertyWrites = 0;
   final properties = <String, String>{};
+  final cacheWrites = <String>[];
   Completer<void>? pendingProperties;
 
   @override
@@ -152,6 +154,7 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
   }) async {
     propertyWrites++;
     properties[property] = value;
+    if (property == 'cache') cacheWrites.add(value);
     if (!firstPropertyWrite.isCompleted) firstPropertyWrite.complete();
     await pendingProperties?.future;
   }
@@ -758,6 +761,61 @@ void main() {
       selectedSource: selected,
     );
   }
+
+  for (final live in [false, true]) {
+    test('native cache config writes one setting per open (live=$live)', () async {
+      final native = _ReadinessNative()..renderer.complete();
+      player.native = native;
+      final url = live
+          ? 'https://video.test/live/fixture.m3u8'
+          : 'https://video.test/movie.mp4';
+      await controller.init(
+        player: player,
+        item: _item(
+          [],
+          type: live
+              ? MultimediaContentType.livestream
+              : MultimediaContentType.movie,
+        ),
+        videoUrl: url,
+        selectedSource: StreamResult(url: url, source: 'Selected'),
+      );
+      expect(player.opened, [url]);
+      expect(native.properties['cache'], 'yes');
+      expect(native.properties['cache-secs'], live ? '8' : '180');
+      expect(native.properties['network-timeout'], '30');
+      debugPrint(
+        'PLAYBACK0838_CACHE_WRITES live=$live count=${native.cacheWrites.length}',
+      );
+      expect(native.cacheWrites, ['yes']);
+    });
+  }
+
+  test('adaptive buffering still activates on the second VOD stall', () async {
+    await startSource();
+    player.reportDuration(const Duration(minutes: 24));
+    final transitions = <bool>[];
+    final observer = container.listen(
+      playerControllerProvider.select(
+        (state) => state.isAdaptiveBufferingActive,
+      ),
+      (_, next) => transitions.add(next),
+    );
+    addTearDown(observer.close);
+    void stall() {
+      player.buffers.add(true);
+      player.buffers.add(false);
+    }
+
+    stall();
+    expect(controller.currentState.isAdaptiveBufferingActive, isFalse);
+    stall();
+    expect(controller.currentState.isAdaptiveBufferingActive, isTrue);
+    for (var i = 0; i < 120; i++) {
+      stall();
+    }
+    expect(transitions, [true]);
+  });
 
   test(
     'skip cache is immediate and fast duration selects the shown segment',

@@ -22,9 +22,21 @@ ui.TargetImageSizeCallback coverDecodeTarget(int width, int height, int? cap) =>
 class ImageUtils {
   /// Resolves the image from the given URL and determines if it is portrait (height >= width).
   /// Returns `true` by default if the URL is empty or the image fails to load.
+  static final _activeProbes = <String, Future<bool>>{};
+
   static Future<bool> isImagePortrait(String url) {
     if (url.isEmpty) return Future.value(true);
+    // Flutter shares the decode, but it hands each listener its own image
+    // handle. Share the orientation result too while this URL is pending.
+    return _activeProbes.putIfAbsent(
+      url,
+      () => _probeOrientation(url).whenComplete(() {
+        _activeProbes.remove(url);
+      }),
+    );
+  }
 
+  static Future<bool> _probeOrientation(String url) {
     final completer = Completer<bool>();
     final source = CachedNetworkImageProvider(
       url,

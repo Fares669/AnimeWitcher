@@ -2076,6 +2076,7 @@ final class DownloadManagerV2 {
               DownloadTransportStatus.held,
             }.contains(transport.status)) {
           occupied.add(record.logicalId);
+          if (occupied.length >= limit) return false;
         }
         continue;
       }
@@ -2108,6 +2109,9 @@ final class DownloadManagerV2 {
           snapshot.status == DownloadTransportStatus.paused;
       if (!reservesSlot) continue;
       occupied.add(record.logicalId);
+      // A synchronous scan can only add owners. Once enough are known,
+      // later parked rows cannot reopen a slot in this admission pass.
+      if (occupied.length >= limit) return false;
     }
     return occupied.length < limit;
   }

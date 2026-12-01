@@ -180,6 +180,23 @@ void main() {
     },
   );
 
+  test('batched resume count preserves requested duplicates and legacy names', () async {
+    await seedLegacy(support);
+    await writeJson(support, 'backgroundDownloaderDatabase', 'metaData', {
+      'version': 1,
+    });
+    final malformed = File(p.join(support.path, DownloadPersistentStorageV2.resumeDataPath, 'malformed'));
+    await malformed.writeAsString('{broken');
+    expect(await storage.countResumeDataForTasks([]), 0);
+    expect(await storage.countResumeDataForTasks(['legacy/task:1', 'missing', 'malformed', 'legacy/task:1']), 2);
+    await reopen();
+    expect(await storage.countResumeDataForTasks(['legacy/task:1']), 1);
+    final invalid = File(p.join(support.path, DownloadPersistentStorageV2.resumeDataPath, 'invalid'));
+    await invalid.writeAsString('{}');
+    await expectLater(storage.retrieveResumeData('invalid'), throwsA(isA<TypeError>()));
+    await expectLater(storage.countResumeDataForTasks(['invalid']), throwsA(isA<TypeError>()));
+  });
+
   test('reads existing extensionless v1 JSON and survives reopening', () async {
     await seedLegacy(support);
     await writeJson(support, 'backgroundDownloaderDatabase', 'metaData', {

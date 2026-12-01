@@ -105,21 +105,40 @@ bool mangaChapterMatchesQuery(MangaChapter chapter, String query) =>
 final _numericQuery = RegExp(r'^\d+(\.\d*)?$');
 final _numberInTitle = RegExp(r'\d+(\.\d+)?');
 
-/// Prepare once when filtering a list, not once for every chapter in it.
-bool Function(MangaChapter) mangaChapterMatcher(String query) {
-  final needle = normalizeLocalizedDigits(query).trim().replaceAll(',', '.');
-  if (needle.isEmpty) return (_) => true;
-  if (_numericQuery.hasMatch(needle)) {
-    return (chapter) {
-      final number = chapter.number;
-      final label = number == null
-          ? _numberInTitle
-                .firstMatch(normalizeLocalizedDigits(chapter.name))
-                ?.group(0)
-          : _number(number);
-      return label != null && label.startsWith(needle);
-    };
+/// A query's effective text and mode, reusable across edits.
+final class MangaChapterSearch {
+  factory MangaChapterSearch(String query) {
+    final needle = normalizeLocalizedDigits(query).trim().replaceAll(',', '.');
+    final numeric = _numericQuery.hasMatch(needle);
+    return MangaChapterSearch._(
+      numeric ? needle : needle.toLowerCase(),
+      numeric,
+    );
   }
-  final text = needle.toLowerCase();
-  return (chapter) => chapter.name.toLowerCase().contains(text);
+
+  const MangaChapterSearch._(this._needle, this._numeric);
+
+  final String _needle;
+  final bool _numeric;
+
+  /// An extension in the same mode cannot match a chapter omitted by [other].
+  /// Switching modes is not monotonic: numbers and titles are different data.
+  bool refines(MangaChapterSearch other) =>
+      _numeric == other._numeric && _needle.startsWith(other._needle);
+
+  bool matches(MangaChapter chapter) {
+    if (_needle.isEmpty) return true;
+    if (!_numeric) return chapter.name.toLowerCase().contains(_needle);
+    final number = chapter.number;
+    final label = number == null
+        ? _numberInTitle
+              .firstMatch(normalizeLocalizedDigits(chapter.name))
+              ?.group(0)
+        : _number(number);
+    return label != null && label.startsWith(_needle);
+  }
 }
+
+/// Prepare once when filtering a list, not once for every chapter in it.
+bool Function(MangaChapter) mangaChapterMatcher(String query) =>
+    MangaChapterSearch(query).matches;

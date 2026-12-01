@@ -323,7 +323,8 @@ class _MangaPageImageState extends State<MangaPageImage> {
           'reader-network-${widget.page.imageUrl}-$_retryEpoch',
         ),
         imageUrl: widget.page.imageUrl,
-        httpHeaders: mangaImageRequestHeaders(widget.page.headers),
+        // Match the source snapshot already used by the GIF size stream.
+        httpHeaders: (_imageProvider as CachedNetworkImageProvider).headers,
         width: double.infinity,
         height: widget.expand ? double.infinity : null,
         fit: _fit,

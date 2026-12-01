@@ -12,7 +12,12 @@ final class _Storage extends StorageService {
   final Map<String, Object?> playerSettings = <String, Object?>{};
 
   @override
-  String? getString(String key) => values[key];
+  String? getString(String key) {
+    if (key.startsWith('manga_progress:')) progressReads++;
+    return values[key];
+  }
+
+  int progressReads = 0;
 
   @override
   Future<void> setString(String key, String? value) async {
@@ -54,13 +59,16 @@ Future<MangaReadingRepository> _readUpTo(int last) async {
   return repository;
 }
 
-Widget _app(MangaReadingRepository repository) => ProviderScope(
+Widget _app(
+  MangaReadingRepository repository, {
+  List<MangaChapter>? chapters,
+}) => ProviderScope(
   overrides: [
     storageServiceProvider.overrideWithValue(_Storage()),
     mangaReadingRepositoryProvider.overrideWithValue(repository),
   ],
   child: MaterialApp(
-    home: Scaffold(body: MangaChapterList(chapters: _many)),
+    home: Scaffold(body: MangaChapterList(chapters: chapters ?? _many)),
   ),
 );
 
@@ -74,9 +82,7 @@ void main() {
     });
 
     test('reading order matches numeric sort with ties and shuffled input', () {
-      final chapters = [
-        for (var i = 48; i >= 0; i--) _chapter((i * 13) % 17),
-      ];
+      final chapters = [for (var i = 48; i >= 0; i--) _chapter((i * 13) % 17)];
       final expected = [...chapters]
         ..sort((a, b) => a.number!.compareTo(b.number!));
       expect(mangaChaptersInReadingOrder(chapters), orderedEquals(expected));
@@ -125,6 +131,35 @@ void main() {
       expect(find.text('Chapter 120'), findsOneWidget);
     });
 
+    testWidgets('cloud-read range counts preserve local and cloud status', (
+      tester,
+    ) async {
+      final storage = _Storage();
+      final repository = MangaReadingRepository(
+        storage,
+        isCloudRead: (_, id) => int.parse(id.substring(1)).isEven,
+      );
+      await repository.setReadStates('m1', ['c1'], read: true);
+      final many = [for (var n = 1000; n > 0; n--) _chapter(n)];
+      await tester.pumpWidget(_app(repository, chapters: many));
+      storage.progressReads = 0;
+      await tester.tap(
+        find.byKey(const ValueKey<String>('manga-chapter-range-menu')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('26/50'), findsOneWidget);
+      expect(find.text('25/50'), findsWidgets);
+      debugPrint('DETAILS0172 range-menu localReads=${storage.progressReads}');
+      await tester.tap(find.text('كل الفصول').last);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('manga-chapter-filter-unread')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Chapter 999'), findsOneWidget);
+      expect(find.text('Chapter 1000'), findsNothing);
+    });
+
     testWidgets('a range narrows the list to its fifty', (tester) async {
       await tester.pumpWidget(_app(await _readUpTo(0)));
 
@@ -163,6 +198,40 @@ void main() {
       expect(find.text('Chapter 79'), findsNothing);
       expect(find.text('Chapter 12'), findsNothing);
     });
+
+    testWidgets(
+      'chapter search refines typing and resets on deletion or mode change',
+      (tester) async {
+        final long = [
+          for (var n = 1800; n > 0; n--) _chapter(n),
+          const MangaChapter(
+            id: 'alternate',
+            mangaId: 'm1',
+            url: 'https://example.test/alternate',
+            name: '123 special',
+            number: 42,
+          ),
+        ];
+        await tester.pumpWidget(_app(await _readUpTo(0), chapters: long));
+        final search = find.byKey(
+          const ValueKey<String>('manga-chapter-go-to'),
+        );
+
+        for (final (query, expected) in [
+          ('١', 'Chapter 1800'),
+          ('۱۲', 'Chapter 1299'),
+          ('123', 'Chapter 1239'),
+          ('123 s', '123 special'),
+          ('123 sp', '123 special'),
+          ('12', 'Chapter 1299'),
+          ('', 'Chapter 1800'),
+        ]) {
+          await tester.enterText(search, query);
+          await tester.pumpAndSettle();
+          expect(find.text(expected), findsOneWidget);
+        }
+      },
+    );
 
     testWidgets('a search with no chapter says so', (tester) async {
       await tester.pumpWidget(_app(await _readUpTo(0)));
@@ -247,7 +316,9 @@ void main() {
       expect(find.text('تم تحديد 1'), findsNothing);
     });
 
-    testWidgets('the current chapter is not tinted differently', (tester) async {
+    testWidgets('the current chapter is not tinted differently', (
+      tester,
+    ) async {
       final repository = await _readUpTo(9);
       await tester.pumpWidget(
         ProviderScope(
@@ -267,15 +338,10 @@ void main() {
         ),
       );
 
-      final row = find.byKey(
-        const ValueKey<String>('manga-chapter-row-c10'),
-      );
+      final row = find.byKey(const ValueKey<String>('manga-chapter-row-c10'));
       expect(row, findsOneWidget);
       final container = tester.widget<AnimatedContainer>(
-        find.descendant(
-          of: row,
-          matching: find.byType(AnimatedContainer),
-        ),
+        find.descendant(of: row, matching: find.byType(AnimatedContainer)),
       );
       final decoration = container.decoration! as BoxDecoration;
       expect(decoration.color, Colors.transparent);

@@ -300,6 +300,20 @@ Future<dynamic> _dispatch(
             if (!p.basename(file.path).startsWith('.aw-persistence-'))
               if (_readJson(file) case final Map<String, dynamic> value) value,
         ];
+      case 'local.countResumeData':
+        if (collection != LocalStorePersistentStorage.resumeDataPath) {
+          throw StateError('Resume data count requires the resume collection');
+        }
+        var count = 0;
+        for (final id in (args[1] as List).cast<String>()) {
+          final json = _readJson(_localFile(directory, collection, id));
+          if (json == null) continue;
+          // Match individual retrieval: malformed JSON is skipped but an
+          // unreadable ResumeData shape must not become a successful count.
+          ResumeData.fromJson(json);
+          count++;
+        }
+        return count;
       case 'local.durableChildren':
         if (collection != LocalStorePersistentStorage.taskRecordsPath) {
           throw StateError('Durable lookup requires task records');

@@ -70,4 +70,68 @@ void main() {
     await tester.pump();
     expect(fullImage(), same(portrait));
   });
+
+  testWidgets(
+    'keeps visible pages and refreshes changed dividers across reader rebuilds',
+    (tester) async {
+      final before = VisibilityDetectorController.instance.updateInterval;
+      VisibilityDetectorController.instance.updateInterval = Duration.zero;
+      addTearDown(
+        () => VisibilityDetectorController.instance.updateInterval = before,
+      );
+      final pages = List.generate(
+        240,
+        (i) => MangaPage(index: i, imageUrl: 'fixture:$i'),
+      );
+      final dividers = <int, Widget>{
+        0: const SizedBox(height: 32, child: Text('opening')),
+      };
+      final offset = ScrollController();
+      addTearDown(offset.dispose);
+      Widget reader({required bool gap, required bool doublePage}) =>
+          MaterialApp(
+            home: MangaContinuousReader(
+              key: ValueKey<bool>(doublePage),
+              controller: offset,
+              pages: pages,
+              initialPage: 0,
+              scrollDirection: Axis.vertical,
+              reverse: false,
+              settings: MangaReaderSettings(showPageGaps: gap),
+              onPageChanged: (_) {},
+              sectionDividers: dividers,
+              doublePage: doublePage,
+              pageBuilder: (_, page) => SizedBox(
+                height: 128,
+                child: Center(child: Text('fixture-page-${page.index}')),
+              ),
+            ),
+          );
+      await tester.pumpWidget(reader(gap: false, doublePage: false));
+      await tester.pump();
+      expect(find.text('opening'), findsOneWidget);
+      expect(find.text('fixture-page-0'), findsOneWidget);
+      for (var i = 0; i < 32; i++) {
+        offset.jumpTo(36.0 + i % 4 * 112);
+        await tester.pumpWidget(reader(gap: i.isEven, doublePage: false));
+        await tester.pump();
+      }
+      dividers[0] = const SizedBox(height: 32, child: Text('replacement'));
+      offset.jumpTo(0);
+      await tester.pumpWidget(reader(gap: false, doublePage: false));
+      await tester.pump();
+      expect(find.text('replacement'), findsOneWidget);
+      expect(find.text('opening'), findsNothing);
+      await tester.pumpWidget(reader(gap: false, doublePage: true));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('manga-reader-continuous-double-page')),
+        findsWidgets,
+      );
+      expect(find.text('replacement'), findsOneWidget);
+      expect(find.text('fixture-page-0'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
 }

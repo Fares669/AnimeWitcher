@@ -428,16 +428,23 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
 
   void handleHorizontalDragUpdate(DragUpdateDetails details) {
     if (state.activeDragMode != PlayerDragMode.horizontal) return;
-    if (state.swipeSeekValue == null) return;
+    final previous = state.swipeSeekValue;
+    if (previous == null) return;
 
     final delta = details.primaryDelta ?? 0;
-    final newMs = (state.swipeSeekValue!.inMilliseconds + (delta * 200))
-        .toInt();
+    final newMs = (previous.inMilliseconds + (delta * 200)).toInt();
     final clamped = newMs.clamp(0, getDuration?.call().inMilliseconds ?? 0);
+    final oldDirection = state.swipeSeekForward;
+    final direction = delta == 0 ? oldDirection : delta > 0;
+    // The target stays clamped while the finger keeps moving past the end.
+    if (previous.inMicroseconds == clamped * 1000 &&
+        oldDirection == direction) {
+      return;
+    }
 
     state = state.copyWith(
       swipeSeekValue: Duration(milliseconds: clamped),
-      swipeSeekForward: delta == 0 ? state.swipeSeekForward : delta > 0,
+      swipeSeekForward: direction,
     );
   }
 

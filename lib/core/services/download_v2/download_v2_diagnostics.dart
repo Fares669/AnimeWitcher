@@ -88,6 +88,14 @@ abstract interface class DownloadDiagnosticsV2 {
 }
 
 extension DownloadSnapshotDiagnosticsV2 on DownloadDiagnosticsV2 {
+  /// Whether this sink wants work done solely to collect transport facts.
+  /// Unknown/custom sinks retain the default recording behavior.
+  bool get isTransportRecordingEnabled {
+    final sink = this;
+    if (sink is NoopDownloadDiagnosticsV2) return false;
+    return sink is! FileDownloadDiagnosticsV2 || sink._enabled();
+  }
+
   /// Build event fields only when the sink would actually record this sample.
   /// The manager's presentation listeners remain independent of diagnostics.
   void recordSnapshot(

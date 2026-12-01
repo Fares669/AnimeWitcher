@@ -207,16 +207,19 @@ String _legacyDownloadFolderNameV2(String value, {required String fallback}) {
   return stem.isEmpty ? fallback : stem;
 }
 
-bool _safeLegacyDownloadLeafV2(String value) =>
-    value.isNotEmpty &&
-    value != '.' &&
-    value != '..' &&
-    !value.contains('/') &&
-    !value.contains('\\') &&
-    !RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(value) &&
-    p.windows.basename(value) == value &&
-    utf8.encode(value).length <= 255 &&
-    utf8.decode(utf8.encode(value)) == value;
+bool _safeLegacyDownloadLeafV2(String value) {
+  if (value.isEmpty ||
+      value == '.' ||
+      value == '..' ||
+      value.contains('/') ||
+      value.contains('\\') ||
+      RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(value) ||
+      p.windows.basename(value) != value) {
+    return false;
+  }
+  final bytes = utf8.encode(value);
+  return bytes.length <= 255 && utf8.decode(bytes) == value;
+}
 
 /// Keep the preferred location when it permits actual writes. Scoped Android
 /// storage can expose a public directory while refusing new files within it.

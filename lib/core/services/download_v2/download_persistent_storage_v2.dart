@@ -171,6 +171,24 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   Future<ResumeData?> retrieveResumeData(String taskId) =>
       _retrieve(resumeDataPath, taskId, ResumeData.fromJson);
 
+  /// Counts checkpoints for the supplied paused-task IDs in bounded
+  /// worker requests. Keeps duplicates without returning their payloads.
+  Future<int> countResumeDataForTasks(Iterable<String> taskIds) async {
+    const batchSize = 32;
+    final ids = <String>[];
+    var count = 0;
+    for (final taskId in taskIds) {
+      ids.add(_safeId(taskId));
+      if (ids.length != batchSize) continue;
+      count += await _run('local.countResumeData', [resumeDataPath, ids]) as int;
+      ids.clear();
+    }
+    if (ids.isNotEmpty) {
+      count += await _run('local.countResumeData', [resumeDataPath, ids]) as int;
+    }
+    return count;
+  }
+
   @override
   Future<List<ResumeData>> retrieveAllResumeData() =>
       _retrieveAll(resumeDataPath, ResumeData.fromJson);

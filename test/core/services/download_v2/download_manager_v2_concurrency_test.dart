@@ -11,6 +11,62 @@ import 'package:animewitcher/core/services/download_v2/logical_download_store_v2
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('a saturated admission pass does not scan parked owners', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-v2-full-slot-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = InMemoryLogicalDownloadStoreV2();
+    final gateway = _ConcurrencyGateway();
+    var parkedAccessChecks = 0;
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: _Resolver(),
+      maxConcurrentDownloads: () => 1,
+      sourceAllowed: (descriptor) {
+        if (descriptor['parked'] == true) parkedAccessChecks++;
+        return true;
+      },
+    );
+    addTearDown(manager.dispose);
+    final owner = _request(
+      episode: 'owner',
+      chunks: 1,
+      destinationPath: '${directory.path}/owner.mp4',
+    );
+    await manager.start(owner);
+    await manager.reconcileAdmission();
+
+    Future<void> put(String name, {required bool parked}) async {
+      final request = _request(episode: name, chunks: 1);
+      await store.put(LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: request.logicalId,
+        mediaId: request.mediaId,
+        unitKey: request.unitKey,
+        variantKey: request.variantKey,
+        generation: 1,
+        taskId: taskIdForGeneration(request.logicalId, 1),
+        destinationPath: '${directory.path}/$name.mp4',
+        sourceDescriptor: {
+          ...request.sourceDescriptor,
+          if (parked) 'parked': true,
+        },
+        intent: parked ? DownloadUserIntent.paused : DownloadUserIntent.active,
+        awaitingAdmission: !parked,
+        updatedAtMillis: 100,
+      ));
+    }
+
+    for (var index = 0; index < 150; index++) {
+      await put('parked-$index', parked: true);
+    }
+    await put('next-waiter', parked: false);
+    await manager.stageQueuedDownloadsForBackground();
+
+    expect(gateway.startedSpecs, hasLength(1));
+    expect(parkedAccessChecks, 0);
+  });
+
   test(
     'deep persisted queue preserves fresh head, legacy ties and blocked rows',
     () async {

@@ -1,4 +1,5 @@
 // Adapted from Mangayomi's continuous reader behavior (Apache-2.0).
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -58,6 +59,14 @@ List<MangaReaderPageSlice> mangaContinuousPageSlices({
   );
 }
 
+typedef _ContinuousEntryKey = ({
+  int pageCount,
+  bool doublePage,
+  bool? singleFirst,
+  bool? splitRightFirst,
+  int splitRevision,
+});
+
 class MangaContinuousReader extends StatefulWidget {
   const MangaContinuousReader({
     super.key,
@@ -111,6 +120,10 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   late bool _initialJumpPending;
   bool _scheduled = false;
   MangaReaderLoadBatchController? _loadBatches;
+  _ContinuousEntryKey? _entryKey;
+  Map<int, Widget>? _entryDividers;
+  List<_ContinuousEntry>? _projectedEntries;
+  int _splitRevision = 0;
 
   @override
   ScrollController get trailingScrollController => _controller;
@@ -125,6 +138,38 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
       widget.doublePage && widget.scrollDirection == Axis.vertical;
 
   List<_ContinuousEntry> get _entries {
+    final doublePage = _doublePageActive;
+    final splits =
+        !doublePage &&
+        widget.pageBuilder == null &&
+        widget.settings.splitWidePages;
+    final key = (
+      pageCount: widget.pages.length,
+      doublePage: doublePage,
+      singleFirst: doublePage
+          ? widget.settings.doublePageSingleFirstPage
+          : null,
+      splitRightFirst: splits
+          ? widget.reverse ^ widget.settings.dualPageInvert
+          : null,
+      splitRevision: splits ? _splitRevision : 0,
+    );
+    final dividers = widget.sectionDividers;
+    final cached = _projectedEntries;
+    if (cached != null &&
+        _entryKey == key &&
+        mapEquals(_entryDividers, dividers)) {
+      return cached;
+    }
+    _entryKey = key;
+    // Keep an independent snapshot in case an embedding caller mutates its map.
+    _entryDividers = dividers.isEmpty
+        ? const {}
+        : Map<int, Widget>.of(dividers);
+    return _projectedEntries = _buildEntries();
+  }
+
+  List<_ContinuousEntry> _buildEntries() {
     if (_doublePageActive) {
       return <_ContinuousEntry>[
         for (final spread in mangaReaderPageSpreads(
@@ -306,7 +351,10 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
           hasCustomPageBuilder: widget.pageBuilder != null,
         ).length >
         1;
-    if (isSplit(previous) || isSplit(size)) setState(() {});
+    final wasSplit = isSplit(previous);
+    final nowSplit = isSplit(size);
+    if (wasSplit != nowSplit) _splitRevision++;
+    if (wasSplit || nowSplit) setState(() {});
   }
 
   Rect? _sourceRectFor(_ContinuousPagePart part) {

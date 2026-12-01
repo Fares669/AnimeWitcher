@@ -17,6 +17,8 @@ class _Player extends Fake implements media.Player {
   final selections = <media.SubtitleTrack>[];
   final audioSelections = <media.AudioTrack>[];
   final errors = StreamController<String>.broadcast(sync: true);
+  final rates = StreamController<double>.broadcast(sync: true);
+  final rateWrites = <double>[];
   final opens = <String>[];
   media.PlayerState value = const media.PlayerState(
     tracks: media.Tracks(subtitle: [media.SubtitleTrack('1', 'Arabic', 'ar')]),
@@ -30,7 +32,7 @@ class _Player extends Fake implements media.Player {
   media.PlatformPlayer? get platform => null;
   @override
   media.PlayerStream get stream =>
-      _Streams(tracks.stream, positions.stream, errors.stream);
+      _Streams(tracks.stream, positions.stream, errors.stream, rates.stream);
   @override
   Future<void> open(media.Playable playable, {bool play = true}) async {
     opens.add((playable as media.Media).uri);
@@ -49,6 +51,13 @@ class _Player extends Fake implements media.Player {
     value = value.copyWith(track: value.track.copyWith(subtitle: track));
   }
 
+  @override
+  Future<void> setRate(double rate) async {
+    rateWrites.add(rate);
+    value = value.copyWith(rate: rate);
+    rates.add(rate);
+  }
+
   void confirmPlayback() {
     value = value.copyWith(position: const Duration(seconds: 1));
     positions.add(value.position);
@@ -58,11 +67,12 @@ class _Player extends Fake implements media.Player {
     await tracks.close();
     await positions.close();
     await errors.close();
+    await rates.close();
   }
 }
 
 class _Streams extends Fake implements media.PlayerStream {
-  _Streams(this.track, this.position, this.error);
+  _Streams(this.track, this.position, this.error, this.rate);
   @override
   final Stream<media.Track> track;
   @override
@@ -76,7 +86,7 @@ class _Streams extends Fake implements media.PlayerStream {
   @override
   Stream<bool> get buffering => const Stream.empty();
   @override
-  Stream<double> get rate => const Stream.empty();
+  final Stream<double> rate;
   @override
   final Stream<String> error;
   @override
@@ -172,6 +182,30 @@ void main() {
     player.confirmPlayback();
     return player;
   }
+
+  testWidgets('playback speed publishes each real change once', (tester) async {
+    final player = await start();
+    final published = <double>[];
+    final subscription = container.listen(
+      playerControllerProvider,
+      (_, next) => published.add(next.playbackSpeed),
+    );
+    final requests = [for (var i = 0; i < 10; i++) i.isEven ? 2.0 : 1.0];
+    for (final rate in requests) {
+      await controller.setPlaybackSpeed(rate);
+    }
+    debugPrint('PLAYBACK0836_STATE_PUBLICATIONS ${published.length}');
+    expect(player.rateWrites, requests);
+    expect(published, requests);
+
+    // Independent backend updates still reach the controller and UI.
+    player.rates.add(1.5);
+    expect(published.last, 1.5);
+    expect(container.read(playerControllerProvider).playbackSpeed, 1.5);
+    subscription.close();
+    controller.disposeController(player: player);
+    await tester.pump();
+  });
 
   testWidgets('audio failover keeps rendition order and source', (
     tester,

@@ -88,25 +88,34 @@ class _PlatePainter extends BoxPainter {
 
   final _PlateDecoration decoration;
   final Paint _paint = Paint();
-  Rect? _rect;
+  Rect? _localRect;
   late Shader _base;
   late Shader _outer;
   late Shader _inner;
 
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
-    final rect = offset & configuration.size!;
-    if (_rect != rect) {
-      // The design uses absolute Alignment, so these shaders do not depend
-      // on text direction. Keep their geometry until the rectangle changes.
+    final size = configuration.size!;
+    var rect = _localRect;
+    if (rect == null ||
+        rect.width != size.width ||
+        rect.height != size.height) {
+      // Keep native shaders in local coordinates so scrolling or moving
+      // the same-size placeholder does not recreate its three gradients.
+      _localRect = rect = Offset.zero & size;
       _base = decoration.base.createShader(rect);
       _outer = decoration.outerGlow.createShader(rect);
       _inner = decoration.innerGlow.createShader(rect);
-      _rect = rect;
+    }
+    final translated = offset != Offset.zero;
+    if (translated) {
+      canvas.save();
+      canvas.translate(offset.dx, offset.dy);
     }
     canvas.drawRect(rect, _paint..shader = _base);
     canvas.drawRect(rect, _paint..shader = _outer);
     canvas.drawRect(rect, _paint..shader = _inner);
+    if (translated) canvas.restore();
   }
 }
 

@@ -79,14 +79,22 @@ bool _isMangaPageImageHeader(List<int> header) {
     return true;
   }
 
-  if (matches(0, const <int>[0xff, 0xd8, 0xff]) ||
-      matches(0, const <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+  if (header.isEmpty) return false;
+  final matchesCommonImage = switch (header.first) {
+    0xff => matches(0, const <int>[0xff, 0xd8, 0xff]),
+    0x89 => matches(
+      0,
+      const <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    ),
+    71 =>
       matches(0, const <int>[71, 73, 70, 56, 55, 97]) ||
-      matches(0, const <int>[71, 73, 70, 56, 57, 97]) ||
-      (matches(0, const <int>[82, 73, 70, 70]) &&
-          matches(8, const <int>[87, 69, 66, 80]))) {
-    return true;
-  }
+          matches(0, const <int>[71, 73, 70, 56, 57, 97]),
+    82 =>
+      matches(0, const <int>[82, 73, 70, 70]) &&
+          matches(8, const <int>[87, 69, 66, 80]),
+    _ => false,
+  };
+  if (matchesCommonImage) return true;
   if (header.length < 16 || !matches(4, const <int>[102, 116, 121, 112])) {
     return false;
   }

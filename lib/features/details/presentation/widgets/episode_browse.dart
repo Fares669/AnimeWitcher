@@ -46,6 +46,7 @@ List<Episode> browseEpisodes({
   required EpisodeListFilter filter,
   required bool Function(Episode) isWatched,
   required bool Function(Episode) isDownloaded,
+  bool Function(Episode)? matchesSearch,
 }) {
   Iterable<Episode> candidates = ordered;
   if (rangeIndex != null && episodeRangesApply(ordered.length)) {
@@ -54,6 +55,10 @@ List<Episode> browseEpisodes({
       candidates = episodeRowsInRange(ordered, blocks[rangeIndex]);
     }
   }
+  // Narrow the range by text before asking storage about watch/download
+  // state; deep episode searches often leave only one row for that lookup.
+  final search = matchesSearch;
+  if (search != null) candidates = candidates.where(search);
   return <Episode>[
     for (final episode in candidates)
       if (switch (filter) {

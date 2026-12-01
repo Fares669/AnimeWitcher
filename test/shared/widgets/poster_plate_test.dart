@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -87,6 +90,101 @@ void main() {
     expect(tester.getSize(find.byType(PosterPlate)), const Size(120, 180));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'moving and resizing a poster plate preserves its raster output',
+    (tester) async {
+      const seed = 'Frieren at the end of the journey';
+      await tester.pumpWidget(
+        const Center(
+          child: SizedBox(
+            width: 80,
+            height: 110,
+            child: PosterPlate(seed: seed),
+          ),
+        ),
+      );
+      final box = tester.widget<DecoratedBox>(
+        find.descendant(
+          of: find.byType(PosterPlate),
+          matching: find.byType(DecoratedBox),
+        ),
+      );
+      final painter = box.decoration.createBoxPainter();
+      addTearDown(painter.dispose);
+      final hue = PosterPlate.hueOf(seed).toDouble();
+      Color tone(double h, double s, double l) =>
+          HSLColor.fromAHSL(1, h, s, l).toColor();
+      final outerHue = (hue + 140) % 360;
+      final diagonal = (hue + 60) % 360;
+      final inside = tone(hue, .45, .40);
+      final outside = tone(outerHue, .40, .27);
+      final gradients = [
+        LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [tone(diagonal, .30, .15), tone(outerHue, .25, .07)],
+        ),
+        RadialGradient(
+          center: const Alignment(.5, .5),
+          radius: .8,
+          colors: [outside, outside.withAlpha(0)],
+        ),
+        RadialGradient(
+          center: const Alignment(-.5, -.4),
+          radius: .8,
+          colors: [inside, inside.withAlpha(0)],
+        ),
+      ];
+
+      Future<Uint8List> raster(Offset offset, Size size, bool reference) async {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        if (reference) {
+          final rect = offset & size;
+          for (final g in gradients) {
+            canvas.drawRect(rect, Paint()..shader = g.createShader(rect));
+          }
+        } else {
+          painter.paint(canvas, offset, ImageConfiguration(size: size));
+        }
+        final pic = recorder.endRecording();
+        final image = pic.toImageSync(180, 230);
+        pic.dispose();
+        try {
+          final data = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          return data.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          );
+        } finally {
+          image.dispose();
+        }
+      }
+
+      await tester.runAsync(() async {
+        const firstSize = Size(77.0, 115.0);
+        for (final (offset, size) in [
+          (Offset.zero, firstSize),
+          (const Offset(11, 17), firstSize),
+          (const Offset(30, 42), firstSize),
+          (const Offset(8.5, 23.25), firstSize),
+          (const Offset(12.25, 30.75), firstSize),
+          (const Offset(13, 30), const Size(88, 123)),
+        ]) {
+          final actual = await raster(offset, size, false);
+          final expected = await raster(offset, size, true);
+          expect(
+            actual,
+            orderedEquals(expected),
+            reason: 'poster at $offset, $size',
+          );
+        }
+      });
+    },
+  );
 
   testWidgets('same hue reuses a single decoration across builds', (
     tester,
