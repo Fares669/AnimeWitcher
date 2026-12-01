@@ -99,6 +99,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// the opened chapter, with next chapters appended below as reading
   /// reaches them — no chapter jumps, and nothing connected above.
   List<_StreamSegment> _streamSegments = const <_StreamSegment>[];
+  ({String chapterId, int flatStart})? _streamActiveChapterStart;
   List<int> _streamSegmentEnds = const <int>[];
   List<MangaPage>? _streamPageProjection;
   ({String mangaName, Map<int, Widget> dividers})? _streamDividerProjection;
@@ -286,6 +287,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   // have already been snapshotted by the anchor or fetchChapterPages.
   void _replaceStreamSegments(List<_StreamSegment> segments) {
     _streamSegments = segments;
+    _streamActiveChapterStart = null;
     var offset = 0;
     _streamSegmentEnds = [
       for (final segment in segments) offset += segment.pages.length,
@@ -313,12 +315,25 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// The flattened page index reading should start from: the controller's
   /// page inside its own segment of the stream.
   int get _streamInitialFlatPage {
+    final chapterId = _controller.currentChapter.id;
+    final page = _controller.pageIndex;
+    final previous = _streamActiveChapterStart;
+    if (previous != null && previous.chapterId == chapterId) {
+      return previous.flatStart + page;
+    }
+    var start = 0;
     for (var i = 0; i < _streamSegments.length; i++) {
-      if (_streamSegments[i].chapter.id == _controller.currentChapter.id) {
-        return _streamSegmentStart(i) + _controller.pageIndex;
+      if (_streamSegments[i].chapter.id == chapterId) {
+        start = _streamSegmentStart(i);
+        break;
       }
     }
-    return _controller.pageIndex;
+    // Progress tends to stay inside one chapter. Cache only that chapter's
+    // starting offset; appending or replacing the stream invalidates it.
+    if (_streamSegments.length > 8) {
+      _streamActiveChapterStart = (chapterId: chapterId, flatStart: start);
+    }
+    return start + page;
   }
 
   Map<int, Widget> _streamDividers() {

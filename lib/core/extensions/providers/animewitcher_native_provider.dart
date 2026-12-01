@@ -2286,20 +2286,21 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final now = DateTime.now();
     final cached = _allSeasonsCache;
     if (!refresh && cached != null && _allSeasonsExpiresAt.isAfter(now)) {
-      return List<String>.unmodifiable(cached);
+      return cached;
     }
 
     final fields = await _firestoreDocumentFields('Settings/all_seasons');
-    final values = _list(fields['all_seasons'])
-        .map<String>(_text)
-        .where((value) => value.isNotEmpty)
-        .toSet()
-        .toList(growable: false);
+    final values = List<String>.unmodifiable(
+      _list(fields['all_seasons'])
+          .map<String>(_text)
+          .where((value) => value.isNotEmpty)
+          .toSet(),
+    );
     if (values.isNotEmpty) {
       _allSeasonsCache = values;
       _allSeasonsExpiresAt = now.add(_remoteConstantsTtl);
     }
-    return List<String>.unmodifiable(values);
+    return values;
   }
 
   Future<ProviderMediaPage> getSeasonPage(

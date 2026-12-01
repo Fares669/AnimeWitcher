@@ -1,4 +1,6 @@
 import '../../../core/utils/artwork_quality.dart';
+
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -33,6 +35,8 @@ class _AnimeWitcherProfileEditScreenState
   late final TextEditingController _countryController;
   late final TextEditingController _birthYearController;
   Uint8List? _avatarBytes;
+  Object? _currentLocalAvatarKey;
+  final _retiredLocalAvatars = <Object, Timer>{};
   Uint8List? _coverBytes;
   bool _saving = false;
   bool _preparingImage = false;
@@ -52,6 +56,13 @@ class _AnimeWitcherProfileEditScreenState
   @override
   void dispose() {
     _readingImage?.cancel();
+    for (final entry in _retiredLocalAvatars.entries) {
+      entry.value.cancel();
+      imageCache.evict(entry.key);
+    }
+    _retiredLocalAvatars.clear();
+    final current = _currentLocalAvatarKey;
+    if (current != null) imageCache.evict(current);
     _nameController.dispose();
     _bioController.dispose();
     _countryController.dispose();
@@ -159,7 +170,7 @@ class _AnimeWitcherProfileEditScreenState
     final coverUrl = widget.profile.coverUrl?.trim() ?? '';
     final avatarUrl = widget.profile.photoUrl?.trim() ?? '';
     final ImageProvider<Object>? avatarImage = _avatarBytes != null
-        ? AccountProfileAvatar(MemoryImage(_avatarBytes!))
+        ? _localAvatarImage(context, _avatarBytes!)
         : avatarUrl.isEmpty
         ? null
         : AccountProfileAvatar(NetworkImage(avatarUrl));
@@ -276,6 +287,31 @@ class _AnimeWitcherProfileEditScreenState
         ],
       ),
     );
+  }
+
+  AccountProfileAvatar _localAvatarImage(
+    BuildContext context,
+    Uint8List bytes,
+  ) {
+    final image = AccountProfileAvatar(MemoryImage(bytes));
+    // MemoryImage supplies a synchronous, configuration-independent source
+    // key. The avatar wrapper adds the local display density to that key.
+    unawaited(
+      image.obtainKey(createLocalImageConfiguration(context)).then((key) {
+        if (!mounted) return;
+      final previous = _currentLocalAvatarKey;
+        if (previous == key) return;
+        _retiredLocalAvatars.remove(key)?.cancel();
+        _currentLocalAvatarKey = key;
+        if (previous == null) return;
+        // CircleAvatar can still paint its old foreground during the tween.
+        _retiredLocalAvatars[previous] = Timer(kThemeChangeDuration * 2, () {
+          _retiredLocalAvatars.remove(previous);
+          imageCache.evict(previous);
+        });
+      }),
+    );
+    return image;
   }
 
   Widget _coverPlaceholder(ColorScheme colors) {

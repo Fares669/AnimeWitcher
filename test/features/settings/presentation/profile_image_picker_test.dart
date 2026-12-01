@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/utils/account_profile_avatar.dart';
 import 'package:animewitcher/features/settings/presentation/account_management_screens.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
@@ -10,6 +11,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 final class _SelectedImage extends PlatformFile {
   _SelectedImage(this.bytes);
@@ -19,6 +21,9 @@ final class _SelectedImage extends PlatformFile {
 
   @override
   int lengthSync() => bytes.length;
+
+  @override
+  Uri get uri => Uri.file('/test/profile-preview.png');
 
   @override
   Stream<Uint8List> readAsByteStream() async* {
@@ -160,6 +165,93 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('replaced private avatars leave no editor cache entries', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0092_BASELINE');
+    tester.view.physicalSize = const Size(800, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+    addTearDown(
+      () => imageCache
+        ..clear()
+        ..clearLiveImages(),
+    );
+    await showProfile(tester);
+
+    Future<void> waitFor(bool Function() ready) async {
+      for (var i = 0; i < 500 && !ready(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(ready(), isTrue);
+    }
+
+    final keys = <Object>[];
+    AccountProfileAvatar? previous;
+    final avatar = find.byType(CircleAvatar);
+    for (final red in [37, 103, 207]) {
+      final image = img.Image(width: 132, height: 126, numChannels: 3);
+      img.fill(image, color: img.ColorRgb8(red, 70, 91));
+      final selected = _SelectedImage(img.encodePng(image));
+      picker.result = selected;
+      await tester.tap(find.byTooltip('تغيير صورة الحساب'));
+      await tester.pump();
+      final use = find.widgetWithText(FilledButton, 'استخدام الصورة');
+      await waitFor(
+        () =>
+            use.evaluate().isNotEmpty &&
+            tester.widget<FilledButton>(use).onPressed != null,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(use);
+      await waitFor(() {
+        final avatars = avatar.evaluate();
+        if (avatars.length != 1) return false;
+        final provider = tester.widget<CircleAvatar>(avatar).foregroundImage;
+        return provider is AccountProfileAvatar && provider != previous;
+      });
+      await tester.pumpAndSettle();
+      final provider =
+          tester.widget<CircleAvatar>(avatar).foregroundImage!
+              as AccountProfileAvatar;
+      final decoded = img.decodeJpg((provider.source as MemoryImage).bytes)!;
+      expect(decoded.getPixel(0, 0).r, closeTo(red, 3));
+      previous = provider;
+      await tester.runAsync(
+        () => precacheImage(
+          provider,
+          tester.element(avatar),
+        ).timeout(const Duration(seconds: 9)),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      final key = await provider.obtainKey(
+        createLocalImageConfiguration(tester.element(avatar)),
+      );
+      keys.add(key);
+      expect(imageCache.statusForKey(key).keepAlive, isTrue);
+      for (final old in keys.take(keys.length - 1)) {
+        expect(imageCache.statusForKey(old).keepAlive, baseline);
+      }
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    final retained = keys
+        .where((key) => imageCache.statusForKey(key).keepAlive)
+        .length;
+    debugPrint('ARTWORK_0092_EDIT_CACHE afterClose=$retained');
+    expect(retained, baseline ? 3 : 0);
+    expect(keys.toSet(), hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('one system picker opens for two same-frame actions', (
     tester,

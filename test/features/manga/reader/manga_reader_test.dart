@@ -1323,6 +1323,67 @@ void main() {
       fail('webtoon stream did not reach the expected state');
     }
 
+    testWidgets('long connected reader keeps the active chapter start exact', (
+      tester,
+    ) async {
+      final factoryFixture = await writeBmpPages(tester);
+      final originalPaths = PathProviderPlatform.instance;
+      addTearDown(() => PathProviderPlatform.instance = originalPaths);
+      PathProviderPlatform.instance = _ReaderCachePathProvider(
+        factoryFixture.createTempSync('long-connected').path,
+      );
+      final provider = _LocalStreamProvider(factoryFixture);
+      final chapters = [
+        for (var i = 1; i <= 12; i++)
+          MangaChapter(
+            id: 'long-$i',
+            mangaId: 'm1',
+            url: 'https://example.test/long/$i',
+            name: 'Chapter $i',
+            number: i.toDouble(),
+          ),
+      ];
+      await pumpStreamScreen(tester, provider, chapters.first, chapters: chapters);
+      var reader = await webtoonWhen(tester, (r) => r.pages.length == 3);
+      final controller = reader.controller;
+      final state = tester.state(find.byType(MangaWebtoonReader));
+      for (var i = 2; i <= chapters.length; i++) {
+        reader.onTrailingAdvance!();
+        reader = await webtoonWhen(tester, (r) => r.pages.length == i * 3);
+        expect(reader.controller, same(controller));
+        expect(tester.state(find.byType(MangaWebtoonReader)), same(state));
+      }
+      final pages = reader.pages;
+      final seams = [for (var i = 1; i < chapters.length; i++) i * 3];
+      expect(reader.sectionDividers.keys, seams);
+      expect(reader.onTrailingAdvance, isNull);
+
+      const tail = 33;
+      reader.onPageChanged(tail + 1);
+      reader = await webtoonWhen(tester, (r) => r.initialPage == tail + 1);
+      debugPrintSynchronously('READER0607 HOT_BEGIN');
+      for (var cycle = 0; cycle < 20; cycle++) {
+        final page = tail + (cycle % 2);
+        reader.onPageChanged(page);
+        reader = await webtoonWhen(tester, (r) => r.initialPage == page);
+        expect(reader.pages, same(pages));
+        expect(reader.sectionDividers.keys, seams);
+        expect(tester.state(find.byType(MangaWebtoonReader)), same(state));
+      }
+      debugPrintSynchronously('READER0607 HOT_END');
+
+      for (final page in [3, 18, 35, 0, 34]) {
+        reader.onPageChanged(page);
+        reader = await webtoonWhen(tester, (r) => r.initialPage == page);
+        expect(reader.pages, same(pages));
+        expect(reader.controller, same(controller));
+      }
+      expect(pages.map((p) => p.index), [for (var i = 0; i < 12; i++) ...[0, 1, 2]]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 35)));
+    }, timeout: const Timeout(Duration(seconds: 85)));
+
     testWidgets('mock remote Webtoon paints and reopens with a warm disk cache', (
       tester,
     ) async {

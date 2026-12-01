@@ -6,6 +6,7 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 
 class _TestStorageService extends StorageService {
@@ -196,6 +197,59 @@ Map<String, String> _queryParams(RequestOptions options) {
 }
 
 void main() {
+  test('warm native season archive reuses its immutable ordered snapshot',
+      () async {
+    const baseline = bool.fromEnvironment('NAV_MEASURE_0784_BASELINE');
+    final labels = [for (var index = 0; index < 300; index++) 'موسم ${index + 1}'];
+    var response = [...labels, '', labels.first];
+    var requests = 0;
+    final dio = Dio();
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      expect(options.uri.path, endsWith('/Settings/all_seasons'));
+      requests++;
+      handler.resolve(Response(
+        requestOptions: options,
+        statusCode: 200,
+        data: {
+          'fields': {
+            'all_seasons': {
+              'arrayValue': {'values': response.map(_stringField).toList()},
+            },
+          },
+        },
+      ));
+    }));
+    final provider = _provider(dio);
+    final original = await provider.getAllSeasons();
+    expect(original, labels);
+    expect(() => original[0] = 'changed', throwsUnsupportedError);
+    final warm = [for (var i = 0; i < 6; i++) await provider.getAllSeasons()];
+    expect(warm, everyElement(labels));
+    final separate = warm.where((value) => !identical(value, original)).length;
+    debugPrintSynchronously('NAV0784 WARM_ARCHIVE_COPIES $separate');
+    expect(separate, baseline ? 6 : 0);
+    expect(requests, 1);
+
+    // Empty data does not become a fresh cache entry. A real refresh swaps
+    // the snapshot without altering the previously returned immutable list.
+    response = [];
+    expect(await provider.getAllSeasons(refresh: true), isEmpty);
+    expect(await provider.getAllSeasons(), labels);
+    response = ['خريف', 'شتاء', 'خريف'];
+    final next = await provider.getAllSeasons(refresh: true);
+    expect(next, ['خريف', 'شتاء']);
+    expect(() => next.add('changed'), throwsUnsupportedError);
+    expect(original, labels);
+    expect(requests, 3);
+
+    response = [];
+    final fresh = _provider(dio);
+    expect(await fresh.getAllSeasons(), isEmpty);
+    response = ['ربيع'];
+    expect(await fresh.getAllSeasons(), ['ربيع']);
+    expect(requests, 5);
+  });
+
   test('season config uses Settings JSON seasons.past/current/next as-is',
       () async {
     final stub = _stubDio();
