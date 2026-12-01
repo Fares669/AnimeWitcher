@@ -168,11 +168,10 @@ final homeMalRankingPageProvider =
       final storage = ref.read(storageServiceProvider);
       // Older snapshots did not preserve the source cursor after sparse pages.
       final key = 'mal_ranking_anilist_10_page_${ranking.name}';
-      var kept = _readKeptPage(storage, key);
-      if (malArtworkUnreachable.value &&
-          kept?.items.any((item) => isMalArtworkUrl(item.posterUrl)) == true) {
-        kept = null;
-      }
+      // Capture the same offline snapshot and artwork policy when the request
+      // starts, but leave JSON parsing and card allocation off the online path.
+      final keptJson = _readKeptPageJson(storage, key);
+      final blocksMalArtwork = malArtworkUnreachable.value;
 
       try {
         var offset = 0;
@@ -196,7 +195,12 @@ final homeMalRankingPageProvider =
           offset = page.nextOffset;
         }
       } catch (_) {
-        if (kept != null) return kept;
+        final kept = _decodeKeptPage(keptJson);
+        if (kept != null &&
+            (!blocksMalArtwork ||
+                !kept.items.any((item) => isMalArtworkUrl(item.posterUrl)))) {
+          return kept;
+        }
       }
       return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
     });
@@ -208,10 +212,17 @@ final malRankingProvider =
           (await ref.watch(homeMalRankingPageProvider(ranking).future)).items,
     );
 
-ProviderMediaPage? _readKeptPage(StorageService storage, String key) {
+String? _readKeptPageJson(StorageService storage, String key) {
   try {
-    final raw = storage.getString(key);
-    if (raw == null || raw.isEmpty) return null;
+    return storage.getString(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+ProviderMediaPage? _decodeKeptPage(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  try {
     final decoded = jsonDecode(raw);
     final items = decoded is Map ? decoded['items'] : null;
     if (items is! List ||

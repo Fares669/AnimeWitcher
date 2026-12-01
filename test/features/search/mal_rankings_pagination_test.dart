@@ -8,6 +8,7 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/network/dio_client_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -71,9 +72,10 @@ class _Manager extends ExtensionManager {
 }
 
 class _RankingsAdapter implements HttpClientAdapter {
-  _RankingsAdapter(this.respond);
+  _RankingsAdapter(this.respond, {this.statusCode});
 
   final Map<String, dynamic> Function(RequestOptions) respond;
+  final int Function()? statusCode;
   final requests = <RequestOptions>[];
 
   @override
@@ -85,7 +87,7 @@ class _RankingsAdapter implements HttpClientAdapter {
     requests.add(options);
     return ResponseBody.fromString(
       jsonEncode(respond(options)),
-      200,
+      statusCode?.call() ?? 200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
       },
@@ -106,6 +108,20 @@ Map<String, dynamic> _rankingPage(List<int> ids, {required bool hasMore}) => {
     },
   },
 };
+
+const _keptTopKey = 'mal_ranking_anilist_10_page_top';
+
+String _keptTop(String title, {String poster = ''}) => jsonEncode({
+  'items': [
+    MultimediaItem(
+      title: title,
+      url: 'https://animewitcher.com/watch/11',
+      posterUrl: poster,
+    ).toJson(),
+  ],
+  'nextOffset': 20,
+  'hasMore': false,
+});
 
 void main() {
   test('native ranking is hidden when another anime provider is active', () async {
@@ -222,6 +238,88 @@ void main() {
       expect(seed.items.single.title, 'Kept rank eleven');
       expect(seed.nextOffset, 20);
       expect(seed.hasMore, isFalse);
+    },
+  );
+
+  test(
+    'ranking fallback uses the request-start snapshot and artwork policy',
+    () async {
+      final oldReachability = malArtworkUnreachable.value;
+      addTearDown(() => malArtworkUnreachable.value = oldReachability);
+      for (final blockedAtStart in [false, true]) {
+        malArtworkUnreachable.value = blockedAtStart;
+        final storage = _Storage();
+        storage.values[_keptTopKey] = _keptTop(
+          'Original cached title',
+          poster: 'https://cdn.myanimelist.net/images/anime/test.jpg',
+        );
+        final adapter = _RankingsAdapter((_) {
+          // A refresh or host probe may publish a new snapshot while the old
+          // request is in flight. Its fallback keeps the original generation.
+          storage.values[_keptTopKey] = _keptTop('New concurrent cached title');
+          malArtworkUnreachable.value = !blockedAtStart;
+          throw StateError('offline');
+        });
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            activeProviderProvider.overrideWithValue(_Catalogue({})),
+            dioClientProvider.overrideWithValue(
+              Dio()..httpClientAdapter = adapter,
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final page = await container.read(
+          homeMalRankingPageProvider(MalRanking.top).future,
+        );
+        expect(
+          page.items.map((item) => item.title),
+          blockedAtStart ? <String>[] : ['Original cached title'],
+        );
+        expect(page.nextOffset, blockedAtStart ? 0 : 20);
+        expect(page.hasMore, isFalse);
+      }
+    },
+  );
+
+  test(
+    'unauthorized ranking falls back, retains previous title, then refreshes',
+    () async {
+      final storage = _Storage();
+      storage.values[_keptTopKey] = _keptTop('Kept during retry');
+      var status = 401;
+      final adapter = _RankingsAdapter(
+        (_) => _rankingPage([1], hasMore: true),
+        statusCode: () => status,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          activeProviderProvider.overrideWithValue(_Catalogue({1})),
+          dioClientProvider.overrideWithValue(
+            Dio()..httpClientAdapter = adapter,
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final provider = homeMalRankingPageProvider(MalRanking.top);
+      final subscription = container.listen(provider, (_, _) {});
+      addTearDown(subscription.close);
+      final kept = await container.read(provider.future);
+      expect(kept.items.single.title, 'Kept during retry');
+      expect(kept.nextOffset, 20);
+      expect(kept.hasMore, isFalse);
+
+      status = 200;
+      final refreshing = container.refresh(provider.future);
+      expect(container.read(provider).value, same(kept));
+      final fresh = await refreshing;
+      expect(fresh.items.single.title, 'Anime 1');
+      expect(fresh.nextOffset, 10);
+      expect(fresh.hasMore, isTrue);
+      expect(adapter.requests, hasLength(2));
+      expect(storage.values[_keptTopKey], contains('Anime 1'));
     },
   );
 
