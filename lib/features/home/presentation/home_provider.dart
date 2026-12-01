@@ -136,12 +136,16 @@ class HomeData extends _$HomeData {
             entry.key: entry.value.map((item) => item.toJson()).toList(),
         },
       });
-      unawaited(
-        ref
-            .read(storageServiceProvider)
-            .setString(_snapshotKey(packageName), encoded)
-            .catchError((_) {}),
-      );
+      final storage = ref.read(storageServiceProvider);
+      final key = _snapshotKey(packageName);
+      try {
+        // Compare the full serialized snapshot, not MultimediaItem equality,
+        // which intentionally excludes some metadata rendered on Home.
+        if (storage.getString(key) == encoded) return;
+      } catch (_) {
+        // An older malformed entry should still be replaced below.
+      }
+      unawaited(storage.setString(key, encoded).catchError((_) {}));
     } catch (_) {}
   }
 

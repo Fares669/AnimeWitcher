@@ -286,10 +286,14 @@ class ArtworkFallbackService {
       // One query answers both: the ids waiting for a poster and the ids
       // waiting for a banner go out together, since AniList returns each
       // media's cover and banner in the same record.
-      final ids = <int>{
-        ..._pendingIds,
-        ..._pendingBanners,
-      }.take(_idsPerQuery).toList();
+      final ids = _pendingIds.take(_idsPerQuery).toList();
+      if (ids.length < _idsPerQuery) {
+        for (final id in _pendingBanners) {
+          if (_pendingIds.contains(id)) continue;
+          ids.add(id);
+          if (ids.length == _idsPerQuery) break;
+        }
+      }
       final waiting = <int>{
         for (final id in ids)
           if (_pendingIds.remove(id)) id,
@@ -339,35 +343,30 @@ class ArtworkFallbackService {
 
     if (_disposed) return;
 
-    // AniList did not know these; AniZip and Kitsu are the last places worth
-    // asking, and only for the handful that are still missing.
-    final missing = waiting.where((id) => !found.containsKey(id)).toList();
+    // A title that needs both kinds of artwork should only fetch each
+    // fallback endpoint once. Pass only the missing kinds so a lone request
+    // does not fetch or parse unasked-for artwork.
+    final missing = <({int id, bool cover, bool banner})>[];
+    for (final id in ids) {
+      final cover = waiting.contains(id) && !found.containsKey(id);
+      final banner = bannerWaiting.contains(id) && !banners.containsKey(id);
+      if (cover || banner) missing.add((id: id, cover: cover, banner: banner));
+    }
     if (missing.isNotEmpty) {
       final extra = await Future.wait(
-        missing.map((id) => _aniZipPoster(id).catchError((Object _) => null)),
-      );
-      for (var i = 0; i < missing.length; i++) {
-        final url = extra[i];
-        if (url != null && url.isNotEmpty) found[missing[i]] = url;
-      }
-    }
-
-    if (_disposed) return;
-
-    // Anything still without a banner is worth one more ask: AniZip's
-    // mapping carries TheTVDB's backgrounds, and Kitsu's cover behind that.
-    final needBanner = bannerWaiting
-        .where((id) => !banners.containsKey(id))
-        .toList();
-    if (needBanner.isNotEmpty) {
-      final extra = await Future.wait(
-        needBanner.map(
-          (id) => _aniZipBanner(id).catchError((Object _) => null),
+        missing.map(
+          (need) => _aniZipArtwork(
+            need.id,
+            needCover: need.cover,
+            needBanner: need.banner,
+          ).catchError((Object _) => (cover: null, banner: null)),
         ),
       );
-      for (var i = 0; i < needBanner.length; i++) {
-        final url = extra[i];
-        if (url != null && url.isNotEmpty) banners[needBanner[i]] = url;
+      for (var i = 0; i < missing.length; i++) {
+        final id = missing[i].id;
+        final (cover: cover, banner: banner) = extra[i];
+        if (cover != null && cover.isNotEmpty) found[id] = cover;
+        if (banner != null && banner.isNotEmpty) banners[id] = banner;
       }
     }
 
@@ -628,46 +627,57 @@ class ArtworkFallbackService {
 
   // ------------------------------------------------------- AniZip and Kitsu
 
-  Future<String?> _aniZipPoster(int malId) async {
-    final mapping = await _dio.get<Map<String, dynamic>>(
-      'https://api.ani.zip/mappings',
-      queryParameters: <String, dynamic>{'mal_id': malId},
-    );
-    final data = mapping.data;
-    if (data == null) return null;
-
-    // AniZip's own poster sits on TheTVDB, which refuses some requests, so
-    // Kitsu is asked first and TheTVDB kept as the last thing to try.
-    final kitsuId = (data['mappings'] as Map?)?['kitsu_id'];
-    final kitsu = kitsuId is num ? kitsuId.toInt() : null;
-    if (kitsu != null && kitsu > 0) {
-      final poster = await _kitsuPoster(kitsu);
-      if (poster != null) return poster;
+  Future<({String? cover, String? banner})> _aniZipArtwork(
+    int malId, {
+    required bool needCover,
+    required bool needBanner,
+  }) async {
+    final Map<String, dynamic>? data;
+    try {
+      final mapping = await _dio.get<Map<String, dynamic>>(
+        'https://api.ani.zip/mappings',
+        queryParameters: <String, dynamic>{'mal_id': malId},
+      );
+      data = mapping.data;
+    } catch (e) {
+      if (kDebugMode) debugPrint('[Artwork] AniZip lookup failed: $e');
+      return (cover: null, banner: null);
     }
-    return _posterFromImages(data['images']);
-  }
+    if (data == null || _disposed) return (cover: null, banner: null);
 
-  /// The wide art AniZip knows about: TheTVDB's own backgrounds first, then
-  /// Kitsu's cover, which is the same shape.
-  Future<String?> _aniZipBanner(int malId) async {
-    final mapping = await _dio.get<Map<String, dynamic>>(
-      'https://api.ani.zip/mappings',
-      queryParameters: <String, dynamic>{'mal_id': malId},
-    );
-    final data = mapping.data;
-    if (data == null) return null;
-
-    final fromImages = _imageOfType(data['images'], const <String>[
-      'fanart',
-      'background',
-      'banner',
-    ]);
-    if (fromImages != null) return fromImages;
-
-    final kitsuId = (data['mappings'] as Map?)?['kitsu_id'];
+    // AniZip's TVDB backgrounds lead for banners; Kitsu leads for posters
+    // since TVDB sometimes refuses poster requests.
+    final images = data['images'];
+    final banner = needBanner
+        ? _imageOfType(images, const ['fanart', 'background', 'banner'])
+        : null;
+    final needKitsuCover = needBanner && banner == null;
+    final mappings = data['mappings'];
+    final kitsuId = mappings is Map ? mappings['kitsu_id'] : null;
     final kitsu = kitsuId is num ? kitsuId.toInt() : null;
-    if (kitsu != null && kitsu > 0) return _kitsuCover(kitsu);
-    return null;
+    final attributes =
+        kitsu != null && kitsu > 0 && (needCover || needKitsuCover)
+        ? await _kitsuAttributes(kitsu)
+        : null;
+    return (
+      cover: needCover
+          ? _kitsuImage(attributes?['posterImage'], const [
+                  'large',
+                  'original',
+                  'medium',
+                ]) ??
+                _imageOfType(images, const ['poster'])
+          : null,
+      banner:
+          banner ??
+          (needKitsuCover
+              ? _kitsuImage(attributes?['coverImage'], const [
+                  'original',
+                  'large',
+                  'small',
+                ])
+              : null),
+    );
   }
 
   /// The first image whose `coverType` is one of [types], in that order.
@@ -684,7 +694,7 @@ class ArtworkFallbackService {
     return null;
   }
 
-  Future<String?> _kitsuCover(int kitsuId) async {
+  Future<Map?> _kitsuAttributes(int kitsuId) async {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         'https://kitsu.app/api/edge/anime/$kitsuId',
@@ -692,49 +702,20 @@ class ArtworkFallbackService {
           headers: <String, String>{'Accept': 'application/vnd.api+json'},
         ),
       );
-      final cover =
-          ((response.data?['data'] as Map?)?['attributes']
-              as Map?)?['coverImage'];
-      if (cover is! Map) return null;
-      for (final size in const <String>['original', 'large', 'small']) {
-        final url = '${cover[size] ?? ''}'.trim();
-        if (url.isNotEmpty) return url;
-      }
+      final data = response.data?['data'];
+      final attributes = data is Map ? data['attributes'] : null;
+      return attributes is Map ? attributes : null;
     } catch (e) {
-      if (kDebugMode) debugPrint('[Artwork] Kitsu cover lookup failed: $e');
+      if (kDebugMode) debugPrint('[Artwork] Kitsu lookup failed: $e');
+      return null;
     }
-    return null;
   }
 
-  String? _posterFromImages(Object? images) {
-    if (images is! List) return null;
-    for (final raw in images) {
-      if (raw is! Map) continue;
-      if ('${raw['coverType']}'.toLowerCase() != 'poster') continue;
-      final url = '${raw['url']}'.trim();
+  String? _kitsuImage(Object? image, List<String> sizes) {
+    if (image is! Map) return null;
+    for (final size in sizes) {
+      final url = '${image[size] ?? ''}'.trim();
       if (url.isNotEmpty) return url;
-    }
-    return null;
-  }
-
-  Future<String?> _kitsuPoster(int kitsuId) async {
-    try {
-      final response = await _dio.get<Map<String, dynamic>>(
-        'https://kitsu.app/api/edge/anime/$kitsuId',
-        options: Options(
-          headers: <String, String>{'Accept': 'application/vnd.api+json'},
-        ),
-      );
-      final poster =
-          ((response.data?['data'] as Map?)?['attributes']
-              as Map?)?['posterImage'];
-      if (poster is! Map) return null;
-      for (final size in const <String>['large', 'original', 'medium']) {
-        final url = '${poster[size] ?? ''}'.trim();
-        if (url.isNotEmpty) return url;
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('[Artwork] Kitsu poster lookup failed: $e');
     }
     return null;
   }

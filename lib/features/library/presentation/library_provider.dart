@@ -19,6 +19,7 @@ import '../../../../core/storage/storage_service.dart';
 import '../../../../core/storage/witanime_library_service.dart';
 import './library_auth.dart';
 import './library_media_kind.dart';
+import './library_page_identity_index.dart';
 import './library_state.dart';
 
 part 'library_provider.g.dart';
@@ -58,6 +59,7 @@ class Library extends _$Library {
   static const int pageSize = 30;
 
   final _pages = <String, _LibraryShelfCursorState>{};
+  final _pageIdentityIndex = LibraryPageIdentityIndex<MultimediaItem>();
   final _confirmedCounts = <String, Map<LibraryCategory, int>>{};
   final _countRequests = <String, Future<void>>{};
   final _inFlightCountDeltas = <String, Map<LibraryCategory, int>>{};
@@ -598,6 +600,7 @@ class Library extends _$Library {
         return;
       }
 
+      _pageIdentityIndex.invalidate(page.items);
       if (page.receivedRemotePage &&
           page.visibleLimit > pageSize &&
           page.items.length > pageSize) {
@@ -723,10 +726,12 @@ class Library extends _$Library {
           page.mutationVersion != mutationVersion) {
         return;
       }
-      final seen = page.items.map((item) => _mediaIdentity(item.url)).toSet();
-      for (final item in result.items) {
-        if (seen.add(_mediaIdentity(item.url))) page.items.add(item);
-      }
+      _pageIdentityIndex.append(
+        page.items,
+        result.items,
+        (item) => _mediaIdentity(item.url),
+        hasMore: result.hasMore,
+      );
       page.cursor = result.nextCursor;
       page.hasMore = result.hasMore;
       page.visibleLimit = page.items.length;
@@ -907,6 +912,7 @@ class Library extends _$Library {
     final page = _page(kind, category);
     final id = _mediaIdentity(item.url);
     final hadItem = page.items.any((row) => _mediaIdentity(row.url) == id);
+    _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
     page.items.insert(0, item);
@@ -925,6 +931,7 @@ class Library extends _$Library {
   ) {
     final page = _page(kind, category);
     final id = _mediaIdentity(url);
+    _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
     _adjustCategoryCount(kind, category, -1);

@@ -726,19 +726,18 @@ class SearchSuggestionController extends _$SearchSuggestionController {
     inFlight?.cancel();
   }
 
-  void _restartForCatalogChange() {
-    final query = state.query;
-    clear();
-    onQueryChanged(query);
-  }
+  void _restartForCatalogChange() => _applyQuery(state.query, force: true);
 
-  void onQueryChanged(String query) {
-    if (query == state.query) return;
+  void onQueryChanged(String query) => _applyQuery(query);
+
+  void _applyQuery(String query, {bool force = false}) {
+    if (!force && query == state.query) return;
 
     final generation = ++_generation;
     _cancelPendingWork();
-    final trimmed = query.trim();
-    if (trimmed.length < 2) {
+    if (query.trim().length < 2) {
+      // A catalog change does not change an already empty short-query view.
+      if (force) return;
       state = state.copyWith(
         query: query,
         suggestions: const [],

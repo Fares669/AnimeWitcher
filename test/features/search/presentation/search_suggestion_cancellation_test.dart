@@ -727,16 +727,24 @@ void main() {
         ],
       );
       if (reset != _Reset.dispose) addTearDown(container.dispose);
+      final transitions = <SearchSuggestionState>[];
       final subscription = container.listen(
         searchSuggestionControllerProvider,
-        (_, _) {},
+        (_, next) => transitions.add(next),
       );
       addTearDown(subscription.close);
       final controller = container.read(
         searchSuggestionControllerProvider.notifier,
       );
+      if (reset == _Reset.account) {
+        controller.onQueryChanged('x');
+        transitions.clear();
+        container.read(accountDataRevisionProvider.notifier).bump();
+        expect(transitions, isEmpty, reason: 'short-query state is unchanged');
+      }
       controller.onQueryChanged(_oldQuery);
       await tester.pump(const Duration(milliseconds: 351));
+      transitions.clear();
       final (token, oldBody) = original.calls.single;
       expect(token, isNotNull);
       expect(token!.isCancelled, isFalse);
@@ -758,6 +766,14 @@ void main() {
           container.dispose();
       }
       expect(token.isCancelled, isTrue);
+      if (reset == _Reset.account ||
+          reset == _Reset.provider ||
+          reset == _Reset.domain) {
+        expect(transitions, hasLength(1));
+        expect(transitions.single.query, _oldQuery);
+        expect(transitions.single.isLoading, isTrue);
+        expect(transitions.single.hasResults, isFalse);
+      }
       await tester.pump(const Duration(milliseconds: 351));
       final nextProvider = reset == _Reset.account
           ? original

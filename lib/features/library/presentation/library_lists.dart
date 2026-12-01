@@ -10,6 +10,7 @@ import '../../../core/storage/library_category.dart';
 import '../../../core/storage/storage_service.dart';
 import 'history_provider.dart';
 import 'library_media_kind.dart';
+import 'library_title_sort.dart';
 
 /// The name of [category] as the [kind] half of the library says it.
 String libraryCategoryLabel(
@@ -85,18 +86,13 @@ List<MultimediaItem> sortLibraryItems(
   List<MultimediaItem> items,
   LibrarySort sort,
 ) {
-  final sorted = List<MultimediaItem>.of(items);
-  switch (sort) {
-    case LibrarySort.added:
-      break;
-    case LibrarySort.name:
-      sorted.sort(
-        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-      );
-    case LibrarySort.year:
-      sorted.sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0));
-  }
-  return sorted;
+  return switch (sort) {
+    LibrarySort.added => List<MultimediaItem>.of(items),
+    LibrarySort.name => sortLibraryRowsByTitle(items, (item) => item.title),
+    LibrarySort.year => List<MultimediaItem>.of(
+      items,
+    )..sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0)),
+  };
 }
 
 /// [history] in [sort] order; "latest added" is latest watched.
@@ -104,19 +100,18 @@ List<HistoryItem> sortLibraryHistory(
   List<HistoryItem> history,
   LibrarySort sort,
 ) {
-  final sorted = List<HistoryItem>.of(history);
-  switch (sort) {
-    case LibrarySort.added:
-      sorted.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    case LibrarySort.name:
-      sorted.sort(
-        (a, b) =>
-            a.item.title.toLowerCase().compareTo(b.item.title.toLowerCase()),
-      );
-    case LibrarySort.year:
-      sorted.sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0));
-  }
-  return sorted;
+  return switch (sort) {
+    LibrarySort.added => List<HistoryItem>.of(
+      history,
+    )..sort((a, b) => b.timestamp.compareTo(a.timestamp)),
+    LibrarySort.name => sortLibraryRowsByTitle(
+      history,
+      (entry) => entry.item.title,
+    ),
+    LibrarySort.year => List<HistoryItem>.of(
+      history,
+    )..sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0)),
+  };
 }
 
 /// Search all shelf titles with the same case-insensitive query words.

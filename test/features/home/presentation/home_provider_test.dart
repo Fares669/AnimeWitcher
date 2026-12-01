@@ -4,17 +4,21 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/memory_storage_service.dart';
+
 class _FakeHomeSource extends AnimeWitcherProvider {
   _FakeHomeSource({this.homeDelay = Duration.zero});
 
   Duration homeDelay;
   int homeCalls = 0;
+  int displayedYear = 2025;
 
   @override
   String get packageName => 'fake.home';
@@ -44,6 +48,7 @@ class _FakeHomeSource extends AnimeWitcherProvider {
       'الحلقات الجديدة': <MultimediaItem>[
         MultimediaItem(
           title: 'First',
+          year: displayedYear,
           url: 'https://example.test/first',
           posterUrl: '',
         ),
@@ -67,6 +72,16 @@ class _FakeHomeSource extends AnimeWitcherProvider {
   @override
   Future<List<StreamResult>> loadStreams(String url) async {
     return const <StreamResult>[];
+  }
+}
+
+class _SnapshotCountingStorage extends MemoryStorageService {
+  int snapshotWrites = 0;
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    if (key.startsWith('home_snapshot_')) snapshotWrites++;
+    await super.setString(key, value);
   }
 }
 
@@ -110,6 +125,35 @@ Future<void> _flush() async {
 }
 
 void main() {
+  test('Home writes a snapshot only when serialized rows change', () async {
+    final source = _FakeHomeSource();
+    final storage = _SnapshotCountingStorage();
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(source),
+        extensionManagerProvider.overrideWith(_EmptyManager.new),
+        storageServiceProvider.overrideWithValue(storage),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(homeDataProvider, (_, _) {});
+    await _flush();
+    expect(storage.snapshotWrites, 1);
+    final home = container.read(homeDataProvider.notifier);
+    for (var i = 0; i < 10; i++) {
+      await home.fetch(keepCurrent: true);
+    }
+    expect(storage.snapshotWrites, 1);
+    // Year is not used by MultimediaItem.operator==. It must still be written.
+    source.displayedYear = 2026;
+    await home.fetch(keepCurrent: true);
+    expect(storage.snapshotWrites, 2);
+    expect(
+      storage.getString('home_snapshot_${source.packageName}'),
+      contains('"year":2026'),
+    );
+  });
+
   test('a news response after home disposal is ignored', () async {
     final source = _DeferredNewsSource();
     final container = ProviderContainer(
