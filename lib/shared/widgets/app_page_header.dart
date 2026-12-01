@@ -46,8 +46,8 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
 /// Gaussian shader. The sigma falls continuously from [maxSigma] at the top
 /// edge to zero at the content edge, so there is no hard blur boundary.
 ///
-/// Backends that cannot run shader image filters keep a single fixed
-/// BackdropFilter as a cheap fallback.
+/// Backends without shader image filters approximate the falloff with
+/// small, non-overlapping backdrop bands.
 class AppProgressiveHeaderBackdrop extends StatefulWidget {
   const AppProgressiveHeaderBackdrop({
     super.key,
@@ -172,13 +172,7 @@ class _AppProgressiveHeaderBackdropState
             devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
             child: const SizedBox.expand(),
           )
-        : BackdropFilter(
-            filter: ui.ImageFilter.blur(
-              sigmaX: widget.maxSigma,
-              sigmaY: widget.maxSigma,
-            ),
-            child: const SizedBox.expand(),
-          );
+        : _ApproximateProgressiveBlur(sigma: widget.maxSigma);
 
     return IgnorePointer(
       child: ClipRect(
@@ -192,6 +186,46 @@ class _AppProgressiveHeaderBackdropState
       ),
     );
   }
+}
+
+/// A local fallback for renderers without shader image filters. Non-overlapping
+/// bands keep the filtered area bounded to one header and leave no full-strength
+/// blur at its content edge. The last band is the unfiltered backdrop.
+class _ApproximateProgressiveBlur extends StatelessWidget {
+  const _ApproximateProgressiveBlur({required this.sigma});
+
+  final double sigma;
+
+  static const _edges = [0.0, 0.40, 0.60, 0.76, 0.88];
+  static const _factors = [0.90, 0.61, 0.34, 0.13];
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final height = constraints.maxHeight;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          for (var i = 0; i < _factors.length; i++)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: height * _edges[i],
+              bottom: height * (1 - _edges[i + 1]),
+              child: ClipRect(
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(
+                    sigmaX: sigma * _factors[i],
+                    sigmaY: sigma * _factors[i],
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
 }
 
 class _ProgressiveHeaderBlurLayer extends SingleChildRenderObjectWidget {
