@@ -53,10 +53,14 @@ class AppProgressiveHeaderBackdrop extends StatefulWidget {
     super.key,
     this.maxSigma = 12,
     this.falloff = 1.2,
+    this.foregroundColor,
   });
 
   final double maxSigma;
   final double falloff;
+
+  /// The header text or control color used to choose the opposite tint.
+  final Color? foregroundColor;
 
   static ui.FragmentProgram? _program;
   static Future<ui.FragmentProgram>? _loading;
@@ -117,7 +121,12 @@ class _AppProgressiveHeaderBackdropState
   Widget build(BuildContext context) {
     if (widget.maxSigma <= 0) return const SizedBox.expand();
 
-    final surface = Theme.of(context).colorScheme.surface;
+    final foreground =
+        widget.foregroundColor ?? Theme.of(context).colorScheme.onSurface;
+    // At roughly 0.179 luminance, black and white offer equal contrast.
+    final tint = foreground.computeLuminance() > 0.179
+        ? Colors.black
+        : Colors.white;
     final horizontal = _horizontalShader;
     final vertical = _verticalShader;
     final canUseShader =
@@ -154,12 +163,12 @@ class _AppProgressiveHeaderBackdropState
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    surface.withValues(alpha: 0.16),
-                    surface.withValues(alpha: 0.08),
-                    surface.withValues(alpha: 0.02),
-                    surface.withValues(alpha: 0),
+                    tint.withValues(alpha: 0.86),
+                    tint.withValues(alpha: 0.74),
+                    tint.withValues(alpha: 0.24),
+                    tint.withValues(alpha: 0),
                   ],
-                  stops: const [0, 0.50, 0.82, 1],
+                  stops: const [0, 0.60, 0.85, 1],
                 ),
               ),
             ),
@@ -327,14 +336,13 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final titleColor =
+        theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface;
     final appBarTitleStyle =
-        (theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleLarge)
-            ?.copyWith(
-              color:
-                  theme.appBarTheme.foregroundColor ??
-                  theme.colorScheme.onSurface,
-              fontWeight: FontWeight.bold,
-            );
+        (theme.appBarTheme.titleTextStyle ??
+                theme.textTheme.titleLarge ??
+                const TextStyle())
+            .copyWith(color: titleColor, fontWeight: FontWeight.bold);
     final pop = onBack ?? () => Navigator.of(context).maybePop();
     final leadingInset = windowControlsLeadingInset;
     final titleClearance =
@@ -355,7 +363,9 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
             shadowColor: Colors.transparent,
             elevation: 0,
             scrolledUnderElevation: 0,
-            flexibleSpace: const AppProgressiveHeaderBackdrop(),
+            flexibleSpace: AppProgressiveHeaderBackdrop(
+              foregroundColor: titleColor,
+            ),
             leadingWidth: canPop && !appleUsesPersistentLiquidGlassHeader
                 ? 56 + leadingInset
                 : null,
