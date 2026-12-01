@@ -193,14 +193,41 @@ void main() {
     expect(restored.pageDigests, <int, String>{0: 'invalid'});
   });
 
+  test('digest checkpoints accept only 64 lowercase ASCII hex characters', () {
+    final valid = 'ab012345' * 8;
+    final manifest = _singlePageManifest();
+    final bodies = <Object?>[
+      valid,
+      valid.toUpperCase(),
+      '${valid.substring(1)}x',
+      '$valid\n',
+      '${valid.substring(1)}\n',
+      '☕' * 64,
+      null,
+      123,
+    ];
+    for (final digest in bodies) {
+      final raw = manifest.toJson()..['pageDigests'] = {'0': digest};
+      final restored = MangaChapterManifestV2.fromJson(raw)!;
+      expect(restored.pageDigests[0], digest == valid ? valid : 'invalid');
+    }
+  });
+
   test('legacy pages without digests keep nonempty offline compatibility', () async {
     final directory = await Directory.systemTemp.createTemp('aw-legacy-page-');
     addTearDown(() => directory.delete(recursive: true));
     final page = File(p.join(directory.path, '0001.webp'));
     await page.writeAsString('<html>old nonempty artifact</html>', flush: true);
     final manifest = _singlePageManifest();
-    expect(await manifest.isPageValid(0, page), isTrue);
+    final counted = _CountedPageFile(page);
+    expect(await manifest.isPageValid(0, counted), isTrue);
+    expect(counted.stats, 1);
+    expect(counted.opens, 0);
     await page.writeAsBytes(<int>[], flush: true);
+    expect(await manifest.isPageValid(0, page), isFalse);
+    await page.delete();
+    expect(await manifest.isPageValid(0, page), isFalse);
+    await Directory(page.path).create();
     expect(await manifest.isPageValid(0, page), isFalse);
   });
 

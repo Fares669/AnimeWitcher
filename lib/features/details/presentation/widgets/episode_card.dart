@@ -25,6 +25,7 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 
 import 'package:animewitcher/shared/widgets/episode_filler_badge.dart';
 import 'package:animewitcher/shared/widgets/episode_watch_presentation.dart';
+
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../library/presentation/download_delete_confirmation.dart';
 import '../../../library/presentation/download_progress_v2_provider.dart';
@@ -197,13 +198,18 @@ class EpisodeCard extends HookConsumerWidget {
     final isDownloading = active != null;
     final completedDownload = completed;
 
-    final detailsState = ref.watch(
-      detailsControllerProvider(detailsControllerKey(parentItem)),
+    final detailsProvider = detailsControllerProvider(
+      detailsControllerKey(parentItem),
     );
-    final details = detailsState.item;
     final selectionKey = episodeSelectionKey(episode);
-    final isSelectionMode = detailsState.selectedEpisodeKeys.isNotEmpty;
-    final isSelected = detailsState.selectedEpisodeKeys.contains(selectionKey);
+    final (:isSelectionMode, :isSelected) = ref.watch(
+      detailsProvider.select(
+        (state) => (
+          isSelectionMode: state.selectedEpisodeKeys.isNotEmpty,
+          isSelected: state.selectedEpisodeKeys.contains(selectionKey),
+        ),
+      ),
+    );
 
     final logicalId = active?.logicalId?.trim();
     final hasLogicalId = logicalId != null && logicalId.isNotEmpty;
@@ -277,7 +283,7 @@ class EpisodeCard extends HookConsumerWidget {
       } else if (downloadedFile != null && !isDownloading) {
         DownloadManagementDialog.show(
           context,
-          details ?? parentItem,
+          ref.read(detailsProvider).item ?? parentItem,
           downloadedFile,
           episode: episode,
         );
@@ -532,7 +538,6 @@ class EpisodeCard extends HookConsumerWidget {
                         downloadProgressStatus,
                         downloadIdentity,
                         hasOwnedProgressIdentity,
-                        details,
                         downloadFocusNode,
                         bodyFocusNode,
                       ),
@@ -574,7 +579,6 @@ class EpisodeCard extends HookConsumerWidget {
     TaskStatus? downloadProgressStatus,
     String downloadIdentity,
     bool hasOwnedProgressIdentity,
-    MultimediaItem? details,
     FocusNode focusNode,
     FocusNode bodyFocusNode,
   ) {
@@ -588,7 +592,6 @@ class EpisodeCard extends HookConsumerWidget {
       downloadProgressStatus,
       downloadIdentity,
       hasOwnedProgressIdentity,
-      details,
     );
     final Widget? downloadAction;
     // No download permission must not also hide the independent comments.
@@ -689,7 +692,6 @@ class EpisodeCard extends HookConsumerWidget {
     TaskStatus? downloadProgressStatus,
     String downloadIdentity,
     bool hasOwnedProgressIdentity,
-    MultimediaItem? details,
   ) {
     if (completedDownload != null && !isDownloading) {
       return EpisodeActionChip(
@@ -716,7 +718,14 @@ class EpisodeCard extends HookConsumerWidget {
         onPressed: () {
           DownloadManagementDialog.show(
             context,
-            details ?? parentItem,
+            ref
+                    .read(
+                      detailsControllerProvider(
+                        detailsControllerKey(parentItem),
+                      ),
+                    )
+                    .item ??
+                parentItem,
             downloadedFile,
             episode: episode,
           );

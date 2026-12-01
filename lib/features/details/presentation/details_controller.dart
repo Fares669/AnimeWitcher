@@ -24,6 +24,7 @@ import '../../../core/providers/episode_sort_provider.dart';
 import '../../../core/services/anizip_service.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import 'downloaded_file_provider.dart';
+import 'details_episode_artwork.dart';
 import 'details_item_merge.dart';
 import 'details_play_order.dart';
 import '../../../core/network/next_airing_timeout.dart';
@@ -958,17 +959,6 @@ class DetailsController extends _$DetailsController {
     }
   }
 
-  Episode _mergeEpisodeMetadata(Episode source, Episode metadata) {
-    final metadataPoster = metadata.posterUrl?.trim();
-    // AnimeWitcher owns every episode field. Optional background enrichment
-    // is allowed to replace artwork only (currently from AniZip).
-    return source.copyWith(
-      posterUrl: metadataPoster != null && metadataPoster.isNotEmpty
-          ? metadataPoster
-          : source.posterUrl,
-    );
-  }
-
   Future<void> _enrichEpisodesWithAniZip(
     MultimediaItem contextItem,
     int generation,
@@ -1044,26 +1034,8 @@ class DetailsController extends _$DetailsController {
           const <Episode>[];
       if (currentEpisodes.isEmpty) return;
 
-      // Match artwork by AnimeWitcher's canonical episode URL only. AniZip is
-      // never trusted for episode identity or any non-image field.
-      final byUrl = <String, Episode>{};
-      for (final item in metadata) {
-        if (item.url.isNotEmpty) byUrl[item.url] = item;
-      }
-
-      var changed = false;
-      final enriched = currentEpisodes
-          .map((episode) {
-            final match = byUrl[episode.url];
-            if (match == null) return episode;
-            final merged = _mergeEpisodeMetadata(episode, match);
-            if (merged.posterUrl != episode.posterUrl) {
-              changed = true;
-            }
-            return merged;
-          })
-          .toList(growable: false);
-      if (!changed || !ref.mounted) return;
+      final enriched = mergeDetailsEpisodeArtwork(currentEpisodes, metadata);
+      if (enriched == null || !ref.mounted) return;
 
       final canPreserveSelectedSeason = enriched.any(
         (episode) => episode.season == state.selectedSeason,
@@ -1187,8 +1159,6 @@ class DetailsController extends _$DetailsController {
         .toList(growable: false);
 
     final Map<int, List<Episode>> seasonMap = {1: normalizedEpisodes};
-    Episode? targetEpisode;
-
     final episodeWatchRepo = ref.read(episodeWatchRepositoryProvider);
 
     // Playback uses canonical ascending order, independently of the visible
@@ -1198,18 +1168,12 @@ class DetailsController extends _$DetailsController {
       episodeSelectionKey,
     );
 
-    // Prefer the smallest unwatched episode. If everything is watched, keep
-    // the play button on the highest watched episode instead of jumping back.
-    targetEpisode = orderedEpisodes.firstWhereOrNull(
-      (episode) => episode.url == _linkedEpisodeUrl,
+    final targetEpisode = detailsPlaybackTarget(
+      orderedEpisodes,
+      linkedUrl: _linkedEpisodeUrl,
+      isWatched: (episode) =>
+          episodeIsWatchedFor(episodeWatchRepo, contextItem, episode),
     );
-    targetEpisode ??= orderedEpisodes.firstWhereOrNull(
-      (episode) => !episodeIsWatchedFor(episodeWatchRepo, contextItem, episode),
-    );
-    targetEpisode ??= orderedEpisodes.lastWhereOrNull(
-      (episode) => episodeIsWatchedFor(episodeWatchRepo, contextItem, episode),
-    );
-    targetEpisode ??= orderedEpisodes.first;
 
     final selectedDubStatus = isInitial
         ? detailsInitialDubStatus(normalizedEpisodes)

@@ -67,4 +67,41 @@ void main() {
     expect(detailsInitialDubStatus(standalone), DubStatus.none);
     expect(detailsInitialDubStatus([]), DubStatus.none);
   });
+
+  test('deep links win and a fully watched catalog selects its last row', () {
+    final episodes = [episode(1), episode(2), episode(3)];
+    final visited = <Episode>[];
+    bool watched(Episode episode) {
+      visited.add(episode);
+      return episode.episode == 1;
+    }
+
+    expect(
+      detailsPlaybackTarget(
+        episodes,
+        linkedUrl: episodes.last.url,
+        isWatched: watched,
+      ),
+      same(episodes.last),
+    );
+    expect(visited, isEmpty);
+    expect(
+      detailsPlaybackTarget(episodes, linkedUrl: 'missing', isWatched: watched),
+      same(episodes[1]),
+    );
+    expect(visited, orderedEquals(episodes.take(2)));
+    visited.clear();
+    expect(
+      detailsPlaybackTarget(
+        episodes,
+        linkedUrl: null,
+        isWatched: (episode) {
+          visited.add(episode);
+          return true;
+        },
+      ),
+      same(episodes.last),
+    );
+    expect(visited, orderedEquals(episodes));
+  });
 }

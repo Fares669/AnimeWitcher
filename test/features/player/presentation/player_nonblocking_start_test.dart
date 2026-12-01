@@ -1809,6 +1809,37 @@ void main() {
     expect(catalog.artwork, isNotEmpty);
   }
 
+  test('catalog refresh reuses episodes without poster changes', () async {
+    const savedPoster = 'https://image.test/saved.jpg';
+    const newPoster = 'https://image.test/metadata.jpg';
+    final fetched = [
+      for (var i = 1; i <= 1200; i++)
+        _episode(i, poster: i == 1 ? 'https://image.test/original.jpg' : null),
+    ];
+    await startCatalog([fetched.first, _episode(5, poster: savedPoster)]);
+    catalog.episodes.single.complete(fetched);
+    await flush();
+    final imported = controller.currentState.episodes;
+    final copies = [
+      for (var i = 0; i < fetched.length; i++)
+        if (!identical(fetched[i], imported[i])) i,
+    ];
+    debugPrint('METRIC playback_catalogue_episode_clones=${copies.length}');
+    expect(copies, [4]);
+    expect(imported[4].posterUrl, savedPoster);
+
+    catalog.artwork.single.complete([
+      fetched.first, // Already the same artwork.
+      _episode(6, poster: newPoster),
+    ]);
+    await flush();
+    final enriched = controller.currentState.episodes;
+    expect(enriched.first, same(imported.first));
+    expect(enriched[4].posterUrl, savedPoster);
+    expect(enriched[5].posterUrl, newPoster);
+    expect(enriched[6], same(imported[6]));
+  });
+
   test('artwork arriving first is retained when the catalog follows', () async {
     final first = _episode(1);
     final second = _episode(2);

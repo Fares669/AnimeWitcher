@@ -926,14 +926,18 @@ class PlayerController extends Notifier<PlayerState> {
 
     void publish() {
       if (!isCurrent()) return;
-      final updated = episodes
-          .map((episode) {
-            final poster = posters[episode.url];
-            return poster == null
-                ? episode
-                : episode.copyWith(posterUrl: poster);
-          })
-          .toList(growable: false);
+      var updated = episodes;
+      if (posters.isNotEmpty) {
+        for (var i = 0; i < episodes.length; i++) {
+          final episode = episodes[i];
+          final poster = posters[episode.url];
+          if (poster == null || poster == episode.posterUrl) continue;
+          if (identical(updated, episodes)) {
+            updated = List.of(episodes, growable: false);
+          }
+          updated[i] = episode.copyWith(posterUrl: poster);
+        }
+      }
       _item = _item.copyWith(episodes: updated);
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
@@ -949,12 +953,17 @@ class PlayerController extends Notifier<PlayerState> {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
         final saved = {for (final episode in episodes) episode.url: episode};
-        final merged = <String, Episode>{
-          for (final episode in fetched)
-            episode.url: episode.copyWith(
-              posterUrl: episode.posterUrl ?? saved[episode.url]?.posterUrl,
-            ),
-        };
+        final merged = <String, Episode>{};
+        for (final episode in fetched) {
+          final fallback = episode.posterUrl == null
+              ? saved[episode.url]?.posterUrl
+              : null;
+          // The provider already supplies an immutable episode object.
+          // Only a missing poster needs a replacement.
+          merged[episode.url] = fallback == null
+              ? episode
+              : episode.copyWith(posterUrl: fallback);
+        }
         // An unavailable server entry must not hide its saved offline variant.
         for (final episode in episodes) {
           merged.putIfAbsent(episode.url, () => episode);

@@ -790,25 +790,8 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       return true;
     }
     final current = List<DownloadItem>.from(state.value ?? items);
-    if (items.any(
-      (requested) => !current.any(
-        (visible) =>
-            visible.id == requested.id &&
-            visible.logicalId == requested.logicalId,
-      ),
-    )) {
-      return false;
-    }
-    final toRemove = <String, DownloadItem>{};
-
-    for (final requested in items) {
-      toRemove[requested.id] = requested;
-      for (final candidate in current) {
-        if (downloadsPointAtSameTarget(requested, candidate)) {
-          toRemove[candidate.id] = candidate;
-        }
-      }
-    }
+    final toRemove = _selectRemovalCandidates(items, current);
+    if (toRemove == null) return false;
 
     final operation = Object();
     _pendingRemovalBatches[operation] = toRemove.values
@@ -955,6 +938,64 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         .resume(DownloadLogicalId(logical), expectedTaskId: taskId);
     await _reloadDurableState();
   }
+}
+
+Map<String, DownloadItem>? _selectRemovalCandidates(
+  List<DownloadItem> items,
+  List<DownloadItem> current,
+) {
+  // In a unique V2 projection, passing the existing task/logical identity
+  // gate leaves exactly one possible match. Small or legacy selections use
+  // the existing scan so fallback aliases still preserve snapshot order.
+  if (items.length >= 16) {
+    final currentByTaskId = <String, DownloadItem>{};
+    final seenLogicalIds = <String>{};
+    var unique = true;
+    for (final item in current) {
+      final logicalId = item.logicalId?.trim();
+      if (logicalId == null ||
+          logicalId.isEmpty ||
+          !seenLogicalIds.add(logicalId) ||
+          currentByTaskId.containsKey(item.id)) {
+        unique = false;
+        break;
+      }
+      currentByTaskId[item.id] = item;
+    }
+    if (unique) {
+      final result = <String, DownloadItem>{};
+      for (final requested in items) {
+        final visible = currentByTaskId[requested.id];
+        if (visible == null || visible.logicalId != requested.logicalId) {
+          return null;
+        }
+        result[requested.id] = visible;
+      }
+      return result;
+    }
+  }
+
+  if (items.any(
+    (requested) => !current.any(
+      (visible) =>
+          visible.id == requested.id &&
+          visible.logicalId == requested.logicalId,
+    ),
+  )) {
+    return null;
+  }
+  final toRemove = <String, DownloadItem>{};
+
+  for (final requested in items) {
+    toRemove[requested.id] = requested;
+    for (final candidate in current) {
+      if (downloadsPointAtSameTarget(requested, candidate)) {
+        toRemove[candidate.id] = candidate;
+      }
+    }
+  }
+
+  return toRemove;
 }
 
 String _trackingUrlFor(

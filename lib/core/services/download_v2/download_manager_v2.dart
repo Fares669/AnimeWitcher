@@ -4259,30 +4259,12 @@ final class DownloadManagerV2 {
         snapshot = _snapshotWithPages(snapshot, 0, null);
       _snapshots[logicalId] = snapshot;
     }
-    _diagnostics.record(
-      DownloadDiagnosticEventV2(
-        logicalId: logicalId,
-        generation: generation,
-        taskId: snapshot.taskId,
-        status: snapshot.status,
-        progress: snapshot.progress,
-        transferredBytes: snapshot.transferredBytes,
-        totalBytes: snapshot.totalBytes,
-        networkSpeedMBps: snapshot.networkSpeedMBps >= 0
-            ? snapshot.networkSpeedMBps
-            : null,
-        timeRemainingSeconds: snapshot.timeRemaining > Duration.zero
-            ? snapshot.timeRemaining.inSeconds
-            : null,
-        configuredConnections: snapshot.configuredConnections,
-        activeConnections: snapshot.activeConnections,
-        failureCategory: snapshot.failureCategory,
-        holdCategory: snapshot.status == DownloadTransportStatus.held
-            ? DownloadV2HoldCategory.packageHeld
-            : null,
-        sourceRefreshReason: sourceRefreshReason,
-        integrityResult: integrityResult,
-      ),
+    _diagnostics.recordSnapshot(
+      logicalId,
+      generation,
+      snapshot,
+      sourceRefreshReason: sourceRefreshReason,
+      integrityResult: integrityResult,
     );
     if (record != null &&
         record.taskId == snapshot.taskId &&
@@ -4316,18 +4298,19 @@ final class DownloadManagerV2 {
   }
 
   Future<void> _publishRecords() async {
-    if (_recordChanges.isClosed) return;
+    // The records getter subscribes before reading its initial durable
+    // snapshot. Without a subscriber this broadcast would discard the list.
+    if (_recordChanges.isClosed || !_recordChanges.hasListener) return;
     final records = await _store.all();
+    if (_recordChanges.isClosed || !_recordChanges.hasListener) return;
     records.sort((a, b) => a.updatedAtMillis.compareTo(b.updatedAtMillis));
-    if (!_recordChanges.isClosed) {
-      _recordChanges.add(
-        List<LogicalDownloadRecordV2>.unmodifiable(
-          records.where(
-            (record) => canAccessSourceDescriptor(record.sourceDescriptor),
-          ),
+    _recordChanges.add(
+      List<LogicalDownloadRecordV2>.unmodifiable(
+        records.where(
+          (record) => canAccessSourceDescriptor(record.sourceDescriptor),
         ),
-      );
-    }
+      ),
+    );
   }
 
   Future<void> dispose() async {

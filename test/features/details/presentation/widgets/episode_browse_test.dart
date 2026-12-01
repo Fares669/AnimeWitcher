@@ -28,6 +28,31 @@ void main() {
       expect(episodeRangeLabel(ranges.last), '1101–1122');
     });
 
+    test('monotonic catalogs and duplicate-number fallbacks retain rows', () {
+      final ascending = _episodes(202);
+      final alias = ascending[99].copyWith(url: 'ep://alternate');
+      final irregular = [
+        ...ascending.skip(100),
+        alias,
+        ...ascending.sublist(0, 100).reversed,
+      ];
+      for (final source in [
+        ascending,
+        ascending.reversed.toList(),
+        irregular,
+      ]) {
+        final expected = List<Episode>.of(source)
+          ..sort((left, right) => left.episode.compareTo(right.episode));
+        final ranges = episodeRanges(source);
+        expect(ranges.map((range) => range.length), [
+          100,
+          100,
+          source.length - 200,
+        ]);
+        expect(ranges.expand((range) => range), orderedEquals(expected));
+      }
+    });
+
     test('a block keeps the list in its own order', () {
       final ordered = _episodes(1122, newestFirst: true);
       final shown = browseEpisodes(

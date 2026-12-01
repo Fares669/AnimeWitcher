@@ -117,6 +117,15 @@ bool _isMangaPageImageHeader(List<int> header) {
   return false;
 }
 
+bool _isManifestSha256(String value) {
+  if (value.length != 64) return false;
+  for (var index = 0; index < value.length; index++) {
+    final code = value.codeUnitAt(index);
+    if ((code < 48 || code > 57) && (code < 97 || code > 102)) return false;
+  }
+  return true;
+}
+
 final class _PageDigestSink implements Sink<Digest> {
   late Digest result;
 
@@ -159,7 +168,8 @@ final class MangaChapterManifestV2 {
       final expected = pageDigests[index];
       // Legacy checkpoints have no hash; retain existing offline chapters.
       if (expected == null) {
-        return await file.exists() && await file.length() > 0;
+        final stat = await file.stat();
+        return stat.type == FileSystemEntityType.file && stat.size > 0;
       }
       final before = await file.stat();
       if (before.type != FileSystemEntityType.file || before.size <= 0) {
@@ -246,12 +256,11 @@ final class MangaChapterManifestV2 {
     final rawDigests = map['pageDigests'];
     if (rawDigests != null && rawDigests is! Map) return null;
     if (rawDigests is Map) {
-      final validDigest = RegExp(r'^[a-f0-9]{64}$');
       for (final entry in rawDigests.entries) {
         final index = int.tryParse(entry.key.toString());
         if (index == null || index < 0 || index >= pageCount) continue;
         final value = entry.value;
-        pageDigests[index] = value is String && validDigest.hasMatch(value)
+        pageDigests[index] = value is String && _isManifestSha256(value)
             ? value
             : 'invalid';
       }

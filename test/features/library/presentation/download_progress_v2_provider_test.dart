@@ -26,9 +26,13 @@ final class _EmptyDownloadsNotifier extends DownloadsNotifier {
 }
 
 void main() {
-  for (final scenario in [([0], true), ([1, 2], true), ([0, 1, 2], true), ([0], false)]) {
-    final selection = scenario.$1;
-    final accepted = scenario.$2;
+  for (final (count, selection, accepted) in [
+    (3, [0], true),
+    (3, [1, 2], true),
+    (3, [0, 1, 2], true),
+    (3, [0], false),
+    (20, List<int>.generate(16, (index) => 19 - index), true),
+  ]) {
     test('deletion hides $selection before native cancellation finishes (accepted: $accepted)', () async {
       final temp = await Directory.systemTemp.createTemp('aw-immediate-delete-');
       final gate = Completer<void>();
@@ -49,7 +53,7 @@ void main() {
         await temp.delete(recursive: true);
       });
       await container.read(downloadsProvider.future);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; i < count; i++) {
         final id = DownloadLogicalId('immediate-$i');
         storage.metadata[id.value] = {'logicalId': id.value, 'timestamp': i + 1,
           'item': MultimediaItem(title: 'Episode $i', url: 'anime://test', posterUrl: '').toJson()};
@@ -57,18 +61,18 @@ void main() {
           unitKey: '$i', variantKey: 'original', destinationPath: '${temp.path}/$i.mp4',
           sourceDescriptor: const {}, allowPause: true, retries: 0, parallelChunks: 1));
       }
-      await _waitForDownloadCount(container, 3);
+      await _waitForDownloadCount(container, count);
       final items = container.read(downloadsProvider).requireValue;
       final removal = container.read(downloadsProvider.notifier)
           .removeDownloads([for (final i in selection) items[i]]);
       final outcome = removal.then<Object>((value) => value, onError: (Object error) => error);
-      expect(container.read(downloadsProvider).requireValue, hasLength(3 - selection.length));
+      expect(container.read(downloadsProvider).requireValue, hasLength(count - selection.length));
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(container.read(downloadsProvider).requireValue, hasLength(3 - selection.length),
+      expect(container.read(downloadsProvider).requireValue, hasLength(count - selection.length),
         reason: 'native progress and record updates must not resurrect pending removals');
       gate.complete();
       expect(await outcome, accepted ? isTrue : isA<StateError>());
-      await _waitForDownloadCount(container, accepted ? 3 - selection.length : 3);
+      await _waitForDownloadCount(container, accepted ? count - selection.length : count);
     });
   }
 

@@ -55,3 +55,22 @@ DubStatus detailsInitialDubStatus(List<Episode> episodes) {
   }
   return DubStatus.none;
 }
+
+/// Prefer an explicit deep link, otherwise the smallest unwatched episode.
+/// If all are watched, the last (highest) canonical row is the target.
+/// [ordered] must be nonempty and in canonical playback order.
+Episode detailsPlaybackTarget(
+  List<Episode> ordered, {
+  required String? linkedUrl,
+  required bool Function(Episode) isWatched,
+}) {
+  if (linkedUrl != null) {
+    for (final episode in ordered) {
+      if (episode.url == linkedUrl) return episode;
+    }
+  }
+  for (final episode in ordered) {
+    if (!isWatched(episode)) return episode;
+  }
+  return ordered.last;
+}

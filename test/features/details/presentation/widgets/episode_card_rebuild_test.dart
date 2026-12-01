@@ -93,6 +93,79 @@ class _Details extends DetailsController {
 }
 
 void main() {
+  testWidgets(
+    'selection changes only the episode cards with new visual state',
+    (tester) async {
+      final files = _Files();
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(_Downloads.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          downloadedFilesProvider.overrideWith(() => files),
+          detailsControllerProvider.overrideWith2((_) => _Details()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final item = MultimediaItem(title: 'Test', url: 'series', posterUrl: '');
+      final episodes = [
+        for (var index = 1; index <= 6; index++)
+          Episode(
+            name: 'Episode $index',
+            url: 'episode-$index',
+            season: 1,
+            episode: index,
+          ),
+      ];
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ListView.builder(
+                itemCount: episodes.length,
+                itemBuilder: (_, index) =>
+                    EpisodeCard(episode: episodes[index], parentItem: item),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final mounted = find.byType(EpisodeCard).evaluate().length;
+      expect(mounted, greaterThan(2));
+      final details = container.read(
+        detailsControllerProvider(item.url).notifier,
+      );
+      details.toggleEpisodeSelection(episodes.first);
+      await tester.pumpAndSettle();
+
+      final builds = <String>[];
+      debugOnRebuildDirtyWidget = (element, _) {
+        final widget = element.widget;
+        if (widget is EpisodeCard) builds.add(widget.episode.url);
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+      details.toggleEpisodeSelection(episodes[1]);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.check_circle_rounded), findsNWidgets(2));
+      const baseline = bool.fromEnvironment('AW_EPISODE_CARD_BASELINE');
+      debugPrint(
+        'METRIC episode_card_rebuilds=${builds.length} mounted=$mounted',
+      );
+      expect(builds.length, baseline ? mounted : 1);
+      expect(builds, contains(episodes[1].url));
+      builds.clear();
+      details.clearEpisodeSelection();
+      await tester.pumpAndSettle();
+      expect(builds.length, mounted);
+      expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('another episode file result does not rebuild this card', (
     tester,
   ) async {
