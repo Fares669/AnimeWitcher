@@ -2,13 +2,9 @@
 // hash; src/components/poster-retry.ts).
 // Harbor: Copyright (c) 2026 Harbor, MIT License — see THIRD_PARTY_NOTICES.md.
 
-import 'package:flutter/material.dart';
+import 'dart:ui' show Shader;
 
-typedef _PosterDecorations = ({
-  BoxDecoration base,
-  BoxDecoration outerGlow,
-  BoxDecoration innerGlow,
-});
+import 'package:flutter/material.dart';
 
 /// A poster's own colour while its picture loads: two soft glows over a dark
 /// diagonal, their hue taken from the title, so a row that is still loading
@@ -30,9 +26,9 @@ class PosterPlate extends StatelessWidget {
   }
 
   // At most 360 palettes, regardless of how many titles are displayed.
-  static final _decorations = List<_PosterDecorations?>.filled(360, null);
+  static final _decorations = List<_PlateDecoration?>.filled(360, null);
 
-  static _PosterDecorations _decorationFor(int hue) {
+  static _PlateDecoration _decorationFor(int hue) {
     final a = hue.toDouble();
     final b = (a + 140) % 360;
     final c = (a + 60) % 360;
@@ -41,27 +37,21 @@ class PosterPlate extends StatelessWidget {
         HSLColor.fromAHSL(1, hue, saturation, lightness).toColor();
     final outerTone = tone(b, 0.40, 0.27);
     final innerTone = tone(a, 0.45, 0.40);
-    return (
-      base: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [tone(c, 0.30, 0.15), tone(b, 0.25, 0.07)],
-        ),
+    return _PlateDecoration(
+      base: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [tone(c, 0.30, 0.15), tone(b, 0.25, 0.07)],
       ),
-      outerGlow: BoxDecoration(
-        gradient: RadialGradient(
-          center: const Alignment(0.5, 0.5),
-          radius: 0.8,
-          colors: [outerTone, outerTone.withAlpha(0)],
-        ),
+      outerGlow: RadialGradient(
+        center: const Alignment(0.5, 0.5),
+        radius: 0.8,
+        colors: [outerTone, outerTone.withAlpha(0)],
       ),
-      innerGlow: BoxDecoration(
-        gradient: RadialGradient(
-          center: const Alignment(-0.5, -0.4),
-          radius: 0.8,
-          colors: [innerTone, innerTone.withAlpha(0)],
-        ),
+      innerGlow: RadialGradient(
+        center: const Alignment(-0.5, -0.4),
+        radius: 0.8,
+        colors: [innerTone, innerTone.withAlpha(0)],
       ),
     );
   }
@@ -69,18 +59,54 @@ class PosterPlate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hue = hueOf(seed);
-    final (:base, :outerGlow, :innerGlow) = _decorations[hue] ??=
-        _decorationFor(hue);
     return DecoratedBox(
-      decoration: base,
-      child: DecoratedBox(
-        decoration: outerGlow,
-        child: DecoratedBox(
-          decoration: innerGlow,
-          child: child ?? const SizedBox.expand(),
-        ),
-      ),
+      decoration: _decorations[hue] ??= _decorationFor(hue),
+      child: child ?? const SizedBox.expand(),
     );
+  }
+}
+
+/// All three layers cover the same rectangle. Paint them without adding two
+/// extra widgets, elements and render boxes for every loading card.
+class _PlateDecoration extends Decoration {
+  const _PlateDecoration({
+    required this.base,
+    required this.outerGlow,
+    required this.innerGlow,
+  });
+
+  final LinearGradient base;
+  final RadialGradient outerGlow;
+  final RadialGradient innerGlow;
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) => _PlatePainter(this);
+}
+
+class _PlatePainter extends BoxPainter {
+  _PlatePainter(this.decoration);
+
+  final _PlateDecoration decoration;
+  final Paint _paint = Paint();
+  Rect? _rect;
+  late Shader _base;
+  late Shader _outer;
+  late Shader _inner;
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final rect = offset & configuration.size!;
+    if (_rect != rect) {
+      // The design uses absolute Alignment, so these shaders do not depend
+      // on text direction. Keep their geometry until the rectangle changes.
+      _base = decoration.base.createShader(rect);
+      _outer = decoration.outerGlow.createShader(rect);
+      _inner = decoration.innerGlow.createShader(rect);
+      _rect = rect;
+    }
+    canvas.drawRect(rect, _paint..shader = _base);
+    canvas.drawRect(rect, _paint..shader = _outer);
+    canvas.drawRect(rect, _paint..shader = _inner);
   }
 }
 

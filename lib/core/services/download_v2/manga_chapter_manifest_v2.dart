@@ -40,7 +40,7 @@ Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
     if (!_isMangaPageImageHeader(header)) {
       return (bytes: stat.size, digest: null);
     }
-    final inspection = await _readPageDigest(input!, header);
+    final inspection = await _readPageDigest(input, header);
     if (inspection.bytes != stat.size) {
       throw FileSystemException(
         'Manga page changed during validation',

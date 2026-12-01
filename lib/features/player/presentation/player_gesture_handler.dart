@@ -358,7 +358,10 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     final delta = -(details.primaryDelta ?? 0) / 300;
     if (delta == 0) return;
 
-    final newVal = ((state.osdValue ?? 0.0) + delta).clamp(0.0, 1.0);
+    final oldVal = state.osdValue ?? 0.0;
+    final newVal = (oldVal + delta).clamp(0.0, 1.0);
+    // Further overscroll at the limit changes neither the OSD nor the device.
+    if (newVal == oldVal) return;
     final type = state.currentGesture!;
     state = state.copyWith(
       osdValue: newVal,

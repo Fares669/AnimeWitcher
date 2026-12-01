@@ -186,6 +186,8 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
 
   @override
   void record(DownloadDiagnosticEventV2 event) {
+    // When logging is off, do not build throwaway payloads on every tick.
+    if (!_enabled()) return;
     _enqueue(<String, Object?>{
       'recordType': 'snapshot',
       'event': 'snapshot',
@@ -195,7 +197,7 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
 
   @override
   void recordTransport(String event, Map<String, Object?> fields) {
-    if (!_safeDiagnosticToken(event)) return;
+    if (!_safeDiagnosticToken(event) || !_enabled()) return;
     _enqueue(<String, Object?>{
       'recordType': 'transport',
       'event': event,
@@ -204,7 +206,6 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
   }
 
   void _enqueue(Map<String, Object?> body) {
-    if (!_enabled()) return;
     final payload = <String, Object?>{
       'timestampMillis': _nowMillis(),
       'sessionId': _sessionId,

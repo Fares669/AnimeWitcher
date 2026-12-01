@@ -387,8 +387,9 @@ class ArtworkFallbackService {
       if (bannerWaiting.contains(id)) {
         final banner = banners[id];
         if (banner != null || answered) {
+          // The persisted map stores posters only; a banner hit does not
+          // change what the next debounced write would encode.
           _rememberBanner(id, banner);
-          _markDirty(banner);
         }
         _bannerFlights.complete(id, banner);
       }

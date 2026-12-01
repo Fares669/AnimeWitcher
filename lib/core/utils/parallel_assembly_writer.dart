@@ -3,6 +3,12 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+/// Each assembly boundary rechecks the live part with one filesystem request.
+Future<bool> assemblyPartMatchesLength(File file, int expectedBytes) async {
+  final stat = await file.stat();
+  return stat.type == FileSystemEntityType.file && stat.size == expectedBytes;
+}
+
 /// A staging writer used only while one serialized download owns assembly.
 /// The coordinator still grants each range separately after checking headroom.
 /// Only range paths and results, never file contents, cross to the caller.

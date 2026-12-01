@@ -5279,8 +5279,7 @@ class PersistentParallelDownload {
         final file = File(await part.task.filePath());
         if (!part.complete ||
             part.launched ||
-            !await file.exists() ||
-            await file.length() != part.size) {
+            !await assemblyPartMatchesLength(file, part.size)) {
           await _pause(session);
           return;
         }
@@ -5356,7 +5355,7 @@ class PersistentParallelDownload {
       var assembledBytes = 0;
       for (final part in session.parts) {
         final file = File(await part.task.filePath());
-        if (!await file.exists() || await file.length() != part.size) {
+        if (!await assemblyPartMatchesLength(file, part.size)) {
           await _pause(session);
           return;
         }

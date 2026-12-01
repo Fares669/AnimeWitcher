@@ -19,6 +19,52 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as media;
+import 'package:video_view/video_view.dart' as vv;
+
+class _ObservedVideoProperty<T> extends vv.VideoControllerProperty<T> {
+  _ObservedVideoProperty(super.value);
+  final registered = <VoidCallback>{};
+
+  @override
+  void addListener(VoidCallback listener) {
+    registered.add(listener);
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    registered.remove(listener);
+    super.removeListener(listener);
+  }
+}
+
+class _VideoController extends Fake implements vv.VideoController {
+  @override
+  final _ObservedVideoProperty<bool> loading = _ObservedVideoProperty(false);
+  @override
+  final _ObservedVideoProperty<int> position = _ObservedVideoProperty(0);
+  @override
+  final _ObservedVideoProperty<int> finishedTimes = _ObservedVideoProperty(0);
+  @override
+  final _ObservedVideoProperty<String?> error = _ObservedVideoProperty<String?>(
+    null,
+  );
+  @override
+  final _ObservedVideoProperty<vv.VideoControllerMediaInfo?> mediaInfo =
+      _ObservedVideoProperty<vv.VideoControllerMediaInfo?>(null);
+  @override
+  final _ObservedVideoProperty<vv.VideoControllerPlaybackState> playbackState =
+      _ObservedVideoProperty(vv.VideoControllerPlaybackState.closed);
+
+  int get listenerCount => [
+    loading.registered.length,
+    position.registered.length,
+    finishedTimes.registered.length,
+    error.registered.length,
+    mediaInfo.registered.length,
+    playbackState.registered.length,
+  ].reduce((a, b) => a + b);
+}
 
 class _Player extends Fake implements media.Player {
   final positions = StreamController<Duration>.broadcast(sync: true);
@@ -499,6 +545,28 @@ void main() {
     player.advance(const Duration(seconds: 5));
     await flush();
   }
+
+  test(
+    'closing the player releases its native video notifier listeners',
+    () async {
+      final episode = _episode(1);
+      final video = _VideoController();
+      await controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: '/saved/video-fixture.mp4',
+        episode: episode,
+        videoViewController: video,
+      );
+      expect(video.listenerCount, 6);
+      controller.disposeController(player: player);
+      await flush();
+      debugPrint(
+        'METRIC playback_native_listeners_after_close=${video.listenerCount}',
+      );
+      expect(video.listenerCount, 0);
+    },
+  );
 
   test('player opens a prepared source without resolving it again', () async {
     final episode = _episode(1);

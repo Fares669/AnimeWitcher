@@ -45,15 +45,19 @@ bool isMalArtworkUrl(String url) {
 /// reordered, so this needs no setting: on a network that blocks the CDN, the
 /// AniList copy the catalog stores comes first.
 List<String> preferReachableArtwork(Iterable<String> candidates) {
-  final values = candidates.where((c) => c.trim().isNotEmpty).toList();
   if (!malArtworkUnreachable.value) {
-    return values;
+    return candidates.where((url) => url.trim().isNotEmpty).toList();
   }
-  final reachable = values.where((c) => !isMalArtworkUrl(c)).toList();
-  final blocked = values.where(isMalArtworkUrl).toList();
+  final reachable = <String>[];
+  final blocked = <String>[];
+  for (final url in candidates) {
+    if (url.trim().isEmpty) continue;
+    // Keep both groups stable, but classify each URL only once.
+    (isMalArtworkUrl(url) ? blocked : reachable).add(url);
+  }
   // Blocked URLs stay at the end rather than being dropped: they are better
   // than showing nothing if the probe was wrong or the block is partial.
-  return <String>[...reachable, ...blocked];
+  return reachable..addAll(blocked);
 }
 
 /// A tiny asset on the same CDN as the posters. Fetching it is enough to know

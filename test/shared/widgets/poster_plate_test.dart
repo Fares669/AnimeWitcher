@@ -88,7 +88,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('same hue reuses immutable decorations across builds', (
+  testWidgets('same hue reuses a single decoration across builds', (
     tester,
   ) async {
     Future<List<Decoration>> pumpPlate(String seed) async {
@@ -113,7 +113,7 @@ void main() {
     }
 
     final first = await pumpPlate('Frieren');
-    expect(first, hasLength(3));
+    expect(first, hasLength(1));
     final repeated = await pumpPlate('Frieren');
     for (var i = 0; i < first.length; i++) {
       expect(repeated[i], same(first[i]));

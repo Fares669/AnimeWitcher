@@ -84,6 +84,33 @@ void main() {
     expect(container.read(playerGestureHandlerProvider).osdLabel, 'Brightness');
   });
 
+  test(
+    'dragging against the brightness limit writes the endpoint only once',
+    () async {
+      await startBrightness();
+      drag(-300);
+      await flush();
+      for (var i = 0; i < 20; i++) {
+        drag(-20);
+        await flush();
+      }
+      expect(container.read(playerGestureHandlerProvider).osdValue, 1.0);
+      final endpointWrites = calls
+          .where((call) => call.method == 'setSystemScreenBrightness')
+          .length;
+      debugPrint('METRIC playback_brightness_endpoint_writes=$endpointWrites');
+      expect(endpointWrites, 1);
+
+      drag(30);
+      await flush();
+      expect(calls.last.arguments['brightness'], closeTo(0.9, 0.0001));
+      expect(
+        container.read(playerGestureHandlerProvider).osdValue,
+        closeTo(0.9, 0.0001),
+      );
+    },
+  );
+
   test('rapid changes keep only newest pending device write', () async {
     await startBrightness();
     writeGate = Completer<void>();

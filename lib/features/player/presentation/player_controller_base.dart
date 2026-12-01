@@ -706,6 +706,7 @@ class PlayerController extends Notifier<PlayerState> {
     // disposeController() being called, clean up subscriptions.
     ref.onDispose(() {
       _isDisposed = true;
+      _clearVideoViewListeners();
       _skipDuration.cancel();
       _pendingContinueCheckpoint = null;
       _cancelAutoSubtitleSelection();
@@ -817,6 +818,7 @@ class PlayerController extends Notifier<PlayerState> {
     _nextEpisodeOverlayLookup = null;
     _nextEpisodeWarmAttempt = null;
     _player = player;
+    _clearVideoViewListeners();
     _videoViewController = videoViewController;
     _videoUrl = videoUrl;
     _episode = episode;
@@ -1474,12 +1476,30 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  final _videoViewListenerCancels = <VoidCallback>[];
+
+  void _clearVideoViewListeners() {
+    for (final cancel in _videoViewListenerCancels) {
+      cancel();
+    }
+    _videoViewListenerCancels.clear();
+  }
+
   void _setupVideoViewListeners() {
     final controller = _videoViewController;
     if (controller == null) return;
 
-    controller.mediaInfo.addListener(() {
-      if (_isDisposed || !identical(_videoViewController, controller)) return;
+    void listen(Listenable source, VoidCallback callback) {
+      void accepted() {
+        if (_isDisposed || !identical(_videoViewController, controller)) return;
+        callback();
+      }
+
+      source.addListener(accepted);
+      _videoViewListenerCancels.add(() => source.removeListener(accepted));
+    }
+
+    listen(controller.mediaInfo, () {
       final info = controller.mediaInfo.value;
       if (info != null) {
         final detectedIsLive =
@@ -1513,8 +1533,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.loading.addListener(() {
-      final isLoading = _videoViewController!.loading.value;
+    listen(controller.loading, () {
+      final isLoading = controller.loading.value;
       _onBufferingChanged(isLoading);
       if (isLoading) {
         _handleBufferStall();
@@ -1549,8 +1569,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.error.addListener(() {
-      final error = _videoViewController!.error.value;
+    listen(controller.error, () {
+      final error = controller.error.value;
       if (error != null) {
         if (_isReconnectingCurrentStream || _isRecoveringFromStall) return;
         if (kDebugMode) _debugPrint("VideoView Player Error: $error");
@@ -1612,9 +1632,9 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.playbackState.addListener(() {
+    listen(controller.playbackState, () {
       final playing =
-          _videoViewController!.playbackState.value ==
+          controller.playbackState.value ==
           VideoControllerPlaybackState.playing;
       if (!playing) {
         saveProgress();
@@ -1633,8 +1653,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.finishedTimes.addListener(() {
-      final completions = _videoViewController!.finishedTimes.value;
+    listen(controller.finishedTimes, () {
+      final completions = controller.finishedTimes.value;
       if (completions > 0) {
         final isLive =
             _item.contentType == MultimediaContentType.livestream ||
@@ -1646,11 +1666,11 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.position.addListener(() {
+    listen(controller.position, () {
       if (!state.useExoPlayer) return;
 
-      final posMs = _videoViewController!.position.value;
-      final durationMs = _videoViewController!.mediaInfo.value?.duration ?? 0;
+      final posMs = controller.position.value;
+      final durationMs = controller.mediaInfo.value?.duration ?? 0;
       if (posMs > 0) _lastKnownPlaybackPositionMs = posMs;
       if (durationMs >= 30000) _lastKnownPlaybackDurationMs = durationMs;
 
@@ -1661,7 +1681,7 @@ class PlayerController extends Notifier<PlayerState> {
               _recoveryPositionMs != null) &&
           !_isReconnectingCurrentStream &&
           posMs > (_recoveryPositionMs ?? 0) &&
-          _videoViewController!.playbackState.value ==
+          controller.playbackState.value ==
               VideoControllerPlaybackState.playing) {
         _midPlaybackRetryCount = 0;
         _recoveryPositionMs = null;
@@ -4373,6 +4393,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (player != null && _isInitialized && !identical(_player, player)) return;
     if (_isDisposed) return;
     _isDisposed = true;
+    _clearVideoViewListeners();
     _skipDuration.cancel();
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();

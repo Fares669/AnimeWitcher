@@ -4,6 +4,25 @@ import 'package:animewitcher/core/utils/parallel_assembly_writer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'assembly boundaries recheck a settled part against its live size',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('assembly-stat-');
+      addTearDown(() => directory.delete(recursive: true));
+      final part = File('${directory.path}/range.part');
+      expect(await assemblyPartMatchesLength(part, 3), isFalse);
+
+      await part.writeAsBytes([1, 2, 3]);
+      expect(await assemblyPartMatchesLength(part, 3), isTrue);
+      await part.writeAsBytes([1, 2]);
+      expect(await assemblyPartMatchesLength(part, 3), isFalse);
+
+      await part.delete();
+      await Directory(part.path).create();
+      expect(await assemblyPartMatchesLength(part, 3), isFalse);
+    },
+  );
+
   test('workers are limited to one and an error does not hold the lease', () async {
     final directory = await Directory.systemTemp.createTemp('assembly-lease-');
     final first = File('${directory.path}/first');

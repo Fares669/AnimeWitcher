@@ -661,7 +661,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     required bool isDownloaded,
     required bool isDownloading,
     required double downloadProgress,
-    required DownloadProgressData? progressData,
+    required TaskStatus? progressStatus,
     required VoidCallback onPressed,
   }) {
     if (isDownloaded && !isDownloading) {
@@ -679,7 +679,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
         onPressed: onPressed,
         child: Padding(
           padding: const EdgeInsets.all(4),
-          child: progressData?.status == TaskStatus.paused
+          child: progressStatus == TaskStatus.paused
               ? Icon(
                   Icons.pause_rounded,
                   size: 16,
@@ -715,61 +715,63 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   @override
   Widget build(BuildContext context) {
     final ep = widget.episode;
-    final downloads =
-        ref.watch(downloadsProvider).value ?? const <DownloadItem>[];
-    final completedDownload = completedEpisodeDownload(
-      downloads,
-      widget.parentItem,
-      ep,
-    );
-    final activeDownload = _activeEpisodeDownload(
-      downloads,
-      ep.url,
-      widget.parentItem,
+    final parentItem = widget.parentItem;
+    final (completedDownload, activeDownload, progressKey) = ref.watch(
+      downloadsProvider.select((snapshot) {
+        final downloads = snapshot.value ?? const <DownloadItem>[];
+        final completed = completedEpisodeDownload(downloads, parentItem, ep);
+        final active = _activeEpisodeDownload(downloads, ep.url, parentItem);
+        final logicalId = active?.logicalId?.trim();
+        if (active == null || (logicalId != null && logicalId.isNotEmpty)) {
+          return (completed, active, logicalId);
+        }
+
+        final episodeUrl = ep.url.trim();
+        final parentUrl = parentItem.url.trim();
+        final aliasConflicts = downloads.any(
+          (item) =>
+              item.mediaKind == DownloadMediaKind.videoEpisode &&
+              (item.trackingUrl.trim() == episodeUrl ||
+                  item.episode?.url.trim() == episodeUrl) &&
+              (!sameDownloadProvider(item.item, parentItem) ||
+                  item.item.url.trim() != parentUrl),
+        );
+        return (completed, active, aliasConflicts ? null : ep.url);
+      }),
     );
     final isDownloading = activeDownload != null;
-    final progressMap = ref.watch(downloadProgressProvider);
     final logicalId = activeDownload?.logicalId?.trim();
-    final legacyAliasConflicts = downloads.any(
-      (item) =>
-          item.mediaKind == DownloadMediaKind.videoEpisode &&
-          (item.trackingUrl.trim() == ep.url.trim() ||
-              item.episode?.url.trim() == ep.url.trim()) &&
-          (!sameDownloadProvider(item.item, widget.parentItem) ||
-              item.item.url.trim() != widget.parentItem.url.trim()),
-    );
-    final candidateProgress = logicalId != null && logicalId.isNotEmpty
-        ? progressMap[logicalId]
-        : legacyAliasConflicts
+    final selectedProgress = progressKey == null || activeDownload == null
         ? null
-        : progressMap[ep.url];
-    final progressData = candidateProgress?.taskId == activeDownload?.id
-        ? candidateProgress
-        : null;
+        : ref.watch(
+            downloadProgressProvider.select((progress) {
+              final row = progress[progressKey];
+              if (row == null || row.taskId != activeDownload.id) return null;
+              return (progress: row.progress, status: row.status);
+            }),
+          );
     final downloadProgress =
-        progressData?.progress ?? activeDownload?.progress ?? 0.0;
+        selectedProgress?.progress ?? activeDownload?.progress ?? 0.0;
+    final fileKey = downloadedFileKey(parentItem, episode: ep);
     final downloadedFile = ref.watch(
-      downloadedFilesProvider,
-    )[downloadedFileKey(widget.parentItem, episode: ep)];
-    ref.listen(downloadsProvider, (previous, next) {
-      final wasDownloading =
-          _activeEpisodeDownload(
-            previous?.value ?? const <DownloadItem>[],
-            ep.url,
-            widget.parentItem,
-          ) !=
-          null;
-      final isStillDownloading =
-          _activeEpisodeDownload(
-            next.value ?? const <DownloadItem>[],
-            ep.url,
-            widget.parentItem,
-          ) !=
-          null;
-      if (wasDownloading && !isStillDownloading) {
-        _queueDownloadedFileCheck();
-      }
-    });
+      downloadedFilesProvider.select((files) => files[fileKey]),
+    );
+    ref.listen(
+      downloadsProvider.select(
+        (snapshot) =>
+            _activeEpisodeDownload(
+              snapshot.value ?? const <DownloadItem>[],
+              ep.url,
+              parentItem,
+            ) !=
+            null,
+      ),
+      (wasDownloading, isStillDownloading) {
+        if (wasDownloading == true && !isStillDownloading) {
+          _queueDownloadedFileCheck();
+        }
+      },
+    );
 
     void triggerDownload() {
       if (_deletingDownload) return;
@@ -791,7 +793,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
             ep,
             logicalId,
           );
-        } else if (progressData != null) {
+        } else if (selectedProgress != null) {
           DownloadProgressDialog.show(
             context,
             _playerEpisodeDownloadTitle(widget.parentItem, ep),
@@ -928,7 +930,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                               downloadedFile != null,
                           isDownloading: isDownloading,
                           downloadProgress: downloadProgress,
-                          progressData: progressData,
+                          progressStatus: selectedProgress?.status,
                           onPressed: triggerDownload,
                         ),
                       ),

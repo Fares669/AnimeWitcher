@@ -21,6 +21,23 @@ void main() {
     expect(preferReachableArtwork(const [mal, aniList]), const [aniList, mal]);
   });
 
+  test('blocked candidates are stably partitioned without rewriting URLs', () {
+    malArtworkUnreachable.value = true;
+    const secondMal = 'https://cdn.myanimelist.net/images/anime/1/5.jpg';
+    const backup = 'https://poster-fixture.invalid/anime/cover.png';
+    // Preserve duplicates, same-group order and original URL text.
+    final actual = preferReachableArtwork(const [
+      mal,
+      ' ',
+      aniList,
+      secondMal,
+      backup,
+      aniList,
+      '',
+    ]);
+    expect(actual, const [aniList, backup, aniList, mal, secondMal]);
+  });
+
   test('turning the lookup setting off does not forget the block', () {
     malArtworkUnreachable.value = true;
     applyArtworkFallbackEnabled(false);

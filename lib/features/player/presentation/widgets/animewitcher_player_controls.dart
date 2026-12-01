@@ -97,6 +97,49 @@ class AnimeWitcherPlayerControlsState
   bool _isInPip = false;
   bool _pipAvailable = false;
 
+  ({
+    List<Episode>? episodes,
+    String currentUrl,
+    DubStatus variant,
+    bool includeFillerStory,
+    ({Episode? previous, Episode? next, Episode? story}) neighbors,
+  })?
+  _navigationSnapshot;
+
+  ({Episode? previous, Episode? next, Episode? story}) _chromeNavigation(
+    PlayerController player,
+    Episode? episode,
+    bool includeFillerStory,
+  ) {
+    final episodes = player.multimediaItem?.episodes;
+    final currentUrl = episode?.url ?? player.currentEpisodeUrl ?? '';
+    final variant = episode?.dubStatus ?? DubStatus.none;
+    final before = _navigationSnapshot;
+    // The controller replaces the catalogue list when switching sources/items.
+    // Chrome-only changes should not repeat a scan of that catalogue.
+    if (before != null &&
+        identical(before.episodes, episodes) &&
+        before.currentUrl == currentUrl &&
+        before.variant == variant &&
+        before.includeFillerStory == includeFillerStory) {
+      return before.neighbors;
+    }
+    final neighbors = episodeChromeNavigation(
+      episodes: episodes,
+      currentEpisode: episode,
+      currentEpisodeUrl: currentUrl,
+      includeFillerStory: includeFillerStory,
+    );
+    _navigationSnapshot = (
+      episodes: episodes,
+      currentUrl: currentUrl,
+      variant: variant,
+      includeFillerStory: includeFillerStory,
+      neighbors: neighbors,
+    );
+    return neighbors;
+  }
+
   void togglePlayPause() => _togglePlay();
 
   Timer? _hideTimer;
@@ -1443,12 +1486,7 @@ class AnimeWitcherPlayerControlsState
         nextEpTitle != null &&
         fillerBehaviour == FillerBehaviour.note;
     final navigation = isSeries
-        ? episodeChromeNavigation(
-            episodes: playerNotifier.multimediaItem?.episodes,
-            currentEpisode: episode,
-            currentEpisodeUrl: playerNotifier.currentEpisodeUrl ?? '',
-            includeFillerStory: showFillerNote,
-          )
+        ? _chromeNavigation(playerNotifier, episode, showFillerNote)
         : (previous: null, next: null, story: null);
     final showsFillerNote =
         showFillerNote && (navigation.next?.isFiller ?? false);

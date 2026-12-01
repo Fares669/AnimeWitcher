@@ -148,6 +148,8 @@ class PlayerPlatformService {
 
   Future<void> _orientationChange = Future<void>.value();
   Future<void>? _orientationRestore;
+  List<DeviceOrientation>? _requestedOrientations;
+  int _orientationRequestId = 0;
   bool _orientationEnded = false;
 
   bool get _isMobile =>
@@ -156,13 +158,22 @@ class PlayerPlatformService {
           defaultTargetPlatform == TargetPlatform.iOS);
 
   void _setOrientation(List<DeviceOrientation> orientations) {
-    if (!_isMobile || _orientationEnded) return;
+    if (!_isMobile ||
+        _orientationEnded ||
+        identical(_requestedOrientations, orientations)) {
+      return;
+    }
+    // Both call sites supply canonical const orientation policies. Native
+    // width and height events often ask for the same policy in one session.
+    final requestId = ++_orientationRequestId;
+    _requestedOrientations = orientations;
     _orientationChange = _orientationChange
         .then((_) async {
           if (_orientationEnded) return;
           await SystemChrome.setPreferredOrientations(orientations);
         })
         .catchError((Object error) {
+          if (requestId == _orientationRequestId) _requestedOrientations = null;
           if (kDebugMode) debugPrint('Player orientation: $error');
         });
   }
