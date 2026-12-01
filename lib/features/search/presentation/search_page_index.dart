@@ -64,7 +64,11 @@ final class _SearchPageSnapshot<T> extends ListBase<T> {
 
   @override
   T operator [](int index) {
-    RangeError.checkValidIndex(index, this);
+    // The backing buffer may have continued growing since this snapshot.
+    // Bounds still belong to this view, with the original error for misses.
+    if (index < 0 || index >= _length) {
+      RangeError.checkValidIndex(index, this);
+    }
     return _buffer[index];
   }
 

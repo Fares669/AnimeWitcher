@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -60,10 +61,12 @@ class MangaReaderPageCache {
     try {
       final file = await _file(mangaId, chapter);
       if (!await file.exists()) return null;
-      final json = await file.readAsString();
-      return json.length < 256 * 1024
-          ? _decodeCachedPages(json)
-          : await _decodeLargeCachedPages(json);
+      final bytes = await file.readAsBytes();
+      if (bytes.length < 256 * 1024) {
+        return _decodeCachedPages(utf8.decode(bytes));
+      }
+      final transfer = TransferableTypedData.fromList([bytes]);
+      return await _decodeLargeCachedPageBytes(transfer);
     } catch (_) {
       return null;
     }
@@ -308,6 +311,10 @@ List<MangaPage>? _decodeCachedPages(String json) {
   return pages.isEmpty ? null : List<MangaPage>.unmodifiable(pages);
 }
 
-// Capture only the immutable input, not the cache's in-flight futures.
-Future<List<MangaPage>?> _decodeLargeCachedPages(String json) =>
-    runLocalFileIo(() => _decodeCachedPages(json));
+// Only the transferred bytes cross to the worker; UTF-8 conversion and
+// JSON parsing both stay off the reader isolate for large entries.
+Future<List<MangaPage>?> _decodeLargeCachedPageBytes(
+  TransferableTypedData bytes,
+) => runLocalFileIo(
+  () => _decodeCachedPages(utf8.decode(bytes.materialize().asUint8List())),
+);

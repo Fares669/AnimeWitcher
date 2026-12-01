@@ -178,6 +178,8 @@ Widget _app({
   int rankingOffset = 10,
   ProviderMediaPage Function(MalRanking)? loadRanking,
   AnimeWitcherProvider? secondarySource,
+  bool startOnSecondary = false,
+  void Function(MalRanking, AnimeWitcherProvider?)? recordRankingInit,
   List<AnimeWitcherProvider> otherSources = const [],
   bool mangaOnOwnTab = false,
   Future<DeviceProfile>? profile,
@@ -188,25 +190,28 @@ Widget _app({
     overrides: [
       storageServiceProvider.overrideWithValue(storage),
       extensionManagerProvider.overrideWithValue(<AnimeWitcherProvider>[
+        if (startOnSecondary) ?secondarySource,
         source,
-        ?secondarySource,
+        if (!startOnSecondary) ?secondarySource,
         ...otherSources,
       ]),
       if (secondarySource == null)
         activeProviderProvider.overrideWithValue(source),
       mangaHasOwnTabProvider.overrideWithValue(mangaOnOwnTab),
       continueWatchingProvider.overrideWith(_EmptyContinueWatching.new),
-      homeMalRankingPageProvider.overrideWith(
-        (ref, ranking) async =>
-            loadRanking?.call(ranking) ??
+      homeMalRankingPageProvider.overrideWith((ref, ranking) async {
+        if (recordRankingInit != null) {
+          recordRankingInit(ranking, ref.watch(activeProviderProvider));
+        }
+        return loadRanking?.call(ranking) ??
             ProviderMediaPage(
               items: withRankings && !emptyRankings
                   ? [for (var i = 0; i < 10; i++) _item('${ranking.name} $i')]
                   : [],
               nextOffset: rankingOffset,
               hasMore: withRankings,
-            ),
-      ),
+            );
+      }),
       deviceProfileProvider.overrideWith(
         (ref) => profile ?? Future.value(const DeviceProfile()),
       ),
@@ -275,6 +280,58 @@ void main() {
       find.descendant(of: finder, matching: find.text('Hero Show')),
       findsWidgets,
     );
+  });
+
+  testWidgets('external Home starts no idle native-only ranking providers', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final external = WitanimeProvider(
+      (uri, {cancelToken}) async =>
+          '<main><section><h2>أحدث الحلقات</h2>'
+          '<a href="/watch/new/7"><h3>External Home episode</h3></a></section></main>',
+    );
+    final rankLoads = <(MalRanking, AnimeWitcherProvider?)>[];
+    await tester.pumpWidget(
+      _app(
+        secondarySource: external,
+        startOnSecondary: true,
+        mangaOnOwnTab: true,
+        withRankings: true,
+        recordRankingInit: (rank, source) => rankLoads.add((rank, source)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final unusedOnExternal = rankLoads.length;
+    expect(find.text('External Home episode'), findsWidgets);
+    expect(find.byKey(const ValueKey('home-mal-airing')), findsNothing);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    final native = container
+        .read(extensionManagerProvider)
+        .whereType<AnimeWitcherNativeProvider>()
+        .single;
+    await container.read(activeProviderProvider.notifier).set(native);
+    await tester.pumpAndSettle();
+    final nativeRankLoads = rankLoads
+        .where((entry) => identical(entry.$2, native))
+        .toList();
+    debugPrint(
+      'NAV0727 external_rank_initializations=$unusedOnExternal '
+      'native_rank_initializations=${nativeRankLoads.length}',
+    );
+    expect(nativeRankLoads.map((entry) => entry.$1).toSet(), {
+      MalRanking.airing,
+      MalRanking.top,
+      MalRanking.popular,
+    });
+    expect(nativeRankLoads, hasLength(3));
+    expect(find.byKey(const ValueKey('home-mal-airing')), findsOneWidget);
+    expect(find.text('الحلقات الجديدة'), findsOneWidget);
+    expect(unusedOnExternal, 0);
   });
 
   testWidgets('Home only checks capability of enabled secondary sources', (

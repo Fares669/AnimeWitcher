@@ -253,6 +253,15 @@ class _NotificationsState
         });
       }
     });
+    // A filled, completed inbox only needs its trailing space. Leave status
+    // and paging rows in the delegate when they can display actual content.
+    final hasStatusRow =
+        account == null ||
+        _items.isEmpty ||
+        _loading ||
+        _loadingMore ||
+        _error != null ||
+        _hasMore;
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
@@ -276,9 +285,9 @@ class _NotificationsState
               16,
               appPageHeaderContentTopInset(context) + 16,
               16,
-              32,
+              hasStatusRow ? 32 : 56,
             ),
-            itemCount: _items.length + 1,
+            itemCount: _items.length + (hasStatusRow ? 1 : 0),
             itemBuilder: (context, index) {
               if (index < _items.length) return _row(_items[index]);
               if (account == null && !_loading) {

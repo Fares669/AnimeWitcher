@@ -50,7 +50,11 @@ class SearchStartPage extends StatelessWidget {
   }
 
   Widget _recentChips(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final background = Theme.of(context).colorScheme.surfaceContainerHighest
+        .withValues(alpha: 0.6);
+    const shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(99)),
+    );
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
@@ -65,12 +69,8 @@ class SearchStartPage extends StatelessWidget {
                 onDeleted: () => onRemoveRecent(recent),
                 deleteIcon: const Icon(Icons.close_rounded, size: 16),
                 side: BorderSide.none,
-                backgroundColor: colors.surfaceContainerHighest.withValues(
-                  alpha: 0.6,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(99),
-                ),
+                backgroundColor: background,
+                shape: shape,
               ),
             ),
         ],

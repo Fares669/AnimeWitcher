@@ -119,12 +119,32 @@ List<TaskbarDestination> visibleTaskbarDestinations(
   Iterable<String> orderIds,
   Iterable<String> hiddenIds,
 ) {
-  final hidden = normalizeHiddenTaskbarItems(hiddenIds);
-  final visible = normalizeTaskbarOrder(orderIds)
-      .where((destination) => !hidden.contains(destination.id))
-      .toList(growable: false);
+  // The six-entry enum fits one mask. A hidden or already emitted tab
+  // can be skipped in the same pass, without allocating an interim order.
+  var excluded = 1 << TaskbarDestination.settings.index;
+  for (final id in hiddenIds) {
+    final destination = taskbarDestinationFromId(id);
+    if (destination != null) excluded |= 1 << destination.index;
+  }
+  final visible = <TaskbarDestination>[];
+  void add(TaskbarDestination destination) {
+    final bit = 1 << destination.index;
+    if ((excluded & bit) != 0) return;
+    excluded |= bit;
+    visible.add(destination);
+  }
+
+  for (final id in orderIds) {
+    final destination = taskbarDestinationFromId(id);
+    if (destination != null) add(destination);
+  }
+  for (final destination in TaskbarDestination.values) {
+    add(destination);
+  }
   // Older preferences could hide every tab except More.
-  return visible.isEmpty ? const [TaskbarDestination.home] : visible;
+  return visible.isEmpty
+      ? const [TaskbarDestination.home]
+      : visible.toList(growable: false);
 }
 
 String resolveInitialTaskbarRoute(

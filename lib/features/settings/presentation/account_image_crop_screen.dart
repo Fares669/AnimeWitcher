@@ -224,15 +224,24 @@ class _AnimeWitcherAccountImageCropScreenState
               english: 'Movable and resizable image crop frame',
               arabic: 'إطار تحديد صورة قابل للتحريك وتغيير الحجم',
             ),
-            child: CustomPaint(
-              painter: _AccountImageCropPainter(
-                image: image,
-                imageRect: imageRect,
-                cropRect: cropRect,
-                isCircle: _isAvatar,
-                accentColor: colors.primary,
-              ),
-              child: const SizedBox.expand(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Slider/gesture ticks change only the crop overlay. Keep the
+                // already filtered source picture out of those paint passes.
+                RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _AccountCropBackground(image, imageRect),
+                  ),
+                ),
+                CustomPaint(
+                  painter: _AccountImageCropPainter(
+                    cropRect: cropRect,
+                    isCircle: _isAvatar,
+                    accentColor: colors.primary,
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -509,20 +518,11 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 }
 
-class _AccountImageCropPainter extends CustomPainter {
-  const _AccountImageCropPainter({
-    required this.image,
-    required this.imageRect,
-    required this.cropRect,
-    required this.isCircle,
-    required this.accentColor,
-  });
+class _AccountCropBackground extends CustomPainter {
+  const _AccountCropBackground(this.image, this.imageRect);
 
   final ui.Image image;
   final Rect imageRect;
-  final Rect cropRect;
-  final bool isCircle;
-  final Color accentColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -533,7 +533,26 @@ class _AccountImageCropPainter extends CustomPainter {
       imageRect,
       Paint()..filterQuality = FilterQuality.high,
     );
+  }
 
+  @override
+  bool shouldRepaint(covariant _AccountCropBackground oldDelegate) =>
+      oldDelegate.image != image || oldDelegate.imageRect != imageRect;
+}
+
+class _AccountImageCropPainter extends CustomPainter {
+  const _AccountImageCropPainter({
+    required this.cropRect,
+    required this.isCircle,
+    required this.accentColor,
+  });
+
+  final Rect cropRect;
+  final bool isCircle;
+  final Color accentColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
     final mask = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect(Offset.zero & size);
@@ -644,9 +663,7 @@ class _AccountImageCropPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AccountImageCropPainter oldDelegate) {
-    return oldDelegate.image != image ||
-        oldDelegate.imageRect != imageRect ||
-        oldDelegate.cropRect != cropRect ||
+    return oldDelegate.cropRect != cropRect ||
         oldDelegate.isCircle != isCircle ||
         oldDelegate.accentColor != accentColor;
   }

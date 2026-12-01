@@ -71,6 +71,7 @@ class MangaPageImage extends StatefulWidget {
     this.onLoadSettled,
     this.sourceRect,
     this.retainDecodedTiles = true,
+    this.suspendDistantLocalGif = false,
   });
 
   final MangaPage page;
@@ -81,6 +82,10 @@ class MangaPageImage extends StatefulWidget {
   final VoidCallback? onLoadSettled;
   final Rect? sourceRect;
   final bool retainDecodedTiles;
+
+  /// A strip can keep the measured extent without pinning a distant GIF.
+  /// Only local files may be suspended; a remote file may need re-fetching.
+  final bool suspendDistantLocalGif;
 
   @override
   State<MangaPageImage> createState() => _MangaPageImageState();
@@ -99,6 +104,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
   late ImageProvider<Object> _imageProvider;
   File? _localFile;
   late bool _useSubsampling;
+  bool _keepLocalGifExtent = false;
 
   @override
   void initState() {
@@ -124,6 +130,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
             });
 
   void _updateSource() {
+    _keepLocalGifExtent = false;
     // Props such as zoom and filters may rebuild an unchanged page.
     final page = widget.page;
     final uri = Uri.tryParse(page.imageUrl);
@@ -231,6 +238,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
     if (!mounted) return;
     setState(() {
       _imageSize = null;
+      _keepLocalGifExtent = false;
       _loadSettledNotified = false;
       _retryEpoch++;
     });
@@ -261,7 +269,16 @@ class _MangaPageImageState extends State<MangaPageImage> {
   @override
   Widget build(BuildContext context) {
     final localFile = _localFile;
-    if (localFile != null && !localFile.existsSync()) {
+    final holdsDormantLocalGif =
+        localFile != null &&
+        !_useSubsampling &&
+        widget.suspendDistantLocalGif &&
+        !widget.expand &&
+        !widget.retainDecodedTiles &&
+        _imageSize != null;
+    // Dormant rows already have a stable measured extent and do not read
+    // their GIF. Validate the file again before showing it on return.
+    if (localFile != null && !holdsDormantLocalGif && !localFile.existsSync()) {
       return _errorView(context);
     }
 
@@ -330,7 +347,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
     } else if (localFile != null) {
       // The local GIF observer already owns an equal FileImage. Reuse it
       // for display rather than constructing one on every reader rebuild.
-      image = Image(
+      Widget displayGif() => Image(
         image: _imageProvider,
         key: ValueKey<String>(
           'reader-local-${widget.page.imageUrl}-$_retryEpoch',
@@ -340,6 +357,24 @@ class _MangaPageImageState extends State<MangaPageImage> {
         fit: _fit,
         errorBuilder: (_, _, _) => _errorView(context),
       );
+      final measured = _imageSize;
+      if (widget.suspendDistantLocalGif &&
+          !widget.expand &&
+          measured != null &&
+          (_keepLocalGifExtent || !widget.retainDecodedTiles)) {
+        // Keep the initial Image mounted when its first dimensions arrive.
+        // Only install this spacer on the first actual suspension.
+        _keepLocalGifExtent = true;
+        // Keep the exact fit-width extent during dormancy and while a cold
+        // codec resumes. Removing Image drops its stream listener and frame
+        // handle without evicting another consumer's shared Flutter cache.
+        image = AspectRatio(
+          aspectRatio: measured.width / measured.height,
+          child: widget.retainDecodedTiles ? displayGif() : null,
+        );
+      } else {
+        image = displayGif();
+      }
     } else {
       image = CachedNetworkImage(
         key: ValueKey<String>(

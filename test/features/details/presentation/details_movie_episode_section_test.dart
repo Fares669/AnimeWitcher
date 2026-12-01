@@ -21,6 +21,7 @@ import 'package:animewitcher/features/details/presentation/download_launcher.dar
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_information_section.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_layout_widgets.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_view_mode.dart';
@@ -185,7 +186,6 @@ final class _ProjectionHistory extends WatchHistory {
   @override
   List<HistoryItem> build() => const [];
   void publish(HistoryItem item) => state = [item];
-
 }
 
 final class _ProjectionSort extends EpisodeSortAscendingNotifier {
@@ -329,7 +329,115 @@ final class _StableProgressDetails extends _ReadyDetailsController {
       super.build(itemUrl).copyWith(targetEpisode: item.episodes!.first);
 }
 
+final class _ExtraProjectionDetails extends _ReadyDetailsController {
+  _ExtraProjectionDetails(super.item, this.related, this.similar);
+
+  final List<MultimediaItem> related, similar;
+
+  @override
+  DetailsState build(String itemUrl) => super
+      .build(itemUrl)
+      .copyWith(
+        related: AsyncData(related),
+        recommendations: AsyncData(similar),
+      );
+
+  void publishTitle(String title) {
+    final updated = item.copyWith(title: title);
+    state = state.copyWith(item: updated, details: AsyncData(updated));
+  }
+
+  void publishRelated(List<MultimediaItem> rows) =>
+      state = state.copyWith(related: AsyncData(rows));
+}
+
 void main() {
+  testWidgets(
+    'Details reuses unchanged extra-tab identities on header updates',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final item = _projectionItem().copyWith(provider: 'fixture.extension');
+      MultimediaItem extra(String url) => MultimediaItem(
+        title: url,
+        url: 'https://extras.test/$url',
+        posterUrl: '',
+      );
+      final shared = extra('both');
+      final related = [
+        shared,
+        for (var i = 0; i < 239; i++) extra('relation-$i'),
+      ];
+      final similar = [
+        shared,
+        for (var i = 0; i < 239; i++) extra('similar-$i'),
+      ];
+      final details = _ExtraProjectionDetails(item, related, similar);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: ThemeData.dark(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final finder = find.byType(DetailsExtraTabs, skipOffstage: false);
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      final original = tester.widget<DetailsExtraTabs>(finder);
+      expect(original.related.value!.first, same(shared));
+      expect(original.similar.value!.contains(shared), isFalse);
+      var identities = 0;
+      final print = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0209_MEDIA_IDENTITY') identities++;
+      };
+      try {
+        for (var i = 1; i <= 8; i++) {
+          details.publishTitle('Heading $i');
+          await tester.pumpAndSettle();
+        }
+      } finally {
+        debugPrint = print;
+      }
+      final current = tester.widget<DetailsExtraTabs>(finder);
+      const stock = bool.fromEnvironment('AW_CYCLE0209_STOCK');
+      expect(identical(original.similar, current.similar), !stock);
+      expect(current.related.value!.first, same(shared));
+      expect(current.similar.value!.length, 239);
+      if (const bool.fromEnvironment('AW_CYCLE0209_INSTRUMENTED')) {
+        expect(identities, stock ? 480 * 8 : 0);
+        debugPrint('DETAILS0209 unchanged media identities=$identities');
+      }
+      details.publishRelated(related.skip(1).toList());
+      await tester.pumpAndSettle();
+      final latest = tester.widget<DetailsExtraTabs>(finder);
+      expect(latest.related.value!.contains(shared), isFalse);
+      expect(latest.similar.value!.first, same(shared));
+    },
+  );
+
   testWidgets('Details play controls update when the target row is unchanged', (
     tester,
   ) async {
@@ -356,8 +464,16 @@ void main() {
           home: Scaffold(
             body: Column(
               children: [
-                DetailsHeroPlayPill(item: item, details: item, itemUrl: item.url),
-                DetailsActionButtons(item: item, details: item, itemUrl: item.url),
+                DetailsHeroPlayPill(
+                  item: item,
+                  details: item,
+                  itemUrl: item.url,
+                ),
+                DetailsActionButtons(
+                  item: item,
+                  details: item,
+                  itemUrl: item.url,
+                ),
               ],
             ),
           ),

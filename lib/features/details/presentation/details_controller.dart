@@ -1223,17 +1223,18 @@ class DetailsController extends _$DetailsController {
     // those numbers are not compatible with the episode catalog we receive.
     // Normalize at the controller boundary so display, playback, downloads,
     // watch history, and selection all use the same Season 1 identity.
-    var normalizedEpisodesChanged = false;
     final normalizedEpisodes = episodes
         .map((episode) {
           if (episode.season == 1) return episode;
-          normalizedEpisodesChanged = true;
           return episode.copyWith(season: 1);
         })
         .toList(growable: false);
 
+    // Publish the detached normalized snapshot to both readers. Retaining
+    // the raw input after a canonical load would keep a second list of the
+    // same episode references alive for the lifetime of Details.
     final Map<int, List<Episode>> seasonMap = {1: normalizedEpisodes};
-    final result = normalizedEpisodesChanged ? normalizedEpisodes : episodes;
+    final result = normalizedEpisodes;
     // Some enrichment paths publish their input before processing; the
     // regular load publishes the returned snapshot instead.
     final orderedEpisodes = detailsPlaybackOrder(normalizedEpisodes);

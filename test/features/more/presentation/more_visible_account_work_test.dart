@@ -132,6 +132,86 @@ Future<String> _pixels(
 }))!;
 
 void main() {
+  testWidgets('a visible desktop profile edit only updates its sidebar header', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final transport = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) =>
+              handler.reject(DioException(requestOptions: options)),
+        ),
+      );
+    addTearDown(transport.close);
+    final storage = MemoryStorageService();
+    final source = _Native(transport, storage);
+    final account = _Account();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          animeWitcherAccountControllerProvider.overrideWith(() => account),
+          accountNotificationCountProvider.overrideWith((ref) async => 0),
+          storageServiceProvider.overrideWithValue(storage),
+          activeProviderProvider.overrideWithValue(source),
+        ],
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MoreScreen(),
+        ),
+      ),
+    );
+    await _pump(tester);
+    final sidebar = find.byType(MoreSidebarShell);
+    final coming = find.byType(ComingSoonScreen);
+    await tester.tap(find.text(_comingSoon).first);
+    await _pump(tester);
+    final grid = find.descendant(of: coming, matching: find.byType(GridView));
+    final position = tester.widget<GridView>(grid).controller!.position;
+    position.jumpTo(112);
+    await _pump(tester);
+    final offset = position.pixels;
+    var groupConfigs = 0;
+    var destinationConfigs = 0;
+    for (var i = 0; i < 4; i++) {
+      final previous = tester.widget<MoreSidebarShell>(sidebar).groups;
+      final name = 'اسم ظاهر $i';
+      account.publish(
+        AnimeWitcherAccountSnapshot(profile: _profile.copyWith(userName: name)),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byType(MoreSidebarHeader),
+          matching: find.text(name),
+        ),
+        findsOneWidget,
+      );
+      final next = tester.widget<MoreSidebarShell>(sidebar).groups;
+      for (var j = 0; j < next.length; j++) {
+        if (!identical(previous[j], next[j])) groupConfigs++;
+        for (var k = 0; k < next[j].items.length; k++) {
+          if (!identical(previous[j].items[k], next[j].items[k]))
+            destinationConfigs++;
+        }
+      }
+    }
+    debugPrint(
+      'NAV0726 profile_edits=4 groups=$groupConfigs destinations=$destinationConfigs '
+      'coming_requests=${source.offsets.length}',
+    );
+    expect(tester.widget<GridView>(grid).controller!.position, same(position));
+    expect(position.pixels, offset);
+    expect(source.offsets, [0]);
+    expect(find.text('reader@example.test'), findsNothing);
+    expect(tester.takeException(), isNull);
+    expect((groupConfigs, destinationConfigs), (0, 0));
+  });
+
   for (final size in [const Size(390, 844), const Size(1280, 800)]) {
     testWidgets(
       'More keeps the Arabic upcoming route through invisible updates at ${size.width}',

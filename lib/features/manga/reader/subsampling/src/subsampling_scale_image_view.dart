@@ -487,12 +487,23 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   ui.Offset _lastNotifiedCenter = ui.Offset.zero;
   Timer? _resizeTimer;
 
-  late final VoidCallback _releaseDecoderCache;
+  VoidCallback? _releaseDecoderCache;
+
+  void _updateDecoderCacheRetention() {
+    // Cold kept rows still need their initial dimensions/base tile. Once
+    // settled, a layout-only row is not a consumer of native decoder state.
+    if (widget.retainDecodedTiles || _loadState == LoadState.loading) {
+      _releaseDecoderCache ??= ffiImageDecoder.retainRenderer();
+    } else {
+      _releaseDecoderCache?.call();
+      _releaseDecoderCache = null;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _releaseDecoderCache = ffiImageDecoder.retainRenderer();
+    _updateDecoderCacheRetention();
     _tilingEngine = TilingEngine();
     _animationController = AnimationController(
       vsync: this,
@@ -529,7 +540,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     widget.controller?._detach();
     _animationController.dispose();
     _tilingEngine.dispose();
-    _releaseDecoderCache();
+    _releaseDecoderCache?.call();
     super.dispose();
   }
 
@@ -571,6 +582,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _refreshTiles(load: true);
     }
 
+    if (widget.retainDecodedTiles != oldWidget.retainDecodedTiles) {
+      _updateDecoderCacheRetention();
+    }
     if (widget.retainDecodedTiles != oldWidget.retainDecodedTiles &&
         _loadState == LoadState.completed) {
       if (!widget.retainDecodedTiles) {
@@ -709,6 +723,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _loadState = LoadState.loading;
       _loadingProgress = null;
     });
+    _updateDecoderCacheRetention();
 
     if (evictCache) {
       final provider = widget.image;
@@ -887,6 +902,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       }
       _cancelImageStream();
       setState(() => _loadState = LoadState.failed);
+      _updateDecoderCacheRetention();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (isCurrentSource()) widget.onError?.call(e.toString());
       });
@@ -1197,6 +1213,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       }
       if (mounted) {
         setState(() => _loadState = LoadState.failed);
+        _updateDecoderCacheRetention();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (isCurrentSource()) widget.onError?.call(msg);
         });
@@ -1502,6 +1519,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         // Even a cold row must finish its initial layout/admission. Only
         // discard its decoded pixels after the dimensions were reported.
         if (!widget.retainDecodedTiles) _releaseDecodedTiles();
+        _updateDecoderCacheRetention();
       }
       _scheduleBatchRebuild();
     }());

@@ -1472,6 +1472,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     }
   }
 
+  ({
+    List<MultimediaItem>? sourceRelated,
+    AsyncValue<List<MultimediaItem>> sourceSimilar,
+    List<MultimediaItem> related,
+    AsyncValue<List<MultimediaItem>> similar,
+  })?
+  _extraMediaSnapshot;
+
   Widget _buildDetailsExtraTabs(
     BuildContext context,
     MultimediaItem item,
@@ -1484,14 +1492,24 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   }) {
     // Related wins on an identity present in both tabs. Seed the set while
     // building that tab, then deduplicate Similar against it in one pass.
-    final seen = <String>{};
-    final related = _uniqueMediaItems(
-      relatedState.asData?.value ?? item.related,
-      seen,
-    );
-    final similarState = recommendationsState.whenData(
-      (value) => _uniqueMediaItems(value, seen),
-    );
+    final sourceRelated = relatedState.asData?.value ?? item.related;
+    var snapshot = _extraMediaSnapshot;
+    if (snapshot == null ||
+        !identical(sourceRelated, snapshot.sourceRelated) ||
+        !identical(recommendationsState, snapshot.sourceSimilar)) {
+      final seen = <String>{};
+      snapshot = (
+        sourceRelated: sourceRelated,
+        sourceSimilar: recommendationsState,
+        related: _uniqueMediaItems(sourceRelated, seen),
+        similar: recommendationsState.whenData(
+          (value) => _uniqueMediaItems(value, seen),
+        ),
+      );
+      _extraMediaSnapshot = snapshot;
+    }
+    final related = snapshot.related;
+    final similarState = snapshot.similar;
     final relatedHasMore = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
           .select((state) => state.relatedHasMore),

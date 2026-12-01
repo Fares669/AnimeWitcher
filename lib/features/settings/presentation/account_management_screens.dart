@@ -11,6 +11,7 @@ import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
+import 'account_cropped_cover_preview.dart';
 import 'account_image_crop_screen.dart';
 import 'account_image_input.dart';
 import 'account_ui_helpers.dart';
@@ -163,12 +164,7 @@ class _AnimeWitcherProfileEditScreenState
 
     Widget cover;
     if (_coverBytes != null) {
-      cover = Image.memory(
-        _coverBytes!,
-        fit: BoxFit.cover,
-        width: double.infinity,
-        height: double.infinity,
-      );
+      cover = AccountCroppedCoverPreview(_coverBytes!);
     } else if (coverUrl.isNotEmpty) {
       cover = ArtworkDecode(
         paintedWidth: MediaQuery.sizeOf(context).width,

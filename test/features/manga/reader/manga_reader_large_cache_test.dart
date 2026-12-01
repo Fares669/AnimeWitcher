@@ -66,4 +66,50 @@ void main() {
       expect(await reader.get(chapter.mangaId, chapter), isNull);
     },
   );
+  test(
+    'large UTF-8 byte payload below the old text cutoff stays exact',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'reader-large-utf8-',
+      );
+      final reader = MangaReaderPageCache(cacheDirectory: directory);
+      addTearDown(() async {
+        await reader.waitForMaintenance();
+        await directory.delete(recursive: true);
+      });
+      const chapter = MangaChapter(
+        id: 'text',
+        mangaId: 'm',
+        url: 'fixture:utf8',
+        name: 'text',
+      );
+      final pages = [
+        for (var index = 0; index < 130; index++)
+          MangaPage(
+            index: index,
+            imageUrl: 'https://example.test/雪/$index',
+            headers: {
+              'Referer': 'https://example.test/$index',
+              'x-fixture': '${'雪📚' * 450}-$index',
+            },
+          ),
+      ];
+      await reader.put(chapter.mangaId, chapter, pages);
+      final file = await directory.list().single as File;
+      final bytes = await file.readAsBytes();
+      expect(bytes.length, greaterThan(256 * 1024));
+      expect(utf8.decode(bytes).length, lessThan(256 * 1024));
+      final reopened = (await reader.get(chapter.mangaId, chapter))!;
+      expect(
+        reopened.map((page) => page.imageUrl),
+        pages.map((page) => page.imageUrl),
+      );
+      expect(
+        reopened.map((page) => page.headers),
+        pages.map((page) => page.headers),
+      );
+      await file.writeAsBytes([...bytes, 0xff]);
+      expect(await reader.get(chapter.mangaId, chapter), isNull);
+    },
+  );
 }

@@ -189,9 +189,13 @@ class EpisodeCard extends HookConsumerWidget {
     );
 
     final episodeTrackingUrl = episode.url.trim();
-    final downloadIndex = episodeDownloadsForDetailsProvider(
-      episodeDownloadScope(parentItem),
+    final scope = ref.watch(
+      episodeDownloadScopeProvider((
+        provider: parentItem.provider,
+        url: parentItem.url,
+      )),
     );
+    final downloadIndex = episodeDownloadsForDetailsProvider(scope);
     final (:completed, :active) = ref.watch(
       downloadIndex.select((index) => index.forEpisode(episodeTrackingUrl)),
     );

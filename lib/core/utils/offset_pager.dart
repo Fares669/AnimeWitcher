@@ -7,8 +7,18 @@ typedef OffsetPage<T> = ({List<T> items, int nextOffset, bool hasMore});
 
 /// The dedupe key catalogue pages use for a [MultimediaItem]: its url,
 /// or `id|title` when the url is blank.
-String multimediaItemPageKey(MultimediaItem item) =>
-    item.url.trim().isEmpty ? '${item.id}|${item.title}' : item.url;
+String multimediaItemPageKey(MultimediaItem item) {
+  final url = item.url;
+  if (url.isNotEmpty) {
+    final first = url.codeUnitAt(0);
+    // URLs and ordinary paths start with a printable ASCII non-space.
+    // Leave all legacy/Unicode whitespace semantics to String.trim.
+    if ((first >= 0x21 && first <= 0x7e) || url.trim().isNotEmpty) {
+      return url;
+    }
+  }
+  return '${item.id}|${item.title}';
+}
 
 /// The append-only offset pagination machine the catalogue grids
 /// share: dedupe by key, advance the offset, track loading, error and

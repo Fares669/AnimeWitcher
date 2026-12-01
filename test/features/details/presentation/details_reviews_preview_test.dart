@@ -54,6 +54,66 @@ final class _CountedReviewItem extends MultimediaItem {
 }
 
 void main() {
+  testWidgets('review preview does not reparse unchanged route target', (
+    tester,
+  ) async {
+    final service = _PreviewService();
+    final item = MultimediaItem(
+      title: 'Anime',
+      url: 'https://animewitcher.com/anime/target',
+      posterUrl: '',
+    );
+    Future<void> draw(MultimediaItem anime) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            animeWitcherAccountServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: DetailsCommentsPreview(item: anime),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await draw(item);
+    expect(service.loads, 1);
+    var targets = 0;
+    final print = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0211_REVIEW_TARGET') targets++;
+    };
+    try {
+      for (var i = 0; i < 8; i++) {
+        await draw(item.copyWith(posterUrl: 'fixture://poster/$i'));
+      }
+    } finally {
+      debugPrint = print;
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0211_STOCK');
+    if (const bool.fromEnvironment('AW_CYCLE0211_INSTRUMENTED')) {
+      expect(targets, stock ? 8 : 0);
+      debugPrint('DETAILS0211 review target resolutions=$targets');
+    }
+    expect(service.loads, 1);
+    expect(find.byKey(kDetailsCommentsPreviewKey), findsOneWidget);
+    await draw(item.copyWith(provider: 'foreign.extension'));
+    expect(find.byKey(kDetailsCommentsPreviewKey), findsNothing);
+    await draw(
+      item.copyWith(title: 'New review title', url: '${item.url}-second'),
+    );
+    expect(service.loads, 2);
+    expect(find.byKey(kDetailsCommentsPreviewKey), findsOneWidget);
+  });
+
   for (final useSlivers in <bool>[false, true]) {
     testWidgets(
       'reviews wait until visible in a ${useSlivers ? 'sliver' : 'box'} viewport',

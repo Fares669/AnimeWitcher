@@ -254,7 +254,21 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     super.dispose();
   }
 
-  void _visibilityChanged(int pageIndex, VisibilityInfo info) {
+  void _visibilityChanged(int pageIndex, int? secondPage, VisibilityInfo info) {
+    if (!mounted) return;
+    if (widget.pageBuilder == null) {
+      final visible = info.visibleFraction > 0;
+      void update(int index) {
+        if (!visible ||
+            (index < widget.pages.length &&
+                widget.pages[index].imageUrl.startsWith('file:'))) {
+          _tileWindow.setVisible(index, info.key, visible);
+        }
+      }
+
+      update(pageIndex);
+      if (secondPage != null) update(secondPage);
+    }
     _visiblePages.record(pageIndex, info.visibleFraction);
     if (_visibilityUpdateScheduled) return;
     _visibilityUpdateScheduled = true;
@@ -284,6 +298,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       page: page,
       settings: widget.settings,
       retainDecodedTiles: retain,
+      suspendDistantLocalGif: true,
       onLoadSettled: () {
         _settledPages.add(index);
         _loadBatches?.markSettled(index);
@@ -316,10 +331,11 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
           ? 'manga-webtoon-$first-$first'
           : 'manga-webtoon-$first-$first-$second',
       child,
+      secondPage: second,
     );
   }
 
-  Widget _row(int primaryIndex, String key, Widget child) {
+  Widget _row(int primaryIndex, String key, Widget child, {int? secondPage}) {
     if (widget.settings.showPageGaps) {
       child = Padding(
         key: const ValueKey('manga-reader-page-gap'),
@@ -331,7 +347,8 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       keepAlive: true,
       child: VisibilityDetector(
         key: ValueKey<String>(key),
-        onVisibilityChanged: (info) => _visibilityChanged(primaryIndex, info),
+        onVisibilityChanged: (info) =>
+            _visibilityChanged(primaryIndex, secondPage, info),
         child: child,
       ),
     );

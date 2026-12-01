@@ -320,6 +320,23 @@ void main() {
     }
     expect(rowText(_name(109)), findsOneWidget);
     expect(rowText(_wrongName), findsNothing);
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final lastCard = find.ancestor(
+      of: rowText(_name(109)),
+      matching: find.byType(Card),
+    );
+    final inboxList = inside(find.byType(ListView));
+    final finishedRows = tester
+        .widget<ListView>(inboxList)
+        .childrenDelegate
+        .estimatedChildCount;
+    final bottomGap =
+        tester.getRect(inboxList).bottom - tester.getRect(lastCard).bottom;
+    debugPrint(
+      'NAV0733 completed_items=110 delegate_rows=$finishedRows trailing_gap=${bottomGap.toStringAsFixed(2)}',
+    );
+    expect(bottomGap, closeTo(56, 1));
     frames.add(await _rgba(tester));
     scroll.jumpTo(0);
     await tester.pumpAndSettle();
@@ -412,5 +429,6 @@ void main() {
     expect(tester.takeException(), isNull);
     debugPrint('C27_NOTIFY_REBUILDS $inboxRebuilds $cardReplacements');
     debugPrint('C27_NOTIFY_RGBA ${frames.join(',')}');
+    expect(finishedRows, 110);
   });
 }

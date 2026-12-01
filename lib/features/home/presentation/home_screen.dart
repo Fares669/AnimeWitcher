@@ -150,11 +150,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       duration: kThemeAnimationDuration,
     );
     _scrollController.addListener(_onScroll);
-    // Preload only the rankings Home can display, directly in the provider
-    // each rail watches. Hidden rankings don't need to run at startup.
-    for (final (ranking, _, _) in _rankingRails) {
-      ref.read(homeMalRankingPageProvider(ranking).future).ignore();
-    }
+    // These rails are native-only. Warm them when that source becomes
+    // active, without creating unused ranking work for external catalogues.
+    ref.listenManual(
+      activeProviderProvider.select(
+        (source) => source is AnimeWitcherNativeProvider,
+      ),
+      (_, nativeActive) {
+        if (!nativeActive) return;
+        for (final (ranking, _, _) in _rankingRails) {
+          ref.read(homeMalRankingPageProvider(ranking).future).ignore();
+        }
+      },
+      fireImmediately: true,
+    );
     // Once home has had the network to itself for a while, the manga tab's
     // first page is fetched too, so the tab opens already filled.
     _prefetchTimer = Timer(const Duration(seconds: 6), () {

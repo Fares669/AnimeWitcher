@@ -205,8 +205,14 @@ List<Episode> _browseDetailsEpisodes(
     ref.watch(episodeWatchRevisionProvider);
     watchRepository = ref.watch(episodeWatchRepositoryProvider);
   } else if (filter == EpisodeListFilter.downloaded) {
+    final scope = ref.watch(
+      episodeDownloadScopeProvider((
+        provider: parentItem.provider,
+        url: parentItem.url,
+      )),
+    );
     completed = ref.watch(
-      episodeDownloadsForDetailsProvider(episodeDownloadScope(parentItem))
+      episodeDownloadsForDetailsProvider(scope)
           .select((index) => index.completedEpisodes),
     );
   }

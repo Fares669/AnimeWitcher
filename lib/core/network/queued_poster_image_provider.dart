@@ -1,10 +1,12 @@
 // Preserve both public provider entry points and the legacy cache interface.
 // ignore_for_file: deprecated_member_use
 
-import 'dart:ui' show Codec;
+import 'dart:async';
+import 'dart:ui' show Codec, ImmutableBuffer;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file/file.dart';
+import 'package:file/local.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -62,11 +64,82 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       cacheManager!,
       reportProgress: reportProgress,
     );
+    // Keep the package's platform-specific web loader and its existing
+    // Windows cache-file I/O lifecycle. Disk resize and legacy loadBuffer
+    // retain their original routes as well.
+    if (!kIsWeb && defaultTargetPlatform != TargetPlatform.windows) {
+      return _loadLocalFiles(key, manager, decode);
+    }
     return _provider(manager).loadImage(key, (buffer, {getTargetSize}) {
       final mayQueue = manager.mayQueue;
       final codec = decode(buffer, getTargetSize: getTargetSize);
       return mayQueue ? _queued(codec) : codec;
     });
+  }
+
+  ImageStreamCompleter _loadLocalFiles(
+    CachedNetworkImageProvider key,
+    _PosterResolutionCache manager,
+    ImageDecoderCallback decode,
+  ) {
+    final chunks = StreamController<ImageChunkEvent>();
+
+    Stream<Codec> codecs() async* {
+      try {
+        await for (final response in manager.getFileStream(
+          url,
+          key: cacheKey,
+          headers: headers,
+          withProgress: true,
+        )) {
+          if (response is DownloadProgress) {
+            chunks.add(
+              ImageChunkEvent(
+                cumulativeBytesLoaded: response.downloaded,
+                expectedTotalBytes: response.totalSize,
+              ),
+            );
+          } else if (response is FileInfo) {
+            // Capture eligibility for this file, not a later refresh event.
+            final mayQueue = manager.mayQueue;
+            final buffer = await _openPosterBuffer(response.file);
+            final codec = decode(buffer);
+            yield await (mayQueue ? _queued(codec) : codec);
+          }
+        }
+      } on Object catch (error, stack) {
+        // Match the package loader: a failed key can be registered after the
+        // stream starts, so evict after the current resolution microtask.
+        scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+        yield* Stream<Codec>.error(error, stack);
+      } finally {
+        await chunks.close();
+      }
+    }
+
+    return MultiImageStreamCompleter(
+      codec: codecs(),
+      scale: key.scale,
+      debugLabel: key.url,
+      chunkEvents: chunks.stream,
+      informationCollector: () => [
+        DiagnosticsProperty<ImageProvider>('Image provider', this),
+        DiagnosticsProperty<CachedNetworkImageProvider>('Image key', key),
+      ],
+    );
+  }
+
+  static Future<ImmutableBuffer> _openPosterBuffer(File file) async {
+    if (file.fileSystem is LocalFileSystem) {
+      try {
+        // The engine copies the temporary file mapping on a background task.
+        // Do not also read the entire encoded image into a Dart Uint8List.
+        return await ImmutableBuffer.fromFilePath(file.path);
+      } on Exception {
+        // Preserve the original storage error and support unusual file paths.
+      }
+    }
+    return ImmutableBuffer.fromUint8List(await file.readAsBytes());
   }
 
   @override

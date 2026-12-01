@@ -7,11 +7,27 @@ final class MangaReaderRetentionWindow {
   MangaReaderRetentionWindow(this._center, this._radius);
 
   final _watchers = <int, _MangaReaderRetainedPageState>{};
+  final _visibleOwners = <int, Object>{};
   int _center;
   int _radius;
 
   int get radius => _radius;
-  bool retains(int page) => (page - _center).abs() <= _radius;
+  bool _within(int page) => (page - _center).abs() <= _radius;
+  bool retains(int page) => _within(page) || _visibleOwners.containsKey(page);
+
+  /// A short page can stay on screen outside the count-based warm margin.
+  /// Track its visibility independently to avoid blanking it and decoding
+  /// the same image again when the reading anchor moves across that margin.
+  void setVisible(int page, Object owner, bool visible) {
+    final oldOwner = _visibleOwners[page];
+    if (visible) {
+      _visibleOwners[page] = owner;
+      if (oldOwner == null && !_within(page)) _notify(page, true);
+    } else if (oldOwner == owner) {
+      _visibleOwners.remove(page);
+      if (!_within(page)) _notify(page, false);
+    }
+  }
 
   void _watch(int page, _MangaReaderRetainedPageState row) {
     row._nextSubscription = _watchers[page];
@@ -24,6 +40,7 @@ final class MangaReaderRetentionWindow {
     if (identical(previous, row)) {
       if (next == null) {
         _watchers.remove(page);
+        _visibleOwners.remove(page);
       } else {
         _watchers[page] = next;
       }
@@ -41,13 +58,17 @@ final class MangaReaderRetentionWindow {
     row._nextSubscription = null;
   }
 
+  void _notify(int page, bool retain) {
+    var row = _watchers[page];
+    while (row != null) {
+      row._setRetained(retain);
+      row = row._nextSubscription;
+    }
+  }
+
   void _update(int page, int end, bool retain) {
     for (; page <= end; page++) {
-      var row = _watchers[page];
-      while (row != null) {
-        row._setRetained(retain);
-        row = row._nextSubscription;
-      }
+      if (retain || !_visibleOwners.containsKey(page)) _notify(page, retain);
     }
   }
 

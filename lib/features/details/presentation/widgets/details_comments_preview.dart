@@ -55,8 +55,16 @@ class _DetailsCommentsPreviewState
   Object? _error;
   ScrollPosition? _watchedPosition;
 
-  AnimeWitcherCommentTarget? get _target =>
-      animeWitcherAnimeReviewTarget(widget.item);
+  AnimeWitcherCommentTarget? _cachedTarget;
+  bool _targetResolved = false;
+
+  AnimeWitcherCommentTarget? get _target {
+    if (!_targetResolved) {
+      _cachedTarget = animeWitcherAnimeReviewTarget(widget.item);
+      _targetResolved = true;
+    }
+    return _cachedTarget;
+  }
 
   void _watchPageScroll() {
     if (!mounted) return;
@@ -131,7 +139,14 @@ class _DetailsCommentsPreviewState
   @override
   void didUpdateWidget(covariant DetailsCommentsPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.item.url != widget.item.url) {
+    final urlChanged = oldWidget.item.url != widget.item.url;
+    if (urlChanged ||
+        oldWidget.item.title != widget.item.title ||
+        oldWidget.item.provider != widget.item.provider) {
+      _targetResolved = false;
+      _cachedTarget = null;
+    }
+    if (urlChanged) {
       _startedLoading = false;
       _reviewRows.clear();
       _loading = true;

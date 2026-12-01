@@ -194,6 +194,52 @@ ProviderContainer _container(_Downloads downloads, _Watch watch, _Files files) {
 }
 
 void main() {
+  test('Details canonical load retains one published catalog array', () async {
+    const count = 1600;
+    final catalog = [
+      for (var i = 1; i <= count; i++)
+        Episode(name: 'Episode $i', url: 'episode://$i', season: 1, episode: i),
+    ];
+    final item = _title(catalog);
+    final container = _container(_Downloads(), _Watch(), _Files());
+    final provider = detailsControllerProvider(item.url);
+    addTearDown(container.listen(provider, (_, _) {}).close);
+    await container.read(provider.notifier).loadDetails(item);
+    final loaded = container.read(provider);
+    final visible = loaded.episodes.value!;
+    final season = loaded.seasonMap[1]!;
+    expect(visible, orderedEquals(catalog));
+    expect(season, orderedEquals(catalog));
+    final modelEpisodes = loaded.item!.episodes!;
+    expect(modelEpisodes, orderedEquals(catalog));
+    expect(loaded.targetEpisode, same(catalog.first));
+    const stock = bool.fromEnvironment('AW_CYCLE0208_STOCK');
+    expect(identical(visible, season), !stock);
+    // MultimediaItem's constructor always makes its own sorted copy; only
+    // the visible episode publication and season-map views can share today.
+    final modelArrays = HashSet<List<Episode>>.identity()
+      ..add(visible)
+      ..add(season)
+      ..add(modelEpisodes);
+    expect(modelArrays.length, stock ? 3 : 2);
+    final references = modelArrays.length * count;
+    if (const bool.fromEnvironment('AW_CYCLE0208_INSTRUMENTED')) {
+      debugPrint('DETAILS0208 published episode references=$references');
+    }
+    final mixed = item.copyWith(
+      url: '${item.url}/mixed',
+      episodes: [catalog.first, catalog[1].copyWith(season: 3)],
+    );
+    final mixedProvider = detailsControllerProvider(mixed.url);
+    addTearDown(container.listen(mixedProvider, (_, _) {}).close);
+    await container.read(mixedProvider.notifier).loadDetails(mixed);
+    final mixedState = container.read(mixedProvider);
+    expect(mixedState.episodes.value, same(mixedState.seasonMap[1]));
+    expect(mixedState.episodes.value!.map((episode) => episode.season), [1, 1]);
+    expect(mixedState.episodes.value!.first, same(catalog.first));
+    expect(mixed.episodes!.last.season, 3);
+  });
+
   test('Details completion scans each warm Downloads snapshot once', () async {
     final downloads = _Downloads();
     final files = _Files();

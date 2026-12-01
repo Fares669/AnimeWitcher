@@ -112,6 +112,100 @@ class _CountedMarks extends EpisodeWatchRepository {
 }
 
 void main() {
+  testWidgets('episode cards share extension download scope across watch ticks', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        downloadsProvider.overrideWith(_Downloads.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        detailsControllerProvider.overrideWith2((_) => _Details()),
+        episodeWatchRepositoryProvider.overrideWith(
+          (ref) => _CountedMarks(
+            storage,
+            ref.watch(historyRepositoryProvider),
+            ref.watch(animeWitcherAccountServiceProvider),
+            () {},
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final item = MultimediaItem(
+      title: 'Anime',
+      url: 'show://extension',
+      provider: 'fictional.extension',
+      posterUrl: '',
+    );
+    final print = debugPrint;
+    var scopeBuilds = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0212_SCOPE_BUILD') scopeBuilds++;
+    };
+    try {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ListView(
+                children: [
+                  for (var i = 1; i <= 12; i++)
+                    EpisodeCard(
+                      episode: Episode(
+                        name: 'Episode $i',
+                        url: 'new-$i',
+                        season: 1,
+                        episode: i,
+                      ),
+                      parentItem: item,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      const stock = bool.fromEnvironment('AW_CYCLE0212_STOCK');
+      const instrumented = bool.fromEnvironment('AW_CYCLE0212_INSTRUMENTED');
+      final mounted = find.byType(EpisodeCard).evaluate().length;
+      expect(mounted, greaterThan(2));
+      if (instrumented) {
+        if (stock) {
+          expect(scopeBuilds, greaterThanOrEqualTo(mounted));
+        } else {
+          expect(scopeBuilds, 1);
+        }
+      }
+      final cold = scopeBuilds;
+      scopeBuilds = 0;
+      var builds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is EpisodeCard) builds++;
+      };
+      for (var i = 0; i < 8; i++) {
+        container.read(episodeWatchRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+      }
+      expect(builds, greaterThanOrEqualTo(mounted * 8));
+      if (instrumented) {
+        expect(scopeBuilds, stock ? builds : 0);
+        print(
+          'DETAILS0212 scope builds cold=$cold, watch=$scopeBuilds, card rebuilds=$builds',
+        );
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = null;
+      debugPrint = print;
+    }
+  });
+
   testWidgets(
     'explicit watched and unwatched episode cards resolve marks once',
     (tester) async {

@@ -8,8 +8,20 @@ import '../../../library/presentation/downloads_provider.dart';
 
 typedef EpisodeDownloadScope = (String? providerScope, String seriesUrl);
 
+typedef EpisodeDownloadSource = ({String? provider, String url});
+
+EpisodeDownloadScope _normalizeScope(EpisodeDownloadSource source) =>
+    (downloadProviderScopeV2(source.provider), source.url.trim());
+
 EpisodeDownloadScope episodeDownloadScope(MultimediaItem item) =>
-    (downloadProviderScopeV2(item.provider), item.url.trim());
+    _normalizeScope((provider: item.provider, url: item.url));
+
+/// The visible cards and their filter use the same normalized source scope.
+/// Normalize once per open show, not once per card or rebuild.
+final episodeDownloadScopeProvider = Provider.autoDispose
+    .family<EpisodeDownloadScope, EpisodeDownloadSource>(
+      (_, source) => _normalizeScope(source),
+    );
 
 /// Only the open Details route needs this projection. Traverse the
 /// authorized Downloads snapshot once per show, not twice per episode card.

@@ -69,22 +69,6 @@ class MoreScreen extends ConsumerWidget {
     final twoPane =
         size.width >= twoPaneMinimumWidth &&
         size.shortestSide >= twoPaneMinimumShortestSide;
-    // Account sync frequently publishes a fresh snapshot without changing
-    // anything shown in this menu. Observe only this layout's visible fields;
-    // its embedded panes still subscribe to their own full inputs.
-    final account = ref.watch(
-      animeWitcherAccountControllerProvider.select((state) {
-        final profile = state.asData?.value.profile;
-        final loading = !twoPane && state.isLoading;
-        return (
-          name: profile == null ? null : _accountDisplayName(profile),
-          photoUrl: profile?.photoUrl?.trim() ?? '',
-          email: twoPane || loading ? null : profile?.email,
-          loading: loading,
-        );
-      }),
-    );
-    final signedIn = account.name != null;
     final headerTop = appPageHeaderContentTopInset(context);
     final pageTitle = 'المزيد';
     if (twoPane) {
@@ -94,26 +78,7 @@ class MoreScreen extends ConsumerWidget {
         body: Padding(
           padding: EdgeInsets.only(top: headerTop),
           child: MoreSidebarShell(
-            header: MoreSidebarHeader(
-              name:
-                  account.name ??
-                  appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
-              // No address here. This card sits on screen the whole time the
-              // More section is open, and the account page is where an address
-              // belongs — behind an eye, at that.
-              subtitle: !signedIn
-                  ? appText(
-                      context,
-                      english: 'Sync your lists and progress',
-                      arabic: 'مزامنة القوائم والتقدم',
-                    )
-                  : appText(
-                      context,
-                      english: 'Signed in',
-                      arabic: 'مسجّل الدخول',
-                    ),
-              photoUrl: account.photoUrl,
-            ),
+            header: const _MoreSidebarAccountHeader(),
             groups: <MoreDestinationGroup>[
               MoreDestinationGroup(
                 heading: moreHeadingSetup(context),
@@ -173,6 +138,22 @@ class MoreScreen extends ConsumerWidget {
         ),
       );
     }
+
+    // Account sync frequently publishes a fresh snapshot without changing
+    // anything shown in this menu. Observe only the handset menu's fields.
+    final account = ref.watch(
+      animeWitcherAccountControllerProvider.select((state) {
+        final profile = state.asData?.value.profile;
+        final loading = state.isLoading;
+        return (
+          name: profile == null ? null : _accountDisplayName(profile),
+          photoUrl: profile?.photoUrl?.trim() ?? '',
+          email: loading ? null : profile?.email,
+          loading: loading,
+        );
+      }),
+    );
+    final signedIn = account.name != null;
 
     // Only the handset menu displays the catalog provider's name.
     final witanime = ref.watch(
@@ -301,6 +282,39 @@ class MoreScreen extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+// Visible account updates need only this header, not the sidebar groups or
+// the catalogue/settings pane selected beside it.
+class _MoreSidebarAccountHeader extends ConsumerWidget {
+  const _MoreSidebarAccountHeader();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final account = ref.watch(
+      animeWitcherAccountControllerProvider.select((state) {
+        final profile = state.asData?.value.profile;
+        return (
+          name: profile == null ? null : _accountDisplayName(profile),
+          photoUrl: profile?.photoUrl?.trim() ?? '',
+        );
+      }),
+    );
+    return MoreSidebarHeader(
+      name:
+          account.name ??
+          appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
+      // The email address belongs to the account pane, behind its eye button.
+      subtitle: account.name == null
+          ? appText(
+              context,
+              english: 'Sync your lists and progress',
+              arabic: 'مزامنة القوائم والتقدم',
+            )
+          : appText(context, english: 'Signed in', arabic: 'مسجّل الدخول'),
+      photoUrl: account.photoUrl,
     );
   }
 }

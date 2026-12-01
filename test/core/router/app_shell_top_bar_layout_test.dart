@@ -183,6 +183,7 @@ void main() {
     (AppLayoutStyle.topBar, false),
     (AppLayoutStyle.topBar, true),
     (AppLayoutStyle.sideRail, false),
+    (AppLayoutStyle.sideRail, true),
     (AppLayoutStyle.dock, false),
   ]) {
     testWidgets('${layout.name}, ${tablet ? 'tablet notch' : 'desktop'} keeps '
@@ -441,6 +442,45 @@ void main() {
         expect((topBarReplacements, shellReplacements), (0, 0));
         tester.view.resetViewInsets();
         await _pumpNavigation(tester);
+      }
+
+      if (layout == AppLayoutStyle.sideRail && tablet) {
+        const keyboardInsets = <double>[40, 120, 226, 260, 194, 88, 24, 0];
+        final rail = find.byType(AppSideRail);
+        final chrome = find.byType(AppSideMenuShell);
+        final pane = find.byKey(const ValueKey('/search')).hitTestable();
+        var railReplacements = 0;
+        var shellReplacements = 0;
+        for (final bottom in keyboardInsets) {
+          final oldRail = tester.widget<AppSideRail>(rail);
+          final oldShell = tester.widget<AppSideMenuShell>(chrome);
+          tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 48));
+          if (!identical(oldRail, tester.widget<AppSideRail>(rail))) {
+            railReplacements++;
+          }
+          if (!identical(oldShell, tester.widget<AppSideMenuShell>(chrome))) {
+            shellReplacements++;
+          }
+          final media = tester
+              .element(pane)
+              .getInheritedWidgetOfExactType<MediaQuery>()!
+              .data;
+          expect(media.viewInsets.bottom, bottom);
+          expect(media.size.width, 1280 - AppSideRail.width);
+          expect(tester.getSize(pane).height, 860 - bottom);
+          expect(tester.state(find.byType(SearchScreen)), same(search));
+          expect(tester.widget<AppSearchField>(field).focusNode, same(focus));
+          expect(focus.hasFocus, isTrue);
+        }
+        debugPrint(
+          'NAV0732 keyboard_ticks=${keyboardInsets.length} '
+          'rail=$railReplacements shell=$shellReplacements',
+        );
+        tester.view.resetViewInsets();
+        await _pumpNavigation(tester);
+        expect((railReplacements, shellReplacements), (0, 0));
       }
 
       final container = ProviderScope.containerOf(tester.element(field));

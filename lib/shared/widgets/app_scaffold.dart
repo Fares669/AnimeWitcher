@@ -114,6 +114,45 @@ class _AppBranchViewports extends StatelessWidget {
   }
 }
 
+// The branch receives the raw, live window metrics used before the
+// Scaffold adjusts its body. The configured rail and the outer side-menu
+// shell do not depend on keyboard/view-inset changes.
+class _SideRailScaffold extends StatelessWidget {
+  const _SideRailScaffold({required this.rail, required this.child});
+
+  final Widget rail;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      body: Row(
+        children: [
+          rail,
+          // Pages get the width they actually have, not the sidebar's width
+          // as well. Preserve the other window metrics for the routed page.
+          Expanded(
+            child: MediaQuery(
+              data: mq.copyWith(
+                size: Size(
+                  (mq.size.width - AppSideRail.width).clamp(
+                    0.0,
+                    double.infinity,
+                  ),
+                  mq.size.height,
+                ),
+              ),
+              child: child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _AppScaffoldState extends ConsumerState<AppScaffold> {
   bool _askedForLayout = false;
   int? _previousBranchIndex;
@@ -227,38 +266,16 @@ class _AppScaffoldState extends ConsumerState<AppScaffold> {
     );
 
     if (layout == AppLayoutStyle.sideRail) {
-      final mq = MediaQuery.of(context);
       return withSideMenu(
-        Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
-            children: [
-              AppSideRail(
-                destinations: taskbarDestinations,
-                currentBranchIndex: currentIndex,
-                onTap: onDestination,
-                onNews: () => openNewsScreen(context, ref),
-                onAccount: () => openAccountScreen(context),
-              ),
-              // The pages are told the width they really have. Told the
-              // window's, a tablet held upright laid them out for the rail's
-              // 76 points too, and their headers ran into one another.
-              Expanded(
-                child: MediaQuery(
-                  data: mq.copyWith(
-                    size: Size(
-                      (mq.size.width - AppSideRail.width).clamp(
-                        0.0,
-                        double.infinity,
-                      ),
-                      mq.size.height,
-                    ),
-                  ),
-                  child: widget.navigationShell,
-                ),
-              ),
-            ],
+        _SideRailScaffold(
+          rail: AppSideRail(
+            destinations: taskbarDestinations,
+            currentBranchIndex: currentIndex,
+            onTap: onDestination,
+            onNews: () => openNewsScreen(context, ref),
+            onAccount: () => openAccountScreen(context),
           ),
+          child: widget.navigationShell,
         ),
       );
     }
