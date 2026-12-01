@@ -30,7 +30,16 @@ class MangaReferenceSection extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: ExpansionTile(
           key: const ValueKey('manga-other-names'),
-          title: Text('أسماء أخرى', style: theme.textTheme.titleSmall),
+          initiallyExpanded: true,
+          iconColor: colors.onSurfaceVariant,
+          collapsedIconColor: colors.onSurfaceVariant,
+          title: Text(
+            'أسماء أخرى',
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: colors.onSurface,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
           shape: const Border(),
           collapsedShape: const Border(),
           expandedAlignment: AlignmentDirectional.centerStart,

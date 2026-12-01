@@ -1231,7 +1231,13 @@ void main() {
     expect(account.commentTargets.single.mangaName, 'Solo Leveling');
     await _pumpUntil(tester, () => find.text('رائع').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Solo Leveling'));
+    // The title is already known here, as on the anime comments route.
+    expect(find.text('Solo Leveling'), findsNothing);
+    final commentsScreen = find.byType(AnimeWitcherCommentsScreen);
+    final backTooltip = MaterialLocalizations.of(
+      tester.element(commentsScreen),
+    ).backButtonTooltip;
+    await tester.tap(find.byTooltip(backTooltip));
     await tester.pumpAndSettle();
     expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
     expect(action, findsOneWidget);
@@ -1594,9 +1600,21 @@ void main() {
         findsNothing,
       );
 
-      await tester.tap(
-        find.byKey(const ValueKey<String>('manga-chapters-toggle')),
-      );
+      final toggle = find.byKey(const ValueKey<String>('manga-chapters-toggle'));
+      double turns(Finder control) => tester
+          .widget<RotationTransition>(
+            find.descendant(
+              of: control,
+              matching: find.byType(RotationTransition),
+            ),
+          )
+          .turns
+          .value;
+      expect(turns(toggle), 0);
+      await tester.tap(toggle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(turns(toggle), allOf(greaterThan(0), lessThan(0.5)));
       await _pumpUntil(
         tester,
         () => find
@@ -1617,6 +1635,31 @@ void main() {
 
       expect((filterCenter.dy - sortCenter.dy).abs(), lessThan(12));
       expect(sortCenter.dx, lessThan(filterCenter.dx));
+      await tester.pumpAndSettle();
+      expect(turns(toggle), 0.5);
+      expect(turns(sort), 0.5);
+
+      Future<void> tapThroughRotation(Finder control) async {
+        if (control.hitTestable().evaluate().isEmpty) {
+          await Scrollable.ensureVisible(
+            tester.element(control),
+            alignment: 0.35,
+          );
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(control.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(turns(control), allOf(greaterThan(0), lessThan(0.5)));
+        await tester.pumpAndSettle();
+      }
+
+      await tapThroughRotation(sort);
+      expect(turns(sort), 0);
+
+      await tapThroughRotation(toggle);
+      expect(turns(toggle), 0);
+      expect(sort, findsNothing);
     },
   );
 
@@ -1805,10 +1848,10 @@ void main() {
       expect(names, findsOneWidget);
       expect(header, findsOneWidget);
       expect(find.textContaining('عدد المصوّتين'), findsNothing);
-      expect(find.text('اسم بديل'), findsNothing);
+      expect(find.text('اسم بديل'), findsOneWidget);
       await tester.tap(header);
       await tester.pumpAndSettle();
-      expect(find.text('اسم بديل'), findsOneWidget);
+      expect(find.text('اسم بديل'), findsNothing);
       expect(provider.detailsCalls, 1);
       expect(provider.chaptersCalls, 0);
       expect(tester.takeException(), isNull);
@@ -1839,6 +1882,11 @@ void main() {
     await tester.pumpAndSettle();
     final offset = bucket.readState(page);
     expect(offset, isA<double>());
+    expect(find.text('اسم بديل'), findsOneWidget);
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(find.text('اسم بديل'), findsNothing);
+    expect(bucket.readState(page), offset);
     await tester.tap(header);
     await tester.pumpAndSettle();
     expect(find.text('اسم بديل'), findsOneWidget);

@@ -19,6 +19,7 @@ import 'episode_download_index.dart';
 import 'episode_search.dart';
 import 'episode_view_mode.dart';
 import 'details_hero_actions.dart';
+import 'details_rotating_arrow.dart';
 
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 
@@ -707,12 +708,10 @@ Widget buildDetailsSortToggle(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Icon(
-            ascending
-                ? Icons.arrow_downward_rounded
-                : Icons.arrow_upward_rounded,
+          child: DetailsRotatingArrow(
+            icon: Icons.arrow_upward_rounded,
+            flipped: ascending,
             size: 22,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
       ),
