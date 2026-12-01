@@ -223,8 +223,12 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     if (widget.movies.isEmpty) return const SizedBox.shrink();
 
     final isDesktop = context.isDesktop;
-    final profile = ref.watch(deviceProfileProvider).asData?.value;
-    final isTv = profile?.isTv ?? context.isTv;
+    final fallbackTv = context.isTv;
+    final isTv = ref.watch(
+      deviceProfileProvider.select(
+        (state) => state.asData?.value.isTv ?? fallbackTv,
+      ),
+    );
 
     return HomeHeroFrame(
       builder: (context, heroHeight) => VisibilityDetector(

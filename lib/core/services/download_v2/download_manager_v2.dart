@@ -23,7 +23,11 @@ import 'logical_download_store_v2.dart';
 import 'manga_chapter_manifest_v2.dart';
 import 'manga_chapter_transport_v2.dart';
 
-typedef _CanonicalPathInput = ({String original, String absolute});
+typedef _CanonicalPathInput = ({
+  String original,
+  String absolute,
+  bool preferExisting,
+});
 typedef _CanonicalPathResult = ({String? key, Object? error});
 
 // Worker entry points capture only path data, never the manager or gateway.
@@ -61,6 +65,7 @@ Future<int?> _findCanonicalPathInBatch(List<String> paths, String expected) =>
         final canonical = _canonicalPathOnDisk((
           original: path,
           absolute: File(path).absolute.path,
+          preferExisting: true,
         ));
         if (canonical == expected) return index;
       }
@@ -69,6 +74,15 @@ Future<int?> _findCanonicalPathInBatch(List<String> paths, String expected) =>
 
 String _canonicalPathOnDisk(_CanonicalPathInput input) {
   var ancestor = p.normalize(input.absolute);
+  if (input.preferExisting) {
+    try {
+      final resolved = p.normalize(File(ancestor).resolveSymbolicLinksSync());
+      return Platform.isWindows ? resolved.toLowerCase() : resolved;
+    } on FileSystemException {
+      // A completed record may have moved or been deleted. Preserve the
+      // exact missing-ancestor and dangling-link behavior in the normal path.
+    }
+  }
   final missing = <String>[];
   while (FileSystemEntity.typeSync(ancestor, followLinks: false) ==
       FileSystemEntityType.notFound) {
@@ -204,8 +218,7 @@ final class DownloadManagerV2 {
       <DownloadLogicalId, DownloadUserIntent>{};
   final Map<DownloadLogicalId, LogicalDownloadRecordV2> _recordsByLogicalId =
       <DownloadLogicalId, LogicalDownloadRecordV2>{};
-  final Map<DownloadLogicalId, DownloadTransportSnapshot> _snapshots =
-      <DownloadLogicalId, DownloadTransportSnapshot>{};
+  final _snapshots = _DownloadSnapshotIndex();
   final Map<String, DownloadTransportHandle> _handlesByTaskId =
       <String, DownloadTransportHandle>{};
   final Map<String, StreamSubscription<DownloadTransportSnapshot>>
@@ -417,7 +430,12 @@ final class DownloadManagerV2 {
       _rememberRecord(record);
       if (record.intent == DownloadUserIntent.canceled) continue;
       try {
-        batchPaths.add(await _canonicalPathInput(record.destinationPath));
+        batchPaths.add(
+          await _canonicalPathInput(
+            record.destinationPath,
+            preferExisting: record.completedAtMillis != null,
+          ),
+        );
         batchIds.add(record.logicalId);
       } catch (error) {
         indexingErrors[record.logicalId] = error;
@@ -1731,6 +1749,10 @@ final class DownloadManagerV2 {
 
   DownloadTransportSnapshot? snapshotFor(DownloadLogicalId logicalId) =>
       _canViewSnapshot(logicalId) ? _snapshots[logicalId] : null;
+
+  /// True even for currently hidden writers so a visibility change can never
+  /// bypass the exact per-record check when connection counts are nonzero.
+  bool get hasMeasuredConnections => _snapshots.hasMeasuredConnections;
 
   /// The presentation safety poll only needs the exact task's current count.
   /// Missing, superseded, and zero-count snapshots contribute zero even under
@@ -3177,12 +3199,17 @@ final class DownloadManagerV2 {
   }
 
   Future<_CanonicalPathInput> _canonicalPathInput(
-    String destinationPath,
-  ) async {
+    String destinationPath, {
+    bool preferExisting = false,
+  }) async {
     final file = !p.isAbsolute(destinationPath) && !Platform.isIOS
         ? File(p.absolute(destinationPath))
         : await _destinationFile(destinationPath);
-    return (original: destinationPath, absolute: file.absolute.path);
+    return (
+      original: destinationPath,
+      absolute: file.absolute.path,
+      preferExisting: preferExisting,
+    );
   }
 
   Future<String> _canonicalDestinationPath(String destinationPath) async {
@@ -4480,5 +4507,30 @@ final class _KeyedCommandQueue<K> {
     return result.whenComplete(() {
       if (identical(_tails[id], barrier)) _tails.remove(id);
     });
+  }
+}
+
+
+// Index only snapshots that can affect the next connection-count tick.
+final class _DownloadSnapshotIndex {
+  final _values = <DownloadLogicalId, DownloadTransportSnapshot>{};
+  final _measured = <DownloadLogicalId>{};
+
+  bool get hasMeasuredConnections => _measured.isNotEmpty;
+
+  DownloadTransportSnapshot? operator [](DownloadLogicalId id) => _values[id];
+
+  void operator []=(DownloadLogicalId id, DownloadTransportSnapshot snapshot) {
+    _values[id] = snapshot;
+    if ((snapshot.activeConnections ?? 0) != 0) {
+      _measured.add(id);
+    } else if (_measured.isNotEmpty) {
+      _measured.remove(id);
+    }
+  }
+
+  void remove(DownloadLogicalId id) {
+    _values.remove(id);
+    if (_measured.isNotEmpty) _measured.remove(id);
   }
 }

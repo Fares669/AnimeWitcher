@@ -2174,6 +2174,7 @@ Future<(BaseDirectory, String, String)> _destinationFor(String path) async {
 Future<bool> waitForPackageParallelResumeDataV2({
   required DownloadTask task,
   required Future<ResumeData?> Function(String taskId) retrieveResumeData,
+  Future<int> Function(Iterable<String> taskIds)? countChildResumeData,
   int maxAttempts = 100,
   Duration pollInterval = const Duration(milliseconds: 50),
   Future<void> Function(Duration duration)? delay,
@@ -2187,12 +2188,13 @@ Future<bool> waitForPackageParallelResumeDataV2({
     if (parentResumeData != null) {
       final childTaskIds = _parallelChildTaskIds(parentResumeData.data);
       if (childTaskIds.isNotEmpty) {
-        final childResumeData = await Future.wait(
-          childTaskIds.map(retrieveResumeData),
-        );
-        if (childResumeData.every((resumeData) => resumeData != null)) {
-          return true;
-        }
+        // The worker still validates every package-owned payload on each
+        // poll; only a count crosses the isolate boundary for app storage.
+        final allReady = countChildResumeData == null
+            ? (await Future.wait(childTaskIds.map(retrieveResumeData)))
+                  .every((resumeData) => resumeData != null)
+            : await countChildResumeData(childTaskIds) == childTaskIds.length;
+        if (allReady) return true;
       }
     }
 
@@ -2761,14 +2763,18 @@ class _PackageDownloadTransportHandle implements DownloadTransportHandle {
     // when resume data is unavailable. Explicit V2 Resume must never do that:
     // use the package's lower-level resume-only path for the exact task.
     if (isIOS && task is ParallelDownloadTask) {
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
       final ready = await waitForPackageParallelResumeDataV2(
         task: task,
         // background_downloader 9.6.2 has no public awaitable signal for
         // "all parallel child resume-data writes are durable". Keep this
         // read-only probe confined to the adapter and remove it when upstream
         // exposes/awaits that lifecycle point.
-        // ignore: invalid_use_of_visible_for_testing_member
-        retrieveResumeData: _downloader.database.storage.retrieveResumeData,
+        retrieveResumeData: storage.retrieveResumeData,
+        countChildResumeData: storage is DownloadPersistentStorageV2
+            ? storage.countResumeDataForTasks
+            : null,
       );
       if (!ready) return false;
     }

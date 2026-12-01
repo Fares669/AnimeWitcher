@@ -89,7 +89,9 @@ void main() {
     );
     addTearDown(manager.dispose);
 
+    expect(manager.hasMeasuredConnections, isFalse);
     await manager.initialize();
+    expect(manager.hasMeasuredConnections, isTrue);
     manager.observeNativeNetworkSpeed(
       taskId: taskId,
       bytesPerSecond: 5 * 1000 * 1000,
@@ -124,6 +126,21 @@ void main() {
     expect(snapshot?.networkSpeedMBps, 5);
     expect(snapshot?.configuredConnections, 16);
     expect(snapshot?.activeConnections, 8);
+    expect(manager.hasMeasuredConnections, isTrue);
+    expect(manager.activeConnectionsFor(id, expectedTaskId: 'stale'), 0);
+    handle.emit(
+      DownloadTransportSnapshot(
+        taskId: taskId,
+        status: DownloadTransportStatus.running,
+        progress: .5,
+        transferredBytes: 50,
+        totalBytes: 100,
+        activeConnections: 0,
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(manager.activeConnectionsFor(id, expectedTaskId: taskId), 0);
+    expect(manager.hasMeasuredConnections, isFalse);
   });
 
   test('fresh parent metrics win over child speed and stale metrics allow native fallback', () async {

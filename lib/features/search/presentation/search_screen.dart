@@ -705,7 +705,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }) {
     final state = bodyRef.watch(searchPagedResultsProvider);
     final domain = bodyRef.watch(searchDomainProvider);
-    final suggestionState = bodyRef.watch(searchSuggestionControllerProvider);
+    // Characters never renders the instant preview. Keep its controller
+    // observed for existing focus/typing behavior, not its body updates.
+    final suggestionState = domain == SearchDomain.characters
+        ? bodyRef.watch(
+            searchSuggestionControllerProvider.select(
+              (_) => const SearchSuggestionState(),
+            ),
+          )
+        : bodyRef.watch(searchSuggestionControllerProvider);
     final typedLongEnough = suggestionState.query.trim().length >= 2;
     // Typed but not yet searched: the floating results, in every category
     // but characters — with "no results" in them rather than the catalogue

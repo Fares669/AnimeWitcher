@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart' as media;
 
 class _Player extends Fake implements media.Player {
@@ -20,6 +21,7 @@ class _Player extends Fake implements media.Player {
   final errors = StreamController<String>.broadcast(sync: true);
   final rates = StreamController<double>.broadcast(sync: true);
   final rateWrites = <double>[];
+  final gainWrites = <double>[];
   final opens = <String>[];
   media.PlayerState value = const media.PlayerState(
     tracks: media.Tracks(subtitle: [media.SubtitleTrack('1', 'Arabic', 'ar')]),
@@ -57,6 +59,12 @@ class _Player extends Fake implements media.Player {
     rateWrites.add(rate);
     value = value.copyWith(rate: rate);
     rates.add(rate);
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    gainWrites.add(volume);
+    value = value.copyWith(volume: volume);
   }
 
   void confirmPlayback() {
@@ -209,6 +217,41 @@ void main() {
     player.confirmPlayback();
     return player;
   }
+
+  testWidgets('device volume skips unchanged media engine unity gain', (
+    tester,
+  ) async {
+    final player = await start();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final volumeWrites = <double>[];
+    messenger.setMockMethodCallHandler(FlutterVolumeController.methodChannel, (
+      call,
+    ) async {
+      expect(call.method, 'setVolume');
+      volumeWrites.add(call.arguments['volume'] as double);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(
+      FlutterVolumeController.methodChannel,
+      null,
+    ));
+    try {
+      final positions = [for (var i = 1; i <= 20; i++) i / 20];
+      for (final position in positions) {
+        expect(await controller.setVolumeLevel(position), position);
+      }
+      expect(volumeWrites, positions);
+      debugPrint('PLAYBACK0864_GAIN_WRITES ${player.gainWrites.length}');
+      expect(player.gainWrites, isEmpty);
+      player.value = player.value.copyWith(volume: 45.0);
+      expect(await controller.setVolumeLevel(0.7), 0.7);
+      expect(player.gainWrites, [100.0]);
+      expect(player.state.volume, 100.0);
+      expect(volumeWrites.last, 0.7);
+    } finally {
+      controller.disposeController(player: player);
+    }
+  });
 
   testWidgets('playback speed publishes each real change once', (tester) async {
     final player = await start();

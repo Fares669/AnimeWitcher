@@ -45,29 +45,33 @@ final class _ArtworkFlights<K, V> {
   _ArtworkFlights(this.lease);
 
   final _ArtworkLease lease;
-  final _active = <K, Completer<V>>{};
+  // A generation may use only anime, banners, titles, or manga. Disposing
+  // the other kinds must not instantiate a map for work that never existed.
+  Map<K, Completer<V>>? _active;
 
-  Future<V>? pending(K key) => _active[key]?.future;
+  Future<V>? pending(K key) => _active?[key]?.future;
 
   Completer<V> start(K key) {
     lease.start();
     final completer = Completer<V>();
-    _active[key] = completer;
+    (_active ??= <K, Completer<V>>{})[key] = completer;
     return completer;
   }
 
   void complete(K key, V value) {
-    final request = _active.remove(key);
+    final request = _active?.remove(key);
     if (request == null) return;
     request.complete(value);
     lease.finish();
   }
 
   void dispose(V empty) {
-    for (final request in _active.values) {
+    final active = _active;
+    if (active == null) return;
+    for (final request in active.values) {
       request.complete(empty);
     }
-    _active.clear();
+    active.clear();
   }
 }
 
@@ -229,7 +233,7 @@ class ArtworkFallbackService {
   bool _disposed = false;
   late final _bannerFlights = _ArtworkFlights<int, String?>(_lease);
   late final _titleFlights = _ArtworkFlights<String, String?>(_lease);
-  late final _mangaFlights = _ArtworkFlights<String, _MangaArt>(_lease);
+  late final _mangaFlights = _ArtworkFlights<Object, _MangaArt>(_lease);
   final _pendingBanners = <int>{};
   final _pendingTitleText = <String, String>{};
   Timer? _flushTimer;
@@ -420,11 +424,19 @@ class ArtworkFallbackService {
     required bool answered,
   }) async {
     ({String? cover, String? banner}) art;
+    var bannerDelivered = false;
     try {
       art = await _aniZipArtwork(
         id,
         needCover: needCover,
         needBanner: needBanner,
+        onBannerReady: needCover && needBanner
+            ? (banner) {
+                if (_disposed) return;
+                _completeIdBanner(id, banner, answered: answered);
+                bannerDelivered = true;
+              }
+            : null,
       );
     } catch (e) {
       if (kDebugMode) debugPrint('[Artwork] Unexpected fallback failure: $e');
@@ -435,7 +447,9 @@ class ArtworkFallbackService {
       _completeIdPoster(id, art.cover, answered: answered);
       _schedulePersist();
     }
-    if (needBanner) _completeIdBanner(id, art.banner, answered: answered);
+    if (needBanner && !bannerDelivered) {
+      _completeIdBanner(id, art.banner, answered: answered);
+    }
   }
 
   void _completeIdPoster(int id, String? url, {required bool answered}) {
@@ -488,15 +502,14 @@ class ArtworkFallbackService {
   /// Manga artwork, looked up as MANGA: MyAnimeList numbers manga and anime
   /// separately, so the anime lookups above would answer a manga's id with
   /// some unrelated anime, or with nothing. One answer carries both the cover
-  /// and the banner, keyed `id:<malId>` or `t:<title>`.
-  static final LinkedHashMap<String, ({String? cover, String? banner})>
-  _mangaCache = LinkedHashMap<String, ({String? cover, String? banner})>();
-  final Map<String, ({int? malId, String title})> _pendingMangaQuery =
-      <String, ({int? malId, String title})>{};
+  /// and the banner, keyed by its numeric ID or normalized title.
+  static final _mangaCache = LinkedHashMap<Object, _MangaArt>();
+  final _pendingMangaQuery = <Object, ({int? malId, String title})>{};
   Timer? _mangaFlushTimer;
 
-  static String _mangaKey(int? malId, String title) =>
-      malId != null && malId > 0 ? 'id:$malId' : 't:${_titleKey(title)}';
+  // ID and title keys are disjoint by type without a prefixed string.
+  static Object _mangaKey(int? malId, String title) =>
+      malId != null && malId > 0 ? malId : _titleKey(title);
 
   /// Whether this manga's artwork has been asked for already, and what came
   /// back, so a card can paint it on its first frame.
@@ -514,7 +527,7 @@ class ArtworkFallbackService {
     String title = '',
   }) {
     final key = _mangaKey(malId, title);
-    if (key == 't:' || _disposed) {
+    if (key == '' || _disposed) {
       return Future.value((cover: null, banner: null));
     }
     final cached = _mangaCache[key];
@@ -531,7 +544,7 @@ class ArtworkFallbackService {
   void _flushManga() {
     _mangaFlushTimer = null;
     final keys = _pendingMangaQuery.keys.take(_titlesPerQuery).toList();
-    final queries = <String, ({int? malId, String title})>{
+    final queries = <Object, ({int? malId, String title})>{
       for (final key in keys) key: _pendingMangaQuery.remove(key)!,
     };
     unawaited(_runMangaBatch(keys, queries));
@@ -541,8 +554,8 @@ class ArtworkFallbackService {
   }
 
   Future<void> _runMangaBatch(
-    List<String> keys,
-    Map<String, ({int? malId, String title})> queries,
+    List<Object> keys,
+    Map<Object, ({int? malId, String title})> queries,
   ) async {
     final params = <String>[];
     final fields = <String>[];
@@ -711,6 +724,7 @@ class ArtworkFallbackService {
     int malId, {
     required bool needCover,
     required bool needBanner,
+    required void Function(String)? onBannerReady,
   }) async {
     final Map<String, dynamic>? data;
     try {
@@ -736,10 +750,12 @@ class ArtworkFallbackService {
     final mappings = data['mappings'];
     final kitsuId = mappings is Map ? mappings['kitsu_id'] : null;
     final kitsu = kitsuId is num ? kitsuId.toInt() : null;
-    final attributes =
-        kitsu != null && kitsu > 0 && (needCover || needKitsuCover)
-        ? await _kitsuAttributes(kitsu)
-        : null;
+    Map<Object?, Object?>? attributes;
+    if (kitsu != null && kitsu > 0 && (needCover || needKitsuCover)) {
+      // The known backdrop will not change while Kitsu answers the poster.
+      if (banner != null) onBannerReady?.call(banner);
+      attributes = await _kitsuAttributes(kitsu);
+    }
     return (
       cover: needCover
           ? _kitsuImage(attributes?['posterImage'], const [

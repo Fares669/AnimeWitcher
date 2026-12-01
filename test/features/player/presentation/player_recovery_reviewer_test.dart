@@ -134,6 +134,7 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
   int propertyWrites = 0;
   final properties = <String, String>{};
   final cacheWrites = <String>[];
+  final hardwareWrites = <String>[];
   Completer<void>? pendingProperties;
 
   @override
@@ -158,6 +159,7 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
     propertyWrites++;
     properties[property] = value;
     if (property == 'cache') cacheWrites.add(value);
+    if (property == 'hwdec') hardwareWrites.add(value);
     if (!firstPropertyWrite.isCompleted) firstPropertyWrite.complete();
     await pendingProperties?.future;
   }
@@ -791,6 +793,32 @@ void main() {
         'PLAYBACK0838_CACHE_WRITES live=$live count=${native.cacheWrites.length}',
       );
       expect(native.cacheWrites, ['yes']);
+    });
+  }
+
+  for (final live in [false, true]) {
+    test('native hardware decode is configured once (live=$live)', () async {
+      final native = _ReadinessNative()..renderer.complete();
+      player.native = native;
+      final url = live
+          ? 'https://video.test/live/fixture.m3u8'
+          : 'https://video.test/movie.mp4';
+      await controller.init(
+        player: player,
+        item: _item(
+          [],
+          type: live
+              ? MultimediaContentType.livestream
+              : MultimediaContentType.movie,
+        ),
+        videoUrl: url,
+        selectedSource: StreamResult(url: url, source: 'Selected'),
+      );
+      expect(player.opened, [url]);
+      final expected = live || Platform.isWindows ? 'auto-safe' : 'auto';
+      expect(native.properties['hwdec'], expected);
+      debugPrint('PLAYBACK0860_HWDEC live=$live ${native.hardwareWrites.length}');
+      expect(native.hardwareWrites, [expected]);
     });
   }
 

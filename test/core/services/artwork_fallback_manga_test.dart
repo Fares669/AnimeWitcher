@@ -15,9 +15,7 @@ class _AniList {
         onRequest: (options, handler) {
           final body = Map<String, dynamic>.from(options.data as Map);
           bodies.add(body);
-          final variables = Map<String, dynamic>.from(
-            body['variables'] as Map,
-          );
+          final variables = Map<String, dynamic>.from(body['variables'] as Map);
           handler.resolve(
             Response<dynamic>(
               requestOptions: options,
@@ -73,6 +71,23 @@ void main() {
       results[1].banner,
       'https://anilist.test/banner-The Sword Saint Reincarnated.jpg',
     );
+  });
+
+  test('a numeric manga title never aliases a MyAnimeList ID', () async {
+    const id = 196027251;
+    final anilist = _AniList();
+    final service = ArtworkFallbackService(anilist.dio(), StorageService());
+    final byId = service.mangaArtwork(malId: id);
+    final byTitle = service.mangaArtwork(title: ' $id ');
+    expect(byTitle, isNot(same(byId)));
+    expect(service.mangaArtwork(title: '$id'), same(byTitle));
+    await Future.wait([byId, byTitle]);
+    expect(anilist.bodies.single['variables'], <String, dynamic>{
+      'm0': id,
+      'm1': '$id',
+    });
+    expect(service.hasResolvedManga(id, ''), isTrue);
+    expect(service.hasResolvedManga(null, ' $id  '), isTrue);
   });
 
   test('an answer is remembered for the next card', () async {

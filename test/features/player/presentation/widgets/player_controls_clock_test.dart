@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -103,6 +104,10 @@ class _Controller extends PlayerController {
     isSeekable: initialVideoView,
     uiPhase: const PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
   );
+
+  void publishSegments(List<SkipSegment> segments) {
+    state = state.copyWith(skipSegments: segments);
+  }
 
   void publishSource(StreamResult source) {
     state = state.copyWith(currentStream: source, streams: [source]);
@@ -224,10 +229,47 @@ class _FixtureMediaKit extends mk.PlatformPlayer {
   }
 }
 
+class _CountedSegments extends ListBase<SkipSegment> {
+  _CountedSegments(this.rows);
+  final List<SkipSegment> rows;
+  int reads = 0;
+
+  @override
+  int get length => rows.length;
+
+  @override
+  set length(int _) => throw UnsupportedError('Segment snapshot');
+
+  @override
+  SkipSegment operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, SkipSegment value) =>
+      throw UnsupportedError('Segment snapshot');
+}
+
+class _ReadCountVideoProperty<T> extends vv.VideoControllerProperty<T> {
+  _ReadCountVideoProperty(super.value);
+  int reads = 0;
+
+  @override
+  T get value {
+    reads++;
+    return super.value;
+  }
+}
+
 // This verifies the vendored controller's Dart listeners/handoff, not an
 // Android ExoPlayer or Apple AVPlayer device.
 class _FixtureVideoView extends vv.VideoController {
   _FixtureVideoView() : super.create();
+
+  @override
+  final _ReadCountVideoProperty<vv.VideoControllerMediaInfo?> mediaInfo =
+      _ReadCountVideoProperty<vv.VideoControllerMediaInfo?>(null);
 
   void tick(int ms, {int? durationMs}) {
     if (durationMs != null) {
@@ -533,6 +575,79 @@ void main() {
         seekBuilds: 0,
       ), reason: "Settled hidden MediaKit clock must not drive frames.");
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('video view clock does not reread duration on position ticks', (
+    tester,
+  ) async {
+    final mediaKit = mk.Player(platformPlayer: _FixtureMediaKit());
+    final videoView = _FixtureVideoView()..tick(3000, durationMs: 120000);
+    try {
+      await _mount(
+        tester,
+        mediaKit,
+        _Controller(initialVideoView: true),
+        videoView: videoView,
+      );
+      await tester.tapAt(_showPoint);
+      await tester.pumpAndSettle();
+      expect(find.text('0:03 / 2:00'), findsOneWidget);
+      videoView.mediaInfo.reads = 0;
+      for (var i = 1; i <= 30; i++) {
+        videoView.tick(3000 + i * 40);
+        await tester.idle();
+        await tester.pump();
+      }
+      expect(find.text('0:04 / 2:00'), findsOneWidget);
+      debugPrint('PLAYBACK0861_DURATION_READS ${videoView.mediaInfo.reads}');
+      expect(videoView.mediaInfo.reads, 0);
+      videoView.tick(4300, durationMs: 121000);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('0:04 / 2:01'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      videoView.dispose();
+      await mediaKit.dispose();
+    }
+  });
+
+  testWidgets('scrubber hover reuses unchanged segment geometry', (tester) async {
+    final source = _FixtureMediaKit()..tick(3000, durationMs: 120000);
+    final player = mk.Player(platformPlayer: source);
+    final segments = _CountedSegments([
+      SkipSegment(startTime: 9, endTime: 17, type: SkipType.intro),
+      SkipSegment(startTime: 29, endTime: 37, type: SkipType.recap),
+      SkipSegment(startTime: 98, endTime: 119, type: SkipType.outro),
+    ]);
+    final controller = _Controller(segments: segments);
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    try {
+      await _mount(tester, player, controller);
+      await tester.tapAt(_showPoint);
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(_seekTrack);
+      await pointer.addPointer(location: rect.center);
+      await tester.pump();
+      segments.reads = 0;
+      for (var i = 1; i <= 10; i++) {
+        await pointer.moveTo(Offset(rect.left + rect.width * i / 12, rect.center.dy));
+        await tester.pump();
+      }
+      debugPrint('PLAYBACK0862_HOVER_SEGMENT_READS ${segments.reads}');
+      expect(segments.reads, 0);
+      final replacement = _CountedSegments([
+        SkipSegment(startTime: 19, endTime: 27, type: SkipType.intro),
+      ]);
+      controller.publishSegments(replacement);
+      await tester.pump();
+      expect(replacement.reads, greaterThan(0));
+      expect(tester.getRect(_seekTrack), rect);
+    } finally {
+      await pointer.removePointer();
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
     }

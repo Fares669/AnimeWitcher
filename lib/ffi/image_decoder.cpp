@@ -1913,6 +1913,25 @@ void free_decoder(ImageDecoderContext* ctx) {
 
 #endif // Linux fallback
 
+// Count only known retained buffers. Platform-internal allocations are
+// opaque, and the unchanged context-count limit still applies everywhere.
+size_t decoder_retained_buffer_bytes(const ImageDecoderContext* ctx) {
+    if (!ctx || ctx->type == TYPE_BMP) return 0;
+#if defined(__ANDROID__)
+    if (ctx->android_mem.full_rgba) {
+        return (size_t)ctx->width * (size_t)ctx->height * 4;
+    }
+    return ctx->android_mem.file_size;
+#elif defined(__APPLE__)
+    const auto image = ctx->apple_ctx.cached_image;
+    return image ? CGImageGetBytesPerRow(image) * CGImageGetHeight(image) : 0;
+#elif defined(_WIN32)
+    return 0; // WIC does not expose a resident decoded buffer size.
+#else
+    return ctx->linux_ctx.bytes ? ctx->linux_ctx.row_stride * (size_t)ctx->height : 0;
+#endif
+}
+
 #ifdef __cplusplus
 }
 #endif

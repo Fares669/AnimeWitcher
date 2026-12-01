@@ -99,7 +99,10 @@ class PosterDecodeCodec implements ui.Codec {
 
   final ui.Codec _delegate;
   final PosterDecodeQueue _queue;
-  final Set<_DecodePermit> _pending = <_DecodePermit>{};
+  // Flutter normally requests one static frame per codec. Store its
+  // permit directly and allocate a set only for overlapping first requests.
+  _DecodePermit? _pending;
+  Set<_DecodePermit>? _alsoPending;
   bool _firstFrameCompleted = false;
   bool _disposed = false;
 
@@ -117,7 +120,11 @@ class PosterDecodeCodec implements ui.Codec {
     }
     if (_firstFrameCompleted) return _delegate.getNextFrame();
     final permit = _queue._acquire();
-    _pending.add(permit);
+    if (_pending == null && (_alsoPending?.isEmpty ?? true)) {
+      _pending = permit;
+    } else {
+      (_alsoPending ??= <_DecodePermit>{}).add(permit);
+    }
     return _firstFrame(permit);
   }
 
@@ -130,7 +137,11 @@ class PosterDecodeCodec implements ui.Codec {
       _firstFrameCompleted = true;
       return frame;
     } finally {
-      _pending.remove(permit);
+      if (identical(_pending, permit)) {
+        _pending = null;
+      } else {
+        _alsoPending!.remove(permit);
+      }
       permit.release();
     }
   }
@@ -139,8 +150,12 @@ class PosterDecodeCodec implements ui.Codec {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    for (final permit in _pending.toList(growable: false)) {
-      permit.cancelBeforeStart();
+    _pending?.cancelBeforeStart();
+    final overlaps = _alsoPending;
+    if (overlaps != null) {
+      for (final permit in overlaps.toList(growable: false)) {
+        permit.cancelBeforeStart();
+      }
     }
     // Native Codec protects already-started callbacks independently of its
     // Dart wrapper. Preserve immediate disposal and caller-owned frame results.

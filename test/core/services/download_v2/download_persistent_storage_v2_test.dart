@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_persistent_storage_v2.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:background_downloader/background_downloader.dart';
@@ -195,6 +196,87 @@ void main() {
     await invalid.writeAsString('{}');
     await expectLater(storage.retrieveResumeData('invalid'), throwsA(isA<TypeError>()));
     await expectLater(storage.countResumeDataForTasks(['invalid']), throwsA(isA<TypeError>()));
+  });
+
+  test('parallel resume checks every durable child on each retry', () async {
+    final parent = ParallelDownloadTask(
+      taskId: 'parallel-readiness',
+      url: 'https://example.invalid/episode.mp4',
+      filename: 'resume.mp4',
+      chunks: 16,
+      allowPause: true,
+    );
+    final children = List.generate(16, (index) => task('resume:$index'));
+    final parentRow = ResumeData(
+      parent,
+      jsonEncode([
+        for (final child in [...children, children.first])
+          {'task': {'taskId': child.taskId}},
+        {'task': {'taskId': ''}},
+      ]),
+    );
+    await storage.storeResumeData(parentRow);
+    for (final child in children.take(15)) {
+      await storage.storeResumeData(ResumeData(child, 'opaque'));
+    }
+
+    Future<({int childRequests, int us})> run(bool useBatch) async {
+      await storage.removeResumeData(children.last.taskId);
+      var retryCount = 0;
+      var parentReads = 0;
+      var childReads = 0;
+      Future<ResumeData?> read(String id) async {
+        if (id == parent.taskId) {
+          parentReads++;
+        } else {
+          childReads++;
+        }
+        return storage.retrieveResumeData(id);
+      }
+
+      Future<int> count(Iterable<String> ids) {
+        expect(ids, children.map((child) => child.taskId));
+        childReads++;
+        return storage.countResumeDataForTasks(ids);
+      }
+
+      final watch = Stopwatch()..start();
+      final ready = await waitForPackageParallelResumeDataV2(
+        task: parent,
+        retrieveResumeData: read,
+        countChildResumeData: useBatch ? count : null,
+        maxAttempts: 12,
+        delay: (_) async {
+          retryCount++;
+          if (retryCount == 10) {
+            // A previously visible child can disappear. Don't memoize it.
+            await storage.removeResumeData(children.first.taskId);
+            await storage.storeResumeData(ResumeData(children.last, 'late'));
+          } else if (retryCount == 11) {
+            await storage.storeResumeData(ResumeData(children.first, 'restored'));
+          }
+        },
+      );
+      watch.stop();
+      expect(ready, isTrue);
+      expect(parentReads, 12);
+      expect(retryCount, 11);
+      return (childRequests: childReads, us: watch.elapsedMicroseconds);
+    }
+
+    await run(false);
+    await run(true);
+    final original = <int>[];
+    final batched = <int>[];
+    for (final useBatch in [false, true, true, false, false, true]) {
+      final result = await run(useBatch);
+      expect(result.childRequests, useBatch ? 12 : 192);
+      (useBatch ? batched : original).add(result.us);
+    }
+    original.sort();
+    batched.sort();
+    print('0371 12 polls, 16 children, child IPC 192->12; '
+        'wall median us ${original[1]} -> ${batched[1]} all $original / $batched');
   });
 
   test('typed worker replies remain independent of other durable reads', () async {

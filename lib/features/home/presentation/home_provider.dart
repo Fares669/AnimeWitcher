@@ -229,7 +229,8 @@ class HomeData extends _$HomeData {
         }
         mangaPage = page;
         final current = state;
-        if (current is HomeSuccess) {
+        if (current is HomeSuccess &&
+            (current.latestManga.isNotEmpty || page.items.isNotEmpty)) {
           state = HomeSuccess(
             current.data,
             news: current.news,

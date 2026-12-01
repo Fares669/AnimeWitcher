@@ -558,6 +558,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   Timer? _connectionRefreshTimer;
   Future<void>? _durableReloadInFlight;
   _DownloadProjectionOrder? _projectionOrder;
+  List<DownloadItem>? _lastZeroConnectionProjection;
 
   @override
   Future<List<DownloadItem>> build() async {
@@ -611,6 +612,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       },
       onError: (Object error, StackTrace stack) {
         if (!ref.mounted) return;
+        _lastZeroConnectionProjection = null;
         state = AsyncError<List<DownloadItem>>(error, stack);
       },
     );
@@ -625,7 +627,11 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _connectionRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!ref.mounted) return;
       final visible = state.value;
-      if (visible == null) return;
+      if (visible == null ||
+          (identical(visible, _lastZeroConnectionProjection) &&
+              !manager.hasMeasuredConnections)) {
+        return;
+      }
       for (final row in visible) {
         final logicalId = row.logicalId;
         if (logicalId == null) continue;
@@ -658,6 +664,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       _durableRefreshTimer?.cancel();
       _connectionRefreshTimer?.cancel();
       _projectionOrder = null;
+      _lastZeroConnectionProjection = null;
     });
 
     return _projectList();
@@ -719,6 +726,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         _indexMetadataByLogicalId();
 
     final items = <DownloadItem>[];
+    var hasNonzeroConnections = false;
     for (final record in _records) {
       if (!manager.canAccessSourceDescriptor(record.sourceDescriptor)) continue;
       final observed = manager.snapshotFor(record.logicalId);
@@ -742,6 +750,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       final projected = parsed.project(metadata, record, snapshot);
       if (_isRemovalPending(projected)) continue;
       items.add(projected);
+      hasNonzeroConnections |= projected.activeConnections != 0;
       if (projected.status == TaskStatus.complete &&
           projected.mediaKind == DownloadMediaKind.videoEpisode &&
           projected.artworkMetadataVerified &&
@@ -757,14 +766,19 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       }
     }
 
+    List<DownloadItem> rememberConnections(List<DownloadItem> projected) {
+      _lastZeroConnectionProjection = hasNonzeroConnections ? null : projected;
+      return projected;
+    }
+
     final reordered = _projectionOrder?.reorder(items);
-    if (reordered != null) return reordered;
+    if (reordered != null) return rememberConnections(reordered);
 
     // Visibility, status, or timestamps changed, or this includes legacy
     // identities. Recompute the exact previous ordering/deduplication rules.
     if (items.length <= 1) {
       _projectionOrder = null;
-      return items;
+      return rememberConnections(items);
     }
     final cacheable = items.every(
       (row) => row.logicalId?.trim().isNotEmpty == true,
@@ -775,7 +789,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _projectionOrder = cacheable && ordered.length == items.length
         ? _DownloadProjectionOrder(items, ordered)
         : null;
-    return ordered;
+    return rememberConnections(ordered);
   }
 
   List<DownloadItem> _orderDownloads(List<DownloadItem> items) {
@@ -811,6 +825,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _pendingRemovalBatches[operation] = toRemove.values
         .map(_removalKey)
         .toSet();
+    _lastZeroConnectionProjection = null;
     state = AsyncData(
       current.where((item) => !_isRemovalPending(item)).toList(),
     );
@@ -883,6 +898,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       );
 
       if (state.value != null) {
+        _lastZeroConnectionProjection = null;
         state = AsyncData(
           state.value!.where((item) => !droppedIds.contains(item.id)).toList(),
         );

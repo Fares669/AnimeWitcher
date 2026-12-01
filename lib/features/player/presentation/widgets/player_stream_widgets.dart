@@ -494,8 +494,8 @@ class _ProgressClockState extends State<_ProgressClock> {
       );
       _position.value = Duration(milliseconds: controller.position.value);
       _buffer.value = Duration.zero;
-      controller.position.addListener(_onVideoViewUpdate);
-      controller.mediaInfo.addListener(_onVideoViewUpdate);
+      controller.position.addListener(_onVideoViewPosition);
+      controller.mediaInfo.addListener(_onVideoViewDuration);
       return;
     }
 
@@ -522,19 +522,25 @@ class _ProgressClockState extends State<_ProgressClock> {
     if (_duration != duration) setState(() => _duration = duration);
   }
 
-  void _onVideoViewUpdate() {
-    final controller = widget.videoViewController!;
-    _setDuration(
-      Duration(milliseconds: controller.mediaInfo.value?.duration ?? 0),
+  void _onVideoViewPosition() {
+    _position.value = Duration(
+      milliseconds: widget.videoViewController!.position.value,
     );
-    _position.value = Duration(milliseconds: controller.position.value);
+  }
+
+  void _onVideoViewDuration() {
+    _setDuration(
+      Duration(
+        milliseconds: widget.videoViewController!.mediaInfo.value?.duration ?? 0,
+      ),
+    );
   }
 
   void _detach(_ProgressClock oldWidget) {
     if (!_listening) return;
     _listening = false;
-    oldWidget.videoViewController?.position.removeListener(_onVideoViewUpdate);
-    oldWidget.videoViewController?.mediaInfo.removeListener(_onVideoViewUpdate);
+    oldWidget.videoViewController?.position.removeListener(_onVideoViewPosition);
+    oldWidget.videoViewController?.mediaInfo.removeListener(_onVideoViewDuration);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -1079,6 +1085,123 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     return widget.min + ratio * (widget.max - widget.min);
   }
 
+  ({
+    List<SkipSegment> segments,
+    double min,
+    double max,
+    double width,
+    List<_TrackInterval> intervals,
+  })? _trackIntervals;
+
+  List<_TrackInterval> _visualIntervals(double trackWidth) {
+    final cached = _trackIntervals;
+    if (cached != null &&
+        identical(cached.segments, widget.skipSegments) &&
+        cached.min == widget.min &&
+        cached.max == widget.max &&
+        cached.width == trackWidth) {
+      return cached.intervals;
+    }
+
+    // Calculate track intervals based on skip segments
+    final List<_TrackInterval> intervals = [];
+    if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
+      intervals.add(
+        _TrackInterval(
+          start: 0.0,
+          end: trackWidth,
+          isSkipSegment: false,
+        ),
+      );
+    } else {
+      final List<_TrackInterval> rawIntervals = [];
+      for (final seg in widget.skipSegments) {
+        final double startMs = seg.startTime * 1000.0;
+        final double endMs = seg.endTime * 1000.0;
+        final double startRatio = (startMs / (widget.max - widget.min))
+            .clamp(0.0, 1.0);
+        final double endRatio = (endMs / (widget.max - widget.min))
+            .clamp(0.0, 1.0);
+        if (startRatio < endRatio) {
+          rawIntervals.add(
+            _TrackInterval(
+              start: startRatio * trackWidth,
+              end: endRatio * trackWidth,
+              isSkipSegment: true,
+            ),
+          );
+        }
+      }
+
+      rawIntervals.sort((a, b) => a.start.compareTo(b.start));
+
+      double currentX = 0.0;
+      for (final seg in rawIntervals) {
+        if (seg.start > currentX) {
+          intervals.add(
+            _TrackInterval(
+              start: currentX,
+              end: seg.start,
+              isSkipSegment: false,
+            ),
+          );
+        }
+        final double segStart = seg.start.clamp(currentX, trackWidth);
+        final double segEnd = seg.end.clamp(segStart, trackWidth);
+        if (segStart < segEnd) {
+          intervals.add(
+            _TrackInterval(
+              start: segStart,
+              end: segEnd,
+              isSkipSegment: true,
+            ),
+          );
+          currentX = segEnd;
+        }
+      }
+      if (currentX < trackWidth) {
+        intervals.add(
+          _TrackInterval(
+            start: currentX,
+            end: trackWidth,
+            isSkipSegment: false,
+          ),
+        );
+      }
+    }
+
+    // Adjust intervals to introduce a 2px visual gap (seam)
+    final List<_TrackInterval> visualIntervals = [];
+    for (final interval in intervals) {
+      double start = interval.start;
+      double end = interval.end;
+      if (start > 0.0) {
+        start += 1.0;
+      }
+      if (end < trackWidth) {
+        end -= 1.0;
+      }
+      if (start < end) {
+        visualIntervals.add(
+          _TrackInterval(
+            start: start,
+            end: end,
+            isSkipSegment: interval.isSkipSegment,
+          ),
+        );
+      }
+    }
+
+    _trackIntervals = (
+      segments: widget.skipSegments,
+      min: widget.min,
+      max: widget.max,
+      width: trackWidth,
+      intervals: visualIntervals,
+    );
+    return visualIntervals;
+  }
+
   String _formatDuration(double ms) {
     if (ms.isNaN || ms.isInfinite) return '0:00';
     return formatPlayerDuration(Duration(milliseconds: ms.toInt()));
@@ -1170,94 +1293,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
             final extent = _TrackExtentCache(widget.motion(trackWidth));
             final progressWidth = extent.value(buffered: false);
 
-            // Calculate track intervals based on skip segments
-            final List<_TrackInterval> intervals = [];
-            if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
-              intervals.add(
-                _TrackInterval(
-                  start: 0.0,
-                  end: trackWidth,
-                  isSkipSegment: false,
-                ),
-              );
-            } else {
-              final List<_TrackInterval> rawIntervals = [];
-              for (final seg in widget.skipSegments) {
-                final double startMs = seg.startTime * 1000.0;
-                final double endMs = seg.endTime * 1000.0;
-                final double startRatio = (startMs / (widget.max - widget.min))
-                    .clamp(0.0, 1.0);
-                final double endRatio = (endMs / (widget.max - widget.min))
-                    .clamp(0.0, 1.0);
-                if (startRatio < endRatio) {
-                  rawIntervals.add(
-                    _TrackInterval(
-                      start: startRatio * trackWidth,
-                      end: endRatio * trackWidth,
-                      isSkipSegment: true,
-                    ),
-                  );
-                }
-              }
-
-              rawIntervals.sort((a, b) => a.start.compareTo(b.start));
-
-              double currentX = 0.0;
-              for (final seg in rawIntervals) {
-                if (seg.start > currentX) {
-                  intervals.add(
-                    _TrackInterval(
-                      start: currentX,
-                      end: seg.start,
-                      isSkipSegment: false,
-                    ),
-                  );
-                }
-                final double segStart = seg.start.clamp(currentX, trackWidth);
-                final double segEnd = seg.end.clamp(segStart, trackWidth);
-                if (segStart < segEnd) {
-                  intervals.add(
-                    _TrackInterval(
-                      start: segStart,
-                      end: segEnd,
-                      isSkipSegment: true,
-                    ),
-                  );
-                  currentX = segEnd;
-                }
-              }
-              if (currentX < trackWidth) {
-                intervals.add(
-                  _TrackInterval(
-                    start: currentX,
-                    end: trackWidth,
-                    isSkipSegment: false,
-                  ),
-                );
-              }
-            }
-
-            // Adjust intervals to introduce a 2px visual gap (seam)
-            final List<_TrackInterval> visualIntervals = [];
-            for (final interval in intervals) {
-              double start = interval.start;
-              double end = interval.end;
-              if (start > 0.0) {
-                start += 1.0;
-              }
-              if (end < trackWidth) {
-                end -= 1.0;
-              }
-              if (start < end) {
-                visualIntervals.add(
-                  _TrackInterval(
-                    start: start,
-                    end: end,
-                    isSkipSegment: interval.isSkipSegment,
-                  ),
-                );
-              }
-            }
+            final visualIntervals = _visualIntervals(trackWidth);
 
             // Precompute heights for each interval depending on hover position
             final List<double> intervalHeights = [];

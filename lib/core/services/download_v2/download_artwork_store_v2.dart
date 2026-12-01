@@ -148,15 +148,37 @@ final class DownloadArtworkStoreV2 {
 
   Future<File?> existing(String logicalId, DownloadArtworkKindV2 kind) async {
     try {
-      // A replaced observer may still have an issued rename in flight. Never
-      // return its bytes before the publication's obsolete-file cleanup settles.
+      // Do not validate bytes while an obsolete publication is settling.
       await _waitForPublication(logicalId);
-      final directory = await _ownedDirectory(logicalId);
-      if (directory == null) return null;
-      final file = File(p.join(directory.path, '${kind.name}.img'));
-      return await _validImage(file) ? file : null;
+      if (kIsWeb || logicalId.trim().isEmpty) return null;
+      final support = await _supportDirectory().timeout(_fetchTimeout);
+      return await runLocalFileIo(
+        () => _existingSync(support, logicalId, kind),
+      );
     } catch (_) {
       return null;
+    }
+  }
+
+  static File? _existingSync(
+    Directory support,
+    String logicalId,
+    DownloadArtworkKindV2 kind,
+  ) {
+    final directory = _ownedDirectorySync(support, logicalId, create: false);
+    if (directory == null) return null;
+    final file = File(p.join(directory.path, '${kind.name}.img'));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    final length = file.lengthSync();
+    if (length <= 0 || length > _maxBytes) return null;
+    final input = file.openSync();
+    try {
+      return isMangaPageImageHeaderV2(input.readSync(64)) ? file : null;
+    } finally {
+      input.closeSync();
     }
   }
 

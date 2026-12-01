@@ -9,9 +9,12 @@ TextDirection searchTextDirection(
   String text, {
   required TextDirection fallback,
 }) {
-  for (final rune in text.runes) {
-    if (_isArabicRune(rune)) return TextDirection.rtl;
-    if (_isLatinRune(rune)) return TextDirection.ltr;
+  // All strong ranges below are in the BMP. Surrogates are neutral, so
+  // supplementary characters can be skipped without building a rune iterator.
+  for (var index = 0; index < text.length; index++) {
+    final unit = text.codeUnitAt(index);
+    if (_isArabicRune(unit)) return TextDirection.rtl;
+    if (_isLatinRune(unit)) return TextDirection.ltr;
   }
   return fallback;
 }

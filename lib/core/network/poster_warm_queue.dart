@@ -37,11 +37,19 @@ final class PosterWarmQueue {
         continue;
       }
       _admitted.add(url);
-      _pending.addLast(url);
       accepted++;
-      if (_active < _maxWorkers) {
-        _active++;
-        unawaited(_work(justAdmitted: url));
+      if (_active >= _maxWorkers) {
+        _pending.addLast(url);
+        continue;
+      }
+      _active++;
+      if (_pending.isNotEmpty) {
+        _pending.addLast(url);
+        unawaited(_work());
+      } else {
+        // An idle worker takes the URL directly instead of adding it just
+        // to remove it again in the same synchronous turn.
+        unawaited(_work(immediate: url));
       }
     }
   }
@@ -53,14 +61,13 @@ final class PosterWarmQueue {
     }
   }
 
-  Future<void> _work({required String? justAdmitted}) async {
+  Future<void> _work({String? immediate}) async {
     try {
-      while (_pending.isNotEmpty) {
-        final url = _pending.removeFirst();
-        // A newly admitted URL may dispatch in the same synchronous turn.
+      while (immediate != null || _pending.isNotEmpty) {
+        final checkedThisTurn = immediate != null;
+        final url = immediate ?? _pending.removeFirst();
+        immediate = null;
         // Queued URLs still need a fresh check when reachability can change.
-        final checkedThisTurn = identical(url, justAdmitted);
-        justAdmitted = null;
         if (!checkedThisTurn && isBlocked(url)) {
           _admitted.remove(url);
           continue;

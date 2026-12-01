@@ -115,10 +115,17 @@ class DecodeResult {
 /// Manages loading the dynamic library and asynchronous execution
 /// of decoding tasks in background Isolates.
 class FfiImageDecoder {
-  FfiImageDecoder() : _tileBudget = _defaultTileBudget;
+  FfiImageDecoder()
+    : _tileBudget = _defaultTileBudget,
+      _nativeCacheBudget = _defaultNativeCacheBudget;
 
   @visibleForTesting
-  FfiImageDecoder.withTileBudget(this._tileBudget) : assert(_tileBudget > 0);
+  FfiImageDecoder.withTileBudget(
+    this._tileBudget, {
+    int nativeCacheBudget = _defaultNativeCacheBudget,
+  }) : _nativeCacheBudget = nativeCacheBudget,
+       assert(_tileBudget > 0),
+       assert(nativeCacheBudget > 0);
 
   static DynamicLibrary? _dylib;
 
@@ -129,17 +136,24 @@ class FfiImageDecoder {
   SendPort? _sendPort;
 
   final List<_DecodeJob> _queue = [];
+  _DecodeJob? _lastQueuedDimensions;
   // Keep ordinary pages pipelined, but a 4096×4096 tile alone can occupy
   // 64 MiB. Bound the total staging pixels even after the isolate replies.
   static const int _maxConcurrent = 3;
   static const int _defaultTileBudget = 48 * 1024 * 1024;
+  static const int _defaultNativeCacheBudget = 64 * 1024 * 1024;
   final int _tileBudget;
+  final int _nativeCacheBudget;
   int _activeJobs = 0;
   int _reservedTileBytes = 0;
   int _workerGeneration = 0;
 
   @visibleForTesting
   int get debugReservedTileBytes => _reservedTileBytes;
+
+  @visibleForTesting
+  int get debugQueuedDimensions =>
+      _queue.where((job) => job.action == 'getDimensions').length;
   int _renderers = 0;
   bool _trimWhenIdle = false;
   bool _nativeCacheMayBeDirty = false;
@@ -188,19 +202,33 @@ class FfiImageDecoder {
     }
   }
 
+  @visibleForTesting
+  Future<int> debugNativeCacheRetainedBufferBytes() async {
+    final port = _sendPort;
+    if (port == null) return 0;
+    final response = ReceivePort();
+    try {
+      port.send(('retainedBufferBytes', response.sendPort));
+      return await response.first as int;
+    } finally {
+      response.close();
+    }
+  }
+
   void cancel(Object token) {
     _queue.removeWhere((job) {
-      if (job.cancelToken == token) {
-        if (!job.completer.isCompleted) {
-          if (job.action == 'getDimensions') {
-            job.completer.complete(null);
-          } else {
-            job.completer.complete(DecodeResult(error: 'Cancelled'));
-          }
+      if (job.action == 'getDimensions') {
+        final remove = job.cancelDimensionReaders(token);
+        if (remove && identical(_lastQueuedDimensions, job)) {
+          _lastQueuedDimensions = null;
         }
-        return true;
+        return remove;
       }
-      return false;
+      if (job.cancelToken != token) return false;
+      if (!job.completer.isCompleted) {
+        job.completer.complete(DecodeResult(error: 'Cancelled'));
+      }
+      return true;
     });
   }
 
@@ -229,10 +257,10 @@ class FfiImageDecoder {
   Future<void> _initCIsolate() async {
     _receivePort = ReceivePort();
 
-    _cIsolate = await Isolate.spawn(
-      _cIsolateEntryPoint,
+    _cIsolate = await Isolate.spawn(_cIsolateEntryPoint, (
       _receivePort!.sendPort,
-    );
+      _nativeCacheBudget,
+    ));
 
     final completer = Completer<SendPort>();
     _receivePort!.listen((message) {
@@ -347,9 +375,24 @@ class FfiImageDecoder {
         void Function(Pointer<Opaque>)
       >('free_decoder');
 
+  static final _retainedBufferBytes = _tryRetainedBufferBytes();
+
+  // An older native library may be installed alongside a newer app.
+  static int Function(Pointer<Opaque>)? _tryRetainedBufferBytes() {
+    try {
+      return dylib.lookupFunction<
+        Size Function(Pointer<Opaque>),
+        int Function(Pointer<Opaque>)
+      >('decoder_retained_buffer_bytes');
+    } on ArgumentError {
+      return null;
+    }
+  }
+
   /// Decodes a specific region of the image asynchronously in a background Isolate.
   /// This prevents blocking the main UI thread during disk reads and decoding.
-  static Future<void> _cIsolateEntryPoint(SendPort mainSendPort) async {
+  static Future<void> _cIsolateEntryPoint((SendPort, int) options) async {
+    final (mainSendPort, retainedBudget) = options;
     final receivePort = ReceivePort();
     mainSendPort.send(receivePort.sendPort);
 
@@ -362,6 +405,31 @@ class FfiImageDecoder {
     final Map<String, bool> lruOrder = {};
     const int maxCacheSize = 5;
 
+    final residentSizes = <String, int>{};
+    final measuredAfterTile = <String>{};
+    var residentBytes = 0;
+
+    void evictOldest() {
+      final oldestKey = lruOrder.keys.first;
+      lruOrder.remove(oldestKey);
+      final oldestCtx = cachedContexts.remove(oldestKey);
+      cachedDimensions.remove(oldestKey);
+      residentBytes -= residentSizes.remove(oldestKey) ?? 0;
+      measuredAfterTile.remove(oldestKey);
+      if (oldestCtx != null && oldestCtx.address != 0) _freeDecoder(oldestCtx);
+    }
+
+    void updateResidentSize(String key, Pointer<Opaque> context) {
+      final size = _retainedBufferBytes?.call(context) ?? 0;
+      residentBytes += size - (residentSizes[key] ?? 0);
+      residentSizes[key] = size;
+      // The current context is newest. One image above budget may remain
+      // alone, so adjacent tile requests do not repeatedly decode that page.
+      while (residentBytes > retainedBudget && cachedContexts.length > 1) {
+        evictOldest();
+      }
+    }
+
     void clearCache() {
       for (final ctx in cachedContexts.values) {
         if (ctx.address != 0) {
@@ -371,17 +439,15 @@ class FfiImageDecoder {
       cachedContexts.clear();
       lruOrder.clear();
       cachedDimensions.clear();
+      residentSizes.clear();
+      measuredAfterTile.clear();
+      residentBytes = 0;
     }
 
     receivePort.listen((message) async {
-      if (message is Map<String, dynamic>) {
-        final responsePort = message['responsePort'] as SendPort;
-        final action = message['action'] as String?;
-        final params = message['params'];
-        if (params is! DecodeParams) {
-          responsePort.send(const _DecodeReply(error: 'Invalid decode params'));
-          return;
-        }
+      if (message is _DecodeRequest) {
+        final responsePort = message.replyTo;
+        final params = message.params;
 
         final key = "${params.filePath}_${params.cropBorders}";
         Pointer<Opaque> ctx = cachedContexts[key] ?? Pointer.fromAddress(0);
@@ -391,13 +457,7 @@ class FfiImageDecoder {
         if (ctx.address == 0) {
           // LRU Eviction: O(1) — remove first (oldest) entry from ordered map
           if (cachedContexts.length >= maxCacheSize) {
-            final oldestKey = lruOrder.keys.first;
-            lruOrder.remove(oldestKey);
-            final oldestCtx = cachedContexts.remove(oldestKey);
-            cachedDimensions.remove(oldestKey);
-            if (oldestCtx != null && oldestCtx.address != 0) {
-              _freeDecoder(oldestCtx);
-            }
+            evictOldest();
           }
 
           final Pointer<Utf8> pathPtr = params.filePath.toNativeUtf8();
@@ -425,6 +485,7 @@ class FfiImageDecoder {
             imgWidth = wPtr.value;
             imgHeight = hPtr.value;
             cachedDimensions[key] = [imgWidth, imgHeight];
+            updateResidentSize(key, ctx);
           } catch (e) {
             responsePort.send(
               _DecodeReply(error: "Error initializing FFI decoder: $e"),
@@ -444,7 +505,7 @@ class FfiImageDecoder {
           imgHeight = dims[1];
         }
 
-        if (action == 'getDimensions') {
+        if (message.dimensions) {
           responsePort.send(_DecodeReply(width: imgWidth, height: imgHeight));
           return;
         }
@@ -469,6 +530,13 @@ class FfiImageDecoder {
             rgbaBuffer,
           );
 
+          // Android can replace its compressed metadata buffer with
+          // pixels on the first tile. Update once its pixel path is ready.
+          if (!measuredAfterTile.contains(key)) {
+            updateResidentSize(key, ctx);
+            if (success) measuredAfterTile.add(key);
+          }
+
           if (!success) {
             calloc.free(rgbaBuffer);
             responsePort.send(
@@ -491,6 +559,8 @@ class FfiImageDecoder {
       } else if (message == 'clearCache' || message == 'dispose') {
         clearCache();
         if (message == 'dispose') receivePort.close();
+      } else if (message case ('retainedBufferBytes', final SendPort reply)) {
+        reply.send(residentBytes);
       } else if (message is SendPort) {
         message.send(cachedContexts.length);
       }
@@ -521,6 +591,7 @@ class FfiImageDecoder {
       cancelToken: cancelToken,
     );
 
+    _lastQueuedDimensions = null;
     _queue.add(job);
     _processNext();
 
@@ -541,6 +612,16 @@ class FfiImageDecoder {
     }
 
     final completer = Completer<List<int>?>();
+    // Don't join an in-flight job: only a waiting request could still be
+    // cancelled or otherwise expects queued-request semantics.
+    final previous = _lastQueuedDimensions;
+    if (previous != null &&
+        previous.action == 'getDimensions' &&
+        previous.params.filePath == filePath &&
+        previous.params.cropBorders == cropBorders) {
+      previous.addDimensionReader(cancelToken, completer);
+      return completer.future;
+    }
     final job = _DecodeJob(
       params: DecodeParams(
         filePath: filePath,
@@ -556,6 +637,7 @@ class FfiImageDecoder {
       action: 'getDimensions',
     );
 
+    _lastQueuedDimensions = job;
     _queue.add(job);
     _processNext();
 
@@ -582,6 +664,7 @@ class FfiImageDecoder {
         if (next < 0) break;
       }
       final job = _queue.removeAt(next);
+      if (identical(_lastQueuedDimensions, job)) _lastQueuedDimensions = null;
       final bytes = job.pixelBytes;
       final generation = _workerGeneration;
       _reservedTileBytes += bytes;
@@ -596,7 +679,7 @@ class FfiImageDecoder {
         var transferred = false;
         if (response is _DecodeReply && response.error == null) {
           if (job.action == 'getDimensions') {
-            job.completer.complete(
+            job.completeDimensionReaders(
               current ? [response.width, response.height] : null,
             );
           } else {
@@ -628,11 +711,15 @@ class FfiImageDecoder {
           if (kDebugMode && current) {
             debugPrint('Image job failed: ${response.error}');
           }
-          if (job.action == 'getDimensions' || !current) {
+          if (job.action == 'getDimensions') {
+            job.completeDimensionReaders(null);
+          } else if (!current) {
             job.completer.complete(null);
           } else {
             job.completer.complete(DecodeResult(error: response.error));
           }
+        } else if (job.action == 'getDimensions') {
+          job.completeDimensionReaders(null);
         } else {
           job.completer.complete(null);
         }
@@ -642,11 +729,13 @@ class FfiImageDecoder {
         _processNext();
       });
 
-      _sendPort!.send({
-        'action': job.action,
-        'params': job.params,
-        'responsePort': responsePort.sendPort,
-      });
+      _sendPort!.send(
+        _DecodeRequest(
+          job.params,
+          responsePort.sendPort,
+          dimensions: job.action == 'getDimensions',
+        ),
+      );
     }
     _trimIdleNativeCache();
   }
@@ -703,16 +792,23 @@ class FfiImageDecoder {
     _nativeCacheMayBeDirty = false;
 
     for (final job in _queue) {
-      if (!job.completer.isCompleted) {
-        if (job.action == 'getDimensions') {
-          job.completer.complete(null);
-        } else {
-          job.completer.complete(DecodeResult(error: 'Cancelled'));
-        }
+      if (job.action == 'getDimensions') {
+        job.completeDimensionReaders(null);
+      } else if (!job.completer.isCompleted) {
+        job.completer.complete(DecodeResult(error: 'Cancelled'));
       }
     }
     _queue.clear();
+    _lastQueuedDimensions = null;
   }
+}
+
+final class _DecodeRequest {
+  const _DecodeRequest(this.params, this.replyTo, {required this.dimensions});
+
+  final DecodeParams params;
+  final SendPort replyTo;
+  final bool dimensions;
 }
 
 // Only these same-code isolates consume the reply. A typed payload
@@ -737,6 +833,36 @@ class _DecodeJob {
   final Object? cancelToken;
   final String? action;
   final int priority;
+  List<({Object? token, Completer<List<int>?> result})>? _moreDimensionReaders;
+
+  void addDimensionReader(Object? token, Completer<List<int>?> result) {
+    (_moreDimensionReaders ??= []).add((token: token, result: result));
+  }
+
+  /// Cancelling a queued reader must not cancel anyone else's dimensions.
+  bool cancelDimensionReaders(Object token) {
+    if (cancelToken == token && !completer.isCompleted) {
+      completer.complete(null);
+    }
+    final others = _moreDimensionReaders;
+    others?.removeWhere((reader) {
+      if (reader.token != token) return false;
+      reader.result.complete(null);
+      return true;
+    });
+    return completer.isCompleted && (others == null || others.isEmpty);
+  }
+
+  void completeDimensionReaders(List<int>? size) {
+    if (!completer.isCompleted) completer.complete(size);
+    final others = _moreDimensionReaders;
+    if (others == null) return;
+    _moreDimensionReaders = null;
+    // The old requests returned independently mutable dimension lists.
+    for (final reader in others) {
+      reader.result.complete(size == null ? null : List<int>.of(size));
+    }
+  }
 
   late final int pixelBytes = action == 'getDimensions' ? 0 : params.pixelBytes;
 

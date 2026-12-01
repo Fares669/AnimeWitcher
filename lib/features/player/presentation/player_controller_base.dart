@@ -62,6 +62,7 @@ import '../data/anime4k_video_dimensions_probe.dart';
 import '../data/hls_master_rewriter.dart';
 import '../data/playback_live_url.dart';
 import '../data/mpv_playback_headers.dart';
+import '../data/playback_stream_format.dart';
 import '../data/playback_subtitle_format.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
@@ -342,14 +343,6 @@ class PlayerController extends Notifier<PlayerState> {
     return arabic;
   }
 
-  bool _isDashStreamUrl(String url) {
-    final lower = url.toLowerCase();
-    return lower.contains('.mpd') ||
-        lower.contains('/dash/') ||
-        lower.contains('format=mpd') ||
-        lower.contains('type=mpd');
-  }
-
   bool _streamRequiresNativeDrm(StreamResult stream) {
     return stream.drmKey != null ||
         stream.drmKid != null ||
@@ -375,7 +368,7 @@ class PlayerController extends Notifier<PlayerState> {
     // Check both the resolved URL and the original stream URL to catch proxied
     // or query-param-based MPD streams that lack a .mpd extension in the resolved URL.
     if ((Platform.isMacOS || Platform.isIOS || Platform.isWindows) &&
-        (_isDashStreamUrl(playUrl) || _isDashStreamUrl(stream.url))) {
+        (isPlaybackDashStreamUrl(playUrl) || isPlaybackDashStreamUrl(stream.url))) {
       return false;
     }
 
@@ -4653,21 +4646,20 @@ class PlayerController extends Notifier<PlayerState> {
         await native.setProperty('referrer', lowerHeaders['referer']!);
       }
 
-      // 0. Hardware decoding preference
-      // Use auto-safe on Windows: 'auto' enables D3D11VA which can crash during
-      // DASH manifest negotiation before codec parameters are fully known.
-      // RC1: once a decode/codec failure has forced software decoding for this
-      // session (weak TV decoder etc.), always use 'no' regardless of setting.
-      final settings = ref.read(playerSettingsProvider).asData?.value;
-      if (_forceSoftwareDecode) {
-        await native.setProperty('hwdec', 'no');
-      } else if (settings?.hardwareDecoding ?? true) {
+      final isLivePattern =
+          _isLiveStream(stream.url) ||
+          _item.contentType == MultimediaContentType.livestream;
+
+      // Live playback sets its own hardware policy below. Avoid first
+      // writing the VOD preference that the live path would overwrite.
+      if (!isLivePattern) {
+        final settings = ref.read(playerSettingsProvider).asData?.value;
+        final allowHardware =
+            !_forceSoftwareDecode && (settings?.hardwareDecoding ?? true);
         await native.setProperty(
           'hwdec',
-          Platform.isWindows ? 'auto-safe' : 'auto',
+          allowHardware ? (Platform.isWindows ? 'auto-safe' : 'auto') : 'no',
         );
-      } else {
-        await native.setProperty('hwdec', 'no');
       }
 
       // 1. Performance tuning & Anti-Looping
@@ -4696,9 +4688,6 @@ class PlayerController extends Notifier<PlayerState> {
         demuxerLavfOpts.add('headers=Cookie: ${lowerHeaders['cookie']!}\r\n');
       }
 
-      final isLivePattern =
-          _isLiveStream(stream.url) ||
-          _item.contentType == MultimediaContentType.livestream;
       if (kDebugMode) {
         _debugPrint(
           'Stream Type (isLivePattern): $isLivePattern, URL: ${stream.url}',
@@ -4799,7 +4788,7 @@ class PlayerController extends Notifier<PlayerState> {
       // DASH streams on desktop are capped lower to prevent OOM from aggressive
       // segment pre-fetch combined with high-bitrate representations.
       final profile = ref.read(deviceProfileProvider).asData?.value;
-      final isDashStream = _isDashStreamUrl(stream.url);
+      final isDashStream = isPlaybackDashStreamUrl(stream.url);
       // Bound mpv memory aggressively enough for iOS/phones while preserving
       // a larger desktop cache. High-bitrate streams are still protected by
       // mpv's adaptive read-ahead; this only caps the maximum resident cache.
@@ -5273,9 +5262,17 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   Future<void> _setEngineVolumeLevel(double value) async {
-    // Reset both engines so switching sources cannot restore app attenuation.
-    _videoViewController?.setVolume(value);
-    await _player.setVolume(value * 100);
+    // Reset either attenuated engine so switching sources cannot restore app
+    // gain. Unity is already the default: an OS slider drag need not call
+    // into the media engines again for an unchanged gain.
+    final videoView = _videoViewController;
+    if (videoView != null && videoView.volume.value != value) {
+      videoView.setVolume(value);
+    }
+    final mediaKitGain = value * 100;
+    if (_player.state.volume != mediaKitGain) {
+      await _player.setVolume(mediaKitGain);
+    }
   }
 
   Future<double> getVolumeLevel() async {

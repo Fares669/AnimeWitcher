@@ -108,6 +108,32 @@ class _CountingRegistrySource extends _FakeHomeSource {
   }
 }
 
+class _DeferredHomeManga extends _CountingRegistrySource {
+  _DeferredHomeManga() : super('fixture.manga', true);
+
+  final pages = <Completer<MangaLatestChapterPage>>[];
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaPage({
+    int offset = 0,
+    int limit = 30,
+  }) {
+    final response = Completer<MangaLatestChapterPage>();
+    pages.add(response);
+    return response.future;
+  }
+
+  void finish({List<MangaLatestChapter> items = const []}) {
+    pages.last.complete(
+      MangaLatestChapterPage(
+        items: items,
+        nextOffset: items.length,
+        hasMore: false,
+      ),
+    );
+  }
+}
+
 class _Registry extends ExtensionManager {
   _Registry(this.providers);
   final List<AnimeWitcherProvider> providers;
@@ -176,6 +202,85 @@ Future<void> _flush() async {
 }
 
 void main() {
+  test('empty optional Manga pages do not republish unchanged Home', () async {
+    final source = _FakeHomeSource();
+    final manga = _DeferredHomeManga();
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(source),
+        mangaHasOwnTabProvider.overrideWithValue(false),
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        extensionManagerProvider.overrideWith(() => _Registry([manga])),
+      ],
+    );
+    addTearDown(container.dispose);
+    final home = container.read(homeDataProvider.notifier);
+    await _flush();
+    manga.finish();
+    await _flush();
+    var publishes = 0;
+    final sub = container.listen(homeDataProvider, (_, next) {
+      if (next is HomeSuccess) publishes++;
+    });
+    addTearDown(sub.close);
+    final initialRequests = manga.pages.length;
+    for (var attempt = 0; attempt < 9; attempt++) {
+      await home.fetch(keepCurrent: true);
+      manga.finish();
+      await _flush();
+      final current = container.read(homeDataProvider) as HomeSuccess;
+      expect(current.latestManga, isEmpty);
+      expect(current.data.values.single.single.title, 'First');
+    }
+    final requests = manga.pages.length - initialRequests;
+    debugPrint('NAV0698 manga_requests=$requests home_publishes=$publishes');
+    expect(requests, 9);
+    expect(publishes, 9);
+  });
+
+  test(
+    'an empty Manga response still clears a previously shown Home rail',
+    () async {
+      final manga = _DeferredHomeManga();
+      final container = ProviderContainer(
+        overrides: [
+          activeProviderProvider.overrideWithValue(_FakeHomeSource()),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          extensionManagerProvider.overrideWith(() => _Registry([manga])),
+        ],
+      );
+      addTearDown(container.dispose);
+      final home = container.read(homeDataProvider.notifier);
+      await _flush();
+      manga.finish(
+        items: [
+          MangaLatestChapter(
+            manga: MultimediaItem(
+              title: 'Previously shown manga',
+              url: 'manga',
+              posterUrl: '',
+            ),
+            chapter: const MangaChapter(
+              id: '1',
+              mangaId: 'manga',
+              url: 'chapter',
+              name: 'Chapter 1',
+            ),
+          ),
+        ],
+      );
+      await _flush();
+      HomeSuccess shown() => container.read(homeDataProvider) as HomeSuccess;
+      expect(shown().latestManga.single.manga.title, 'Previously shown manga');
+      await home.fetch(keepCurrent: true);
+      expect(shown().latestManga, hasLength(1));
+      manga.finish();
+      await _flush();
+      expect(shown().latestManga, isEmpty);
+    },
+  );
+
   test(
     'Home chooses the first alternate manga source with one traversal',
     () async {

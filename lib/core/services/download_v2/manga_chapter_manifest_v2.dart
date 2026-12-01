@@ -10,7 +10,7 @@ Future<bool> isMangaPageImageV2(File file) async {
   try {
     input = await file.open();
     final header = await input.read(64);
-    return _isMangaPageImageHeader(header);
+    return isMangaPageImageHeaderV2(header);
   } on FileSystemException {
     return false;
   } finally {
@@ -37,7 +37,7 @@ Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
     } on FileSystemException {
       return (bytes: stat.size, digest: null);
     }
-    if (!_isMangaPageImageHeader(header)) {
+    if (!isMangaPageImageHeaderV2(header)) {
       return (bytes: stat.size, digest: null);
     }
     final inspection = await _readPageDigest(input, header);
@@ -70,7 +70,8 @@ Future<({int bytes, String digest})> _readPageDigest(
   return (bytes: bytes, digest: result.result.toString());
 }
 
-bool _isMangaPageImageHeader(List<int> header) {
+/// Tests a bounded header without decoding or reopening the image.
+bool isMangaPageImageHeaderV2(List<int> header) {
   bool matches(int offset, List<int> bytes) {
     if (offset + bytes.length > header.length) return false;
     for (var index = 0; index < bytes.length; index++) {
@@ -189,7 +190,7 @@ final class MangaChapterManifestV2 {
       final input = await file.open();
       try {
         final header = await input.read(64);
-        if (!_isMangaPageImageHeader(header)) return false;
+        if (!isMangaPageImageHeaderV2(header)) return false;
         if ((await _readPageDigest(input, header)).digest != expected) {
           return false;
         }

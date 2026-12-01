@@ -88,25 +88,34 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   bool _tilesWithinWindow(int page, int center, int radius) =>
       (page - center).abs() <= radius;
 
+  void _updateOutside(
+    int fromStart,
+    int fromEnd,
+    int keepStart,
+    int keepEnd,
+    bool retain,
+  ) {
+    final prefixEnd = fromEnd < keepStart ? fromEnd : keepStart - 1;
+    for (var page = fromStart; page <= prefixEnd; page++) {
+      _pageTileRetention[page]?.value = retain;
+    }
+    final suffixStart = fromStart > keepEnd ? fromStart : keepEnd + 1;
+    for (var page = suffixStart; page <= fromEnd; page++) {
+      _pageTileRetention[page]?.value = retain;
+    }
+  }
+
   void _moveTileWindow(int center, int radius) {
     final oldCenter = _lastReported;
     final oldRadius = _tileRadius;
     _lastReported = center;
     _tileRadius = radius;
-    for (
-      var page = oldCenter - oldRadius;
-      page <= oldCenter + oldRadius;
-      page++
-    ) {
-      if (!_tilesWithinWindow(page, center, radius)) {
-        _pageTileRetention[page]?.value = false;
-      }
-    }
-    for (var page = center - radius; page <= center + radius; page++) {
-      if (!_tilesWithinWindow(page, oldCenter, oldRadius)) {
-        _pageTileRetention[page]?.value = true;
-      }
-    }
+    final oldStart = oldCenter - oldRadius;
+    final oldEnd = oldCenter + oldRadius;
+    final newStart = center - radius;
+    final newEnd = center + radius;
+    _updateOutside(oldStart, oldEnd, newStart, newEnd, false);
+    _updateOutside(newStart, newEnd, oldStart, oldEnd, true);
   }
 
   @override

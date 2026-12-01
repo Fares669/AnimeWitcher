@@ -48,9 +48,7 @@ List<int> malIdsFromJikanList(Object? body) {
   if (body is! Map) return const <int>[];
   final data = body['data'];
   if (data is! List) return const <int>[];
-  return _distinctIds(
-    data.map((entry) => entry is Map ? entry['mal_id'] : null),
-  );
+  return _distinctIds(data, 'mal_id');
 }
 
 /// The MyAnimeList ids in an AniList `Page.media` response, in its order.
@@ -61,14 +59,14 @@ List<int> malIdsFromAniListPage(Object? body) {
   final page = data is Map ? data['Page'] : null;
   final media = page is Map ? page['media'] : null;
   if (media is! List) return const <int>[];
-  return _distinctIds(
-    media.map((entry) => entry is Map ? entry['idMal'] : null),
-  );
+  return _distinctIds(media, 'idMal');
 }
 
-List<int> _distinctIds(Iterable<Object?> raw) {
+List<int> _distinctIds(List<Object?> raw, String key) {
   final ids = <int>[];
-  for (final id in raw) {
+  for (final entry in raw) {
+    if (entry is! Map) continue;
+    final id = entry[key];
     final value = id is int ? id : int.tryParse('${id ?? ''}');
     if (value != null && value > 0 && !ids.contains(value)) ids.add(value);
   }
