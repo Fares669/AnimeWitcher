@@ -383,8 +383,8 @@ class VideoControllerImplementation extends VideoController {
   }
 
   @override
-  setVolume(value) {
-    if (!disposed) {
+  bool setVolume(double value) {
+    if (!disposed && value.isFinite) {
       if (value < 0) {
         value = 0;
       } else if (value > 1) {
@@ -566,10 +566,24 @@ class VideoControllerImplementation extends VideoController {
     'value': maxBitRate.value,
   });
 
-  void _setVolume() => _methodChannel.invokeMethod('setVolume', {
-    'id': _id,
-    'value': volume.value,
-  });
+  void _setVolume() {
+    // The creation callback already applies a non-default pending gain.
+    // Never invoke a native setter with a null player ID: the native method
+    // can run before create completes, notably during a system-volume swipe.
+    final id = _id;
+    if (disposed || id == null) return;
+    unawaited(
+      _methodChannel
+          .invokeMethod<void>('setVolume', {'id': id, 'value': volume.value})
+          .catchError((Object error) {
+            // The engine may have been torn down before the reply. A failed
+            // engine-only adjustment must not escape the gesture callback.
+            if (kDebugMode && !disposed) {
+              debugPrint('VideoView volume update failed: $error');
+            }
+          }),
+    );
+  }
 
   void _setSpeed() => _methodChannel.invokeMethod('setSpeed', {
     'id': _id,

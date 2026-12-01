@@ -809,10 +809,15 @@ public class VideoViewPlugin: NSObject, FlutterPlugin {
 			let fast = args["fast"] as? Bool
 			player?.seekTo(pos: pos!, fast: fast!)
 		case "setVolume":
-			let args = call.arguments as! [String: Any]
-			let player = players[args["id"] as! Int64]
-			let vol = args["value"] as? Double
-			player?.setVolume(vol: Float(vol!))
+			guard let args = call.arguments as? [String: Any],
+			      let id = args["id"] as? Int64,
+			      let volume = args["value"] as? Double,
+			      volume.isFinite else {
+				result(FlutterError(code: "invalid_volume_arguments",
+				                    message: "Expected a player ID and finite volume.", details: nil))
+				return
+			}
+			players[id]?.setVolume(vol: Float(min(1.0, max(0.0, volume))))
 		case "setSpeed":
 			let args = call.arguments as! [String: Any]
 			let player = players[args["id"] as! Int64]
