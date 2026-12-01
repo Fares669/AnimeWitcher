@@ -145,16 +145,31 @@ class Library extends _$Library {
   }
 
   String _pageKey(LibraryMediaKind kind, LibraryCategory category) =>
-      'native:${_accountUid ?? 'guest'}:${kind.storageKey}:${category.storageKey}';
+      _pageKeyForOwner(_accountUid, kind, category);
+
+  String _pageKeyForOwner(
+    String? owner,
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => 'native:${owner ?? 'guest'}:${kind.storageKey}:${category.storageKey}';
 
   String _countsKey(LibraryMediaKind kind) =>
-      '${_pageKey(kind, LibraryCategory.watching)}:counts';
+      _countsKeyForOwner(_accountUid, kind);
+
+  String _countsKeyForOwner(String? owner, LibraryMediaKind kind) =>
+      '${_pageKeyForOwner(owner, kind, LibraryCategory.watching)}:counts';
 
   _LibraryShelfCursorState _page(
     LibraryMediaKind kind,
     LibraryCategory category,
+  ) => _pageForOwner(_accountUid, kind, category);
+
+  _LibraryShelfCursorState _pageForOwner(
+    String? owner,
+    LibraryMediaKind kind,
+    LibraryCategory category,
   ) => _pages.putIfAbsent(
-    _pageKey(kind, category),
+    _pageKeyForOwner(owner, kind, category),
     _LibraryShelfCursorState.new,
   );
 
@@ -317,10 +332,14 @@ class Library extends _$Library {
     LibraryCategory category, {
     int? loadedLocalCount,
   }) {
-    final page = _page(kind, category);
-    final total = _knownTotal(kind, category);
+    // Resolve the current account and cursor once: totals and visibility
+    // belong to the same account snapshot as this rendered shelf.
+    final owner = _accountUid;
+    final page = _pageForOwner(owner, kind, category);
+    final total = page.total ??
+        _confirmedCounts[_countsKeyForOwner(owner, kind)]?[category];
     final signedInNative =
-        _accountUid != null &&
+        owner != null &&
         !(_useWitanimeShelf(kind) && isWitanimeSyncedCategory(category)) &&
         !_useAnime3rbShelf(kind);
     final pendingInitialRemote =

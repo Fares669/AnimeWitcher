@@ -93,6 +93,85 @@ void main() {
     },
   );
 
+  testWidgets(
+    'source sheet reuses alternating rows but detects raw reordering',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(520, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      StreamResult source(String id, String server) =>
+          StreamResult(url: id, source: server, quality: '1080p');
+      final first = source('first', 'PD Archive (عربي مترجم)');
+      final second = source('second', 'PD Archive (عربي مترجم)');
+      final sources = <StreamResult>[
+        first,
+        second,
+        for (var i = 1; i <= 10; i++)
+          source('sub-$i', 'ZZ${i + 10} (عربي مترجم)'),
+        for (var i = 1; i <= 12; i++)
+          source('dub-$i', 'MF${i + 10} (عربي مدبلج)'),
+      ];
+      StreamResult? chosen;
+      final original = debugPrint;
+      var groups = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0240_BUILD_SOURCE_ROWS') groups++;
+      };
+      addTearDown(() => debugPrint = original);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async => chosen = await showStreamSourcePicker(
+                  context,
+                  sources,
+                  forDownload: true,
+                ),
+                child: const Text('Open alternating source options'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open alternating source options'));
+      await tester.pumpAndSettle();
+      expect(find.text('PD Archive'), findsNWidgets(2));
+
+      Future<void> tapMode(String name) async {
+        await tester.tap(find.byKey(ValueKey('source-picker-mode-$name')));
+        await tester.pumpAndSettle();
+      }
+
+      await tapMode('dubbed');
+      expect(find.text('MF11'), findsOneWidget);
+      await tapMode('subtitles');
+      expect(find.text('PD Archive'), findsNWidgets(2));
+      groups = 0;
+      for (var n = 0; n < 8; n++) {
+        final subtitle = n.isOdd;
+        await tapMode(subtitle ? 'subtitles' : 'dubbed');
+        expect(
+          find.text('PD Archive'),
+          subtitle ? findsNWidgets(2) : findsNothing,
+        );
+        expect(find.text('MF11'), subtitle ? findsNothing : findsOneWidget);
+      }
+      final before = groups;
+      if (const bool.fromEnvironment('AW_CYCLE0240_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0240_STOCK');
+        original('DETAILS0240 eight warmed audio option groupings=$before');
+        expect(before, stock ? 8 : 0);
+      }
+      await tapMode('dubbed');
+      sources[0] = second;
+      sources[1] = first;
+      await tapMode('subtitles');
+      await tester.tap(find.text('PD Archive').first);
+      await tester.pumpAndSettle();
+      expect(chosen, same(second));
+    },
+  );
+
   testWidgets('source sheet parses audio labels once across option changes', (
     tester,
   ) async {

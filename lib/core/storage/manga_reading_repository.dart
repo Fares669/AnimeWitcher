@@ -97,10 +97,12 @@ class MangaReadingRepository {
   final MangaCloudReadSync? _syncReadStates;
   final void Function()? _onChanged;
 
-  // Chapter lists and the reader repeatedly look up the same title.
-  // Keep only its key prefix, never stored progress or a map of title IDs.
+  // Only remember one normalized storage key. Saving another page of the
+  // same chapter still reads and writes fresh storage as before.
   String? _lastMangaId;
   String _lastKeyPrefix = '';
+  String? _lastChapterId;
+  String _lastChapterKey = '';
 
   String _hash(String value) =>
       md5.convert(utf8.encode(value.trim())).toString();
@@ -109,8 +111,12 @@ class MangaReadingRepository {
     if (_lastMangaId != mangaId) {
       _lastKeyPrefix = 'manga_progress:${_hash(mangaId)}:';
       _lastMangaId = mangaId;
+      _lastChapterId = null;
     }
-    return '$_lastKeyPrefix${_hash(chapterId)}';
+    if (chapterId == _lastChapterId) return _lastChapterKey;
+    final key = '$_lastKeyPrefix${_hash(chapterId)}';
+    _lastChapterId = chapterId;
+    return _lastChapterKey = key;
   }
 
   // Chapter rows revisit a short viewport. Keep only a few successfully

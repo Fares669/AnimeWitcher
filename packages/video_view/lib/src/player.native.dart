@@ -100,19 +100,20 @@ class VideoControllerImplementation extends VideoController {
                     }
                   }
                 } else if (eventName == 'position') {
-                  if (mediaInfo.value != null) {
+                  final info = mediaInfo.value;
+                  if (info != null) {
                     final rawValue = (e['value'] as num).toInt();
                     final rawDuration = e['duration'];
+                    var targetDuration = info.duration;
                     if (rawDuration is num) {
                       final nextDuration = rawDuration.toInt();
-                      if (nextDuration >= 0 &&
-                          nextDuration != mediaInfo.value!.duration) {
-                        mediaInfo.value = mediaInfo.value!.copyWith(
-                          duration: nextDuration,
-                        );
+                      if (nextDuration >= 0 && nextDuration != targetDuration) {
+                        mediaInfo.value = info.copyWith(duration: nextDuration);
+                        // Preserve the notifier's observable snapshot after
+                        // a write; the unchanged playback path needs no reread.
+                        targetDuration = mediaInfo.value?.duration ?? 0;
                       }
                     }
-                    final targetDuration = mediaInfo.value?.duration ?? 0;
 
                     position.value =
                         (targetDuration > 0 && rawValue > targetDuration)

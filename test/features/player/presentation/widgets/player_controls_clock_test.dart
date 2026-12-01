@@ -639,6 +639,49 @@ void main() {
     }
   });
 
+  testWidgets('steady header does not rebuild during playback setting updates', (
+    tester,
+  ) async {
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    final controller = _Controller();
+    var backs = 0;
+    try {
+      await _mount(tester, player, controller, onBack: () => backs++);
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      final top = find.byType(PlayerTopBar);
+      final settings = ProviderScope.containerOf(tester.element(controls))
+          .read(playerSettingsProvider.notifier) as _Settings;
+      var before = tester.widget<PlayerTopBar>(top);
+      final focus = before.backFocusNode!;
+      var replacements = 0;
+      for (var i = 0; i < 20; i++) {
+        settings.change(seekDuration: 14 + i);
+        await tester.pump();
+        final current = tester.widget<PlayerTopBar>(top);
+        expect(current.backFocusNode, same(focus));
+        if (!identical(before, current)) replacements++;
+        before = current;
+      }
+      debugPrintSynchronously('PLAYBACK0921_HEADER_REPLACEMENTS $replacements');
+      expect(find.text('Offline fixture'), findsOneWidget);
+      final tooltip = MaterialLocalizations.of(tester.element(top)).backButtonTooltip;
+      await tester.tap(find.byTooltip(tooltip).hitTestable());
+      await tester.pump();
+      expect(backs, 1);
+      controller.publishTitle('A changed playback heading');
+      await tester.pump();
+      expect(tester.widget<PlayerTopBar>(top), isNot(same(before)));
+      expect(find.text('A changed playback heading'), findsOneWidget);
+      expect(tester.widget<PlayerTopBar>(top).backFocusNode, same(focus));
+      expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('MediaKit dimensions share one state snapshot per event', (
     tester,
   ) async {

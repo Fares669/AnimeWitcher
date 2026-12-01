@@ -13,37 +13,27 @@ import 'skip_service.dart';
 class ChapterSkipSource {
   const ChapterSkipSource._();
 
-  static final List<RegExp> _introPatterns = <RegExp>[
-    RegExp(r'\b(opening|op)\b', caseSensitive: false),
-    RegExp(r'\bintro\b', caseSensitive: false),
-    RegExp(r'\bopening\s*credits\b', caseSensitive: false),
-    RegExp(r'\btheme\s*song\b', caseSensitive: false),
-  ];
-
-  static final List<RegExp> _outroPatterns = <RegExp>[
-    RegExp(r'\b(ending|ed)\b', caseSensitive: false),
-    RegExp(r'\b(outro|outtro)\b', caseSensitive: false),
-    RegExp(r'\bend\s*credits?\b', caseSensitive: false),
-    RegExp(r'\bclosing\s*credits?\b', caseSensitive: false),
-    RegExp(r'\bcredits?\b', caseSensitive: false),
-  ];
-
-  static final List<RegExp> _recapPatterns = <RegExp>[
-    RegExp(r'\b(recap|previously)\b', caseSensitive: false),
-  ];
+  static final _introPattern = RegExp(
+    r'\b(?:opening|op|intro|opening\s*credits|theme\s*song)\b',
+    caseSensitive: false,
+  );
+  static final _outroPattern = RegExp(
+    r'\b(?:ending|ed|outro|outtro|(?:end\s*|closing\s*)?credits?)\b',
+    caseSensitive: false,
+  );
+  static final _recapPattern = RegExp(
+    r'\b(?:recap|previously)\b',
+    caseSensitive: false,
+  );
 
   static SkipType? classify(String title) {
     final value = title.trim();
     if (value.isEmpty) return null;
-    for (final pattern in _recapPatterns) {
-      if (pattern.hasMatch(value)) return SkipType.recap;
-    }
-    for (final pattern in _introPatterns) {
-      if (pattern.hasMatch(value)) return SkipType.intro;
-    }
-    for (final pattern in _outroPatterns) {
-      if (pattern.hasMatch(value)) return SkipType.outro;
-    }
+    // Keep precedence: for a combined title, recap beats intro, and intro
+    // beats outro, independent of which marker occurs earlier in the text.
+    if (_recapPattern.hasMatch(value)) return SkipType.recap;
+    if (_introPattern.hasMatch(value)) return SkipType.intro;
+    if (_outroPattern.hasMatch(value)) return SkipType.outro;
     return null;
   }
 

@@ -164,6 +164,42 @@ class AnimeWitcherPlayerControlsState
     return label;
   }
 
+  late final VoidCallback _popFromTopBar = () => context.pop();
+  ({
+    String title,
+    String? caption,
+    VoidCallback onBack,
+    bool isTv,
+    PlayerTopBar child,
+  })? _topBar;
+
+  PlayerTopBar _topBarFor(String title, String? caption) {
+    final onBack = widget.onBackPointer ?? _popFromTopBar;
+    final previous = _topBar;
+    if (previous != null &&
+        previous.title == title &&
+        previous.caption == caption &&
+        previous.onBack == onBack &&
+        previous.isTv == _isTv) {
+      return previous.child;
+    }
+    final child = PlayerTopBar(
+      title: title,
+      episodeLabel: caption,
+      onBack: onBack,
+      isTv: _isTv,
+      backFocusNode: _backFocusNode,
+    );
+    _topBar = (
+      title: title,
+      caption: caption,
+      onBack: onBack,
+      isTv: _isTv,
+      child: child,
+    );
+    return child;
+  }
+
   void togglePlayPause() => _togglePlay();
 
   late final _hideDeadline = PlaybackChromeDeadline(
@@ -179,7 +215,10 @@ class AnimeWitcherPlayerControlsState
   late final AnimationController _seekAnimController;
   late final Animation<double> _seekFade;
   late final Animation<double> _seekScale;
-  Timer? _seekOverlayTimer;
+  late final _seekOverlayDeadline = PlaybackChromeDeadline(
+    _clearSeekFeedback,
+    const Duration(seconds: 1),
+  );
   bool _seekOverlayVisible = false;
   int _seekAccumulatedSeconds = 0;
   bool _isSeekingLeft = false;
@@ -544,7 +583,7 @@ class AnimeWitcherPlayerControlsState
     _nextEpFocusNode.dispose();
     _skipFocusNode.dispose();
     _hideDeadline.cancel();
-    _seekOverlayTimer?.cancel();
+    _seekOverlayDeadline.cancel();
     _seekAnimController.dispose();
     unawaited(
       FlutterVolumeController.updateShowSystemUI(true)
@@ -1013,7 +1052,6 @@ class AnimeWitcherPlayerControlsState
     final signedSeconds = isLeft ? -seconds : seconds;
     final shouldReset = !_seekOverlayVisible;
 
-    _seekOverlayTimer?.cancel();
     setState(() {
       if (shouldReset) {
         _seekAccumulatedSeconds = 0;
@@ -1027,12 +1065,14 @@ class AnimeWitcherPlayerControlsState
     });
 
     _seekAnimController.forward(from: 0.0);
-    _seekOverlayTimer = Timer(const Duration(seconds: 1), () {
-      if (!mounted) return;
-      setState(() {
-        _seekOverlayVisible = false;
-        _seekAccumulatedSeconds = 0;
-      });
+    _seekOverlayDeadline.restart();
+  }
+
+  void _clearSeekFeedback() {
+    if (!mounted) return;
+    setState(() {
+      _seekOverlayVisible = false;
+      _seekAccumulatedSeconds = 0;
     });
   }
 
@@ -1259,13 +1299,24 @@ class AnimeWitcherPlayerControlsState
   static String _qualityDigits(String? quality) =>
       (quality ?? '').replaceAll(RegExp(r'[^0-9]'), '');
 
+  ({StreamResult stream, String label})? _qualityDisplay;
+
   String? _currentQualityLabel() {
     final current = ref.watch(
       playerControllerProvider.select((s) => s.currentStream),
     );
-    if (current == null) return null;
+    if (current == null) {
+      _qualityDisplay = null;
+      return null;
+    }
+    final previous = _qualityDisplay;
+    if (previous != null && identical(previous.stream, current)) {
+      return previous.label;
+    }
     final label = _sourceLabel(current);
-    return label.isEmpty ? '—' : label;
+    final display = label.isEmpty ? '—' : label;
+    _qualityDisplay = (stream: current, label: display);
+    return display;
   }
 
   /// Every source the episode has, fetched when the quality list opens —
@@ -1551,6 +1602,17 @@ class AnimeWitcherPlayerControlsState
     final size = MediaQuery.sizeOf(context);
     final isSmallWindow = size.width < 300 || size.height < 200;
 
+    // The closed/hidden panel should not retain an old stream and headers.
+    if (!_settingsOpen ||
+        _isLocked ||
+        _isInPip ||
+        isSmallWindow ||
+        blockingPhase != null) {
+      _qualityDisplay = null;
+    }
+    if (_isLocked || _isInPip || isSmallWindow || blockingPhase != null) {
+      _topBar = null;
+    }
     if (_isInPip || isSmallWindow) return const SizedBox.shrink();
 
     if (blockingPhase != null) {
@@ -2254,15 +2316,7 @@ class AnimeWitcherPlayerControlsState
             duration: _animDuration,
             child: Column(
               children: [
-                _absorbGestures(
-                  PlayerTopBar(
-                    title: title,
-                    episodeLabel: episodeLabel,
-                    onBack: widget.onBackPointer ?? () => context.pop(),
-                    isTv: _isTv,
-                    backFocusNode: _backFocusNode,
-                  ),
-                ),
+                _absorbGestures(_topBarFor(title, episodeLabel)),
                 // Center zone stays empty: the touch play/pause is rendered as
                 // a screen-centered overlay in the root Stack (build()) so it
                 // lines up with the OSD / seek animations, instead of being

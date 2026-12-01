@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -245,12 +246,118 @@ Future<void> _loadHomeSuccess(WidgetTester tester) async {
   await tester.pump();
 }
 
+class _CountedHomeRanking extends ListBase<MultimediaItem> {
+  _CountedHomeRanking(this.items);
+  final List<MultimediaItem> items;
+  int reads = 0;
+
+  @override
+  int get length => items.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only provider list');
+
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return items[index];
+  }
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only provider list');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   VisibilityDetectorController.instance.updateInterval = Duration.zero;
 
   tearDown(() {
     VisibilityDetectorController.instance.notifyNow();
+  });
+
+  testWidgets('Home reuses the capped ranking while window metrics change', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final counted = _CountedHomeRanking([
+      for (var index = 0; index < 13; index++) _item('Ranked $index'),
+    ]);
+    final replacement = _CountedHomeRanking([
+      for (var index = 0; index < 13; index++) _item('Refreshed rank $index'),
+    ]);
+    final requests = <MalRanking>[];
+    var useNewPage = false;
+    await tester.pumpWidget(
+      _app(
+        loadRanking: (ranking) {
+          requests.add(ranking);
+          return ranking == MalRanking.airing
+              ? ProviderMediaPage(
+                  items: useNewPage ? replacement : counted,
+                  nextOffset: 20,
+                  hasMore: true,
+                )
+              : const ProviderMediaPage(
+                  items: [],
+                  nextOffset: 0,
+                  hasMore: false,
+                );
+        },
+      ),
+    );
+    for (var index = 0; index < 12; index++) {
+      await tester.pump(const Duration(milliseconds: 45));
+    }
+    expect(
+      requests,
+      unorderedEquals([MalRanking.airing, MalRanking.top, MalRanking.popular]),
+    );
+    final initialReads = counted.reads;
+    for (var index = 0; index < 6; index++) {
+      tester.view.viewPadding = FakeViewPadding(
+        top: (14 + index * 6).toDouble(),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    final rereads = counted.reads - initialReads;
+    debugPrint(
+      'NAV0764 ranking_metric_ticks=6 repeated_source_rows=$rereads ranking_requests=${requests.length}',
+    );
+    expect(rereads, 0);
+    expect(requests, hasLength(3));
+
+    final home = find.byType(HomeScreen);
+    final scope = ProviderScope.containerOf(
+      tester.element(home),
+      listen: false,
+    );
+    useNewPage = true;
+    scope.invalidate(homeMalRankingPageProvider(MalRanking.airing));
+    for (var index = 0; index < 8; index++) {
+      await tester.pump(const Duration(milliseconds: 45));
+    }
+    final rail = find.byKey(const ValueKey<String>('home-mal-airing'));
+    if (rail.evaluate().isEmpty) {
+      final scroll = find
+          .descendant(of: home, matching: find.byType(Scrollable))
+          .first;
+      await tester.scrollUntilVisible(
+        rail,
+        240,
+        scrollable: scroll,
+        maxScrolls: 9,
+      );
+    }
+    final current = tester.widget<MediaHorizontalList>(rail);
+    expect(current.mediaList, hasLength(10));
+    expect(current.mediaList.first.title, 'Refreshed rank 0');
+    expect(current.initialViewAllOffset, 20);
+    expect(current.initialViewAllHasMore, isTrue);
+    expect(requests, hasLength(4));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('phone profile discovery keeps the loaded Home hero untouched', (

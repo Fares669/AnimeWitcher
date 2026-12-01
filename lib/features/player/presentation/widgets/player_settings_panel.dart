@@ -4,6 +4,8 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 
+import '../playback_settings_speed_labels.dart';
+
 /// The desktop player's settings panel: one ⚙ button opens it above the
 /// bar, and the picture and speed choices live in it as tabs instead of as a
 /// row of separate buttons.
@@ -182,8 +184,6 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     if (widget.showSpeed) _Tab.speed,
   ];
 
-  static const List<double> _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-
   void _selectSourceLanguage(StreamSourceLanguage language) {
     setState(() {
       _sourceLanguage = language;
@@ -303,12 +303,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                       _Tab.speed => [
                         _Chips<double>(
                           values: [
-                            for (final speed in _speeds)
+                            for (final speed in playerSettingsSpeeds)
                               if (speed <= widget.maxSpeed + 0.001) speed,
                           ],
                           selected: widget.speed,
-                          label: (speed) =>
-                              '${speed.toStringAsFixed(2).replaceAll(RegExp(r'0+$'), '').replaceAll(RegExp(r'\.$'), '')}x',
+                          label: playerSettingsSpeedLabel,
                           accent: accent,
                           onSelected: widget.onSpeed,
                         ),

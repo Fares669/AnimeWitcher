@@ -195,6 +195,7 @@ void main() {
       store = HiveLogicalDownloadStoreV2(worker: worker);
       final rawSnapshot =
           await worker.run('hive.all', [kLogicalDownloadStoreV2Box]) as Map;
+      expect(rawSnapshot[first.logicalId.value], first.toJson());
       final oldShape = rawSnapshot.values
           .map(LogicalDownloadRecordV2.fromJson)
           .nonNulls

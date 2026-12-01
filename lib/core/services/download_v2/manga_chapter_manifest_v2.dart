@@ -290,6 +290,19 @@ Map<String, String> _manifestDigestsToJson(Map<int, String> pageDigests) {
   return encoded;
 }
 
+// Single-connection chapters and resumed canonical manifests usually record
+// a sorted prefix. Keep canonical output for out-of-order page arrivals.
+List<int> _completedIndexesToJson(Set<int> completedIndexes) {
+  final indexes = completedIndexes.toList();
+  for (var index = 1; index < indexes.length; index++) {
+    if (indexes[index - 1] > indexes[index]) {
+      indexes.sort();
+      break;
+    }
+  }
+  return indexes;
+}
+
 /// Durable chapter-level checkpoint. Page URLs stay outside this file because
 /// they are transport metadata and may rotate between launches.
 final class MangaChapterManifestV2 {
@@ -374,7 +387,7 @@ final class MangaChapterManifestV2 {
     'mangaId': mangaId,
     'chapterId': chapterId,
     'pageCount': pageCount,
-    'completedIndexes': completedIndexes.toList()..sort(),
+    'completedIndexes': _completedIndexesToJson(completedIndexes),
     'isComplete': isComplete,
     if (pageDigests.isNotEmpty)
       'pageDigests': _manifestDigestsToJson(pageDigests),

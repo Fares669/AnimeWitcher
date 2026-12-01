@@ -5,8 +5,92 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_view/video_view.dart';
+// Exercise the real Dart platform-event handler with a counted notifier.
+// ignore: implementation_imports
+import 'package:video_view/src/player.native.dart';
+
+class _ReadCountMediaInfo
+    extends VideoControllerProperty<VideoControllerMediaInfo?> {
+  _ReadCountMediaInfo() : super(null);
+  int reads = 0;
+
+  @override
+  VideoControllerMediaInfo? get value {
+    reads++;
+    return super.value;
+  }
+}
+
+class _NativeClockFixture extends VideoControllerImplementation {
+  _NativeClockFixture() : super(deferNativeCreation: true);
+
+  @override
+  final _ReadCountMediaInfo mediaInfo = _ReadCountMediaInfo();
+}
 
 void main() {
+  testWidgets('native position events reuse unchanged media info', (tester) async {
+    const native = MethodChannel('VideoViewPlugin');
+    const events = MethodChannel('VideoViewPlugin/29');
+    const source = 'local-clock-fixture';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native, (call) async {
+      if (call.method == 'create') return {'id': 29};
+      return null;
+    });
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(events, null));
+
+    final controller = _NativeClockFixture();
+    Future<void> post(Map<String, Object> e) async {
+      final reply = Completer<void>();
+      await messenger.handlePlatformMessage(
+        events.name,
+        const StandardMethodCodec().encodeSuccessEnvelope(e),
+        (_) => reply.complete(),
+      );
+      await reply.future;
+      await tester.pump();
+    }
+
+    try {
+      controller.open(source);
+      await tester.pump();
+      await post({
+        'event': 'mediaInfo',
+        'source': source,
+        'duration': 12000,
+        'audioTracks': {},
+        'subtitleTracks': {},
+      });
+      expect(controller.mediaInfo.value?.duration, 12000);
+      controller.mediaInfo.reads = 0;
+      for (var i = 1; i <= 20; i++) {
+        await post({'event': 'position', 'value': i * 100, 'duration': 12000});
+        expect(controller.position.value, i * 100);
+      }
+      final reads = controller.mediaInfo.reads;
+      debugPrint('PLAYBACK0924_NATIVE_CLOCK_INFO_READS $reads');
+      await post({'event': 'position', 'value': 25000, 'duration': 20000});
+      expect(controller.mediaInfo.value?.duration, 20000);
+      expect(controller.position.value, 20000);
+      await post({'event': 'position', 'value': -1, 'duration': -1});
+      expect(controller.mediaInfo.value?.duration, 20000);
+      expect(controller.position.value, 0);
+      await post({'event': 'position', 'value': 8300});
+      expect(controller.position.value, 8300);
+      controller.close();
+      await tester.pump();
+      await post({'event': 'position', 'value': 7700});
+      expect(controller.position.value, 0);
+      expect(reads, 20);
+    } finally {
+      controller.dispose();
+      await tester.pump();
+    }
+  });
+
   testWidgets('unused adaptive backend does not create its native player', (
     tester,
   ) async {

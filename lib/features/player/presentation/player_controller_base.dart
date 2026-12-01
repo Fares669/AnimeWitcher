@@ -511,6 +511,7 @@ class PlayerController extends Notifier<PlayerState> {
   })? _nextEpisodeOverlayLookup;
   ({
     int sourceSessionId,
+    Episode next,
     String nextUrl,
     bool skipsFiller,
     List<Episode>? fillerEpisodes,
@@ -4003,16 +4004,18 @@ class PlayerController extends Notifier<PlayerState> {
           settings?.fillerBehaviour == FillerBehaviour.skip && next.isFiller;
       final fillerEpisodes = skipsFiller ? _item.episodes : null;
       final previous = _nextEpisodeWarmAttempt;
+      late final nextUrl = next.url;
       if (previous != null &&
           previous.sourceSessionId == state.sourceSessionId &&
-          previous.nextUrl == next.url &&
           previous.skipsFiller == skipsFiller &&
-          identical(previous.fillerEpisodes, fillerEpisodes)) {
+          identical(previous.fillerEpisodes, fillerEpisodes) &&
+          (identical(previous.next, next) || previous.nextUrl == nextUrl)) {
         return;
       }
 
       final target = skipsFiller ? (nextStoryEpisodeOrNull ?? next) : next;
-      if (target.url.trim().isEmpty) return;
+      final targetUrl = identical(target, next) ? nextUrl : target.url;
+      if (targetUrl.trim().isEmpty) return;
 
       final provider = _resolveProvider();
       if (provider == null) return;
@@ -4021,11 +4024,12 @@ class PlayerController extends Notifier<PlayerState> {
       // work again on every tick when the viewer is offline or a server fails.
       _nextEpisodeWarmAttempt = (
         sourceSessionId: state.sourceSessionId,
-        nextUrl: next.url,
+        next: next,
+        nextUrl: nextUrl,
         skipsFiller: skipsFiller,
         fillerEpisodes: fillerEpisodes,
       );
-      ref.read(streamSourcePrefetchProvider).warm(provider, target.url);
+      ref.read(streamSourcePrefetchProvider).warm(provider, targetUrl);
     } catch (e) {
       if (kDebugMode) _debugPrint('Next-episode prefetch skipped: $e');
     }
@@ -4207,8 +4211,9 @@ class PlayerController extends Notifier<PlayerState> {
         pos = _videoViewController!.position.value;
         dur = _videoViewController!.mediaInfo.value?.duration ?? 0;
       } else {
-        pos = _player.state.position.inMilliseconds;
-        dur = _player.state.duration.inMilliseconds;
+        final playback = _player.state;
+        pos = playback.position.inMilliseconds;
+        dur = playback.duration.inMilliseconds;
       }
 
       // Closing a downloaded/local file can clear the engine timeline before
@@ -4248,7 +4253,6 @@ class PlayerController extends Notifier<PlayerState> {
       final currentEpisode = _resolveCurrentEpisode();
       // Mark watched locally once playback reaches 90%.
       if (progressPercent >= 90) {
-        _pendingContinueCheckpoint = null;
         if (!_hasMarkedWatched) {
           if (isSeries && currentEpisode != null) {
             unawaited(
@@ -4265,10 +4269,11 @@ class PlayerController extends Notifier<PlayerState> {
           _hasMarkedWatched = true;
         }
 
-        final continueNotifier = ref.read(continueWatchingProvider.notifier);
-
         if (!isSeries) {
-          unawaited(continueNotifier.removeForItem(_item));
+          _pendingContinueCheckpoint = null;
+          unawaited(
+            ref.read(continueWatchingProvider.notifier).removeForItem(_item),
+          );
           return;
         } else if (currentEpisode != null) {
           final nextEpisode = _completedEpisodeLookup.next(
@@ -4276,32 +4281,25 @@ class PlayerController extends Notifier<PlayerState> {
             currentEpisode,
           );
           if (nextEpisode != null) {
-            // Save NEXT episode as current progress (reset to 0)
-            continueNotifier.saveProgress(
-              _item,
-              0,
-              0,
-              lastStreamUrl: null,
-              lastEpisodeUrl: nextEpisode.url,
-              season: nextEpisode.season,
-              episode: nextEpisode.episode,
-              episodeTitle: episodeTitleForStorage(
-                episode: nextEpisode.episode,
-                title: nextEpisode.name,
-                isFinal: nextEpisode.isFinal,
-                serverName: nextEpisode.serverName,
-              ),
-              episodeServerName: nextEpisode.serverName,
-              episodeServerNumber: nextEpisode.serverNumber,
-              episodePosterUrl: _episodeArtwork(nextEpisode),
+            // The final clock checkpoint, pause and exit can all request
+            // this same next-episode bookmark while its write is in flight.
+            _writeContinueCheckpoint(
+              position: 0,
+              duration: 0,
+              episodeUrl: nextEpisode.url,
+              episode: nextEpisode,
             );
             return;
           } else {
-            // Last episode of the series completed
-            continueNotifier.removeForItem(_item);
+            // Last episode of the series completed.
+            _pendingContinueCheckpoint = null;
+            unawaited(
+              ref.read(continueWatchingProvider.notifier).removeForItem(_item),
+            );
             return;
           }
         }
+        _pendingContinueCheckpoint = null;
       }
 
       // 3. Normal local progress saving.

@@ -887,6 +887,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         final cachedFile = await _findCachedFile(networkUrl, cacheFolderName);
         if (!isCurrentSource()) return;
         if (cachedFile != null) {
+          // The disk file can now supply the decoder; the fallback stream
+          // clone does not need to overlap the native decode.
+          frame.dispose();
+          ownedFrame = null;
           _resolvedFilePath = cachedFile.path;
           await _initImage();
           return;
@@ -911,6 +915,8 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       );
 
       if (!isCurrentSource()) return;
+      frame.dispose();
+      ownedFrame = null;
       _resolvedFilePath = tempFile.path;
       await _initImage();
     } catch (e, st) {

@@ -541,6 +541,100 @@ void main() {
     },
   );
 
+  testWidgets('Anime episode prefix edits reuse the previous exact matches', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(resetEpisodeBrowse);
+    addTearDown(() => episodeSearchQuery.value = '');
+    addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+    episodeSearchQuery.value = '١٢';
+    const count = 1600;
+    final item = MultimediaItem(
+      title: 'Search fixture',
+      url: '/long-catalog-search',
+      posterUrl: '',
+      provider: 'fixture.extension',
+      contentType: MultimediaContentType.anime,
+      episodes: [
+        for (var n = 1; n <= count; n++)
+          Episode(
+            name: n == 1500 ? 'Special Finale' : 'Episode $n',
+            url: '/episode/$n',
+            season: 1,
+            episode: n,
+            dubStatus: DubStatus.subbed,
+          ),
+      ],
+    );
+    final details = _ProjectionDetails(item);
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        detailsControllerProvider(item.url).overrideWith(() => details),
+        libraryProvider.overrideWith(_EmptyLibrary.new),
+        watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+        episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+        logicalDownloadStoreV2Provider.overrideWithValue(
+          InMemoryLogicalDownloadStoreV2(),
+        ),
+        downloadsProvider.overrideWith(_EmptyDownloads.new),
+        downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+        episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          theme: ThemeData.dark(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: DetailsDesktopEpisodeColumn(
+                parentItem: item,
+                itemUrl: item.url,
+                isMovie: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_shownProjection(tester).first, 12);
+    final original = debugPrint;
+    var matches = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0238_SEARCH_CHECK') matches++;
+    };
+    addTearDown(() => debugPrint = original);
+
+    Future<void> query(String text, List<int> visible) async {
+      episodeSearchQuery.value = text;
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), visible);
+    }
+
+    final hits123 = [123, for (var n = 1230; n <= 1239; n++) n];
+    await query('١٢٣', hits123);
+    await query('١٢٣٤', [1234]);
+    await query('1234', [1234]);
+    final before = matches;
+    debugPrint = original;
+    if (const bool.fromEnvironment('AW_CYCLE0238_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0238_STOCK');
+      debugPrint('DETAILS0238 three actual search edits checks=$before');
+      expect(before, stock ? count * 3 : 122);
+    }
+    await query('١٢٣', hits123);
+    await query('finale', [1500]);
+  });
+
   testWidgets(
     'a large episode list classifies and filters language in one pass',
     (tester) async {

@@ -165,10 +165,69 @@ class MangaChapterList extends ConsumerStatefulWidget {
   ConsumerState<MangaChapterList> createState() => _MangaChapterListState();
 }
 
+/// A mounted row observes only its own selection. The parent still rebuilds
+/// on entering or leaving selection so the tools and layout can change.
+class _EmbeddedChapterSelectionRow extends StatefulWidget {
+  const _EmbeddedChapterSelectionRow({
+    required this.changes,
+    required this.selecting,
+    required this.readSelected,
+    required this.buildRow,
+  });
+
+  final Listenable changes;
+  final bool selecting;
+  final bool Function() readSelected;
+  final Widget Function(bool selected) buildRow;
+
+  @override
+  State<_EmbeddedChapterSelectionRow> createState() =>
+      _EmbeddedChapterSelectionRowState();
+}
+
+class _EmbeddedChapterSelectionRowState
+    extends State<_EmbeddedChapterSelectionRow> {
+  late bool _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = widget.readSelected();
+    if (widget.selecting) widget.changes.addListener(_selectionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _EmbeddedChapterSelectionRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selecting != widget.selecting ||
+        !identical(oldWidget.changes, widget.changes)) {
+      if (oldWidget.selecting)
+        oldWidget.changes.removeListener(_selectionChanged);
+      if (widget.selecting) widget.changes.addListener(_selectionChanged);
+    }
+    _selected = widget.readSelected();
+  }
+
+  @override
+  void dispose() {
+    if (widget.selecting) widget.changes.removeListener(_selectionChanged);
+    super.dispose();
+  }
+
+  void _selectionChanged() {
+    final selected = widget.readSelected();
+    if (_selected != selected) setState(() => _selected = selected);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.buildRow(_selected);
+}
+
 enum _ChapterRangeAlignment { source, reversed, none }
 
 class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   final Set<String> _selectedChapterIds = <String>{};
+  final _embeddedSelectionChanges = ValueNotifier<int>(0);
   List<DownloadItem>? _indexedDownloads;
   List<DownloadItem> _completedRows = const <DownloadItem>[];
   late MangaChapterDownloadIndex _completedIndex = MangaChapterDownloadIndex(
@@ -438,6 +497,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     if (listener != null) {
       _routeSecondaryAnimation?.removeStatusListener(listener);
     }
+    _embeddedSelectionChanges.dispose();
     _goToController.dispose();
     _goToScrollController.dispose();
     _scrollController.dispose();
@@ -733,11 +793,15 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   void _toggleSelection(MangaChapter chapter) {
-    setState(() {
-      if (!_selectedChapterIds.add(chapter.id)) {
-        _selectedChapterIds.remove(chapter.id);
-      }
-    });
+    final wasSelecting = _selecting;
+    if (!_selectedChapterIds.add(chapter.id)) {
+      _selectedChapterIds.remove(chapter.id);
+    }
+    if (widget.embedded && wasSelecting == _selecting) {
+      _embeddedSelectionChanges.value++;
+    } else {
+      setState(() {});
+    }
     _syncSelectionSurface();
   }
 
@@ -1181,14 +1245,18 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           : '${publishedAt.year.toString().padLeft(4, '0')}-'
                 '${publishedAt.month.toString().padLeft(2, '0')}-'
                 '${publishedAt.day.toString().padLeft(2, '0')}';
-      return MangaChapterRow(
+      final progress = repository.get(chapter.mangaId, chapter.id);
+      final selecting = _selecting;
+      final action = _chapterDownloadAction(context, chapter);
+      bool readSelected() => _selectedChapterIds.contains(chapter.id);
+      Widget buildRow(bool selected) => MangaChapterRow(
         key: ValueKey<String>('manga-chapter-row-${chapter.id}'),
         chapter: chapter,
-        progress: repository.get(chapter.mangaId, chapter.id),
+        progress: progress,
         publishedLabel: publishedLabel,
-        selected: _selectedChapterIds.contains(chapter.id),
-        selecting: _selecting,
-        action: _chapterDownloadAction(context, chapter),
+        selected: selected,
+        selecting: selecting,
+        action: action,
         onLongPress: () => _beginSelection(chapter),
         onTap: () {
           if (_selecting) {
@@ -1198,6 +1266,14 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           }
         },
       );
+      return widget.embedded
+          ? _EmbeddedChapterSelectionRow(
+              changes: _embeddedSelectionChanges,
+              selecting: selecting,
+              readSelected: readSelected,
+              buildRow: buildRow,
+            )
+          : buildRow(readSelected());
     }
 
     final toolbar = _toolbar(

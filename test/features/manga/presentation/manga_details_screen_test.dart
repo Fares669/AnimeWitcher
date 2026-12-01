@@ -1748,8 +1748,10 @@ void main() {
       final candidateKey = tester.widget<MangaChapterRow>(addable.first).key!;
       final candidate = find.byKey(candidateKey);
       var pageBuilds = 0;
+      var rowBuilds = 0;
       debugOnRebuildDirtyWidget = (element, _) {
         if (element.widget is MangaDetailsScreen) pageBuilds++;
+        if (element.widget is MangaChapterRow) rowBuilds++;
       };
       try {
         for (var i = 0; i < 8; i++) {
@@ -1761,9 +1763,16 @@ void main() {
       } finally {
         debugOnRebuildDirtyWidget = null;
       }
-      debugPrint('DETAILS0234 manga page rebuilds during eight selection updates=$pageBuilds');
+      debugPrint(
+        'DETAILS0234 manga page rebuilds during eight selection updates=$pageBuilds',
+      );
       const stock = bool.fromEnvironment('AW_CYCLE0234_STOCK');
       expect(pageBuilds, stock ? 8 : 0);
+      if (const bool.fromEnvironment('AW_CYCLE0239_INSTRUMENTED')) {
+        const before = bool.fromEnvironment('AW_CYCLE0239_STOCK');
+        debugPrint('DETAILS0239 mounted Manga row builds=$rowBuilds');
+        expect(rowBuilds, before ? greaterThan(8) : 8);
+      }
 
       await tester.drag(page, const Offset(0, -400));
       await tester.pumpAndSettle();

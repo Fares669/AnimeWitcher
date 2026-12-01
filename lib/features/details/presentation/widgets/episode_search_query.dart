@@ -29,6 +29,12 @@ class EpisodeSearchQuery {
 
   bool get isEmpty => _needle.isEmpty;
 
+  bool hasSameNeedle(EpisodeSearchQuery other) => _needle == other._needle;
+
+  /// Extending within the same matching mode only removes possible hits.
+  bool refines(EpisodeSearchQuery other) =>
+      _numberPrefix == other._numberPrefix && _needle.startsWith(other._needle);
+
   bool matches(int number, String name) {
     if (isEmpty) return true;
     if (!_numberPrefix) return name.toLowerCase().contains(_needle);

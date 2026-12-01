@@ -508,6 +508,11 @@ class _RouteController extends PlayerController {
     uiPhase: const PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
   );
 
+  void reportTitle(String title) => state = state.copyWith(playerTitle: title);
+
+  void reportSource(StreamResult source) =>
+      state = state.copyWith(currentStream: source);
+
   @override
   Future<List<StreamResult>> episodeSources() {
     reads++;
@@ -533,8 +538,9 @@ class _RouteMedia extends mk.PlatformPlayer {
 
 Future<void> _openPlayerQuality(
   WidgetTester tester,
-  _RouteController controller,
-) async {
+  _RouteController controller, {
+  bool openChoices = true,
+}) async {
   await tester.binding.setSurfaceSize(const Size(1280, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final messenger = tester.binding.defaultBinaryMessenger;
@@ -577,8 +583,10 @@ Future<void> _openPlayerQuality(
   await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
   await tester.pumpAndSettle();
   expect(find.byType(PlayerSettingsPanel), findsOneWidget);
-  await tester.tap(find.text('1080p · PD'));
-  await tester.pump();
+  if (openChoices) {
+    await tester.tap(find.text('1080p · PD'));
+    await tester.pump();
+  }
 }
 
 void _addPlayerRouteTest() {
@@ -626,6 +634,52 @@ void _addPlayerRouteTest() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(sourceReads, 2);
+  });
+
+  testWidgets('open gear reuses a steady source label during chrome updates', (
+    tester,
+  ) async {
+    final active = _CountedChoiceSource(
+      url: 'https://offline.test/active',
+      rawSource: 'PD (عربي مترجم)',
+      quality: '1080p',
+    );
+    final controller = _RouteController(initial: active);
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    expect(find.text('1080p · PD'), findsOneWidget);
+    active
+      ..reads = 0
+      ..qualityReads = 0;
+    for (var i = 0; i < 20; i++) {
+      controller.reportTitle('Player chrome title $i');
+      await tester.pump();
+    }
+    final reads = (active.reads, active.qualityReads);
+    debugPrint('PLAYBACK0917_VISIBLE_QUALITY_READS ${reads.$1}/${reads.$2}');
+    expect(find.text('Player chrome title 19'), findsOneWidget);
+    expect(find.text('1080p · PD'), findsOneWidget);
+    expect(controller.reads, 0);
+    // A replacement may display new metadata even if the stream URL is equal.
+    final changed = _CountedChoiceSource(
+      url: active.url,
+      rawSource: 'MF (عربي مترجم)',
+      quality: '720p',
+    );
+    controller.reportSource(changed);
+    await tester.pump();
+    expect(find.text('720p · MF'), findsOneWidget);
+    expect(find.text('1080p · PD'), findsNothing);
+    final gear = find.byKey(const ValueKey('playerSettingsButton'));
+    await tester.tap(gear);
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerSettingsPanel), findsNothing);
+    changed.reads = 0;
+    await tester.tap(gear);
+    await tester.pumpAndSettle();
+    expect(find.text('720p · MF'), findsOneWidget);
+    expect(changed.reads, greaterThan(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(reads, (0, 0));
   });
 
   testWidgets('quality rows share the active source match inputs', (

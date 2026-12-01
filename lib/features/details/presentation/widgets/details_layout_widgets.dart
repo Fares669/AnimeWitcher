@@ -140,6 +140,30 @@ class _EpisodePresentation {
       ? episodeRanges(ordered)
       : const <List<Episode>>[];
 
+  ({List<Episode> source, EpisodeSearchQuery query, List<Episode> rows})?
+  _matchedSearch;
+
+  List<Episode> rowsMatchingSearch(
+    List<Episode> source,
+    EpisodeSearchQuery? search,
+  ) {
+    if (search == null || search.isEmpty) {
+      _matchedSearch = null;
+      return source;
+    }
+    final previous = _matchedSearch;
+    var candidates = source;
+    if (previous != null && identical(previous.source, source)) {
+      if (search.hasSameNeedle(previous.query)) return previous.rows;
+      if (search.refines(previous.query)) candidates = previous.rows;
+    }
+    final rows = candidates
+        .where((episode) => search.matches(episode.episode, episode.name))
+        .toList(growable: false);
+    _matchedSearch = (source: source, query: search, rows: rows);
+    return rows;
+  }
+
   int? _projectedRangeIndex;
   List<Episode>? _projectedRange;
   bool? _distinctBrowseUrls;
@@ -241,15 +265,11 @@ List<Episode> _browseDetailsEpisodes(
   EpisodeSearchQuery? search,
 }) {
   final filter = episodeListFilter.value;
-  final candidates = presentation.rowsInBrowseRange(episodeRangeIndex.value);
-  final bool Function(Episode)? matchesSearch = search == null || search.isEmpty
-      ? null
-      : (episode) => search.matches(episode.episode, episode.name);
-  if (filter == EpisodeListFilter.all) {
-    return matchesSearch == null
-        ? candidates
-        : candidates.where(matchesSearch).toList(growable: false);
-  }
+  final candidates = presentation.rowsMatchingSearch(
+    presentation.rowsInBrowseRange(episodeRangeIndex.value),
+    search,
+  );
+  if (filter == EpisodeListFilter.all) return candidates;
   EpisodeWatchRepository? watchRepository;
   EpisodeDownloadMembership? completed;
   if (filter == EpisodeListFilter.unwatched) {
@@ -271,7 +291,6 @@ List<Episode> _browseDetailsEpisodes(
     ordered: candidates,
     rangeIndex: null,
     filter: filter,
-    matchesSearch: matchesSearch,
     isWatched: (episode) =>
         episodeIsWatchedFor(watchRepository!, parentItem, episode),
     isDownloaded: (episode) => completed!.contains(episode.url.trim()),

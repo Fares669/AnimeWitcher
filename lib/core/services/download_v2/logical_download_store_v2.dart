@@ -114,10 +114,7 @@ final class HiveLogicalDownloadStoreV2 implements LogicalDownloadStoreV2 {
 
   @override
   Future<void> put(LogicalDownloadRecordV2 record) async {
-    await _run('hive.put', [
-      record.logicalId.value,
-      Map<String, Object?>.from(record.toJson()),
-    ]);
+    await _run('hive.put', [record.logicalId.value, record.toJson()]);
   }
 
   @override

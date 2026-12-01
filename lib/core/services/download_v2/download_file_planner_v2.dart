@@ -438,16 +438,25 @@ String _filenameForLogicalDownloadV2(
 
 String _utf8Prefix(String value, int maxBytes) {
   if (maxBytes <= 0) return '';
-  final buffer = StringBuffer();
+  final iterator = RuneIterator(value);
   var used = 0;
-  for (final rune in value.runes) {
-    final part = String.fromCharCode(rune);
-    final bytes = utf8.encode(part).length;
+  var end = 0;
+  while (iterator.moveNext()) {
+    final rune = iterator.current;
+    final bytes = rune < 0x80
+        ? 1
+        : rune < 0x800
+        ? 2
+        : rune < 0x10000
+        ? 3
+        : 4;
     if (used + bytes > maxBytes) break;
-    buffer.write(part);
+    // A lone surrogate is a single code unit here. The old byte count
+    // charged three UTF-8 bytes for its replacement but returned it verbatim.
     used += bytes;
+    end = iterator.rawIndex + iterator.currentSize;
   }
-  return buffer.toString();
+  return value.substring(0, end);
 }
 
 /// Produces a readable chapter directory:
@@ -486,6 +495,16 @@ Future<String> mangaChapterDestinationDirectoryV2(
     <String>[title, chapterFolder],
   ];
   final roots = await _downloadMediaRootsV2('manga');
+  String? documentsRoot;
+  Future<String> checkedAbsolutePath(String path) async {
+    if (p.isAbsolute(path)) return path;
+    // Relative iOS paths all belong to one app sandbox. Resolve that sandbox
+    // once per placement, never persist the absolute location across launches.
+    final root = documentsRoot ??=
+        (await getApplicationDocumentsDirectory()).path;
+    return p.join(root, path);
+  }
+
   // Existing chapter checkpoints retain their paths; new chapters have no ID suffix.
   for (final root in roots) {
     for (final segments in candidates) {
@@ -494,11 +513,13 @@ Future<String> mangaChapterDestinationDirectoryV2(
       }
       final path = _pathBelowDownloadDirectoryV2(root, segments);
       try {
-        if (!await _mangaChapterPathIsUnlinkedV2(root, path)) {
+        final absoluteRoot = await checkedAbsolutePath(root);
+        final absolutePath = await checkedAbsolutePath(path);
+        if (!await _mangaChapterPathIsUnlinkedV2(absoluteRoot, absolutePath)) {
           continue;
         }
         final manifest = await MangaChapterManifestV2.readFrom(
-          Directory(await absoluteDownloadDestinationPathV2(path)),
+          Directory(absolutePath),
         );
         if (manifest != null &&
             manifest.mangaId == mangaId &&
@@ -517,12 +538,12 @@ Future<String> mangaChapterDestinationDirectoryV2(
       chapterFolder,
     ]);
     try {
-      if (!await _mangaChapterPathIsUnlinkedV2(root, path)) {
+      final absoluteRoot = await checkedAbsolutePath(root);
+      final absolutePath = await checkedAbsolutePath(path);
+      if (!await _mangaChapterPathIsUnlinkedV2(absoluteRoot, absolutePath)) {
         throw StateError('Chapter destination is not a regular directory');
       }
-      final directory = Directory(
-        await absoluteDownloadDestinationPathV2(path),
-      );
+      final directory = Directory(absolutePath);
       if (await directory.exists() &&
           !await directory.list(followLinks: false).isEmpty) {
         throw StateError('Chapter destination is already occupied');
@@ -543,9 +564,10 @@ Future<String> mangaChapterDestinationDirectoryV2(
   );
 }
 
-Future<bool> _mangaChapterPathIsUnlinkedV2(String root, String path) async {
-  final absoluteRoot = await absoluteDownloadDestinationPathV2(root);
-  final absolutePath = await absoluteDownloadDestinationPathV2(path);
+Future<bool> _mangaChapterPathIsUnlinkedV2(
+  String absoluteRoot,
+  String absolutePath,
+) async {
   var current = absoluteRoot;
   for (final segment in <String>[
     '',

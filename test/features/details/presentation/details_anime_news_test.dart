@@ -74,6 +74,60 @@ class _FixtureCatalog extends AnimeWitcherNativeProvider {
 }
 
 void main() {
+  testWidgets('stable Details news avoids heading-only rail rebuilds', (
+    tester,
+  ) async {
+    final heading = ValueNotifier('عنوان 0');
+    addTearDown(heading.dispose);
+    final requests = <int>[];
+    final feed = _page('heading', count: 11);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<String>(
+          valueListenable: heading,
+          builder: (_, title, _) => DetailsAnimeNewsSection(
+            animeId: 'heading',
+            animeTitle: title,
+            loadPage: (offset) async {
+              requests.add(offset);
+              return feed;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, [0]);
+    final section = find.byType(NewsSection);
+    expect(tester.widget<NewsSection>(section).items, hasLength(10));
+    var builds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is NewsSection) builds++;
+    };
+    try {
+      for (var n = 1; n <= 8; n++) {
+        heading.value = 'عنوان $n';
+        await tester.pumpAndSettle();
+        expect(find.text('عرض الكل'), findsOneWidget);
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = null;
+    }
+    debugPrint(
+      'DETAILS0242 stable news rail builds over heading changes=$builds',
+    );
+    const stock = bool.fromEnvironment('AW_CYCLE0242_STOCK');
+    expect(builds, stock ? 8 : 0);
+    await tester.tap(find.text('عرض الكل'));
+    await tester.pumpAndSettle();
+    expect(find.text('أخبار عنوان 8'), findsOneWidget);
+    expect(requests, [0]);
+    final screen = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+    expect(screen.initialItems, orderedEquals(feed.items));
+    expect(screen.initialNextOffset, feed.nextOffset);
+    expect(screen.initialHasMore, isFalse);
+  });
+
   testWidgets('equivalent nonempty lookahead news keeps the rail stable', (
     tester,
   ) async {

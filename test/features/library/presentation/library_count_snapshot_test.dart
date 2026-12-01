@@ -172,13 +172,17 @@ class _CountedLibraryRow extends MapBase<String, dynamic> {
 
 class _NativeAccount extends Fake implements AnimeWitcherAccountService {
   String? owner;
+  int ownerReads = 0;
   Map<LibraryCategory, int> remote = {};
   Completer<void>? countGate;
   Completer<void>? pageGate;
   int total = 0;
 
   @override
-  String? get accountUid => owner;
+  String? get accountUid {
+    ownerReads++;
+    return owner;
+  }
 
   @override
   bool get isSignedIn => owner != null;
@@ -342,6 +346,39 @@ void main() {
   const completed = LibraryCategory.completed;
   const later = LibraryCategory.continueLater;
   const uninterested = LibraryCategory.notInterested;
+
+  test('Library page metadata snapshots the owner once', () async {
+    final library = container.read(libraryProvider.notifier);
+    nativeAccount.owner = 'native-owner-a';
+    nativeAccount.ownerReads = 0;
+    final pending = library.pageInfo(anime, watching);
+    final nativeReads = nativeAccount.ownerReads;
+    expect(pending.total, isNull);
+    expect(pending.loading, isTrue);
+    expect(pending.hasMore, isTrue);
+    expect(pending.loaded, 0);
+
+    nativeAccount.remote = {watching: 7};
+    await library.refreshServerCounts(anime);
+    nativeAccount.ownerReads = 0;
+    final known = library.pageInfo(anime, watching);
+    final confirmedReads = nativeAccount.ownerReads;
+    expect(known.total, 7);
+
+    nativeAccount.owner = 'native-owner-b';
+    expect(library.pageInfo(anime, watching).total, isNull);
+    nativeAccount.owner = null;
+    nativeAccount.ownerReads = 0;
+    final guest = library.pageInfo(anime, watching);
+    final guestReads = nativeAccount.ownerReads;
+    expect(guest.total, isNull);
+    expect(guest.loading, isFalse);
+    expect(guest.hasMore, isFalse);
+    debugPrint(
+      'NAV0767 pending_owner_reads=$nativeReads confirmed_owner_reads=$confirmedReads guest_owner_reads=$guestReads',
+    );
+    expect((nativeReads, confirmedReads, guestReads), (1, 1, 1));
+  });
 
   testWidgets('phone badges and visible shelf hydration stay bounded', (
     tester,

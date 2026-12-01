@@ -207,6 +207,23 @@ final homeMalRankingPageProvider =
       return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
     });
 
+/// Keep the capped preview with its source cursor. Home may rebuild for
+/// news, history or window changes without receiving a new ranking page.
+final homeMalRankingSeedProvider = Provider.autoDispose
+    .family<
+      ({ProviderMediaPage page, List<MultimediaItem> items})?,
+      MalRanking
+    >((ref, ranking) {
+      final page = ref.watch(
+        homeMalRankingPageProvider(ranking).select((result) => result.value),
+      );
+      if (page == null || (page.items.isEmpty && !page.hasMore)) return null;
+      return (
+        page: page,
+        items: page.items.take(malRankingPageSize).toList(growable: false),
+      );
+    });
+
 /// List compatibility for the numbered row on the search page.
 final malRankingProvider =
     FutureProvider.family<List<MultimediaItem>, MalRanking>(

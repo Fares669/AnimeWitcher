@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -63,6 +65,95 @@ Finder _kick(String label) => find.byWidgetPredicate((widget) {
 }, description: 'seek animation with the cumulative label $label');
 
 void main() {
+  testWidgets('seek feedback bursts keep the exact trailing visibility', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    for (final channel in const [
+      MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+      MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+    ]) {
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    final backend = _LocalMediaKit();
+    final player = mk.Player(platformPlayer: backend);
+    final seeks = <Duration>[];
+    final controls = GlobalKey<AnimeWitcherPlayerControlsState>();
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            deviceProfileProvider.overrideWithValue(
+              const AsyncData(DeviceProfile(isTv: false)),
+            ),
+            playerControllerProvider.overrideWith(
+              () => _Controller(backend, seeks),
+            ),
+            playerSettingsProvider.overrideWith(_Settings.new),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: PlayerLtr(
+                child: AnimeWitcherPlayerControls(
+                  key: controls,
+                  player: player,
+                  platformService: PlayerPlatformService(nativePip: false),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final allocations = <Duration>[];
+      await runZoned(
+        () async {
+          for (var i = 1; i <= 10; i++) {
+            controls.currentState!.triggerSeek(false);
+            await tester.pump();
+            expect(_kick('+${i * 10}'), findsOneWidget);
+            if (i < 10) await tester.pump(const Duration(milliseconds: 40));
+          }
+          await tester.pump(const Duration(milliseconds: 999));
+          expect(_kick('+100'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(_kick('+100'), findsNothing);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            if (delay == const Duration(seconds: 1) ||
+                delay == const Duration(milliseconds: 360)) {
+              allocations.add(delay);
+            }
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+      final durations = allocations.map((d) => d.inMilliseconds).toList();
+      debugPrint('PLAYBACK0919_SEEK_FEEDBACK_TIMERS ${allocations.length} $durations');
+      expect(seeks, List.filled(10, const Duration(seconds: 10)));
+      expect(player.state.position, const Duration(minutes: 4, seconds: 40));
+      controls.currentState!.triggerSeek(true);
+      await tester.pump();
+      expect(_kick('-10'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 2));
+      expect(controls.currentState, isNull);
+      expect(allocations, hasLength(2));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets(
     'seek feedback reuses its curves without changing player input or Back',
     (tester) async {

@@ -471,14 +471,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final load = ref.watch(malRankingLoaderProvider);
     final rails = <Widget>[];
     for (final (ranking, english, arabic) in _rankingRails) {
-      final page = ref.watch(homeMalRankingPageProvider(ranking)).value;
-      if (page == null || (page.items.isEmpty && !page.hasMore)) continue;
-      final items = page.items;
+      final seed = ref.watch(homeMalRankingSeedProvider(ranking));
+      if (seed == null) continue;
+      final (:page, :items) = seed;
       rails.add(
         MediaHorizontalList(
           key: ValueKey<String>('home-mal-${ranking.name}'),
           title: appText(context, english: english, arabic: arabic),
-          mediaList: items.take(malRankingPageSize).toList(growable: false),
+          mediaList: items,
           // Keep ranking data ready, but leave encoded poster warming to the
           // mounted rail's post-frame path, behind the visible cards.
           warmProviderPosters: true,

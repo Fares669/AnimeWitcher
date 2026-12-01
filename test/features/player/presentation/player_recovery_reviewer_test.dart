@@ -8,6 +8,7 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -36,8 +37,18 @@ import 'package:media_kit/media_kit.dart' as media;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _ReadCountEpisode extends Episode {
-  _ReadCountEpisode(String url, {String? poster})
-    : super(name: 'Local active episode', url: url, posterUrl: poster);
+  _ReadCountEpisode(
+    String url, {
+    String? poster,
+    int episode = 0,
+    int season = 0,
+  }) : super(
+         name: 'Local active episode',
+         url: url,
+         posterUrl: poster,
+         episode: episode,
+         season: season,
+       );
   int urlReads = 0;
 
   @override
@@ -67,9 +78,13 @@ class _Player extends Fake implements media.Player {
   final seekSignal = Completer<void>();
   bool settleSeek = true;
   media.PlayerState value = const media.PlayerState();
+  int stateReads = 0;
 
   @override
-  media.PlayerState get state => value;
+  media.PlayerState get state {
+    stateReads++;
+    return value;
+  }
   @override
   media.PlayerStream get stream => _Streams(
     positions.stream,
@@ -447,6 +462,15 @@ class _SkipCache extends Fake implements SkipSegmentCache {
 
 class _HistoryRepository extends Fake implements HistoryRepository {
   int position = 0;
+  final removedContinueItems = <String>[];
+
+  @override
+  List<HistoryItem> getContinueWatching() => const [];
+
+  @override
+  Future<void> removeContinueWatching(String url) async {
+    removedContinueItems.add(url);
+  }
   @override
   int getEpisodePosition(
     String url, {
@@ -456,6 +480,15 @@ class _HistoryRepository extends Fake implements HistoryRepository {
   }) => position;
   @override
   int getPosition(String url) => position;
+}
+
+class _EpisodeWatch extends Fake implements EpisodeWatchRepository {
+  final marked = <(String, Episode, bool)>[];
+
+  @override
+  Future<void> setWatched(String item, Episode episode, bool watched) async {
+    marked.add((item, episode, watched));
+  }
 }
 
 class _Account extends Fake implements AnimeWitcherAccountService {
@@ -702,6 +735,7 @@ void main() {
   late _Player player;
   late _Account account;
   late _HistoryRepository history;
+  late _EpisodeWatch episodeWatch;
   late _CheckpointProbe checkpointProbe;
   late _SettingsRepository settings;
   late _AniSkip aniSkip;
@@ -727,6 +761,7 @@ void main() {
     player = _Player();
     account = _Account();
     history = _HistoryRepository();
+    episodeWatch = _EpisodeWatch();
     checkpointProbe = _CheckpointProbe();
     settings = _SettingsRepository();
     aniSkip = _AniSkip();
@@ -744,6 +779,7 @@ void main() {
         animeIdMappingsProvider.overrideWithValue(_SkipMappings()),
         skipSegmentCacheProvider.overrideWithValue(skipCache),
         historyRepositoryProvider.overrideWithValue(history),
+        episodeWatchRepositoryProvider.overrideWithValue(episodeWatch),
         animeWitcherAccountServiceProvider.overrideWithValue(account),
         watchHistoryProvider.overrideWith(_History.new),
         continueWatchingProvider.overrideWith(
@@ -1350,6 +1386,63 @@ void main() {
     timeout: const Timeout(Duration(seconds: 25)),
   );
 
+  test('bookmark save reads one MediaKit timeline snapshot', () async {
+    await startSource();
+    checkpointProbe.hold = true;
+    player.stateReads = 0;
+    for (var i = 0; i < 10; i++) {
+      player.value = player.value.copyWith(
+        position: Duration(milliseconds: 8100 + i * 100),
+        duration: const Duration(minutes: 24),
+      );
+      controller.saveProgress();
+    }
+    final reads = player.stateReads;
+    debugPrint('PLAYBACK0920_BOOKMARK_ENGINE_READS $reads');
+    expect(checkpointProbe.requests.map((row) => row.position), [
+      for (var i = 0; i < 10; i++) 8100 + i * 100,
+    ]);
+    expect(checkpointProbe.requests.map((row) => row.duration), List.filled(10, 1440000));
+    checkpointProbe.finish();
+    await flush();
+    expect(reads, 10);
+  });
+
+  test('repeated completions share the in-flight next bookmark', () async {
+    final first = _episode(1);
+    final next = _episode(2);
+    await startSource(episodes: [first, next]);
+    checkpointProbe.hold = true;
+    player.value = player.value.copyWith(
+      position: const Duration(minutes: 23),
+      duration: const Duration(minutes: 24),
+    );
+    for (var i = 0; i < 10; i++) {
+      controller.saveProgress();
+    }
+    final duplicated = checkpointProbe.requests.length;
+    debugPrint('PLAYBACK0916_COMPLETION_BOOKMARKS $duplicated');
+    expect(episodeWatch.marked, [('anime-a', first, true)]);
+    expect(checkpointProbe.requests, everyElement((
+      position: 0,
+      duration: 0,
+      episodeUrl: next.url,
+      streamUrl: null,
+    )));
+    checkpointProbe.finish();
+    await flush();
+    controller.saveProgress();
+    expect(checkpointProbe.requests.length, duplicated + 1);
+    checkpointProbe.finish();
+    await flush();
+    container.read(accountDataRevisionProvider.notifier).bump();
+    controller.saveProgress();
+    expect(checkpointProbe.requests.length, duplicated + 2);
+    checkpointProbe.finish();
+    await flush();
+    expect(duplicated, 1);
+  });
+
   test('close coalesces only the matching in-flight checkpoint', () async {
     await startSource();
     player.value = player.value.copyWith(
@@ -1730,6 +1823,27 @@ void main() {
     expect(controller.currentState.showNextEpisodeOverlay, isFalse);
   });
 
+  test('a warmed adjacent episode stays ready through tail clock samples', () async {
+    final first = _episode(1);
+    final next = _ReadCountEpisode('episode-2', season: 1, episode: 2);
+    await startSource(episodes: [first, next]);
+    player.value = player.value.copyWith(duration: const Duration(minutes: 24));
+    player.advance(const Duration(seconds: 1425));
+    await flush();
+    expect(catalog.streamUrls, ['episode-2']);
+    expect(controller.currentState.showNextEpisodeOverlay, isTrue);
+    next.urlReads = 0;
+    for (var i = 1; i <= 20; i++) {
+      player.advance(Duration(milliseconds: 1425000 + i * 10));
+    }
+    await flush();
+    final reads = next.urlReads;
+    debugPrint('PLAYBACK0915_WARM_NEXT_URL_READS $reads');
+    expect(catalog.streamUrls, ['episode-2']);
+    expect(controller.currentState.nextEpisodeTitle, next.name);
+    expect(reads, 0);
+  });
+
   test('an end-window warm follows enabled and skip-filler settings', () async {
     final settings = container.read(playerSettingsProvider.notifier);
     await settings.setPrefetchNextEpisode(false);
@@ -1770,6 +1884,7 @@ void main() {
       player.advance(const Duration(seconds: 1425));
       await flush();
       expect(controller.currentState.showNextEpisodeOverlay, isFalse);
+      expect(history.removedContinueItems, ['anime-a']);
 
       catalog.episodes.single.complete([first, next]);
       await flush();

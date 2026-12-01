@@ -9,6 +9,32 @@ import 'package:path/path.dart' as p;
 import '../../../support/manga_image_fixtures.dart';
 
 void main() {
+  test('manifest keeps canonical completion order after an out-of-order arrival', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-ordered-pages-');
+    addTearDown(() => directory.delete(recursive: true));
+    final completed = <int>{for (var index = 0; index < 65; index++) index};
+    final initial = MangaChapterManifestV2(
+      version: 1,
+      mangaId: 'm',
+      chapterId: 'c',
+      pageCount: 80,
+      completedIndexes: completed,
+      isComplete: false,
+    );
+    await initial.writeTo(directory);
+    final manifestFile = File(p.join(directory.path, MangaChapterManifestV2.fileName));
+    final expected = <int>[...completed];
+    expect(jsonDecode(await manifestFile.readAsString())['completedIndexes'], expected);
+
+    completed.addAll([67, 65, 66]);
+    await initial.writeTo(directory);
+    expected.addAll([65, 66, 67]);
+    expect(jsonDecode(await manifestFile.readAsString())['completedIndexes'], expected);
+    expect(completed.toList().sublist(65), [67, 65, 66]);
+    final restored = await MangaChapterManifestV2.readFrom(directory);
+    expect(restored!.completedIndexes.toList(), expected);
+  });
+
   test('persisted lowercase digest still authorizes only the same file bytes', () async {
     final directory = await Directory.systemTemp.createTemp('aw-digest-bytes-');
     addTearDown(() => directory.delete(recursive: true));

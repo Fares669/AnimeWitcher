@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -102,6 +103,7 @@ class _FavoriteFixture extends AnimeWitcherAccountService {
 
   bool ownerActive = true;
   int requests = 0;
+  Completer<AnimeWitcherFavoriteCharacterPage>? pendingFavorite;
   @override
   bool get isSignedIn => ownerActive;
 
@@ -111,6 +113,7 @@ class _FavoriteFixture extends AnimeWitcherAccountService {
     int limit = 30,
   }) async {
     requests++;
+    if (pendingFavorite case final pending?) return pending.future;
     return AnimeWitcherFavoriteCharacterPage(
       items: [
         for (var index = 0; index < 30; index++)
@@ -132,6 +135,7 @@ class _SlowCharacterSearch extends AnimeWitcherNativeProvider {
   final queries = <String>[];
   final pending = <Completer<AnimeWitcherCharacterPage>>[];
   final catalogPages = <int>[];
+  Completer<AnimeWitcherCharacterPage>? pendingBrowse;
 
   @override
   Future<AnimeWitcherCharacterPage> getCharactersPage({
@@ -139,6 +143,7 @@ class _SlowCharacterSearch extends AnimeWitcherNativeProvider {
     int hitsPerPage = animeWitcherCharacterBrowseHitsPerPage,
   }) async {
     catalogPages.add(page);
+    if (pendingBrowse case final pending?) return pending.future;
     return AnimeWitcherCharacterPage(items: [], page: page, hasMore: false);
   }
 
@@ -151,7 +156,174 @@ class _SlowCharacterSearch extends AnimeWitcherNativeProvider {
   }
 }
 
+class _CountedCharacters<T> extends ListBase<T> {
+  _CountedCharacters(this.rows);
+  final List<T> rows;
+  int reads = 0;
+  @override
+  int get length => rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only provider rows');
+  @override
+  T operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, T value) =>
+      throw UnsupportedError('read-only provider rows');
+}
+
 void main() {
+  testWidgets('Characters ignores old browse rows after entering a search', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final storage = MemoryStorageService();
+    final source = _SlowCharacterSearch(storage)
+      ..pendingBrowse = Completer<AnimeWitcherCharacterPage>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountControllerProvider.overrideWith(
+            _SignedOutAccount.new,
+          ),
+          extensionManagerProvider.overrideWithValue([source]),
+          activeProviderProvider.overrideWithValue(source),
+        ],
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: CharactersScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(source.catalogPages, [0]);
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'خالد');
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(source.queries, ['خالد']);
+    source.pending.single.complete(
+      const AnimeWitcherCharacterPage(
+        items: [AnimeWitcherCharacterHit(id: 'found', name: 'خالد الصحيح')],
+        page: 0,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('خالد الصحيح'), findsWidgets);
+
+    final stale = _CountedCharacters<AnimeWitcherCharacterHit>([
+      for (var index = 0; index < 20; index++)
+        AnimeWitcherCharacterHit(id: 'previous-$index', name: 'قديم $index'),
+    ]);
+    source.pendingBrowse!.complete(
+      AnimeWitcherCharacterPage(items: stale, page: 0, hasMore: false),
+    );
+    await tester.pumpAndSettle();
+    final oldVisible = find.text('قديم 0').evaluate().isNotEmpty;
+    debugPrint(
+      'NAV0765 retired_browse_rows=${stale.reads} old_visible=$oldVisible browse_requests=${source.catalogPages.length} search_requests=${source.queries.length}',
+    );
+    expect(stale.reads, 0);
+    expect(oldVisible, isFalse);
+    expect(find.text('خالد الصحيح'), findsWidgets);
+
+    source.pendingBrowse = null;
+    await tester.enterText(field, 'معلق');
+    await tester.pump(const Duration(milliseconds: 600));
+    final priorSearch = source.pending.last;
+    expect(source.queries, ['خالد', 'معلق']);
+    await tester.enterText(field, '');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(source.catalogPages, [0, 0]);
+    priorSearch.complete(
+      const AnimeWitcherCharacterPage(
+        items: [AnimeWitcherCharacterHit(id: 'old-query', name: 'بحث قديم')],
+        page: 0,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('بحث قديم'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Favorite Characters skips a held page after sign-out', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final storage = MemoryStorageService();
+    final service = _FavoriteFixture(storage)
+      ..pendingFavorite = Completer<AnimeWitcherFavoriteCharacterPage>();
+    final profile = _FavoriteProfile();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountControllerProvider.overrideWith(() => profile),
+          animeWitcherAccountServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: CharactersScreen(favoritesOnly: true, embedded: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(service.requests, 1);
+    final context = tester.element(find.byType(CharactersScreen));
+    final scope = ProviderScope.containerOf(context, listen: false);
+    service.ownerActive = false;
+    profile.publish(const AnimeWitcherAccountSnapshot());
+    scope.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    expect(find.text('يجب تسجيل الدخول'), findsOneWidget);
+
+    final stale = _CountedCharacters<AnimeWitcherFavoriteCharacter>([
+      for (var index = 0; index < 30; index++)
+        AnimeWitcherFavoriteCharacter(
+          id: 'retired-$index',
+          malId: '${700 + index}',
+          name: 'متروك $index',
+        ),
+    ]);
+    service.pendingFavorite!.complete(
+      AnimeWitcherFavoriteCharacterPage(items: stale, hasMore: false),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('يجب تسجيل الدخول'), findsOneWidget);
+    expect(find.text('متروك 0'), findsNothing);
+    debugPrint(
+      'NAV0766 signed_out_favorite_rows=${stale.reads} old_requests=${service.requests}',
+    );
+    expect(stale.reads, 0);
+    expect(service.requests, 1);
+
+    service.pendingFavorite = null;
+    service.ownerActive = true;
+    profile.publish(const AnimeWitcherAccountSnapshot(profile: _fakeOwner));
+    scope.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    expect(find.text('مفضلة 0'), findsWidgets);
+    expect(find.text('متروك 0'), findsNothing);
+    expect(service.requests, 2);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Characters joins repeated submissions of its pending search', (
     tester,
   ) async {

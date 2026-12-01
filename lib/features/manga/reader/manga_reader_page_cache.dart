@@ -111,18 +111,23 @@ class MangaReaderPageCache {
           '${file.path}.$pid.${stamp.microsecondsSinceEpoch}.$id.tmp',
         );
         try {
-          final encoded = _needsEncodingWorker(pages)
-              ? await _encodePagesOnWorker(
-                  stamp.millisecondsSinceEpoch,
-                  chapter.url,
-                  pages,
-                )
-              : _encodeCachePages(
-                  stamp.millisecondsSinceEpoch,
-                  chapter.url,
-                  pages,
-                );
-          await temp.writeAsBytes(encoded, flush: true);
+          if (_needsEncodingWorker(pages)) {
+            await _writeLargeCachePages(
+              temp.path,
+              stamp.millisecondsSinceEpoch,
+              chapter.url,
+              pages,
+            );
+          } else {
+            await temp.writeAsBytes(
+              _encodeCachePages(
+                stamp.millisecondsSinceEpoch,
+                chapter.url,
+                pages,
+              ),
+              flush: true,
+            );
+          }
           // The published name is never a partially written JSON file.
           await temp.rename(file.path);
         } catch (_) {
@@ -301,20 +306,52 @@ bool _needsEncodingWorker(List<MangaPage> pages) {
   return false;
 }
 
-List<int> _encodeCachePages(int stamp, String url, List<MangaPage> pages) =>
-    JsonUtf8Encoder(null, _encodeMangaPage).convert(<String, Object?>{
-      'timestamp': stamp,
-      'chapterUrl': url,
-      'pages': pages,
-    });
-
-// Capture page data only. Atomic replacement and maintenance remain on
-// the reader's serialized per-file mutation path.
-Future<List<int>> _encodePagesOnWorker(
+Map<String, Object?> _cachePageObject(
   int stamp,
   String url,
   List<MangaPage> pages,
-) => runLocalFileIo(() => _encodeCachePages(stamp, url, pages));
+) => {'timestamp': stamp, 'chapterUrl': url, 'pages': pages};
+
+List<int> _encodeCachePages(int stamp, String url, List<MangaPage> pages) =>
+    JsonUtf8Encoder(
+      null,
+      _encodeMangaPage,
+    ).convert(_cachePageObject(stamp, url, pages));
+
+// The encoder pushes bounded chunks straight to the worker-owned file.
+// Atomic replacement and maintenance remain on the serialized caller path.
+Future<void> _writeLargeCachePages(
+  String path,
+  int stamp,
+  String url,
+  List<MangaPage> pages,
+) => runLocalFileIo(() {
+  final output = File(path).openSync(mode: FileMode.write);
+  try {
+    final encoder = JsonUtf8Encoder(
+      null,
+      _encodeMangaPage,
+      64 * 1024,
+    ).startChunkedConversion(_CacheFileSink(output));
+    encoder
+      ..add(_cachePageObject(stamp, url, pages))
+      ..close();
+    output.flushSync();
+  } finally {
+    output.closeSync();
+  }
+});
+
+final class _CacheFileSink implements Sink<List<int>> {
+  _CacheFileSink(this.file);
+  final RandomAccessFile file;
+
+  @override
+  void add(List<int> chunk) => file.writeFromSync(chunk);
+
+  @override
+  void close() {} // The caller flushes and closes the opened file.
+}
 
 Map<String, Object?> _encodeMangaPage(Object? value) {
   final page = value as MangaPage;

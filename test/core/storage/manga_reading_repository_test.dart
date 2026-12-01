@@ -93,6 +93,54 @@ void main() {
     expect(repository.get('title', '1'), isNull);
   });
 
+  test('saving repeated pages reuses only the Manga chapter key', () async {
+    final storage = _MemoryStorage();
+    var cloudRead = false;
+    final repository = MangaReadingRepository(
+      storage,
+      isCloudRead: (mangaId, chapterId) =>
+          cloudRead && mangaId == 'title-a' && chapterId == 'chapter-7',
+    );
+    MangaReadingProgress page(int n, {String mangaId = 'title-a'}) =>
+        MangaReadingProgress(
+          mangaId: mangaId,
+          chapterId: 'chapter-7',
+          pageIndex: n,
+          pageCount: 45,
+          updatedAt: n,
+        );
+    await repository.save(page(0));
+    var digests = 0;
+    await runZoned(
+      () async {
+        for (var index = 1; index <= 16; index++) {
+          await repository.save(page(index));
+          final latest = repository.get('title-a', 'chapter-7')!;
+          expect(latest.pageIndex, index);
+          expect(latest.updatedAt, index);
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        print: (_, __, ___, line) {
+          if (line == 'DETAILS0241_CHAPTER_KEY') digests++;
+        },
+      ),
+    );
+    if (const bool.fromEnvironment('AW_CYCLE0241_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0241_STOCK');
+      print('DETAILS0241 repeated Manga page key hashes=$digests');
+      expect(digests, stock ? 48 : 0);
+    }
+    await repository.save(page(25, mangaId: 'title-b'));
+    expect(storage.values, hasLength(2));
+    expect(repository.get('title-b', 'chapter-7')?.pageIndex, 25);
+    expect(repository.get('title-a', 'chapter-7')?.pageIndex, 16);
+    cloudRead = true;
+    expect(repository.get('title-a', 'chapter-7')?.pageIndex, 44);
+    cloudRead = false;
+    expect(repository.get('title-a', 'chapter-7')?.pageIndex, 16);
+  });
+
   test('reading progress survives repository round trip', () async {
     final repository = MangaReadingRepository(_MemoryStorage());
 

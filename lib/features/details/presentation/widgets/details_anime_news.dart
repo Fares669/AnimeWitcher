@@ -60,6 +60,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
 
   ScrollPosition? _position;
   ProviderNewsPage? _preview;
+  NewsSection? _visibleRail;
   Object? _request;
   bool _checkScheduled = false;
 
@@ -78,6 +79,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     if (oldWidget.animeId != widget.animeId) {
       _request = null;
       _preview = null;
+      _visibleRail = null;
     }
   }
 
@@ -145,6 +147,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
       // pages or equivalent copies can advance the cursor without republishing.
       if (_preview == null || visibleChanged) {
         setState(() {
+          _visibleRail = null;
           _preview = ProviderNewsPage(
             items: articles.values.toList(growable: false),
             nextOffset: page.nextOffset,
@@ -189,7 +192,9 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     }
     if (preview.items.isEmpty) return const SizedBox.shrink();
     final hasOverflow = preview.items.length > _previewLimit;
-    return NewsSection(
+    // Heading metadata can replace the parent widget without changing any
+    // rail input. The View All callback still reads the latest route title.
+    return _visibleRail ??= NewsSection(
       title: 'أخبار الأنمي',
       showTitleAccent: false,
       items: hasOverflow

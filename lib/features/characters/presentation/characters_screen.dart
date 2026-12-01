@@ -152,6 +152,9 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   }
 
   Future<void> _search(String query) async {
+    // Browse and search share the same visible rows. Starting one makes an
+    // earlier completion of the other ineligible to index or replace them.
+    _catalogGeneration.begin();
     final provider = _provider ??= ref.nativeProvider;
     if (provider == null) {
       if (mounted) {
@@ -197,16 +200,21 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       await _search(_activeQuery);
       return;
     }
+    _searchGeneration.begin();
     final provider = _provider ??= ref.nativeProvider;
     if (provider == null) {
       if (mounted) {
-        setState(() => _catalogError = nativeProviderUnavailable());
+        setState(() {
+          _catalogError = nativeProviderUnavailable();
+          _searching = false;
+        });
       }
       return;
     }
     final generation = _catalogGeneration.begin();
     final page = reset ? 0 : _catalogPage;
     setState(() {
+      _searching = false;
       _catalogLoading = true;
       _catalogError = null;
       if (reset) {
@@ -236,6 +244,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   Future<void> _loadFavorites({bool reset = false}) async {
     final service = ref.read(animeWitcherAccountServiceProvider);
     if (!service.isSignedIn) {
+      _favoritesGeneration.begin();
       if (mounted) {
         setState(() {
           _favorites.clear();
@@ -248,6 +257,12 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     }
     if (_favoritesLoading && !reset) return;
     final generation = _favoritesGeneration.begin();
+    final owner = service.accountUid;
+    bool isCurrent() =>
+        mounted &&
+        _favoritesGeneration.isCurrent(generation) &&
+        service.isSignedIn &&
+        service.accountUid == owner;
     setState(() {
       _favoritesLoading = true;
       _favoritesError = null;
@@ -261,7 +276,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       final page = await service.loadFavoriteCharacters(
         cursor: reset ? null : _favoritesCursor,
       );
-      if (!mounted || !_favoritesGeneration.isCurrent(generation)) return;
+      if (!isCurrent()) return;
       setState(() {
         appendCharacterPage(_favorites, page.items, (item) => item.malId);
         _favoritesCursor = page.cursor;
@@ -269,7 +284,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
         _favoritesLoading = false;
       });
     } catch (error) {
-      if (!mounted || !_favoritesGeneration.isCurrent(generation)) return;
+      if (!isCurrent()) return;
       setState(() {
         _favoritesError = error;
         _favoritesLoading = false;

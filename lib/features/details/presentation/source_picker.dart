@@ -71,6 +71,42 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   var _parsedLength = 0;
   var _sourceAudio = Map<StreamResult, StreamSourceAudioMetadata>.identity();
 
+  bool _reuseSourceRows = false;
+  ({List<StreamResult> sources, List<_SourcePickerRow> rows})? _newestRows;
+  ({List<StreamResult> sources, List<_SourcePickerRow> rows})? _olderRows;
+
+  static bool _sameRawSequence(
+    List<StreamResult> previous,
+    List<StreamResult> current,
+  ) {
+    if (previous.length != current.length) return false;
+    for (var i = 0; i < current.length; i++) {
+      if (!identical(previous[i], current[i])) return false;
+    }
+    return true;
+  }
+
+  List<_SourcePickerRow> _rowsFor(List<StreamResult> sources) {
+    final newest = _newestRows;
+    if (newest != null && _sameRawSequence(newest.sources, sources)) {
+      return newest.rows;
+    }
+    final older = _olderRows;
+    if (older != null && _sameRawSequence(older.sources, sources)) {
+      _newestRows = older;
+      _olderRows = newest;
+      return older.rows;
+    }
+    final rows = _buildSourcePickerRows(sources);
+    // The filter already owns this short, ordered input list. Do not retain
+    // extra copies or any more than two small result groups.
+    if (sources.length > 1 && rows.length <= 48) {
+      _olderRows = newest;
+      _newestRows = (sources: sources, rows: rows);
+    }
+    return rows;
+  }
+
   void _prepareAudio(List<StreamResult> sources) {
     if (identical(_parsedSources, sources) &&
         _parsedLength == sources.length &&
@@ -181,11 +217,14 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
         : audioTypes.isEmpty
         ? null
         : audioTypes.first;
-    final rows = _buildSourcePickerRows([
+    final selectedSources = [
       for (final source in languageSources)
         if (audioType == null || sourceAudio[source]!.audioType == audioType)
           source,
-    ]);
+    ];
+    final rows = _reuseSourceRows
+        ? _rowsFor(selectedSources)
+        : _buildSourcePickerRows(selectedSources);
     return Column(
       children: [
         if (languages.length > 1 ||
@@ -204,6 +243,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       label: Text(option.label),
                       selected: option == language,
                       onSelected: (_) => setState(() {
+                        _reuseSourceRows = true;
                         _language = option;
                         _audioType = null;
                       }),
@@ -228,7 +268,10 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       visualDensity: VisualDensity.compact,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 2),
                       selected: audioType == option,
-                      onSelected: (_) => setState(() => _audioType = option),
+                      onSelected: (_) => setState(() {
+                        _reuseSourceRows = true;
+                        _audioType = option;
+                      }),
                     ),
                 ],
               ),
