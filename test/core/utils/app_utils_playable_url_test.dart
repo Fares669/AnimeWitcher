@@ -2,6 +2,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:animewitcher/core/utils/app_utils.dart';
 
 void main() {
+  test('playback local paths keep the exact prefix classification', () {
+    for (final path in [
+      '/linux/media.mp4',
+      'file:///iOS/movie.mp4',
+      r'C:\anime.mp4',
+      'z:/media.mkv',
+      'file:relative',
+    ]) {
+      expect(AppUtils.isLocalFile(path), isTrue, reason: path);
+    }
+    for (final path in [
+      '',
+      'C:',
+      'C:relative',
+      'FILE:///movie.mp4',
+      'Å:/movie.mp4',
+      'https://video.test/file:/x',
+      r'\\server\share',
+    ]) {
+      expect(AppUtils.isLocalFile(path), isFalse, reason: path);
+    }
+  });
+
   test('downloaded playback uses the requested local path without a lookup', () {
     const localPath = '/storage/emulated/0/AnimeWitcher/Downloads/ep.mp4';
 

@@ -5,6 +5,8 @@
 /// without competing for the same top-row button.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -46,6 +48,7 @@ class _DetailsCommentsPreviewState
   final List<Widget> _reviewRows = <Widget>[];
   bool _loading = true;
   bool _startedLoading = false;
+  bool _initialCheckScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = true;
   FirestoreDocument? _cursor;
@@ -66,10 +69,7 @@ class _DetailsCommentsPreviewState
   void _onPageScroll() {
     if (!mounted) return;
     if (!_startedLoading) {
-      if (_isSectionOnScreen()) {
-        _startedLoading = true;
-        _load();
-      }
+      _scheduleInitialVisibility();
       return;
     }
     // Completed/loading pages cannot request more. Avoid rebuilding the
@@ -79,6 +79,18 @@ class _DetailsCommentsPreviewState
     if (position == null || !position.hasContentDimensions) return;
     final remaining = position.maxScrollExtent - position.pixels;
     if (remaining <= kDetailsCommentsLoadMargin) _loadMore();
+  }
+
+  void _scheduleInitialVisibility() {
+    if (_initialCheckScheduled) return;
+    _initialCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initialCheckScheduled = false;
+      if (!mounted || _startedLoading || !_isSectionOnScreen()) return;
+      _startedLoading = true;
+      unawaited(_load());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   bool _isSectionOnScreen() {
@@ -233,7 +245,7 @@ class _DetailsCommentsPreviewState
     }
     if (_target == null) return const SizedBox.shrink();
     if (!_startedLoading) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _onPageScroll());
+      _scheduleInitialVisibility();
     }
 
     final theme = Theme.of(context);

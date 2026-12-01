@@ -1759,11 +1759,25 @@ bool _equalPrefixChunk(Uint8List local, List<int> chunk, int offset) {
   // The HTTP and file paths already yield bytes. Compare wide views without
   // copying, leaving short tails and non-typed lists to the original loop.
   if (chunk is Uint8List && local.length >= 8) {
-    final a = ByteData.sublistView(local);
-    final b = ByteData.sublistView(chunk, offset, offset + local.length);
-    for (; index + 8 <= local.length; index += 8) {
-      if (a.getUint64(index, Endian.host) != b.getUint64(index, Endian.host)) {
-        return false;
+    final localOffset = local.offsetInBytes;
+    final chunkOffset = chunk.offsetInBytes + offset;
+    if ((localOffset | chunkOffset) & 7 == 0 &&
+        offset >= 0 &&
+        offset <= chunk.length - local.length) {
+      final wordCount = local.length ~/ 8;
+      final a = Uint64List.view(local.buffer, localOffset, wordCount);
+      final b = Uint64List.view(chunk.buffer, chunkOffset, wordCount);
+      for (var word = 0; word < wordCount; word++) {
+        if (a[word] != b[word]) return false;
+      }
+      index = wordCount * 8;
+    } else {
+      final a = ByteData.sublistView(local);
+      final b = ByteData.sublistView(chunk, offset, offset + local.length);
+      for (; index + 8 <= local.length; index += 8) {
+        if (a.getUint64(index, Endian.host) != b.getUint64(index, Endian.host)) {
+          return false;
+        }
       }
     }
   }

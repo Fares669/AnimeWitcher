@@ -458,6 +458,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   // ImageProvider loading
   LoadState _loadState = LoadState.loading;
   ImageChunkEvent? _loadingProgress;
+  int? _progressFrame;
+  int _pendingProgressBytes = 0;
+  int? _pendingProgressTotal;
   String? _resolvedFilePath;
   ImageStream? _activeImageStream;
   ImageStreamListener? _activeImageStreamListener;
@@ -521,6 +524,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   @override
   void dispose() {
     _resizeTimer?.cancel();
+    _clearPendingProgress();
     _cancelImageStream();
     widget.controller?._detach();
     _animationController.dispose();
@@ -650,7 +654,39 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     return null;
   }
 
+  void _clearPendingProgress() {
+    final frame = _progressFrame;
+    if (frame == null) return;
+    WidgetsBinding.instance.cancelFrameCallbackWithId(frame);
+    _progressFrame = null;
+  }
+
+  /// Progress inputs are observable only when the next frame is built.
+  /// Publish the most recent event before that build, not one state
+  /// assignment (and allocation) for every byte-stream notification.
+  void _queueProgress(int bytes, int? total) {
+    _pendingProgressBytes = bytes;
+    _pendingProgressTotal = total;
+    if (_progressFrame != null) return;
+    final generation = _sourceGeneration;
+    _progressFrame = WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _progressFrame = null;
+      if (!mounted ||
+          generation != _sourceGeneration ||
+          _loadState != LoadState.loading) {
+        return;
+      }
+      setState(() {
+        _loadingProgress = ImageChunkEvent(
+          cumulativeBytesLoaded: _pendingProgressBytes,
+          expectedTotalBytes: _pendingProgressTotal,
+        );
+      });
+    });
+  }
+
   void _invalidateSource() {
+    _clearPendingProgress();
     _sourceGeneration++;
     _sourceWidth = _sourceHeight = 0;
     _resolvedFilePath = null;
@@ -796,7 +832,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       },
       onChunk: (ImageChunkEvent chunk) {
         if (isCurrentSource()) {
-          setState(() => _loadingProgress = chunk);
+          _queueProgress(chunk.cumulativeBytesLoaded, chunk.expectedTotalBytes);
         }
       },
     );
@@ -922,12 +958,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       )) {
         if (!isCurrentSource()) return null;
         if (response is DownloadProgress) {
-          setState(
-            () => _loadingProgress = ImageChunkEvent(
-              cumulativeBytesLoaded: response.downloaded,
-              expectedTotalBytes: response.totalSize,
-            ),
-          );
+          _queueProgress(response.downloaded, response.totalSize);
         } else if (response is FileInfo) {
           return _rememberNetworkFile(
             key,
@@ -1742,33 +1773,31 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
           };
         }
 
-        return GestureDetector(
-          onScaleStart: widget.zoomEnabled || widget.panEnabled
-              ? _handleScaleStart
-              : null,
-          onScaleUpdate: widget.zoomEnabled || widget.panEnabled
-              ? _handleScaleUpdate
-              : null,
-          onScaleEnd: widget.zoomEnabled || widget.panEnabled
-              ? _handleScaleEnd
-              : null,
-          onDoubleTapDown: widget.zoomEnabled ? _handleDoubleTapDown : null,
-          child: ClipRect(
-            child: SubsamplingImageRenderWidget(
-              tilingEngine: _tilingEngine,
-              tilesRevision: _tilesRevision,
-              scale: _scale,
-              vTranslate: _vTranslate,
-              rotation: widget.rotation,
-              sWidth: _sWidth,
-              sHeight: _sHeight,
-              showDebug: widget.showDebug,
-              color: widget.color,
-              colorBlendMode: widget.colorBlendMode,
-              filterQuality: widget.filterQuality,
-              preferredSize: _viewSize,
-            ),
+        final content = ClipRect(
+          child: SubsamplingImageRenderWidget(
+            tilingEngine: _tilingEngine,
+            tilesRevision: _tilesRevision,
+            scale: _scale,
+            vTranslate: _vTranslate,
+            rotation: widget.rotation,
+            sWidth: _sWidth,
+            sHeight: _sHeight,
+            showDebug: widget.showDebug,
+            color: widget.color,
+            colorBlendMode: widget.colorBlendMode,
+            filterQuality: widget.filterQuality,
+            preferredSize: _viewSize,
           ),
+        );
+        // The manga reader owns gestures on both the paged and strip
+        // layouts. Avoid mounting an empty recognizer around each page.
+        if (!widget.zoomEnabled && !widget.panEnabled) return content;
+        return GestureDetector(
+          onScaleStart: _handleScaleStart,
+          onScaleUpdate: _handleScaleUpdate,
+          onScaleEnd: _handleScaleEnd,
+          onDoubleTapDown: widget.zoomEnabled ? _handleDoubleTapDown : null,
+          child: content,
         );
       },
     );

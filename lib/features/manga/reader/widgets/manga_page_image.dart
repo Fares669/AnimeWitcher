@@ -319,8 +319,10 @@ class _MangaPageImageState extends State<MangaPageImage> {
         );
       }
     } else if (localFile != null) {
-      image = Image.file(
-        localFile,
+      // The local GIF observer already owns an equal FileImage. Reuse it
+      // for display rather than constructing one on every reader rebuild.
+      image = Image(
+        image: _imageProvider,
         key: ValueKey<String>(
           'reader-local-${widget.page.imageUrl}-$_retryEpoch',
         ),

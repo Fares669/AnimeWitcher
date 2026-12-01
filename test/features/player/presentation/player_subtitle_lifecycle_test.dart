@@ -12,6 +12,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart' as media;
 
+class _ReadCountSubtitle extends SubtitleFile {
+  _ReadCountSubtitle(String url) : super(url: url, label: 'Arabic', lang: 'ar');
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
 class _Player extends Fake implements media.Player {
   final tracks = StreamController<media.Track>.broadcast(sync: true);
   late final trackEvents = _CountedStream(tracks.stream);
@@ -490,6 +501,25 @@ void main() {
 
     },
   );
+
+  testWidgets('default external subtitle uses its resolved track directly', (
+    tester,
+  ) async {
+    const url = 'https://video.test/subtitle.vtt?key=synthetic';
+    final subtitle = _ReadCountSubtitle(url);
+    final player = await start(subtitles: [subtitle]);
+    try {
+      subtitle.urlReads = 0;
+      player.tracks.add(player.state.track);
+      await tester.pump();
+      final selected = player.selections.single;
+      expect((selected.id, selected.title, selected.language), (url, 'Arabic', 'ar'));
+      debugPrint('PLAYBACK0871_SUBTITLE_URL_READS ${subtitle.urlReads}');
+      expect(subtitle.urlReads, 1);
+    } finally {
+      controller.disposeController(player: player);
+    }
+  });
 
   testWidgets('external subtitles still take precedence over embedded ones', (
     tester,

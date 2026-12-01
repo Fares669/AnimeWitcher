@@ -5271,6 +5271,32 @@ class PersistentParallelDownload {
     }
   }
 
+  Future<bool> _assemblyPreflight(_ParallelSession session) async {
+    if (session.parts.length >= 8) {
+      final ranges = <AssemblyRangeLength>[];
+      try {
+        for (final part in session.parts) {
+          final path = await part.task.filePath();
+          if (!part.complete || part.launched) return false;
+          ranges.add((path: path, bytes: part.size));
+        }
+        return await assemblyWorkerMatchesLengths(ranges);
+      } catch (_) {
+        // Preserve the per-range failure/path ordering if a worker or path
+        // cannot be resolved. This remains a read-only preflight.
+      }
+    }
+    for (final part in session.parts) {
+      final file = File(await part.task.filePath());
+      if (!part.complete ||
+          part.launched ||
+          !await assemblyPartMatchesLength(file, part.size)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _assemble(_ParallelSession session) async {
     if (session.readyToPublish != null) {
       await _recoverReadyPublication(session);
@@ -5294,14 +5320,9 @@ class PersistentParallelDownload {
     try {
       // Verify every durable source and settled writer before discarding stale
       // staging. Keep the ranges as the recovery authority throughout assembly.
-      for (final part in session.parts) {
-        final file = File(await part.task.filePath());
-        if (!part.complete ||
-            part.launched ||
-            !await assemblyPartMatchesLength(file, part.size)) {
-          await _pause(session);
-          return;
-        }
+      if (!await _assemblyPreflight(session)) {
+        await _pause(session);
+        return;
       }
       final stagingType = await FileSystemEntity.type(
         staging.path,

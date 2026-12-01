@@ -75,6 +75,67 @@ class _FixtureCatalog extends AnimeWitcherNativeProvider {
 
 void main() {
   testWidgets(
+    'visible news rail does not rebuild for empty continuation pages',
+    (tester) async {
+      final deferred = [
+        for (var i = 0; i <= 9; i++) Completer<ProviderNewsPage>(),
+      ];
+      final offsets = <int>[];
+      await tester.pumpWidget(
+        _app(
+          DetailsAnimeNewsSection(
+            animeId: 'staged',
+            animeTitle: 'عنوان الاختبار',
+            loadPage: (offset) {
+              offsets.add(offset);
+              return deferred[offset ~/ 10].future;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(offsets, [0]);
+      deferred[0].complete(_page('staged', count: 10, more: true));
+      await tester.pumpAndSettle();
+      expect(offsets, [0, 10]);
+      final news = find.byType(NewsSection);
+      expect(tester.widget<NewsSection>(news).items, hasLength(10));
+      expect(find.text('عرض الكل'), findsNothing);
+
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is NewsSection) rebuilds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+      for (var i = 1; i <= 8; i++) {
+        deferred[i].complete(
+          _page('staged', offset: i * 10, count: 0, more: true),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<NewsSection>(news).items, hasLength(10));
+        expect(find.text('عرض الكل'), findsNothing);
+      }
+      debugOnRebuildDirtyWidget = null;
+      debugPrint('DETAILS0197 empty lookahead rail builds=$rebuilds');
+      const stock = bool.fromEnvironment('AW_CYCLE0197_STOCK');
+      expect(rebuilds, stock ? 8 : 0);
+
+      deferred[9].complete(_page('staged', offset: 90, count: 1));
+      await tester.pumpAndSettle();
+      expect(offsets, [for (var i = 0; i <= 9; i++) i * 10]);
+      expect(find.text('عرض الكل'), findsOneWidget);
+      expect(tester.widget<NewsSection>(news).items, hasLength(10));
+      await tester.tap(find.text('عرض الكل'));
+      await tester.pumpAndSettle();
+      final list = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+      expect(list.initialItems, hasLength(11));
+      expect(list.initialItems.last.id, 'staged-90');
+      expect(list.initialNextOffset, 100);
+      expect(list.initialHasMore, isFalse);
+    },
+  );
+
+  testWidgets(
     'waits for viewport, requests once, and keeps pagination scoped',
     (tester) async {
       tester.view

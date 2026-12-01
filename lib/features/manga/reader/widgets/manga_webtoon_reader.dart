@@ -63,6 +63,8 @@ class MangaWebtoonReader extends StatefulWidget {
 
 class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     with MangaReaderTrailingAdvance<MangaWebtoonReader> {
+  ({int pageCount, Map<int, Widget> dividers, List<int> rows})?
+  _singlePageDividerProjection;
   final GlobalKey _centerKey = GlobalKey();
   final _visiblePages = MangaReaderVisiblePages();
   bool _visibilityUpdateScheduled = false;
@@ -158,7 +160,17 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   /// Only chapter dividers need entries in single-page mode. Each seam's
   /// row is its page index plus the number of earlier dividers.
   List<int> _singlePageDividerRows(Map<int, Widget> dividers) {
-    if (dividers.isEmpty) return const <int>[];
+    if (dividers.isEmpty) {
+      _singlePageDividerProjection = null;
+      return const <int>[];
+    }
+    final cached = _singlePageDividerProjection;
+    final pageCount = widget.pages.length;
+    if (cached != null &&
+        cached.pageCount == pageCount &&
+        identical(cached.dividers, dividers)) {
+      return cached.rows;
+    }
     final rows =
         dividers.keys
             .where((page) => page >= 0 && page < widget.pages.length)
@@ -167,6 +179,11 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     for (var index = 0; index < rows.length; index++) {
       rows[index] += index;
     }
+    _singlePageDividerProjection = (
+      pageCount: pageCount,
+      dividers: dividers,
+      rows: rows,
+    );
     return rows;
   }
 
@@ -274,6 +291,9 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     super.didUpdateWidget(oldWidget);
     if (_configuredTileRadius != _tileRadius) {
       _moveTileWindow(_lastReported, _configuredTileRadius);
+    }
+    if (widget.doublePage || widget.pages.isEmpty) {
+      _singlePageDividerProjection = null;
     }
     if (!widget.doublePage || widget.pages.isEmpty) {
       _doublePageKey = null;

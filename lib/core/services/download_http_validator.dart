@@ -8,25 +8,33 @@ final _httpWhitespace = RegExp(r'^[ \t]+|[ \t]+$');
 /// No validator means callers must retain their full byte-verification path.
 String? downloadIfRangeValidator(Map<String, String>? headers) {
   if (headers == null) return null;
-  final values = <String, String>{};
-  final duplicates = <String>{};
+  String? etag;
+  String? modified;
+  String? date;
+  var duplicateETag = false;
+  var duplicateDate = false;
   for (final entry in headers.entries) {
-    final name = entry.key.toLowerCase();
-    if (!const {'etag', 'last-modified', 'date'}.contains(name)) continue;
-    if (values.containsKey(name)) duplicates.add(name);
-    values[name] = entry.value;
+    switch (entry.key.toLowerCase()) {
+      case 'etag':
+        duplicateETag |= etag != null;
+        etag = entry.value;
+      case 'last-modified':
+        duplicateDate |= modified != null;
+        modified = entry.value;
+      case 'date':
+        duplicateDate |= date != null;
+        date = entry.value;
+    }
   }
-  final etag = values['etag'];
   if (etag != null) {
     // RFC 9110 13.1.5 forbids date fallback when an entity tag is present.
-    return !duplicates.contains('etag') && _strongETag.stringMatch(etag) == etag
+    return !duplicateETag && _strongETag.stringMatch(etag) == etag
         ? etag
         : null;
   }
-  if (duplicates.isNotEmpty) return null;
-  final modified = values['last-modified'];
+  if (duplicateDate) return null;
   final modifiedAt = _parseValidatorDate(modified);
-  final responseAt = _parseValidatorDate(values['date']);
+  final responseAt = _parseValidatorDate(date);
   if (modifiedAt == null || responseAt == null) return null;
   // RFC 9110 8.8.2.2: without same-clock evidence, allow a clock-skew margin.
   return responseAt.difference(modifiedAt) >= const Duration(seconds: 60)

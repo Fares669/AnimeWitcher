@@ -89,7 +89,10 @@ class RenderSubsamplingImage extends RenderBox {
     this._colorBlendMode,
     required this._filterQuality,
     required this._preferredSize,
-  });
+  }) {
+    _paint.filterQuality = _filterQuality;
+    _syncColorFilter();
+  }
 
   TilingEngine _tilingEngine;
   TilingEngine get tilingEngine => _tilingEngine;
@@ -151,6 +154,7 @@ class RenderSubsamplingImage extends RenderBox {
   set color(Color? value) {
     if (_color == value) return;
     _color = value;
+    _syncColorFilter();
     markNeedsPaint();
   }
 
@@ -159,6 +163,7 @@ class RenderSubsamplingImage extends RenderBox {
   set colorBlendMode(BlendMode? value) {
     if (_colorBlendMode == value) return;
     _colorBlendMode = value;
+    _syncColorFilter();
     markNeedsPaint();
   }
 
@@ -167,6 +172,7 @@ class RenderSubsamplingImage extends RenderBox {
   set filterQuality(FilterQuality value) {
     if (_filterQuality == value) return;
     _filterQuality = value;
+    _paint.filterQuality = value;
     markNeedsPaint();
   }
 
@@ -179,6 +185,13 @@ class RenderSubsamplingImage extends RenderBox {
   }
 
   final Paint _paint = Paint()..isAntiAlias = true;
+
+  void _syncColorFilter() {
+    final color = _color;
+    _paint.colorFilter = color == null
+        ? null
+        : ColorFilter.mode(color, _colorBlendMode ?? BlendMode.srcIn);
+  }
 
   @override
   void performLayout() {
@@ -218,18 +231,6 @@ class RenderSubsamplingImage extends RenderBox {
     } else if (_rotation == 270) {
       canvas.rotate(-pi / 2);
       canvas.translate(-_sWidth.toDouble(), 0.0);
-    }
-
-    _paint.filterQuality = _filterQuality;
-
-    // Applies color blending if requested
-    if (_color != null) {
-      _paint.colorFilter = ColorFilter.mode(
-        _color!,
-        _colorBlendMode ?? BlendMode.srcIn,
-      );
-    } else {
-      _paint.colorFilter = null;
     }
 
     // The base grid always draws first. At most one detail level can be

@@ -8,6 +8,7 @@ import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/main.dart';
 import 'package:animewitcher/shared/widgets/loading_indicator.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -54,6 +55,25 @@ class _Storage extends MemoryStorageService {
     unreachable = value;
     probedAt = DateTime.now();
     writesFinished++;
+  }
+}
+
+class _CountedArtworkStorage extends _Storage {
+  _CountedArtworkStorage() : super(probedAt: DateTime.now());
+
+  int dateReads = 0;
+  int reachabilityReads = 0;
+
+  @override
+  DateTime? malArtworkProbedAt() {
+    dateReads++;
+    return super.malArtworkProbedAt();
+  }
+
+  @override
+  bool isMalArtworkUnreachable() {
+    reachabilityReads++;
+    return super.isMalArtworkUnreachable();
   }
 }
 
@@ -194,6 +214,32 @@ Future<int> _firstArtwork(WidgetTester tester, [String? url]) async {
 }
 
 void main() {
+  testWidgets('warm startup reads the stored artwork decision only once', (
+    tester,
+  ) async {
+    final storage = _CountedArtworkStorage();
+    var probes = 0;
+    await tester.pumpWidget(
+      AppRoot.test(
+        storage,
+        ({required timeout}) async {
+          probes++;
+          return false;
+        },
+        const Text('Ready from warm startup', textDirection: TextDirection.ltr),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Ready from warm startup'), findsOneWidget);
+    expect(probes, 0);
+    debugPrint(
+      'NAV0708 timestamp_reads=${storage.dateReads} '
+      'reachability_reads=${storage.reachabilityReads} probes=$probes',
+    );
+    expect(storage.dateReads, 1);
+    expect(storage.reachabilityReads, 1);
+  });
+
   testWidgets('optional display configuration cannot hold the first UI', (
     tester,
   ) async {

@@ -34,7 +34,9 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
   void initState() {
     super.initState();
     _controller.addListener(_onScroll);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadNext());
+    // Start the request before the first layout so it cannot paint a false
+    // empty state and then rebuild immediately just to show its shimmer.
+    unawaited(_loadNext());
   }
 
   void _onScroll() {

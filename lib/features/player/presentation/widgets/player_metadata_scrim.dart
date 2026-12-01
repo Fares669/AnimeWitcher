@@ -92,6 +92,10 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
 
   late final AnimationController _fadeController;
   late final AnimationController _slideController;
+  late final Listenable _panelMotion = Listenable.merge([
+    _fadeController,
+    _slideController,
+  ]);
 
   Timer? _scheduleTimer;
 
@@ -270,7 +274,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
       bottom: 0,
       width: panelWidth,
       child: AnimatedBuilder(
-        animation: Listenable.merge([_fadeController, _slideController]),
+        animation: _panelMotion,
         builder: (context, child) {
           return Opacity(
             opacity: _fadeController.value,

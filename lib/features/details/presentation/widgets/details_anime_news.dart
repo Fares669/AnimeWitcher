@@ -122,13 +122,18 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
         articles[article.id] = article;
       }
       final canContinue = page.hasMore && page.nextOffset > offset;
-      setState(() {
-        _preview = ProviderNewsPage(
-          items: articles.values.toList(growable: false),
-          nextOffset: page.nextOffset,
-          hasMore: canContinue,
-        );
-      });
+      // This loop only continues while View All is still hidden. Empty
+      // continuation pages can advance the cursor without publishing an
+      // unchanged rail, including when a final empty page ends lookahead.
+      if (_preview == null || page.items.isNotEmpty) {
+        setState(() {
+          _preview = ProviderNewsPage(
+            items: articles.values.toList(growable: false),
+            nextOffset: page.nextOffset,
+            hasMore: canContinue,
+          );
+        });
+      }
       // A full page (or a server continuation hint) is not proof of an
       // eleventh distinct story. Keep the first page visible while checking,
       // then reuse every checked article and its cursor in the full list.

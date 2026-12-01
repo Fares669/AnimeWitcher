@@ -41,7 +41,6 @@ import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/stream_response_validator.dart';
 import '../../settings/presentation/player_settings_provider.dart';
 import '../../../../core/services/local_proxy_service.dart';
-import '../../../../core/network/http_defaults.dart';
 import '../../skip/data/intro_db_service.dart';
 import '../../skip/data/aniskip_service.dart';
 import '../../skip/data/chapter_skip_source.dart';
@@ -62,6 +61,7 @@ import '../data/anime4k_video_dimensions_probe.dart';
 import '../data/hls_master_rewriter.dart';
 import '../data/playback_live_url.dart';
 import '../data/mpv_playback_headers.dart';
+import '../data/playback_headers.dart';
 import '../data/playback_stream_format.dart';
 import '../data/playback_subtitle_format.dart';
 import '../data/anime4k_metal_bridge.dart';
@@ -368,7 +368,8 @@ class PlayerController extends Notifier<PlayerState> {
     // Check both the resolved URL and the original stream URL to catch proxied
     // or query-param-based MPD streams that lack a .mpd extension in the resolved URL.
     if ((Platform.isMacOS || Platform.isIOS || Platform.isWindows) &&
-        (isPlaybackDashStreamUrl(playUrl) || isPlaybackDashStreamUrl(stream.url))) {
+        (isPlaybackDashStreamUrl(playUrl) ||
+            (playUrl != stream.url && isPlaybackDashStreamUrl(stream.url)))) {
       return false;
     }
 
@@ -380,21 +381,9 @@ class PlayerController extends Notifier<PlayerState> {
     return true;
   }
 
-  /// Build the header map handed to the player (mpv + video_view). Clones
-  /// the plugin's headers so we never mutate the StreamResult, and injects a
-  /// real browser User-Agent when the plugin didn't supply one — see
-  /// http_defaults.dart for why this matters (resolve/playback identity
-  /// match + per-platform libmpv default-UA divergence).
-  Map<String, String> _buildPlaybackHeaders(StreamResult stream) {
-    final headers = <String, String>{...?stream.headers};
-    final hasUserAgent = headers.keys.any(
-      (k) => k.toLowerCase() == 'user-agent',
-    );
-    if (!hasUserAgent) {
-      headers['User-Agent'] = kDefaultBrowserUserAgent;
-    }
-    return headers;
-  }
+  /// Build request-owned headers without changing the source's cookies or UA.
+  Map<String, String> _buildPlaybackHeaders(StreamResult stream) =>
+      copyPlaybackHeaders(stream.headers);
 
   bool get _videoViewSupportsMergedExternalSubtitles => Platform.isAndroid;
 
@@ -604,6 +593,11 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _setUiPhase(PlaybackUiPhase phase) {
+    final current = state.uiPhase;
+    if (current.kind == phase.kind &&
+        current.fullscreenBlocking == phase.fullscreenBlocking) {
+      return;
+    }
     state = state.copyWith(uiPhase: phase);
   }
 
@@ -954,9 +948,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
-      _episode =
-          updated.firstWhereOrNull((e) => e.url == _currentProgressUrl) ??
-          _episode;
+      final progressUrl = _currentProgressUrl;
+      _episode = updated.firstWhereOrNull((e) => e.url == progressUrl) ?? _episode;
       // Item/episode equality omits artwork; an actual new list notifies
       // the drawer, but an unchanged metadata response has nothing to publish.
       if (!identical(updated, state.episodes)) {
@@ -968,12 +961,18 @@ class PlayerController extends Notifier<PlayerState> {
       try {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
-        final saved = {for (final episode in episodes) episode.url: episode};
+        Map<String, Episode>? saved;
         final merged = <String, Episode>{};
         for (final episode in fetched) {
-          final fallback = episode.posterUrl == null
-              ? saved[episode.url]?.posterUrl
-              : null;
+          String? fallback;
+          if (episode.posterUrl == null) {
+            // A complete artwork response does not need a second map of the
+            // saved catalogue. Keep cold/offline fallback behavior unchanged.
+            final savedByUrl = saved ??= {
+              for (final previous in episodes) previous.url: previous,
+            };
+            fallback = savedByUrl[episode.url]?.posterUrl;
+          }
           // The provider already supplies an immutable episode object.
           // Only a missing poster needs a replacement.
           merged[episode.url] = fallback == null
@@ -3425,13 +3424,7 @@ class PlayerController extends Notifier<PlayerState> {
         (sub) => sub.url == url,
       );
       if (subtitle != null) {
-        await player.setSubtitleTrack(
-          SubtitleTrack.uri(
-            subtitle.url,
-            title: subtitle.label,
-            language: subtitle.lang,
-          ),
-        );
+        await _setMediaKitExternalSubtitle(player, subtitle);
       }
       return;
     }
@@ -3443,6 +3436,16 @@ class PlayerController extends Notifier<PlayerState> {
     if (track != null) {
       await player.setSubtitleTrack(track);
     }
+  }
+
+  Future<void> _setMediaKitExternalSubtitle(Player player, SubtitleFile subtitle) {
+    return player.setSubtitleTrack(
+      SubtitleTrack.uri(
+        subtitle.url,
+        title: subtitle.label,
+        language: subtitle.lang,
+      ),
+    );
   }
 
   SubtitleTrack? _findEmbeddedSubtitleTrack(String key, Player player) {
@@ -3508,7 +3511,14 @@ class PlayerController extends Notifier<PlayerState> {
 
       final external = state.externalSubtitles;
       if (external.isNotEmpty) {
-        await _selectSubtitleTrack('external:${external.first.url}', player);
+        final subtitle = external.first;
+        if (state.useExoPlayer) {
+          await _selectSubtitleTrack('external:${subtitle.url}', player);
+        } else {
+          // The first track is already known. Avoid encoding and looking it up
+          // again as a synthetic selector ID.
+          await _setMediaKitExternalSubtitle(player, subtitle);
+        }
         return;
       }
 

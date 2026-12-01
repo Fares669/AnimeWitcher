@@ -9,6 +9,22 @@ Future<bool> assemblyPartMatchesLength(File file, int expectedBytes) async {
   return stat.type == FileSystemEntityType.file && stat.size == expectedBytes;
 }
 
+typedef AssemblyRangeLength = ({String path, int bytes});
+
+/// Read-only preflight for several already owned ranges. The assembly loop
+/// still independently rechecks each path immediately before granting writes.
+Future<bool> assemblyWorkerMatchesLengths(List<AssemblyRangeLength> ranges) =>
+    Isolate.run(() {
+      for (final range in ranges) {
+        final stat = File(range.path).statSync();
+        if (stat.type != FileSystemEntityType.file ||
+            stat.size != range.bytes) {
+          return false;
+        }
+      }
+      return true;
+    });
+
 bool _assemblyComparisonLeased = false;
 
 /// Compare a legacy marker-free target with every exact settled source range.

@@ -262,14 +262,18 @@ class _AppRootState extends State<AppRoot> {
       // short deadline so a slow connection cannot hold startup indefinitely.
       final artworkFallback = _storageService.isArtworkFallbackEnabled();
       applyArtworkFallbackEnabled(artworkFallback);
-      seedMalArtworkReachability(_storageService.isMalArtworkUnreachable());
-      if (_storageService.malArtworkProbedAt() == null) {
+      final wasUnreachable = _storageService.isMalArtworkUnreachable();
+      seedMalArtworkReachability(wasUnreachable);
+      final probedAt = _storageService.malArtworkProbedAt();
+      if (probedAt == null) {
         await _refreshArtworkHostReachability(
+          probedAt,
+          wasUnreachable,
           timeout: const Duration(milliseconds: 1500),
           preferFallbackOnTimeout: true,
         );
       } else {
-        unawaited(_refreshArtworkHostReachability());
+        unawaited(_refreshArtworkHostReachability(probedAt, wasUnreachable));
       }
       if (!mounted) return;
 
@@ -299,14 +303,15 @@ class _AppRootState extends State<AppRoot> {
 
   /// Re-checks whether the MyAnimeList CDN answers. Only first launch waits
   /// (briefly) for the probe; no launch needs to wait for persistence.
-  Future<void> _refreshArtworkHostReachability({
+  Future<void> _refreshArtworkHostReachability(
+    DateTime? probedAt,
+    bool wasUnreachable, {
     Duration timeout = const Duration(seconds: 3),
     bool preferFallbackOnTimeout = false,
   }) async {
-    final probedAt = _storageService.malArtworkProbedAt();
     if (probedAt != null &&
         DateTime.now().difference(probedAt) < probeTtl &&
-        !_storageService.isMalArtworkUnreachable()) {
+        !wasUnreachable) {
       // Recently confirmed reachable; nothing to re-check. A previous
       // "unreachable" is always re-probed so the app recovers on its own.
       return;

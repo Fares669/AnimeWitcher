@@ -65,11 +65,10 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
       LinkedHashMap<String, bool>();
 
   static bool? _lookupCached(String url) {
-    if (!_aspectRatioCache.containsKey(url)) return null;
-    // Move to most-recently-used.
-    final v = _aspectRatioCache.remove(url)!;
-    _aspectRatioCache[url] = v;
-    return v;
+    // Remove also reports a miss; cached bools are never null.
+    final cached = _aspectRatioCache.remove(url);
+    if (cached != null) _aspectRatioCache[url] = cached;
+    return cached;
   }
 
   static void _storeCached(String url, bool isPortrait) {

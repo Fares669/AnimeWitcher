@@ -33,6 +33,18 @@ import 'package:media_kit/media_kit.dart' as media;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+class _ReadCountEpisode extends Episode {
+  _ReadCountEpisode(String url, {String? poster})
+    : super(name: 'Local active episode', url: url, posterUrl: poster);
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
 class _Player extends Fake implements media.Player {
   final positions = StreamController<Duration>.broadcast(sync: true);
   final durations = StreamController<Duration>.broadcast(sync: true);
@@ -766,6 +778,111 @@ void main() {
       selectedSource: selected,
     );
   }
+
+  for (final incomplete in [false, true]) {
+    test('catalogue merges offline posters only when needed (incomplete=$incomplete)', () async {
+      const oldPoster = 'https://image.test/saved.png';
+      const newPoster = 'https://image.test/current.png';
+      final saved = [
+        for (var i = 0; i < 1000; i++)
+          _ReadCountEpisode('catalogue:$i', poster: oldPoster),
+      ];
+      final fetched = [
+        for (var i = 0; i < 999; i++)
+          Episode(
+            name: 'Provider episode $i',
+            url: 'catalogue:$i',
+            posterUrl: incomplete && i == 0 ? null : newPoster,
+          ),
+      ];
+      const url = 'https://video.test/local-fixture.mp4';
+      await controller.init(
+        player: player,
+        item: _item(saved),
+        videoUrl: url,
+        episode: Episode(name: 'Current episode', url: 'catalogue:0'),
+        selectedSource: const StreamResult(url: url, source: 'Fixture'),
+      );
+      catalog.artwork.single.complete(const []);
+      await flush();
+      for (final previous in saved) { previous.urlReads = 0; }
+      catalog.episodes.single.complete(fetched);
+      await flush();
+      final result = controller.currentState.episodes;
+      expect(result, hasLength(1000));
+      expect(result.last, same(saved.last));
+      expect(result.first.posterUrl, incomplete ? oldPoster : newPoster);
+      expect(result[1], same(fetched[1]));
+      final reads = saved.fold<int>(0, (total, previous) => total + previous.urlReads);
+      debugPrint('PLAYBACK0875_SAVED_URL_READS incomplete=$incomplete $reads');
+      expect(reads, incomplete ? 2000 : 1000);
+    });
+  }
+
+  test('catalogue reconciliation reads the active progress URL once', () async {
+    const activeUrl = 'catalogue:active';
+    final active = _ReadCountEpisode(activeUrl);
+    await controller.init(
+      player: player,
+      item: _item([active]),
+      videoUrl: 'https://video.test/local-fixture.mp4',
+      episode: active,
+      selectedSource: const StreamResult(
+        url: 'https://video.test/local-fixture.mp4',
+        source: 'Local fixture',
+      ),
+    );
+    catalog.artwork.single.complete(const []);
+    await flush();
+    final remote = [
+      for (var i = 0; i < 1199; i++)
+        Episode(name: 'Counter fixture $i', url: 'catalogue:$i'),
+      Episode(name: 'Refreshed active episode', url: activeUrl),
+    ];
+    active.urlReads = 0;
+    catalog.episodes.single.complete(remote);
+    await flush();
+    expect(controller.currentEpisode, same(remote.last));
+    debugPrint('PLAYBACK0870_PROGRESS_URL_READS ${active.urlReads}');
+    expect(active.urlReads, lessThanOrEqualTo(4));
+    expect(controller.currentState.episodes, hasLength(1200));
+  });
+
+  testWidgets('repeated buffering indications publish one visible phase', (
+    tester,
+  ) async {
+    final phases = <PlaybackUiPhase>[];
+    final listener = container.listen(playerControllerProvider, (previous, next) {
+      if (next.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime &&
+          !identical(previous?.uiPhase, next.uiPhase)) {
+        phases.add(next.uiPhase);
+      }
+    });
+    try {
+      const url = 'https://video.test/local-fixture.mp4';
+      await controller.init(
+        player: player,
+        item: _item([], type: MultimediaContentType.movie),
+        videoUrl: url,
+        selectedSource: const StreamResult(url: url, source: 'Local fixture'),
+      );
+      player.advance(const Duration(seconds: 1));
+      expect(controller.currentState.uiPhase.isIdle, isTrue);
+      for (var i = 0; i < 12; i++) {
+        player.buffers.add(true);
+        await tester.pump(const Duration(milliseconds: 401));
+      }
+      debugPrint('PLAYBACK0874_BUFFER_PHASE_PUBLISHES ${phases.length}');
+      expect(phases, hasLength(1));
+      expect(phases.single.fullscreenBlocking, isFalse);
+      player.buffers.add(false);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.currentState.uiPhase.isIdle, isTrue);
+    } finally {
+      listener.close();
+      controller.disposeController(player: player);
+    }
+  });
 
   test('source discovery publishes fetching phase once while provider waits', () async {
     final pending = Completer<List<StreamResult>>();

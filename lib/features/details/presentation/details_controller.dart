@@ -178,6 +178,7 @@ class DetailsController extends _$DetailsController {
   ({Map<int, List<Episode>> catalog, Set<String> keys})? _completeSelection;
   List<Episode>? _lastPlaybackInput;
   List<Episode>? _canonicalPlaybackRows;
+  ({String url, Episode? episode})? _linkedPlayback;
 
   @override
   DetailsState build(String itemUrl) {
@@ -1122,9 +1123,28 @@ class DetailsController extends _$DetailsController {
     MultimediaItem item,
   ) {
     final repository = ref.read(episodeWatchRepositoryProvider);
+    var linkedUrl = _linkedEpisodeUrl;
+    if (linkedUrl != null &&
+        identical(orderedEpisodes, _canonicalPlaybackRows)) {
+      final url = linkedUrl;
+      final previous = _linkedPlayback;
+      if (previous == null || previous.url != url) {
+        _linkedPlayback = (
+          url: url,
+          episode: orderedEpisodes.firstWhereOrNull(
+            (episode) => episode.url == url,
+          ),
+        );
+      }
+      final found = _linkedPlayback?.episode;
+      if (found != null) return found;
+      // The deep link is absent from this stable snapshot, but the normal
+      // watched-state choice must still be recalculated on each revision.
+      linkedUrl = null;
+    }
     return detailsPlaybackTarget(
       orderedEpisodes,
-      linkedUrl: _linkedEpisodeUrl,
+      linkedUrl: linkedUrl,
       isWatched: (episode) => episodeIsWatchedFor(repository, item, episode),
     );
   }
@@ -1163,6 +1183,7 @@ class DetailsController extends _$DetailsController {
     bool isInitial = false,
   }) {
     _completeSelection = null;
+    _linkedPlayback = null;
     if (episodes == null || episodes.isEmpty) {
       _lastPlaybackInput = null;
       _canonicalPlaybackRows = null;

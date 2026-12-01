@@ -119,6 +119,65 @@ void main() {
     );
   }
 
+  testWidgets(
+    'offscreen review geometry batches scroll notifications by frame',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final service = _PreviewService();
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      final previous = debugPrint;
+      var visibilityChecks = 0;
+      debugPrint = (message, {wrapWidth}) {
+        if (message == 'DETAILS0196_REVIEW_VISIBILITY') visibilityChecks++;
+      };
+      addTearDown(() => debugPrint = previous);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            animeWitcherAccountServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                controller: controller,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 2000),
+                    DetailsCommentsPreview(item: _CountedReviewItem()),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(service.loads, 0);
+      visibilityChecks = 0;
+      for (var frame = 0; frame < 4; frame++) {
+        for (var tick = 1; tick <= 8; tick++) {
+          controller.jumpTo(frame * 150 + tick * 4);
+        }
+        await tester.pump();
+        expect(service.loads, 0);
+      }
+      if (const bool.fromEnvironment('AW_CYCLE0196_INSTRUMENTED')) {
+        previous('DETAILS0196 offscreen visibility checks=$visibilityChecks');
+        const stock = bool.fromEnvironment('AW_CYCLE0196_STOCK');
+        expect(visibilityChecks, stock ? 32 : 4);
+      }
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(service.loads, 1);
+      expect(find.text('لا توجد مراجعات منشورة بعد.'), findsOneWidget);
+    },
+  );
+
   testWidgets('scrolling exhausted reviews skips canonical target work', (
     tester,
   ) async {

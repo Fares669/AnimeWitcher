@@ -1262,6 +1262,12 @@ void main() {
       final settings = ProviderScope.containerOf(
         tester.element(controls),
       ).read(playerSettingsProvider.notifier) as _Settings;
+      final animationFinder = find.descendant(
+        of: scrim,
+        matching: find.byType(AnimatedBuilder),
+      ).first;
+      final wrappers = Set<Listenable>.identity()
+        ..add(tester.widget<AnimatedBuilder>(animationFinder).listenable);
       final replacements = [0, 0, 0];
       for (var i = 1; i <= 8; i++) {
         final before = [for (final probe in probes) tester.widget(probe)];
@@ -1270,6 +1276,7 @@ void main() {
         await controller.setPlaybackSpeed(1 + i / 10);
         await tester.pump(const Duration(milliseconds: 16));
         expect(identical(oldScrim, tester.widget(scrim)), isFalse);
+        wrappers.add(tester.widget<AnimatedBuilder>(animationFinder).listenable);
         for (var j = 0; j < probes.length; j++) {
           if (!identical(before[j], tester.widget(probes[j]))) {
             replacements[j]++;
@@ -1279,6 +1286,8 @@ void main() {
       }
       hashes.add(await shot());
       expect(hashes.last, hashes.first);
+      debugPrint('PLAYBACK0879_SCRIM_ANIMATION_WRAPPERS ${wrappers.length}');
+      expect(wrappers, hasLength(1));
       expect(replacements, [0, 0, 0]);
 
       // The item owns a mutable tag list: even an in-place edit must refresh.

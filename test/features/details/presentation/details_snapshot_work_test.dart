@@ -416,4 +416,44 @@ void main() {
       ..removeAt(12);
     expect(watch.updates.last, orderedEquals(partial));
   });
+  test(
+    'Details deep link is resolved once on a stable canonical catalog',
+    () async {
+      final watch = _Watch();
+      final container = _container(_Downloads(), watch, _Files());
+      final reads = _Reads();
+      final episodes = [
+        for (var i = 1; i <= 1600; i++) _SelectionEpisode(i, reads),
+      ];
+      final item = _title(episodes);
+      final controller = detailsControllerProvider(item.url);
+      addTearDown(container.listen(controller, (_, _) {}).close);
+      final notifier = container.read(controller.notifier);
+      await notifier.loadDetails(item);
+      await notifier.loadLinkedEpisode('episode://1600');
+      final revision = container.read(episodeWatchRevisionProvider.notifier);
+      revision.bump();
+      reads.count = 0;
+
+      for (var i = 0; i < 8; i++) {
+        watch.firstWatched = i.isEven;
+        revision.bump();
+        expect(container.read(controller).targetEpisode, same(episodes.last));
+      }
+      debugPrint('DETAILS0195 linked URL reads=${reads.count}');
+      const stock = bool.fromEnvironment('AW_CYCLE0195_STOCK');
+      expect(reads.count, stock ? 12800 : 0);
+
+      await notifier.loadLinkedEpisode('episode://missing');
+      watch.firstWatched = true;
+      revision.bump();
+      expect(container.read(controller).targetEpisode, same(episodes[1]));
+      watch.firstWatched = false;
+      revision.bump();
+      expect(container.read(controller).targetEpisode, same(episodes.first));
+      await notifier.loadLinkedEpisode('episode://1300');
+      revision.bump();
+      expect(container.read(controller).targetEpisode, same(episodes[1299]));
+    },
+  );
 }

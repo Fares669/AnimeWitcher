@@ -73,26 +73,34 @@ class DownloadedFiles extends _$DownloadedFiles {
     final verifier = ref.read(downloadIntegrityVerifierV2Provider);
     final records = sharedRecords ?? await store.all();
 
-    File? resolved;
-    final matching =
-        records
-            .where(
-              (record) =>
-                  record.mediaKind == DownloadMediaKind.videoEpisode &&
-                  record.completedAtMillis != null &&
-                  record.unitKey.trim() == unitKey &&
-                  downloadProviderScopeV2(
-                        record.sourceDescriptor['providerId']?.toString(),
-                      ) ==
-                      downloadProviderScopeV2(providerId) &&
-                  (selected != null
-                      ? record.logicalId.value == selected
-                      : true),
-            )
-            .toList(growable: false)
-          ..sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+    late final requestedScope = downloadProviderScopeV2(providerId);
+    String? lastProvider;
+    String? lastScope;
+    var haveScope = false;
+    bool sameProvider(String? other) {
+      // Identical raw IDs are necessarily equivalent, no digest needed.
+      if (other == providerId) return true;
+      if (!haveScope || lastProvider != other) {
+        haveScope = true;
+        lastProvider = other;
+        lastScope = downloadProviderScopeV2(other);
+      }
+      return lastScope == requestedScope;
+    }
 
-    for (final record in matching) {
+    final matching = records
+        .where(
+          (record) =>
+              record.mediaKind == DownloadMediaKind.videoEpisode &&
+              record.completedAtMillis != null &&
+              record.unitKey.trim() == unitKey &&
+              (selected == null || record.logicalId.value == selected) &&
+              sameProvider(record.sourceDescriptor['providerId']?.toString()),
+        )
+        .toList(growable: false);
+    if (matching.isEmpty) return null;
+
+    Future<File?> verifiedFile(LogicalDownloadRecordV2 record) async {
       // completedAtMillis is a logical claim, not sufficient byte evidence.
       // Re-check the final artifact through the same V2 integrity authority
       // before returning it to playback.
@@ -100,16 +108,26 @@ class DownloadedFiles extends _$DownloadedFiles {
         record.destinationPath,
       );
       final file = File(path);
-      if ((await verifier.verify(
+      final result = await verifier.verify(
         file,
         expectedBytes: record.expectedBytes,
-      )).isValid) {
-        resolved = file;
-        break;
-      }
+      );
+      return result.isValid ? file : null;
     }
 
-    return resolved;
+    final newest = _uniqueNewestFileIndex(matching);
+    if (newest != null) {
+      final file = await verifiedFile(matching[newest]);
+      if (file != null || matching.length == 1) return file;
+    }
+    // A tie or invalid newest file falls back to the exact previous order.
+    // In the latter case the unique newest record occupies index zero.
+    matching.sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+    for (var index = newest == null ? 0 : 1; index < matching.length; index++) {
+      final file = await verifiedFile(matching[index]);
+      if (file != null) return file;
+    }
+    return null;
   }
 
   Future<void> checkFile(MultimediaItem item, {Episode? episode}) {
@@ -186,6 +204,23 @@ class DownloadedFiles extends _$DownloadedFiles {
     _generation++;
     if (state[key] != null) state = {...state, key: null};
   }
+}
+
+int? _uniqueNewestFileIndex(List<LogicalDownloadRecordV2> matching) {
+  var newest = 0;
+  var timestamp = matching.first.updatedAtMillis;
+  var tied = false;
+  for (var i = 1; i < matching.length; i++) {
+    final current = matching[i].updatedAtMillis;
+    if (current > timestamp) {
+      newest = i;
+      timestamp = current;
+      tied = false;
+    } else if (current == timestamp) {
+      tied = true;
+    }
+  }
+  return tied ? null : newest;
 }
 
 // The snapshot and index exist only for this flush. Provider coercion and

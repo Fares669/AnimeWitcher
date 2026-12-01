@@ -56,10 +56,13 @@ extension Anime4kQualitySuffix on Anime4kQuality {
   };
 
   static Anime4kQuality fromName(String? raw) {
-    return Anime4kQuality.values.firstWhere(
-      (value) => value.name == raw?.trim().toLowerCase(),
-      orElse: () => Anime4kQuality.m,
-    );
+    return switch (raw?.trim().toLowerCase()) {
+      's' => Anime4kQuality.s,
+      'l' => Anime4kQuality.l,
+      'vl' => Anime4kQuality.vl,
+      'ul' => Anime4kQuality.ul,
+      _ => Anime4kQuality.m,
+    };
   }
 }
 
@@ -77,10 +80,15 @@ extension Anime4kModeName on Anime4kMode {
   };
 
   static Anime4kMode fromName(String? raw) {
-    return Anime4kMode.values.firstWhere(
-      (value) => value.name == raw?.trim().toLowerCase(),
-      orElse: () => Anime4kMode.off,
-    );
+    return switch (raw?.trim().toLowerCase()) {
+      'a' => Anime4kMode.a,
+      'b' => Anime4kMode.b,
+      'c' => Anime4kMode.c,
+      'aa' => Anime4kMode.aa,
+      'bb' => Anime4kMode.bb,
+      'ca' => Anime4kMode.ca,
+      _ => Anime4kMode.off,
+    };
   }
 }
 
@@ -261,18 +269,6 @@ class Anime4kChain {
   bool get isComplete => missing.isEmpty && files.isNotEmpty;
 }
 
-/// The sizes to try for a CNN step, starting at [ceiling] and stepping down.
-///
-/// The user's selected quality is a hard ceiling. Missing files may degrade to
-/// a smaller/faster network, but the resolver must never silently climb to a
-/// larger one just to fill another stage.
-List<Anime4kQuality> _sizeOrder(Anime4kQuality ceiling) {
-  final index = Anime4kQuality.values.indexOf(ceiling);
-  return <Anime4kQuality>[
-    for (var i = index; i >= 0; i--) Anime4kQuality.values[i],
-  ];
-}
-
 /// Builds the shader chain for [mode] from the files actually present.
 ///
 /// [available] is the filenames in the viewer's shader folder. CNN work before
@@ -313,8 +309,9 @@ Anime4kChain resolveAnime4kChain({
     // the S floor can legitimately have no unused candidate; that is the
     // one-use rule working, not a missing download.
     var familyPresent = false;
-    for (final size in _sizeOrder(stageQuality)) {
-      final name = _fileName(family, size);
+    // Walk the enum's static values without a temporary list for each stage.
+    for (var index = stageQuality.index; index >= 0; index--) {
+      final name = _fileName(family, Anime4kQuality.values[index]);
       if (!present.contains(name)) continue;
       familyPresent = true;
       if (used.contains(name)) continue;

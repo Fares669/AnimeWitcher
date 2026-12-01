@@ -28,12 +28,60 @@ class _HangingProvider extends AnimeWitcherNativeProvider {
   _HangingProvider() : super(Dio(), SettingsRepository(_MemoryStorage()));
 
   final Completer<ProviderMediaPage> gate = Completer<ProviderMediaPage>();
+  int requests = 0;
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) => gate.future;
+  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) {
+    requests++;
+    return gate.future;
+  }
 }
 
 void main() {
+  testWidgets('coming soon renders its loading state in the first frame', (
+    tester,
+  ) async {
+    final provider = _HangingProvider();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [activeProviderProvider.overrideWithValue(provider)],
+        child: const MaterialApp(home: ComingSoonScreen()),
+      ),
+    );
+    final firstFrameShowsLoading = find
+        .byType(AnimeCatalogShimmer)
+        .evaluate()
+        .isNotEmpty;
+    final firstFrameShowsEmpty = find
+        .text('لا توجد أعمال قادمة حاليًا')
+        .evaluate()
+        .isNotEmpty;
+    debugPrint(
+      'NAV0704 first_frame_shimmer=$firstFrameShowsLoading '
+      'first_frame_empty=$firstFrameShowsEmpty requests=${provider.requests}',
+    );
+    expect(firstFrameShowsLoading, isTrue);
+    expect(firstFrameShowsEmpty, isFalse);
+    expect(provider.requests, 1);
+    provider.gate.complete(
+      ProviderMediaPage(
+        items: [
+          MultimediaItem(
+            title: 'Upcoming ready',
+            url: 'upcoming',
+            posterUrl: '',
+          ),
+        ],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Upcoming ready'), findsWidgets);
+    expect(find.byType(AnimeCatalogShimmer), findsNothing);
+    expect(provider.requests, 1);
+  });
+
   testWidgets(
     'coming soon cards use their own layer without an outer duplicate',
     (tester) async {
