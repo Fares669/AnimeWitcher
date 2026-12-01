@@ -825,16 +825,23 @@ void main() {
     );
 
     expect(find.text('الفصول'), findsOneWidget);
-    expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
+    final sort = find.byKey(const ValueKey<String>('manga-chapter-sort-toggle'));
+    double sortTurns() => tester
+        .widget<RotationTransition>(
+          find.descendant(of: sort, matching: find.byType(RotationTransition)),
+        )
+        .turns
+        .value;
+    expect(sortTurns(), 0.5);
     expect(
       tester.getTopLeft(find.text('Chapter 2')).dy,
       lessThan(tester.getTopLeft(find.text('Chapter 1')).dy),
     );
 
-    await tester.tap(find.byIcon(Icons.arrow_downward_rounded));
+    await tester.tap(sort);
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.arrow_upward_rounded), findsOneWidget);
+    expect(sortTurns(), 0);
     expect(
       tester.getTopLeft(find.text('Chapter 1')).dy,
       lessThan(tester.getTopLeft(find.text('Chapter 2')).dy),

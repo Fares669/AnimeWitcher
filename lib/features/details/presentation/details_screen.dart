@@ -68,6 +68,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 import 'widgets/details_seasons_bar.dart';
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
+import 'widgets/details_rotating_arrow.dart';
 import 'widgets/episode_search.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
@@ -1120,11 +1121,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                 ),
               ),
               const SizedBox(width: 6),
-              Icon(
-                _episodesExpanded
-                    ? Icons.keyboard_arrow_up_rounded
-                    : Icons.keyboard_arrow_down_rounded,
-                color: theme.colorScheme.onSurfaceVariant,
+              DetailsRotatingArrow(
+                icon: Icons.keyboard_arrow_down_rounded,
+                flipped: _episodesExpanded,
               ),
               const Spacer(),
             ],

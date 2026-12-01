@@ -1,5 +1,7 @@
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_manga_mapping.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_information_section.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_reference_section.dart';
 import 'package:animewitcher/features/details/presentation/details_ratings.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_ratings_row.dart';
@@ -12,6 +14,8 @@ Widget _app(
   double width = 375,
   double textScale = 1,
   String id = 'reference',
+  ThemeData? theme,
+  bool showInformation = false,
 }) {
   final item = MultimediaItem(
     title: 'عنوان',
@@ -21,6 +25,7 @@ Widget _app(
     syncData: data,
   );
   return MaterialApp(
+    theme: theme,
     home: Scaffold(
       body: Directionality(
         textDirection: TextDirection.rtl,
@@ -36,6 +41,7 @@ Widget _app(
                     ratings: AnimeDetailsRatings.fromItem(item),
                     openLink: openLink,
                   ),
+                  if (showInformation) MangaInformationSection(item: item),
                   MangaReferenceSection(item: item),
                 ],
               ),
@@ -164,26 +170,74 @@ void main() {
     expect(find.byKey(_aniList), findsNothing);
   });
 
-  testWidgets('names are expandable, copyable and reset on another manga', (
-    tester,
-  ) async {
-    const names = 'اسم بديل\nA title, with punctuation';
-    await tester.pumpWidget(_app({'awOtherNames': names}));
-    expect(find.text(names), findsNothing);
-    await tester.tap(find.byKey(_names));
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(SelectableText, names), findsOneWidget);
-    // A new item must not inherit the expanded state.
-    await tester.pumpWidget(_app({'awOtherNames': 'عنوان مختلف'}, id: 'other'));
-    await tester.pumpAndSettle();
-    expect(find.text('عنوان مختلف'), findsNothing);
-    await tester.tap(find.byKey(_names));
-    await tester.pumpAndSettle();
-    expect(find.text('عنوان مختلف'), findsOneWidget);
-    await tester.tap(find.byKey(_names));
-    await tester.pumpAndSettle();
-    expect(find.text('عنوان مختلف'), findsNothing);
-  });
+  testWidgets(
+    'names are open and copyable by default; collapse is saved per manga',
+    (tester) async {
+      const names = 'اسم بديل\nA title, with punctuation';
+      final heading = find.text('أسماء أخرى');
+      await tester.pumpWidget(_app({'awOtherNames': names}));
+      expect(find.widgetWithText(SelectableText, names), findsOneWidget);
+      await tester.tap(heading);
+      await tester.pumpAndSettle();
+      expect(find.text(names), findsNothing);
+
+      // Another manga starts open even though the previous one was collapsed.
+      await tester.pumpWidget(
+        _app({'awOtherNames': 'عنوان مختلف'}, id: 'other'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('عنوان مختلف'), findsOneWidget);
+      await tester.pumpWidget(_app({'awOtherNames': names}));
+      await tester.pumpAndSettle();
+      expect(find.text(names), findsNothing);
+      await tester.tap(heading);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(SelectableText, names), findsOneWidget);
+    },
+  );
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      'names match manga information with a neutral chevron (dark=$dark)',
+      (tester) async {
+        final theme = dark
+            ? AppTheme.createDarkTheme(null)
+            : AppTheme.createLightTheme(null);
+        const names = 'اسم بديل';
+        const type = 'مانهوا';
+        await tester.pumpWidget(
+          _app(
+            {'awOtherNames': names, 'awType': type},
+            theme: theme,
+            showInformation: true,
+          ),
+        );
+
+        final heading = find.text('أسماء أخرى');
+        expect(
+          tester.widget<Text>(heading).style,
+          tester.widget<Text>(find.text('النوع')).style,
+        );
+        final infoStyle = tester.widget<Text>(find.text(type)).style!;
+        final namesStyle = tester
+            .widget<SelectableText>(find.widgetWithText(SelectableText, names))
+            .style!;
+        expect(namesStyle.fontSize, infoStyle.fontSize);
+        expect(namesStyle.color, infoStyle.color);
+
+        final chevron = find.byIcon(Icons.expand_more);
+        Color? chevronColor() => IconTheme.of(tester.element(chevron)).color;
+        expect(chevronColor(), theme.colorScheme.onSurfaceVariant);
+        await tester.tap(heading);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(chevronColor(), theme.colorScheme.onSurfaceVariant);
+        await tester.pumpAndSettle();
+        expect(chevronColor(), theme.colorScheme.onSurfaceVariant);
+        expect(find.text(names), findsNothing);
+      },
+    );
+  }
 
   testWidgets(
     'scored MAL badge reports launch failure; bad references stay inert',

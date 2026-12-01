@@ -672,13 +672,38 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await _tapProjection(tester, _projectionKey('details-episodes-toggle'));
+        double turns(Finder control) => tester
+            .widget<RotationTransition>(
+              find.descendant(
+                of: control,
+                matching: find.byType(RotationTransition),
+              ),
+            )
+            .turns
+            .value;
+        final episodesToggle = _projectionKey('details-episodes-toggle');
+        await _positionProjection(tester, episodesToggle);
+        expect(turns(episodesToggle), 0);
+        await tester.tap(episodesToggle.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(turns(episodesToggle), allOf(greaterThan(0), lessThan(0.5)));
+        await tester.pumpAndSettle();
+        expect(turns(episodesToggle), 0.5);
         await _tapProjection(tester, _projectionKey('episode-range-menu'));
         await _tapProjection(tester, _projectionKey('episode-range-1'));
         expect(find.text('الحلقات 100–104'), findsOneWidget);
         expect(_shownProjection(tester), [100, 101, 102, 103, 104]);
 
-        await _tapProjection(tester, _projectionKey('episode-sort-toggle'));
+        final sort = _projectionKey('episode-sort-toggle');
+        await _positionProjection(tester, sort);
+        expect(turns(sort), 0.5);
+        await tester.tap(sort.hitTestable());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(turns(sort), allOf(greaterThan(0), lessThan(0.5)));
+        await tester.pumpAndSettle();
+        expect(turns(sort), 0);
         expect(_shownProjection(tester), [104, 103, 102, 101, 100]);
 
         final first = item.episodes!.singleWhere((e) => e.episode == 104);

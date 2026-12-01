@@ -25,11 +25,13 @@ class AnimeWitcherCommentsScreen extends ConsumerStatefulWidget {
   const AnimeWitcherCommentsScreen({
     super.key,
     required this.target,
-    this.returnToManga,
+    this.showMangaTag = true,
   });
 
   final AnimeWitcherCommentTarget target;
-  final VoidCallback? returnToManga;
+
+  /// Shows the work link where the manga is not already known from its page.
+  final bool showMangaTag;
 
   @override
   ConsumerState<AnimeWitcherCommentsScreen> createState() =>
@@ -508,14 +510,10 @@ class _AnimeWitcherCommentsScreenState
               ),
             ),
             const SizedBox(height: 10),
-            if (comment.mangaId case final id?) ...[
+            if (comment.mangaId case final id? when widget.showMangaTag) ...[
               Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: MangaCommentTag(
-                  id: id,
-                  name: comment.mangaName,
-                  onTap: id == widget.target.mangaId ? widget.returnToManga : null,
-                ),
+                child: MangaCommentTag(id: id, name: comment.mangaName),
               ),
               const SizedBox(height: 8),
             ],

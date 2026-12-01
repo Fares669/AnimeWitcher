@@ -30,6 +30,7 @@ import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
 import '../../details/presentation/widgets/details_hero_library_actions.dart';
 import '../../details/presentation/widgets/details_rating_actions.dart';
+import '../../details/presentation/widgets/details_rotating_arrow.dart';
 import '../../library/presentation/download_delete_confirmation.dart';
 import '../../library/presentation/downloads_provider.dart';
 import '../../library/presentation/library_auth.dart';
@@ -545,9 +546,9 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
             fallbackColor: fallback,
             onPressed: () => Navigator.of(context).push<void>(
               MaterialPageRoute<void>(
-                builder: (commentsContext) => AnimeWitcherCommentsScreen(
+                builder: (_) => AnimeWitcherCommentsScreen(
                   target: target,
-                  returnToManga: () => Navigator.of(commentsContext).pop(),
+                  showMangaTag: false,
                 ),
               ),
             ),
@@ -727,11 +728,9 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                             ?.copyWith(fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(width: 6),
-                      Icon(
-                        _chaptersExpanded
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      DetailsRotatingArrow(
+                        icon: Icons.keyboard_arrow_down_rounded,
+                        flipped: _chaptersExpanded,
                       ),
                       const Spacer(),
                     ],
