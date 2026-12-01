@@ -62,6 +62,35 @@ class AppProgressiveHeaderBackdrop extends StatefulWidget {
   /// The header text or control color used to choose the opposite tint.
   final Color? foregroundColor;
 
+  static final _darkTint = _softTint(Colors.black);
+  static final _lightTint = _softTint(Colors.white);
+
+  static LinearGradient _softTint(Color color) {
+    // Smoothstep gives the fade a flat slope at both ends. Sample it once
+    // per polarity so the gradient can be reused by every blurred header.
+    const segments = 20;
+    final stops = List<double>.generate(
+      segments + 1,
+      (i) => i / segments,
+      growable: false,
+    );
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      stops: stops,
+      colors: [
+        for (final stop in stops)
+          color.withValues(alpha: 0.86 * _tintFalloff(stop)),
+      ],
+    );
+  }
+
+  static double _tintFalloff(double y) {
+    // Keep contrast at the top and start fading before the content edge.
+    final t = ((y - 0.22) / 0.78).clamp(0.0, 1.0);
+    return 1.0 - t * t * (3.0 - 2.0 * t);
+  }
+
   static ui.FragmentProgram? _program;
   static Future<ui.FragmentProgram>? _loading;
 
@@ -125,8 +154,8 @@ class _AppProgressiveHeaderBackdropState
         widget.foregroundColor ?? Theme.of(context).colorScheme.onSurface;
     // At roughly 0.179 luminance, black and white offer equal contrast.
     final tint = foreground.computeLuminance() > 0.179
-        ? Colors.black
-        : Colors.white;
+        ? AppProgressiveHeaderBackdrop._darkTint
+        : AppProgressiveHeaderBackdrop._lightTint;
     final horizontal = _horizontalShader;
     final vertical = _verticalShader;
     final canUseShader =
@@ -157,21 +186,7 @@ class _AppProgressiveHeaderBackdropState
           fit: StackFit.expand,
           children: [
             blur,
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    tint.withValues(alpha: 0.86),
-                    tint.withValues(alpha: 0.74),
-                    tint.withValues(alpha: 0.24),
-                    tint.withValues(alpha: 0),
-                  ],
-                  stops: const [0, 0.60, 0.85, 1],
-                ),
-              ),
-            ),
+            DecoratedBox(decoration: BoxDecoration(gradient: tint)),
           ],
         ),
       ),
