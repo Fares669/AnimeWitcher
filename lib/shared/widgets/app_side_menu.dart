@@ -405,11 +405,14 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
             color: colors.surfaceContainerLow,
             child: AnimatedBuilder(
               animation: _menu,
-              // The pages, built once: only where they are drawn moves.
-              child: AppSideMenuScope(
-                open: _open,
-                showPageButtons: widget.showPageMenuButtons,
-                child: widget.child,
+              // Keep the page and its drag recognizers stable while moving it.
+              // A width change still updates the drag distance in LayoutBuilder.
+              child: draggable(
+                child: AppSideMenuScope(
+                  open: _open,
+                  showPageButtons: widget.showPageMenuButtons,
+                  child: widget.child,
+                ),
               ),
               builder: (context, page) {
                 final t = _menu.value;
@@ -453,7 +456,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                draggable(child: page!),
+                                page!,
                                 // The page peeking out is for closing the
                                 // menu, not for using.
                                 if (t > 0)
@@ -514,17 +517,20 @@ class AppSideMenuPanel extends ConsumerWidget {
     final colors = theme.colorScheme;
     final l10n = AppLocalizations.of(context)!;
 
-    final profile = ref
-        .watch(animeWitcherAccountControllerProvider)
-        .asData
-        ?.value
-        .profile;
-    final userName = profile?.userName?.trim() ?? '';
-    final cover = profile?.coverUrl?.trim() ?? '';
-    final title = profile == null
-        ? 'تسجيل الدخول'
-        : (userName.isNotEmpty ? userName : 'AnimeWitcher');
-    final subtitle = profile == null ? 'مزامنة القوائم والتقدم' : '';
+    final (:signedIn, :userName, :cover) = ref.watch(
+      animeWitcherAccountControllerProvider.select((account) {
+        final profile = account.asData?.value.profile;
+        return (
+          signedIn: profile != null,
+          userName: profile?.userName?.trim() ?? '',
+          cover: profile?.coverUrl?.trim() ?? '',
+        );
+      }),
+    );
+    final title = signedIn
+        ? (userName.isNotEmpty ? userName : 'AnimeWitcher')
+        : 'تسجيل الدخول';
+    final subtitle = signedIn ? '' : 'مزامنة القوائم والتقدم';
 
     return Material(
       key: const ValueKey<String>('app-side-menu'),
@@ -559,7 +565,7 @@ class AppSideMenuPanel extends ConsumerWidget {
                                 ColoredBox(
                                   color: Colors.black.withValues(alpha: 0.38),
                                 ),
-                              if (profile != null)
+                              if (signedIn)
                                 Positioned(
                                   top: 4,
                                   right: 12,
@@ -573,7 +579,7 @@ class AppSideMenuPanel extends ConsumerWidget {
                               Padding(
                                 padding: EdgeInsets.fromLTRB(
                                   56,
-                                  profile == null ? 10 : 56,
+                                  signedIn ? 56 : 10,
                                   12,
                                   10,
                                 ),
@@ -634,64 +640,58 @@ class AppSideMenuPanel extends ConsumerWidget {
                     endIndent: 16,
                     color: colors.outlineVariant.withValues(alpha: 0.5),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
-                    child: Column(
-                      children: [
-                        for (final destination in destinations)
-                          _SideMenuRow(
-                            key: ValueKey<String>(
-                              'app-side-menu-${destination.id}',
-                            ),
-                            icon: destination.branchIndex == currentBranchIndex
-                                ? destination.selectedIcon
-                                : destination.icon,
-                            label: destination.label(l10n),
-                            selected:
-                                destination.branchIndex == currentBranchIndex,
-                            onTap: () => onDestination(destination),
-                          ),
-                        if (destinations.isNotEmpty && entries.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Divider(
-                              height: 1,
-                              indent: 4,
-                              endIndent: 4,
-                              color: colors.outlineVariant.withValues(
-                                alpha: 0.5,
-                              ),
-                            ),
-                          ),
-                        for (final entry in entries) ...[
-                          if (entry.dividerBefore)
-                            Padding(
-                              key: ValueKey<String>(
-                                'app-side-menu-divider-before-${entry.id}',
-                              ),
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Divider(
-                                height: 1,
-                                indent: 4,
-                                endIndent: 4,
-                                color: colors.outlineVariant.withValues(
-                                  alpha: 0.5,
-                                ),
-                              ),
-                            ),
-                          _SideMenuRow(
-                            key: ValueKey<String>(
-                              'app-side-menu-page-${entry.id}',
-                            ),
-                            icon: entry.icon,
-                            label: entry.label,
-                            selected: entry.selected,
-                            onTap: () => onEntry?.call(entry),
-                          ),
-                        ],
-                      ],
+                  const SizedBox(height: 12),
+                  // Keep rows as direct lazy children. A short viewport
+                  // need not build every control in one eagerly laid-out Column.
+                  for (final destination in destinations)
+                    _SideMenuRow(
+                      key: ValueKey<String>('app-side-menu-${destination.id}'),
+                      icon: destination.branchIndex == currentBranchIndex
+                          ? destination.selectedIcon
+                          : destination.icon,
+                      label: destination.label(l10n),
+                      selected: destination.branchIndex == currentBranchIndex,
+                      onTap: () => onDestination(destination),
                     ),
-                  ),
+                  if (destinations.isNotEmpty && entries.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Divider(
+                        height: 1,
+                        indent: 4,
+                        endIndent: 4,
+                        color: colors.outlineVariant.withValues(alpha: 0.5),
+                      ),
+                    ),
+                  for (final entry in entries) ...[
+                    if (entry.dividerBefore)
+                      Padding(
+                        key: ValueKey<String>(
+                          'app-side-menu-divider-before-${entry.id}',
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Divider(
+                          height: 1,
+                          indent: 4,
+                          endIndent: 4,
+                          color: colors.outlineVariant.withValues(alpha: 0.5),
+                        ),
+                      ),
+                    _SideMenuRow(
+                      key: ValueKey<String>('app-side-menu-page-${entry.id}'),
+                      icon: entry.icon,
+                      label: entry.label,
+                      selected: entry.selected,
+                      onTap: () => onEntry?.call(entry),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
                 ],
               ),
             ),
@@ -737,7 +737,7 @@ class _SideMenuRow extends StatelessWidget {
     final colors = theme.colorScheme;
     final accent = colors.primary;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
       child: Semantics(
         button: true,
         selected: selected,

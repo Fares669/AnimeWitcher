@@ -193,7 +193,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     // Phase 8: Initialize video_view engine (ExoPlayer on Android, AVPlayer on iOS/macOS)
-    _videoViewController = vv.VideoController(autoPlay: true);
+    _videoViewController = _platformService.createAdaptiveController();
 
     _settingsSub = ref.listenManual<AsyncValue<PlayerSettings>>(
       playerSettingsProvider,

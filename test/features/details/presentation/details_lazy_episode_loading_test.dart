@@ -12,12 +12,16 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
+import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -95,12 +99,7 @@ final class _Provider extends AnimeWitcherProvider {
   Future<List<Episode>> getEpisodes(String url) async {
     episodeCalls++;
     return <Episode>[
-      Episode(
-        name: 'Episode 1',
-        url: 'episode://1',
-        season: 1,
-        episode: 1,
-      ),
+      Episode(name: 'Episode 1', url: 'episode://1', season: 1, episode: 1),
       Episode(name: 'Episode 2', url: 'episode://2', season: 1, episode: 2),
     ];
   }
@@ -164,6 +163,31 @@ final class _PageSessionStorage extends SecureTokenStorage {
     ),
     _ => null,
   };
+}
+
+final class _EnabledEpisodeImages extends AnimeDataSourceSettingsNotifier {
+  @override
+  AnimeDataSourceSettings build() => const AnimeDataSourceSettings();
+}
+
+final class _WatchReconciliation extends EpisodeWatchRepository {
+  _WatchReconciliation(_Storage storage, AnimeWitcherAccountService account)
+    : super(storage, HistoryRepository(storage, account), account, () {});
+
+  var reconciliations = 0;
+  bool firstWatched = false;
+
+  @override
+  bool isWatched(String mainUrl, Episode episode) =>
+      firstWatched && episode.episode == 1;
+
+  @override
+  Future<void> reconcileWithCloud(
+    String mainUrl,
+    Iterable<Episode> episodes,
+  ) async {
+    reconciliations++;
+  }
 }
 
 Future<void> _flush() async {
@@ -363,10 +387,9 @@ void main() {
         );
         expect(requests.map((r) => r.method), ['POST', 'GET', 'GET']);
       } else {
-        expect(
-          catalogRequests.map((r) => r.path),
-          [endsWith('/anime_list/show/details/anime_trailer')],
-        );
+        expect(catalogRequests.map((r) => r.path), [
+          endsWith('/anime_list/show/details/anime_trailer'),
+        ]);
         expect(requests.map((r) => r.method), everyElement('POST'));
       }
       expect(requests.first.path, endsWith('/documents:batchGet'));
@@ -388,6 +411,67 @@ void main() {
       ));
     });
   }
+
+  test('unchanged episode artwork does not republish the catalog', () async {
+    final provider = _Provider();
+    final storage = _Storage();
+    final account = AnimeWitcherAccountService(
+      storage: storage,
+      secureStorage: SecureTokenStorage(storage),
+    );
+    final watch = _WatchReconciliation(storage, account);
+    final container = ProviderContainer(
+      overrides: [
+        extensionManagerProvider.overrideWith(() => _Manager(provider)),
+        activeProviderProvider.overrideWithValue(provider),
+        episodeSortAscendingProvider.overrideWith(_AscendingSort.new),
+        animeDataSourceSettingsProvider.overrideWith(_EnabledEpisodeImages.new),
+        storageServiceProvider.overrideWithValue(storage),
+        downloadsProvider.overrideWith(_EmptyDownloads.new),
+        watchHistoryProvider.overrideWith(_EmptyHistory.new),
+        episodeWatchRepositoryProvider.overrideWithValue(watch),
+      ],
+    );
+    addTearDown(container.dispose);
+    final item = MultimediaItem(
+      title: 'No artwork change',
+      url: 'https://example.test/unchanged/episodes',
+      posterUrl: '',
+      provider: provider.packageName,
+      contentType: MultimediaContentType.anime,
+    );
+    final details = detailsControllerProvider(item.url);
+    var publications = 0;
+    addTearDown(
+      container.listen(details, (previous, next) {
+        if (next.episodes.asData?.value.isNotEmpty == true &&
+            !identical(previous?.item, next.item)) {
+          publications++;
+        }
+      }).close,
+    );
+    final controller = container.read(details.notifier);
+    await controller.loadDetails(item);
+    await _flush();
+    await controller.loadEpisodesOnDemand();
+    await _flush();
+    const baseline = bool.fromEnvironment('AW_ANIZIP_PUBLISH_BASELINE');
+    debugPrint(
+      'METRIC anizip_catalog_publications=$publications reconciliations=${watch.reconciliations}',
+    );
+    expect(publications, baseline ? 2 : 1);
+    expect(
+      watch.reconciliations,
+      2,
+      reason: 'Observe existing cloud watch refresh',
+    );
+    expect(container.read(details).episodes.asData!.value, hasLength(2));
+    expect(container.read(details).targetEpisode?.url, 'episode://1');
+
+    watch.firstWatched = true;
+    container.read(episodeWatchRevisionProvider.notifier).bump();
+    expect(container.read(details).targetEpisode?.url, 'episode://2');
+  });
 
   test('movie details also defer episodes until explicitly opened', () async {
     final provider = _Provider();
@@ -429,50 +513,55 @@ void main() {
     expect(provider.episodeCalls, 1);
   });
 
-  test('anime details does not request episodes until explicitly opened', () async {
-    final provider = _Provider();
-    final container = ProviderContainer(
-      overrides: [
-        extensionManagerProvider.overrideWith(() => _Manager(provider)),
-        activeProviderProvider.overrideWithValue(provider),
-        episodeSortAscendingProvider.overrideWith(() => _AscendingSort()),
-        storageServiceProvider.overrideWithValue(_Storage()),
-        downloadsProvider.overrideWith(() => _EmptyDownloads()),
-        watchHistoryProvider.overrideWith(() => _EmptyHistory()),
-      ],
-    );
-    addTearDown(container.dispose);
+  test(
+    'anime details does not request episodes until explicitly opened',
+    () async {
+      final provider = _Provider();
+      final container = ProviderContainer(
+        overrides: [
+          extensionManagerProvider.overrideWith(() => _Manager(provider)),
+          activeProviderProvider.overrideWithValue(provider),
+          episodeSortAscendingProvider.overrideWith(() => _AscendingSort()),
+          storageServiceProvider.overrideWithValue(_Storage()),
+          downloadsProvider.overrideWith(() => _EmptyDownloads()),
+          watchHistoryProvider.overrideWith(() => _EmptyHistory()),
+        ],
+      );
+      addTearDown(container.dispose);
 
-    const url = 'https://example.test/anime/lazy';
-    final item = MultimediaItem(
-      title: 'Lazy Anime',
-      url: url,
-      posterUrl: '',
-      contentType: MultimediaContentType.anime,
-      provider: provider.packageName,
-    );
-    // This family is auto-disposed when nobody listens. Keep the tested
-    // controller alive while exercising the two explicit load calls.
-    final subscription = container.listen<DetailsState>(
-      detailsControllerProvider(url),
-      (_, _) {},
-      fireImmediately: true,
-    );
-    addTearDown(subscription.close);
-    final controller = container.read(detailsControllerProvider(url).notifier);
+      const url = 'https://example.test/anime/lazy';
+      final item = MultimediaItem(
+        title: 'Lazy Anime',
+        url: url,
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+        provider: provider.packageName,
+      );
+      // This family is auto-disposed when nobody listens. Keep the tested
+      // controller alive while exercising the two explicit load calls.
+      final subscription = container.listen<DetailsState>(
+        detailsControllerProvider(url),
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(subscription.close);
+      final controller = container.read(
+        detailsControllerProvider(url).notifier,
+      );
 
-    await controller.loadDetails(item);
-    await _flush();
+      await controller.loadDetails(item);
+      await _flush();
 
-    expect(provider.detailsCalls, 1);
-    expect(provider.episodeCalls, 0);
+      expect(provider.detailsCalls, 1);
+      expect(provider.episodeCalls, 0);
 
-    await controller.loadEpisodesOnDemand();
-    expect(provider.episodeCalls, 1);
+      await controller.loadEpisodesOnDemand();
+      expect(provider.episodeCalls, 1);
 
-    await controller.loadEpisodesOnDemand();
-    expect(provider.episodeCalls, 1);
-  });
+      await controller.loadEpisodesOnDemand();
+      expect(provider.episodeCalls, 1);
+    },
+  );
 
   test(
     'details and episodes use the item source instead of the active catalog',
@@ -530,7 +619,12 @@ void main() {
 
   test('inline episodes on single-fetch providers populate immediately without a second fetch', () async {
     final provider = _Provider('anime3rb', [
-      Episode(name: 'Episode 1', url: 'https://anime3rb.com/episode/naruto/1', season: 1, episode: 1),
+      Episode(
+        name: 'Episode 1',
+        url: 'https://anime3rb.com/episode/naruto/1',
+        season: 1,
+        episode: 1,
+      ),
     ]);
     final container = ProviderContainer(
       overrides: [

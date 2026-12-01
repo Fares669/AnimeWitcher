@@ -61,6 +61,18 @@ final class _SignedInAccount extends AnimeWitcherAccountController {
 
   final String? coverUrl;
   final String? photoUrl;
+
+  void syncOnly(int tick) {
+    state = AsyncData(
+      state.requireValue.copyWith(
+        lastSyncAt: DateTime.utc(2025, 1, 1, 0, tick),
+      ),
+    );
+  }
+
+  void publishSignedOut() =>
+      state = const AsyncData(AnimeWitcherAccountSnapshot());
+
   @override
   Future<AnimeWitcherAccountSnapshot> build() async {
     return AnimeWitcherAccountSnapshot(
@@ -422,6 +434,90 @@ void main() {
       }
     });
   }
+
+  testWidgets('the page drag detector stays stable during drawer animation', (
+    tester,
+  ) async {
+    await _pump(tester);
+    final open = find.byKey(const ValueKey('app-side-menu-button'));
+    final previous = debugOnRebuildDirtyWidget;
+    var pageDetectorBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      final widget = element.widget;
+      if (widget is GestureDetector && widget.child is AppSideMenuScope) {
+        pageDetectorBuilds++;
+      }
+      previous?.call(element, builtOnce);
+    };
+    try {
+      await tester.tap(open);
+      await tester.pump();
+      for (var frame = 0; frame < 10; frame++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(_menuShowing(tester), isTrue);
+    debugPrint('Drawer page drag detector builds: $pageDetectorBuilds');
+    expect(pageDetectorBuilds, lessThanOrEqualTo(1));
+  });
+
+  testWidgets('account sync timestamps do not rebuild the drawer rows', (
+    tester,
+  ) async {
+    await _pump(tester, signedIn: true, fixtureCover: '');
+    await tester.tap(find.byKey(const ValueKey('app-side-menu-button')));
+    await tester.pumpAndSettle();
+    final finder = find.byType(AppSideMenuPanel);
+    final container = ProviderScope.containerOf(tester.element(finder));
+    final account = container.read(
+      animeWitcherAccountControllerProvider.notifier,
+    ) as _SignedInAccount;
+    expect(find.text('Viewer'), findsOneWidget);
+    final previous = debugOnRebuildDirtyWidget;
+    var drawerBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is AppSideMenuPanel) drawerBuilds++;
+      previous?.call(element, builtOnce);
+    };
+    try {
+      for (var tick = 0; tick < 12; tick++) {
+        account.syncOnly(tick);
+        await tester.pump();
+      }
+      expect(drawerBuilds, 0);
+      account.publishSignedOut();
+      await tester.pump();
+      expect(drawerBuilds, 1);
+      expect(find.text('تسجيل الدخول'), findsOneWidget);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+  });
+
+  testWidgets('a short drawer lays out only the nearby menu entries', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(400, 440), fillerEntries: 8);
+    await tester.tap(find.byKey(const ValueKey('app-side-menu-button')));
+    await tester.pumpAndSettle();
+    final mountedRows = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return key is ValueKey<String> &&
+          key.value.startsWith('app-side-menu-page-filler-');
+    }, skipOffstage: false);
+    final mountedCount = mountedRows.evaluate().length;
+    debugPrint('Initially mounted drawer filler rows: $mountedCount');
+    expect(mountedCount, lessThan(8));
+    final trailing = find.byKey(const ValueKey('app-side-menu-page-filler-7'));
+    final list = find.descendant(of: _menu, matching: find.byType(ListView));
+    await tester.dragUntilVisible(trailing, list, const Offset(0, -180));
+    await tester.ensureVisible(trailing);
+    await tester.pumpAndSettle();
+    expect(trailing, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('a broken cover keeps the account and menu usable', (
     tester,

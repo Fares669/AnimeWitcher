@@ -186,6 +186,8 @@ abstract class VideoController {
   /// [cancelableNotification] determines whether properties should suppress unchanged notifications.
   /// [distinctNotification] determines whether properties should ignore duplicate listeners.
   /// These behaviors can be controlled independently for each property or globally by calling [setCancelableNotification] or [setDistinctNotification].
+  /// [deferNativeCreation] leaves the native engine unallocated until the
+  /// first source opens. The browser implementation is already lazy.
   factory VideoController({
     String? source,
     double? volume,
@@ -201,8 +203,11 @@ abstract class VideoController {
     Size? maxResolution,
     bool? cancelableNotification,
     bool? distinctNotification,
+    bool deferNativeCreation = false,
   }) {
-    final self = VideoControllerImplementation();
+    final self = VideoControllerImplementation(
+      deferNativeCreation: deferNativeCreation,
+    );
     self.initialize(
       source: source,
       volume: volume,

@@ -986,13 +986,17 @@ class DetailsController extends _$DetailsController {
       final currentItem = state.item;
       if (currentItem == null || currentItem.url != contextItem.url) return;
 
-      final merged = currentItem.copyWith(episodes: enriched);
-      state = state.copyWith(
-        details: state.details.hasValue ? AsyncData(merged) : null,
-        episodes: AsyncData(enriched),
-        item: merged,
-      );
-      _processEpisodes(enriched, merged, isInitial: false);
+      // AniZip returns the input list when artwork and season are unchanged.
+      // Keep late no-ops from rebuilding Details or replacing newer artwork.
+      if (!identical(enriched, currentEpisodes)) {
+        final merged = currentItem.copyWith(episodes: enriched);
+        state = state.copyWith(
+          details: state.details.hasValue ? AsyncData(merged) : null,
+          episodes: AsyncData(enriched),
+          item: merged,
+        );
+        _processEpisodes(enriched, merged, isInitial: false);
+      }
 
       unawaited(
         reconcileEpisodeWatchFor(

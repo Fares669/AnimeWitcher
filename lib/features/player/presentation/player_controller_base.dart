@@ -4266,16 +4266,11 @@ class PlayerController extends Notifier<PlayerState> {
           unawaited(continueNotifier.removeForItem(_item));
           return;
         } else if (currentEpisode != null) {
-          // Find next episode
-          List<Episode> episodes = _item.episodes ?? const <Episode>[];
-          if (currentEpisode.dubStatus != DubStatus.none) {
-            episodes = episodes
-                .where((e) => e.dubStatus == currentEpisode.dubStatus)
-                .toList();
-          }
-          final currentIndex = episodes.indexOf(currentEpisode);
-          if (currentIndex != -1 && currentIndex < episodes.length - 1) {
-            final nextEpisode = episodes[currentIndex + 1];
+          final nextEpisode = nextEpisodeAfterCompleted(
+            _item.episodes,
+            currentEpisode,
+          );
+          if (nextEpisode != null) {
             // Save NEXT episode as current progress (reset to 0)
             continueNotifier.saveProgress(
               _item,

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/legacy.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
+import 'package:video_view/video_view.dart' as vv;
 
 import 'player_pip.dart';
 
@@ -16,6 +17,10 @@ class PlayerPlatformService {
 
   final MethodChannel _pipChannel;
   final bool? _nativePip;
+
+  /// Owns the secondary VideoView controller configuration for the player.
+  vv.VideoController createAdaptiveController() =>
+      vv.VideoController(autoPlay: true, deferNativeCreation: true);
 
   Future<double> getVolumeLevel() async {
     final value = await FlutterVolumeController.getVolume();

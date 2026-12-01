@@ -114,3 +114,18 @@ Episode? episodeAtOffsetInVariant(
   }
   return (previous: previous, next: next, story: story);
 }
+
+/// Chooses the Continue Watching entry after an episode completes.
+/// Match the full episode identity, not only its URL: some providers reuse a
+/// URL for different season/episode numbers in the same catalogue.
+Episode? nextEpisodeAfterCompleted(List<Episode>? episodes, Episode completed) {
+  if (episodes == null) return null;
+  final variant = completed.dubStatus;
+  var foundAnchor = false;
+  for (final episode in episodes) {
+    if (variant != DubStatus.none && episode.dubStatus != variant) continue;
+    if (foundAnchor) return episode;
+    foundAnchor = episode == completed;
+  }
+  return null;
+}

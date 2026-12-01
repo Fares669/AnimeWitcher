@@ -22,9 +22,8 @@ double detailsCharacterRailTitleBlockHeight(
   String title, {
   double maxWidth = double.infinity,
 }) {
-  final style = Theme.of(
-    context,
-  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800);
+  final style = Theme.of(context).textTheme.titleLarge
+      ?.copyWith(fontWeight: FontWeight.w800);
   final painter =
       TextPainter(
         text: TextSpan(text: title, style: style),
@@ -84,22 +83,15 @@ class DetailsCharacterRails extends StatelessWidget {
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
 
-  static List<Actor> mainCast(List<Actor> cast) {
-    return cast
-        .where((actor) => actor.role == 'شخصية رئيسية')
-        .toList(growable: false);
-  }
-
-  static List<Actor> supportingCast(List<Actor> cast) {
-    return cast
-        .where((actor) => actor.role != 'شخصية رئيسية')
-        .toList(growable: false);
-  }
+  static bool isMainCast(Actor actor) => actor.role == 'شخصية رئيسية';
 
   @override
   Widget build(BuildContext context) {
-    final main = mainCast(cast);
-    final supporting = supportingCast(cast);
+    final main = <Actor>[];
+    final supporting = <Actor>[];
+    for (final actor in cast) {
+      (isMainCast(actor) ? main : supporting).add(actor);
+    }
     if (main.isEmpty && supporting.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -225,9 +217,8 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
             widget.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+            style: Theme.of(context).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.w800),
           ),
         ),
         SizedBox(

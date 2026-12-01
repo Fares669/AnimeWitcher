@@ -272,8 +272,9 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
 final mangaHasOwnTabProvider = Provider<bool>((ref) {
   try {
     return !ref
-        .watch(generalSettingsProvider)
-        .hiddenTaskbarItems
+        .watch(
+          generalSettingsProvider.select((state) => state.hiddenTaskbarItems),
+        )
         .contains(TaskbarDestination.manga.id);
   } catch (_) {
     return false;

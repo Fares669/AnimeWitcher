@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 
 import 'package:flutter/services.dart';
@@ -75,8 +76,12 @@ class NextEpisodeOverlay extends StatefulWidget {
 }
 
 class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
-    with TickerProviderStateMixin {
-  late final AnimationController _countdownController;
+    with SingleTickerProviderStateMixin {
+  // Use monotonic elapsed time in production, and honor the fake clock
+  // supplied by the Flutter test zone so timeout/pause behavior is testable.
+  final Stopwatch _countdownClock = identical(clock, const Clock())
+      ? Stopwatch()
+      : clock.stopwatch();
   late final AnimationController _entranceController;
   late final Animation<Offset> _slideAnimation;
   late final Animation<double> _fadeAnimation;
@@ -84,9 +89,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   Timer? _timer;
   bool _completed = false;
   bool _timerPaused = false;
-  double _elapsedFraction = 0.0;
-
-  static const _countdownSecs = 15;
+  static const _countdownDuration = Duration(seconds: 15);
 
   @override
   void initState() {
@@ -118,11 +121,6 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
       ),
     );
 
-    _countdownController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: _countdownSecs),
-    );
-
     if (widget.isPlaying) {
       _startCountdown();
     } else {
@@ -132,10 +130,10 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
 
   void _startCountdown() {
     _timerPaused = false;
-    _countdownController.forward(from: _elapsedFraction);
-    final remaining = _countdownSecs * (1.0 - _elapsedFraction);
+    _countdownClock.start();
+    // Nothing paints countdown progress. A timeout does not need a ticker.
     _timer = Timer(
-      Duration(milliseconds: (remaining * 1000).round()),
+      _countdownDuration - _countdownClock.elapsed,
       _handleTimeout,
     );
   }
@@ -143,8 +141,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   void _pauseCountdown() {
     if (_timerPaused || _completed) return;
     _timerPaused = true;
-    _elapsedFraction = _countdownController.value;
-    _countdownController.stop();
+    _countdownClock.stop();
     _timer?.cancel();
   }
 
@@ -168,7 +165,6 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   @override
   void dispose() {
     _timer?.cancel();
-    _countdownController.dispose();
     _entranceController.dispose();
     _cancelFocusNode.dispose();
     super.dispose();
@@ -178,13 +174,14 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     if (_completed) return;
     _completed = true;
     _timer?.cancel();
-    _countdownController.stop();
+    _countdownClock.stop();
     widget.onPlayNext();
   }
 
   void _handleTimeout() {
     if (_completed) return;
     _completed = true;
+    _countdownClock.stop();
     widget.onPlayNext();
   }
 
@@ -192,7 +189,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     if (_completed) return;
     _completed = true;
     _timer?.cancel();
-    _countdownController.stop();
+    _countdownClock.stop();
     _entranceController.reverse();
   }
 

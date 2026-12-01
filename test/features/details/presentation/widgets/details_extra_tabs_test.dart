@@ -63,9 +63,8 @@ Future<void> _writeShot(WidgetTester tester, String filename, Key key) async {
     );
     final image = await boundary.toImage(pixelRatio: 2);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    File(
-      '${artifacts.path}/$filename',
-    ).writeAsBytesSync(bytes!.buffer.asUint8List());
+    File('${artifacts.path}/$filename')
+        .writeAsBytesSync(bytes!.buffer.asUint8List());
   });
 }
 
@@ -146,7 +145,81 @@ Widget _app(Widget child) {
   );
 }
 
+final class _CountedActor extends Actor {
+  _CountedActor(int index, String value, this.count)
+    : super(id: 'count-$index', name: 'Actor $index', role: value);
+
+  final VoidCallback count;
+
+  @override
+  String? get role {
+    count();
+    return super.role;
+  }
+}
+
 void main() {
+  testWidgets('character rails avoid redundant role reads on initial layout', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var roleReads = 0;
+    const castSize = 120;
+    final cast = [
+      for (var index = 0; index < castSize; index++)
+        _CountedActor(
+          index,
+          index.isEven ? 'شخصية رئيسية' : 'شخصية مساعدة',
+          () => roleReads++,
+        ),
+    ];
+    final castState = ValueNotifier<AsyncValue<List<Actor>>>(
+      const AsyncLoading<List<Actor>>(),
+    );
+    addTearDown(castState.dispose);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<AsyncValue<List<Actor>>>(
+          valueListenable: castState,
+          builder: (_, cast, _) => DetailsExtraTabs(
+            similar: const AsyncData(<MultimediaItem>[]),
+            related: const AsyncData(<MultimediaItem>[]),
+            relatedHasMore: false,
+            cast: cast,
+            onTabBecameVisible: (_) {},
+            onAnimeTap: (_) {},
+            onCharacterTap: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(roleReads, 0);
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    // The app loads cast only after opening this tab.
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    castState.value = AsyncData(cast);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('details-character-rail-Main')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('details-character-rail-Supporting')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    debugPrint('METRIC cast_role_reads=$roleReads cast=$castSize');
+    const stock = bool.fromEnvironment('AW_CAST_ROLE_BASELINE');
+    if (stock) {
+      expect(roleReads, greaterThanOrEqualTo(castSize * 4));
+    } else {
+      expect(roleReads, lessThan(castSize * 4));
+    }
+  });
+
   test(
     'cast strip shows المزيد only when more than 10 characters are fetched',
     () {
@@ -355,9 +428,8 @@ void main() {
       );
       final image = await boundary.toImage(pixelRatio: 2);
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      File(
-        '${artifacts.path}/details_extra_tabs_similar_grid.png',
-      ).writeAsBytesSync(bytes!.buffer.asUint8List());
+      File('${artifacts.path}/details_extra_tabs_similar_grid.png')
+          .writeAsBytesSync(bytes!.buffer.asUint8List());
     });
   });
 
@@ -951,9 +1023,8 @@ void main() {
         );
         final image = await boundary.toImage(pixelRatio: 2);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-        File(
-          '${artifacts.path}/details_extra_tabs_related_empty.png',
-        ).writeAsBytesSync(bytes!.buffer.asUint8List());
+        File('${artifacts.path}/details_extra_tabs_related_empty.png')
+            .writeAsBytesSync(bytes!.buffer.asUint8List());
       });
     },
   );

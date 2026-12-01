@@ -124,7 +124,8 @@ class VideoControllerImplementation extends VideoController {
   var _seeking = false;
   var _loading = false;
 
-  VideoControllerImplementation() : super.create();
+  VideoControllerImplementation({bool deferNativeCreation = false})
+    : super.create();
 
   @override
   dispose() {

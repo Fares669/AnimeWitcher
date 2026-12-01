@@ -128,8 +128,10 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }) {
     final cast = widget.cast.asData?.value;
     if (cast == null || cast.isEmpty) return gridHeight;
-    final hasMain = DetailsCharacterRails.mainCast(cast).isNotEmpty;
-    final hasSupporting = DetailsCharacterRails.supportingCast(cast).isNotEmpty;
+    final hasMain = cast.any(DetailsCharacterRails.isMainCast);
+    final hasSupporting = cast.any(
+      (actor) => !DetailsCharacterRails.isMainCast(actor),
+    );
     if (!hasMain && !hasSupporting) return gridHeight;
     return detailsCharacterRailsHeight(
       context,

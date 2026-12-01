@@ -160,6 +160,56 @@ void _mockVolume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('autoplay waits without scheduling idle frames and can pause', (
+    tester,
+  ) async {
+    _wide(tester);
+    final playing = ValueNotifier(true);
+    addTearDown(playing.dispose);
+    var played = 0;
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<bool>(
+          valueListenable: playing,
+          builder: (_, isPlaying, _) => Stack(
+            children: [
+              NextEpisodeOverlay(
+                nextEpisodeTitle: _nextTitle,
+                isPlaying: isPlaying,
+                onPlayNext: () => played++,
+                onDismiss: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // Complete the visible 400ms entrance. The auto-advance countdown is
+    // invisible and must not keep requesting frames over the video.
+    await tester.pump(const Duration(milliseconds: 500));
+    var scheduled = 0;
+    for (var i = 0; i < 20; i++) {
+      if (tester.binding.hasScheduledFrame) scheduled++;
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    debugPrint('METRIC playback_autoplay_countdown_frames=$scheduled');
+    playing.value = false;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 20));
+    expect(played, 0);
+
+    playing.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 13499));
+    expect(played, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(played, 1);
+    await tester.pump(const Duration(seconds: 20));
+    expect(played, 1);
+    expect(scheduled, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('TV prompt releases its borrowed Play Now focus callbacks', (
     tester,
   ) async {

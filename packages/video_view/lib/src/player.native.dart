@@ -22,10 +22,19 @@ class VideoControllerImplementation extends VideoController {
 
   StreamSubscription? _eventSubscription;
   String? _source;
+  ({String method, Map<String, Object> arguments})? _pendingOpen;
+  bool _creatingNative = false;
   var _seeking = false;
   var _position = 0;
 
-  VideoControllerImplementation() : super.create() {
+  VideoControllerImplementation({bool deferNativeCreation = false})
+    : super.create() {
+    if (!deferNativeCreation) _startNativeCreation();
+  }
+
+  void _startNativeCreation() {
+    if (disposed || _id != null || _creatingNative) return;
+    _creatingNative = true;
     if (kDebugMode && !_detectorStarted) {
       _detectorStarted = true;
       final receivePort = ReceivePort();
@@ -38,13 +47,10 @@ class VideoControllerImplementation extends VideoController {
         debugName: 'Video_view restart detector',
       );
     }
-    _methodChannel.invokeMethod('create').then((value) {
+    unawaited(_methodChannel.invokeMethod<Object?>('create').then<void>((value) {
+      _creatingNative = false;
       if (value is! Map) {
-        if (!disposed) {
-          _source = null;
-          loading.value = false;
-          error.value = 'unsupported';
-        }
+        _failNativeCreation();
       } else if (disposed) {
         _methodChannel.invokeMethod('dispose', value['id']);
       } else {
@@ -152,8 +158,10 @@ class VideoControllerImplementation extends VideoController {
                 }
               }
             });
-        if (_source != null) {
-          open(_source!);
+        final pending = _pendingOpen;
+        _pendingOpen = null;
+        if (pending != null) {
+          _dispatchNativeOpen(pending);
           if (_position > 0) {
             seekTo(_position);
           }
@@ -187,7 +195,17 @@ class VideoControllerImplementation extends VideoController {
           _setKeepScreenOn();
         }
       }
-    });
+    }, onError: (Object _, StackTrace _) => _failNativeCreation()));
+  }
+
+  void _failNativeCreation() {
+    _creatingNative = false;
+    if (disposed) return;
+    _source = null;
+    _pendingOpen = null;
+    _position = 0;
+    loading.value = false;
+    error.value = 'unsupported';
   }
 
   @override
@@ -198,6 +216,7 @@ class VideoControllerImplementation extends VideoController {
       // event arrives between super.dispose() and the cancel call it would
       // try to write to already-disposed notifiers.
       _eventSubscription?.cancel();
+      _pendingOpen = null;
       super.dispose();
       if (_id != null) {
         _methodChannel.invokeMethod('dispose', _id);
@@ -209,6 +228,8 @@ class VideoControllerImplementation extends VideoController {
   close() {
     if (!disposed) {
       _source = null;
+      _pendingOpen = null;
+      _position = 0;
       if (_id != null && (playbackState.value != .closed || loading.value)) {
         _methodChannel.invokeMethod('close', _id);
         _close();
@@ -218,48 +239,77 @@ class VideoControllerImplementation extends VideoController {
   }
 
   @override
-  open(source, {Map<String, String>? headers, String? drmKey, String? drmKid}) {
-    if (!disposed) {
-      _source = source;
-      if (_id != null) {
-        error.value = null;
-        _close();
-        _methodChannel.invokeMethod('open', {
-          'id': _id,
-          'value': source,
-          if (headers != null && headers.isNotEmpty) 'headers': headers,
-          ...drmKey == null ? const {} : {'drmKey': drmKey},
-          ...drmKid == null ? const {} : {'drmKid': drmKid},
-        });
-      }
-      loading.value = true;
-    }
-  }
+  void open(
+    String source, {
+    Map<String, String>? headers,
+    String? drmKey,
+    String? drmKid,
+  }) => _openNative(
+    'open',
+    source,
+    headers: headers,
+    drmKey: drmKey,
+    drmKid: drmKid,
+  );
 
   @override
-  openWithSubtitles(
-    source, {
+  void openWithSubtitles(
+    String source, {
+    Map<String, String>? headers,
+    List<SubtitleTrackConfig>? subtitles,
+    String? drmKey,
+    String? drmKid,
+  }) => _openNative(
+    'openWithSubtitles',
+    source,
+    headers: headers,
+    subtitles: subtitles ?? const [],
+    drmKey: drmKey,
+    drmKid: drmKid,
+  );
+
+  void _openNative(
+    String method,
+    String source, {
     Map<String, String>? headers,
     List<SubtitleTrackConfig>? subtitles,
     String? drmKey,
     String? drmKid,
   }) {
-    if (!disposed) {
-      _source = source;
-      if (_id != null) {
-        error.value = null;
-        _close();
-        _methodChannel.invokeMethod('openWithSubtitles', {
-          'id': _id,
-          'value': source,
-          if (headers != null && headers.isNotEmpty) 'headers': headers,
-          ...drmKey == null ? const {} : {'drmKey': drmKey},
-          ...drmKid == null ? const {} : {'drmKid': drmKid},
-          'subtitles': subtitles?.map((s) => s.toMap()).toList() ?? [],
-        });
-      }
+    if (disposed) return;
+    _source = source;
+    final request = (
+      method: method,
+      arguments: <String, Object>{
+        'value': source,
+        if (headers != null && headers.isNotEmpty) 'headers': Map.of(headers),
+        if (drmKey != null) 'drmKey': drmKey,
+        if (drmKid != null) 'drmKid': drmKid,
+        if (subtitles != null)
+          'subtitles': subtitles.map((subtitle) => subtitle.toMap()).toList(),
+      },
+    );
+    if (_id == null) {
+      // The first open can precede the native ID. Keep the latest request's
+      // complete options, not just its URL.
+      _pendingOpen = request;
       loading.value = true;
+      _startNativeCreation();
+      return;
     }
+    _dispatchNativeOpen(request);
+  }
+
+  void _dispatchNativeOpen(
+    ({String method, Map<String, Object> arguments}) request,
+  ) {
+    error.value = null;
+    _close();
+    _methodChannel.invokeMethod(request.method, {
+      'id': _id,
+      ...request.arguments,
+    });
+    loading.value = true;
   }
 
   @override
