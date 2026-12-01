@@ -164,8 +164,17 @@ class LibraryTitleQuery {
 
   /// If each old word occurs inside a new word, every new match must have
   /// been an old match. Widening or replacing a term may restore other titles.
-  bool narrows(LibraryTitleQuery previous) =>
-      previous._words.every((old) => _words.any((word) => word.contains(old)));
+  bool narrows(LibraryTitleQuery previous) {
+    final words = _words;
+    oldTerms:
+    for (final old in previous._words) {
+      for (final word in words) {
+        if (word.contains(old)) continue oldTerms;
+      }
+      return false;
+    }
+    return true;
+  }
 
   List<MultimediaItem> filter(Iterable<MultimediaItem> items) {
     if (_words.isEmpty) return items.toList();

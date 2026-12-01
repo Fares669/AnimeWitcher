@@ -9,12 +9,24 @@ import 'package:flutter/foundation.dart';
 /// Large static images may temporarily keep their full-size native upload
 /// buffers alive even when their final decoded target is a small thumbnail.
 class PosterDecodeQueue {
-  PosterDecodeQueue({this.concurrency = 4}) {
+  PosterDecodeQueue({int concurrency = _normalConcurrency})
+    : _concurrency = concurrency {
     if (concurrency < 1) throw ArgumentError.value(concurrency, 'concurrency');
   }
 
+  static const _normalConcurrency = 4;
+  static const _lowRamConcurrency = 2;
   static final shared = PosterDecodeQueue();
-  final int concurrency;
+
+  static void configureSharedMemoryClass({required bool lowRamAndroid}) {
+    shared._concurrency = lowRamAndroid
+        ? _lowRamConcurrency
+        : _normalConcurrency;
+    shared._grantAvailable();
+  }
+
+  int _concurrency;
+  int get concurrency => _concurrency;
   final Queue<_DecodePermit> _waiting = Queue<_DecodePermit>();
   int _active = 0;
 
@@ -37,13 +49,18 @@ class PosterDecodeQueue {
 
   void _releaseSlot() {
     _active--;
-    if (_waiting.isEmpty) return;
-    final next = _waiting.removeFirst();
-    // Reserve the transferred slot before completing the future. A newcomer
-    // must not overtake this waiter or oversubscribe the native decode limit.
-    _active++;
-    next._state = _PermitState.reserved;
-    next._ready.complete();
+    _grantAvailable();
+  }
+
+  void _grantAvailable() {
+    // Shrinking the budget lets existing native work finish. An increase or
+    // release reserves available permits for queued images before newcomers.
+    while (_active < _concurrency && _waiting.isNotEmpty) {
+      final next = _waiting.removeFirst();
+      _active++;
+      next._state = _PermitState.reserved;
+      next._ready.complete();
+    }
   }
 }
 

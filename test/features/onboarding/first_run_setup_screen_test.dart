@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -57,6 +59,18 @@ class _TaskbarStorage extends MemoryStorageService {
   @override
   Future<void> setPlayerSetting(String key, dynamic value) async =>
       player[key] = value;
+}
+
+class _BlockedTaskbarStorage extends _TaskbarStorage {
+  final heldWrites = <Completer<void>>[];
+
+  @override
+  Future<void> setTaskbarOrder(List<String> value) async {
+    final write = Completer<void>();
+    heldWrites.add(write);
+    await write.future;
+    await super.setTaskbarOrder(value);
+  }
 }
 
 class _SetupAccount extends AnimeWitcherAccountController {
@@ -305,6 +319,39 @@ void main() {
     await pumpAt(tester, const Size(1280, 800));
     final seen = await walkSteps(tester);
     expect(seen.last, 'الحساب');
+  });
+
+  testWidgets('rapid Finish taps only start one settings transaction', (
+    tester,
+  ) async {
+    final storage = _BlockedTaskbarStorage();
+    await pumpAt(tester, const Size(1280, 800), storage: storage);
+    final screen = find.byType(FirstRunSetupScreen);
+    final container = ProviderScope.containerOf(tester.element(screen));
+    final initialTab = container.read(mangaHasOwnTabProvider);
+    final manga = find.byKey(const ValueKey<String>('setup-manga-own-tab'));
+    await tester.ensureVisible(manga);
+    await tester.pumpAndSettle();
+    await tester.tap(manga);
+    await tester.pumpAndSettle();
+    await walkSteps(tester);
+    final finish = find.text('ابدأ المشاهدة');
+    for (var index = 0; index < 4; index++) {
+      await tester.tap(finish);
+      await tester.pump();
+    }
+    final writes = storage.heldWrites.length;
+    expect(container.read(mangaHasOwnTabProvider), initialTab);
+    debugPrint('NAV0775 setup_finish_taps=4 pending_taskbar_writes=$writes');
+    const stock = bool.fromEnvironment('NAV_BATCH22_STOCK');
+    expect(writes, stock ? 4 : 1);
+    // Let the first transaction finish. In stock, leave the redundant three
+    // held to isolate the measured duplicate starts from subsequent pops.
+    storage.heldWrites.first.complete();
+    await tester.pumpAndSettle();
+    expect(container.read(mangaHasOwnTabProvider), !initialTab);
+    expect(storage.strings[FirstRunSetup.storageKey], 'done');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('the manga switch in setup takes effect when setup finishes', (

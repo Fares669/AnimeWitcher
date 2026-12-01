@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <limits.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 #pragma comment(lib, "ole32.lib")
@@ -231,6 +233,48 @@ static bool decode_bmp_region(BmpDecoderContext* ctx, int left, int top, int rig
     if (dest_width <= 0 || dest_height <= 0) return false;
 
     int row_stride = ctx->width * 4;
+
+    // Full-width unscaled pixels arrive in file order. Reuse a limited
+    // input block and write the converted display rows once; reversing
+    // the destination order handles a bottom-up BMP without random I/O.
+    if (sample_size == 1 && left == 0 && right == ctx->width &&
+        row_stride > 0 && dest_height >= 32 && ctx->pixel_offset >= 0) {
+        const int row = ctx->is_top_down ? top : ctx->height - bottom;
+        const int last = row + dest_height - 1;
+        const size_t stride = (size_t)row_stride;
+        int batch = 32768 / row_stride;
+        if (batch > dest_height) batch = dest_height;
+        if (batch >= 2 && row >= 0 &&
+            last <= (LONG_MAX - ctx->pixel_offset) / row_stride &&
+            (size_t)dest_height <= SIZE_MAX / stride) {
+            auto* input = (unsigned char*)malloc(stride * batch);
+            if (input) {
+                const long offset = (long)ctx->pixel_offset + (long)row * row_stride;
+                bool ok = fseek(ctx->file, offset, SEEK_SET) == 0;
+                for (int consumed = 0; ok && consumed < dest_height;) {
+                    int take = dest_height - consumed;
+                    if (take > batch) take = batch;
+                    ok = fread(input, stride, take, ctx->file) == (size_t)take;
+                    if (!ok) break;
+                    for (int local = 0; local < take; local++) {
+                        const int y = consumed + local;
+                        const int target = ctx->is_top_down ? y : (dest_height - 1 - y);
+                        const auto* src = input + (size_t)local * stride;
+                        auto* dst = out_rgba_buffer + (size_t)target * stride;
+                        for (size_t x = 0; x < stride; x += 4) {
+                            dst[x] = src[x + 2];
+                            dst[x + 1] = src[x + 1];
+                            dst[x + 2] = src[x];
+                            dst[x + 3] = src[x + 3];
+                        }
+                    }
+                    consumed += take;
+                }
+                free(input);
+                return ok;
+            }
+        }
+    }
 
     // Allocate a single row buffer — one fseek + fread per row instead of per pixel.
     // This reduces syscall overhead from O(w*h) to O(h), giving 10-100× speedup.

@@ -148,6 +148,30 @@ void _expectImagePath(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('a constrained Android profile queues resized catalog posters', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0088_BASELINE');
+    _configure(tester, size: const Size(400, 600), highQuality: true);
+    configureArtworkMemoryClass(lowRamAndroid: true);
+    try {
+      expect(
+        PaintingBinding.instance.imageCache.maximumSizeBytes,
+        96 * 1024 * 1024,
+      );
+      await _seedDecodedPoster(_url, width: 384);
+      await tester.pumpWidget(_app(_card()));
+      final mountedPoster = tester.widget<FallbackPosterImage>(
+        find.byType(FallbackPosterImage),
+      );
+      expect(mountedPoster.memCacheWidth, 384);
+      expect(mountedPoster.queueStaticPosterDecode, !baseline);
+      _expectImagePath(tester, queued: !baseline, decodeWidth: 384);
+    } finally {
+      configureArtworkMemoryClass(lowRamAndroid: false);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   late Directory directory;
   late PathProviderPlatform originalPaths;
 

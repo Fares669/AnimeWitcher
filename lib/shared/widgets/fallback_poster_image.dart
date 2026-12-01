@@ -79,7 +79,8 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
   /// [memCacheWidth] remains an upper bound if supplied.
   final Size? coverDecodeSize;
 
-  /// Opt-in for standard-quality desktop cards, not heroes or the player.
+  /// Opt-in for catalog cards that use a bounded native decode budget, not
+  /// heroes or the player.
   final bool queueStaticPosterDecode;
   final FilterQuality filterQuality;
   final Duration fadeInDuration;

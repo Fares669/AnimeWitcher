@@ -113,11 +113,11 @@ List<TaskbarDestination> normalizeTaskbarOrder(Iterable<String> storedIds) {
 }
 
 Set<String> normalizeHiddenTaskbarItems(Iterable<String> storedIds) {
-  final valid = TaskbarDestination.values.map((value) => value.id).toSet();
   return Set<String>.unmodifiable(
-    storedIds.where(
-      (id) => id != TaskbarDestination.settings.id && valid.contains(id),
-    ),
+    storedIds.where((id) {
+      final destination = taskbarDestinationFromId(id);
+      return destination != null && destination != TaskbarDestination.settings;
+    }),
   );
 }
 

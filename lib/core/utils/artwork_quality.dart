@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import '../network/poster_cache.dart';
+import '../network/poster_decode_queue.dart';
+
 /// Whether artwork uses its high-quality source and display budget.
 ///
 /// Image widgets are leaves spread across every feature, so the switch lives in
@@ -12,10 +15,15 @@ final ValueNotifier<bool> highQualityArtwork = ValueNotifier<bool>(true);
 
 bool _androidLowRam = false;
 
+/// The startup device profile, not a Flutter platform-name heuristic.
+bool get artworkUsesLowRamAndroid => _androidLowRam;
+
 /// Android reports this memory class through the existing device profile.
 void configureArtworkMemoryClass({required bool lowRamAndroid}) {
   if (_androidLowRam == lowRamAndroid) return;
   _androidLowRam = lowRamAndroid;
+  PosterDecodeQueue.configureSharedMemoryClass(lowRamAndroid: lowRamAndroid);
+  configurePosterWarmMemoryClass(lowRamAndroid: lowRamAndroid);
   _sizeArtworkCache(highQualityArtwork.value);
 }
 

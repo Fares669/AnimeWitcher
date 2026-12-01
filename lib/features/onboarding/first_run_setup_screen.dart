@@ -90,6 +90,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   late FillerBehaviour _filler;
   late bool _mangaTab;
   int _index = 0;
+  bool _finishing = false;
 
   /// Desktops and tablets choose among three layouts; phones have one.
   bool get _isDesktop => appLayoutsAvailable(context);
@@ -129,6 +130,16 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   }
 
   Future<void> _finish() async {
+    if (_finishing) return;
+    _finishing = true;
+    try {
+      await _saveChoicesAndFinish();
+    } finally {
+      _finishing = false;
+    }
+  }
+
+  Future<void> _saveChoicesAndFinish() async {
     // Held before the awaits below: the download outlives this screen, so it
     // is started on the app's container rather than on this widget.
     final container = ProviderScope.containerOf(context, listen: false);

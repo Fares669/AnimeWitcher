@@ -158,12 +158,25 @@ class _LazyTabChildState extends State<LazyTabChild> {
   void initState() {
     super.initState();
     _visited = _isReached;
-    widget.controller.animation?.addListener(_handleAnimationTick);
+    if (!_visited) widget.controller.animation?.addListener(_handleAnimationTick);
+  }
+
+  @override
+  void didUpdateWidget(covariant LazyTabChild oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_visited ||
+        (identical(oldWidget.controller, widget.controller) &&
+            oldWidget.index == widget.index)) {
+      return;
+    }
+    oldWidget.controller.animation?.removeListener(_handleAnimationTick);
+    _visited = _isReached;
+    if (!_visited) widget.controller.animation?.addListener(_handleAnimationTick);
   }
 
   @override
   void dispose() {
-    widget.controller.animation?.removeListener(_handleAnimationTick);
+    if (!_visited) widget.controller.animation?.removeListener(_handleAnimationTick);
     super.dispose();
   }
 
@@ -177,7 +190,8 @@ class _LazyTabChildState extends State<LazyTabChild> {
   }
 
   void _handleAnimationTick() {
-    if (_visited || !_isReached) return;
+    if (!_isReached) return;
+    widget.controller.animation?.removeListener(_handleAnimationTick);
     setState(() => _visited = true);
   }
 

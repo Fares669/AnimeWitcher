@@ -6,7 +6,7 @@ import 'dart:collection';
 final class PosterWarmQueue {
   PosterWarmQueue({required this.fetch, required this.isBlocked});
 
-  static const _maxWorkers = 3;
+  static const _normalWorkers = 3;
   static const _maxPending = 72;
   // Warming is only an optimization, not the disk cache. Remember recent
   // attempts without pinning every URL ever visited by the process.
@@ -18,6 +18,19 @@ final class PosterWarmQueue {
   final Set<String> _admitted = <String>{};
   final Set<String> _recent = <String>{};
   int _active = 0;
+  int _workerLimit = _normalWorkers;
+
+  void configureMemoryClass({required bool lowRamAndroid}) {
+    _workerLimit = lowRamAndroid ? 1 : _normalWorkers;
+    _startWaitingWorkers();
+  }
+
+  void _startWaitingWorkers() {
+    while (_active < _workerLimit && _pending.isNotEmpty) {
+      _active++;
+      unawaited(_work());
+    }
+  }
 
   void enqueue(Iterable<String> urls, {int limit = 24}) {
     var accepted = 0;
@@ -38,7 +51,7 @@ final class PosterWarmQueue {
       }
       _admitted.add(url);
       accepted++;
-      if (_active >= _maxWorkers) {
+      if (_active >= _workerLimit) {
         _pending.addLast(url);
         continue;
       }
@@ -63,7 +76,10 @@ final class PosterWarmQueue {
 
   Future<void> _work({String? immediate}) async {
     try {
-      while (immediate != null || _pending.isNotEmpty) {
+      // If the budget shrank during a fetch, let excess workers retire
+      // rather than holding their places and starting another transfer.
+      while (_active <= _workerLimit &&
+          (immediate != null || _pending.isNotEmpty)) {
         final checkedThisTurn = immediate != null;
         final url = immediate ?? _pending.removeFirst();
         immediate = null;
@@ -83,6 +99,7 @@ final class PosterWarmQueue {
       }
     } finally {
       _active--;
+      _startWaitingWorkers();
     }
   }
 }

@@ -27,6 +27,10 @@ final _posterWarmQueue = PosterWarmQueue(
   isBlocked: (url) => malArtworkUnreachable.value && isMalArtworkUrl(url),
 );
 
+/// Constrains speculative reads only; direct image loads own their requests.
+void configurePosterWarmMemoryClass({required bool lowRamAndroid}) =>
+    _posterWarmQueue.configureMemoryClass(lowRamAndroid: lowRamAndroid);
+
 /// Warms posters across rows without filling the shared download queue.
 /// Recent URLs are not attempted again; cards handle retries.
 void warmPosters(Iterable<String> urls, {int limit = 24}) =>

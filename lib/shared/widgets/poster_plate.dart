@@ -67,8 +67,8 @@ class PosterPlate extends StatelessWidget {
   }
 }
 
-/// All three layers cover the same rectangle. Paint them without adding two
-/// extra widgets, elements and render boxes for every loading card.
+/// Composite the base and two highlights in one box painter without adding
+/// extra widgets, elements or render boxes for every loading card.
 class _PlateDecoration extends Decoration {
   const _PlateDecoration({
     required this.base,
@@ -94,9 +94,28 @@ class _PlateDecoration extends Decoration {
       base.createShader(rect),
       outerGlow.createShader(rect),
       innerGlow.createShader(rect),
+      _glowBounds(outerGlow, rect),
+      _glowBounds(innerGlow, rect),
     );
     if (!kIsWeb) _recentShaders[this] = WeakReference(created);
     return created;
+  }
+
+  static Rect _glowBounds(RadialGradient glow, Rect rect) {
+    if (kIsWeb ||
+        rect.isEmpty ||
+        glow.tileMode != TileMode.clamp ||
+        glow.focal != null ||
+        glow.transform != null ||
+        glow.colors.last.a != 0) {
+      return rect;
+    }
+    // Outside a clamped, transparent outer stop the old pass paints nothing.
+    // Pad the same shader radius by one logical pixel for fractional edges.
+    return Rect.fromCircle(
+      center: glow.center.resolve(null).withinRect(rect),
+      radius: glow.radius * rect.shortestSide + 1,
+    ).intersect(rect);
   }
 
   @override
@@ -104,12 +123,21 @@ class _PlateDecoration extends Decoration {
 }
 
 class _PlateShaders {
-  const _PlateShaders(this.rect, this.base, this.outer, this.inner);
+  const _PlateShaders(
+    this.rect,
+    this.base,
+    this.outer,
+    this.inner,
+    this.outerBounds,
+    this.innerBounds,
+  );
 
   final Rect rect;
   final Shader base;
   final Shader outer;
   final Shader inner;
+  final Rect outerBounds;
+  final Rect innerBounds;
 }
 
 class _PlatePainter extends BoxPainter {
@@ -136,8 +164,8 @@ class _PlatePainter extends BoxPainter {
       canvas.translate(offset.dx, offset.dy);
     }
     canvas.drawRect(rect, _paint..shader = shaders.base);
-    canvas.drawRect(rect, _paint..shader = shaders.outer);
-    canvas.drawRect(rect, _paint..shader = shaders.inner);
+    canvas.drawRect(shaders.outerBounds, _paint..shader = shaders.outer);
+    canvas.drawRect(shaders.innerBounds, _paint..shader = shaders.inner);
     if (translated) canvas.restore();
   }
 }
