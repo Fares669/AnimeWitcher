@@ -165,6 +165,31 @@ class _CapabilityProbeSource extends _FakeHomeSource {
   }
 }
 
+class _HeldNativeHome extends _FakeHomeSource {
+  final release = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async {
+    calls++;
+    await release.future;
+    return super.getHome();
+  }
+}
+
+class _HeldSecondaryEpisodes extends _CapabilityProbeSource {
+  _HeldSecondaryEpisodes(super.packageName);
+
+  final release = Completer<void>();
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>> getLatestHomeEpisodes() async {
+    latestRequests++;
+    await release.future;
+    return MapEntry('الحلقات الجديدة', [_item('Secondary $packageName')]);
+  }
+}
+
 class _EmptyContinueWatching extends ContinueWatchingNotifier {
   @override
   List<HistoryItem> build() => const <HistoryItem>[];
@@ -184,8 +209,9 @@ Widget _app({
   List<AnimeWitcherProvider> otherSources = const [],
   bool mangaOnOwnTab = false,
   Future<DeviceProfile>? profile,
+  _FakeHomeSource? nativeSource,
 }) {
-  final source = _FakeHomeSource();
+  final source = nativeSource ?? _FakeHomeSource();
   final storage = MemoryStorageService();
   return ProviderScope(
     overrides: [
@@ -483,6 +509,57 @@ void main() {
     expect(initialCapabilityReads, 0);
     expect(totalCapabilityReads, 0);
   });
+
+  testWidgets(
+    'hidden secondary episodes warm without rebuilding the Home loader',
+    (tester) async {
+      const baseline = bool.fromEnvironment('NAV_MEASURE_0779_BASELINE');
+      await tester.binding.setSurfaceSize(const Size(430, 2500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final primary = _HeldNativeHome();
+      final sources = [
+        for (var index = 0; index < 3; index++)
+          _HeldSecondaryEpisodes('held-$index'),
+      ];
+      await tester.pumpWidget(
+        _app(nativeSource: primary, otherSources: sources, mangaOnOwnTab: true),
+      );
+      await tester.pump();
+      expect(primary.calls, 1);
+      expect(find.byType(HomeHeroCarousel), findsNothing);
+      final settings = ProviderScope.containerOf(
+        tester.element(find.byType(HomeScreen)),
+      ).read(latestEpisodesSettingsProvider.notifier);
+      for (final source in sources) {
+        await settings.setEnabled(source.packageName, true);
+      }
+      await tester.pump();
+      await tester.pump();
+      expect(sources.map((source) => source.latestRequests), everyElement(1));
+      int capabilityTotal() =>
+          sources.fold(0, (total, source) => total + source.capabilityReads);
+      final before = capabilityTotal();
+      for (final source in sources) {
+        source.release.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(HomeHeroCarousel), findsNothing);
+      }
+      final released = capabilityTotal() - before;
+      debugPrint('NAV0779 loading capability_reads=$released');
+      expect(released, baseline ? greaterThanOrEqualTo(9) : 0);
+      primary.release.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeHeroCarousel), findsOneWidget);
+      for (final source in sources) {
+        expect(
+          find.text('أحدث الحلقات (${source.packageName})'),
+          findsOneWidget,
+        );
+        expect(source.latestRequests, 1);
+      }
+    },
+  );
 
   testWidgets('optional latest episodes follow the active rail and source', (
     tester,

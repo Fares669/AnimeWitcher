@@ -526,23 +526,35 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ? const <AnimeWitcherProvider>[]
         : ref.watch(extensionManagerProvider);
     final activeId = activeProvider.packageName;
-    final secondaryEpisodeRails = <Widget>[
-      for (final source in secondarySources)
-        if (source.packageName case final id
-            when id != activeId &&
-                secondaryEnabled.contains(id) &&
-                source.supportedTypes.contains(ProviderType.anime))
-          if (ref.watch(secondaryLatestEpisodesProvider(source)).value
-              case final entry? when entry.value.isNotEmpty)
-            _buildMediaSection(
-              context,
-              source,
-              entry.key,
-              entry.value,
-              title: 'أحدث الحلقات (${source.name})',
-              forcePortrait: isLatestAddedSectionTitle(entry.key),
-            ),
-    ];
+    final showSecondaryRails = state is HomeSuccess;
+    final secondaryEpisodeRails = <Widget>[];
+    for (final source in secondarySources) {
+      final id = source.packageName;
+      if (id == activeId ||
+          !secondaryEnabled.contains(id) ||
+          !source.supportedTypes.contains(ProviderType.anime)) {
+        continue;
+      }
+      final provider = secondaryLatestEpisodesProvider(source);
+      if (!showSecondaryRails) {
+        // Keep the existing request warm, but do not rebuild an unrelated
+        // loading or error surface when a hidden rail becomes ready.
+        ref.listen(provider, (_, _) {});
+        continue;
+      }
+      final entry = ref.watch(provider).value;
+      if (entry == null || entry.value.isEmpty) continue;
+      secondaryEpisodeRails.add(
+        _buildMediaSection(
+          context,
+          source,
+          entry.key,
+          entry.value,
+          title: 'أحدث الحلقات (${source.name})',
+          forcePortrait: isLatestAddedSectionTitle(entry.key),
+        ),
+      );
+    }
 
     return switch (state) {
       HomeLoading() => _withGradientEdgeHint(
