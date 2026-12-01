@@ -314,6 +314,7 @@ class DownloadUrlRefresher {
     if (provider == null) return null;
     provider.prepareForNetworkRetry();
 
+    StreamResult? refreshed;
     List<StreamResult> latest = const <StreamResult>[];
     try {
       final sources = await provider.loadDownloadStreamSources(
@@ -321,13 +322,19 @@ class DownloadUrlRefresher {
       );
       final selected = _bestStreamMatch(sources, descriptor);
       if (selected != null) {
-        latest = selected.requiresResolution
-            ? await provider.loadDownloadStreams(selected.url)
-            : <StreamResult>[selected];
+        if (selected.requiresResolution) {
+          latest = await provider.loadDownloadStreams(selected.url);
+        } else if (selected.runtimeType == StreamResult) {
+          // A concrete, already playable match cannot change its source or
+          // quality. Only resolved results and custom subtypes need ranking.
+          refreshed = selected;
+        } else {
+          latest = <StreamResult>[selected];
+        }
       }
     } catch (_) {}
 
-    var refreshed = _bestStreamMatch(latest, descriptor);
+    refreshed ??= _bestStreamMatch(latest, descriptor);
     if (_usableRefreshedStream(refreshed, currentUrl)) {
       return _refreshedDownloadUrl(refreshed!);
     }

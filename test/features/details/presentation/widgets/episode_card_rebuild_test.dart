@@ -113,6 +113,94 @@ class _CountedMarks extends EpisodeWatchRepository {
 }
 
 void main() {
+  testWidgets('stable episode labels survive live watch updates and invalidate individually',
+      (tester) async {
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        downloadsProvider.overrideWith(_Downloads.new),
+        watchHistoryProvider.overrideWith(_History.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        detailsControllerProvider.overrideWith2((_) => _Details()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final show = MultimediaItem(title: 'Anime', url: 'show://labels', posterUrl: '');
+    const url = 'episode://stable';
+    final rows = [
+      Episode(name: 'رحلة البداية', url: url, episode: 2),
+      Episode(name: 'الفصل الثاني', url: url, episode: 2),
+      Episode(
+        name: 'الفصل الثاني',
+        url: url,
+        episode: 2,
+        serverName: '  الحلقة ٠٢ / النسخة الثانية  ',
+      ),
+      Episode(name: 'الفصل الثاني', url: url, episode: 2),
+      Episode(name: 'الفصل الثاني', url: url, episode: 7),
+      Episode(name: 'الفصل الثاني', url: url, episode: 7, isFinal: true),
+      Episode(name: 'Episode 7', url: url, episode: 7, isFinal: true),
+    ];
+    final current = ValueNotifier<int>(0);
+    addTearDown(current.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: ValueListenableBuilder<int>(
+              valueListenable: current,
+              builder: (_, index, _) =>
+                  EpisodeCard(episode: rows[index], parentItem: show),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('رحلة البداية'), findsOneWidget);
+    expect(find.text('حلقة 2'), findsOneWidget);
+    var bodies = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is EpisodeCard) bodies++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    debugPrintSynchronously('DETAILS0250 HOT_BEGIN');
+    for (var index = 0; index < 8; index++) {
+      container.read(episodeWatchRevisionProvider.notifier).bump();
+      await tester.pumpAndSettle();
+    }
+    debugPrintSynchronously('DETAILS0250 HOT_END');
+    expect(bodies, 8);
+    debugOnRebuildDirtyWidget = null;
+    expect(find.text('رحلة البداية'), findsOneWidget);
+    expect(find.text('حلقة 2'), findsOneWidget);
+    final labels = [
+      ('حلقة 2', 'الفصل الثاني'),
+      ('  الحلقة ٠٢ / النسخة الثانية  ', 'الفصل الثاني'),
+      ('حلقة 2', 'الفصل الثاني'),
+      ('حلقة 7', 'الفصل الثاني'),
+      ('حلقة 7 والأخيرة', 'الفصل الثاني'),
+      ('حلقة 7 والأخيرة', null),
+    ];
+    for (var index = 0; index < labels.length; index++) {
+      current.value = index + 1;
+      await tester.pumpAndSettle();
+      final (primary, secondary) = labels[index];
+      expect(find.text(primary), findsOneWidget);
+      expect(find.text('رحلة البداية'), findsNothing);
+      if (secondary != null) {
+        expect(find.text(secondary), findsOneWidget);
+      } else {
+        expect(find.text('الفصل الثاني'), findsNothing);
+        expect(find.text('Episode 7'), findsNothing);
+      }
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('stable watch redraws reuse scoped downloaded-file keys', (
     tester,
   ) async {

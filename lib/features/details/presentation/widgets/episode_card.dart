@@ -152,11 +152,19 @@ class EpisodeCard extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
 
-    final episodeTitle = realEpisodeTitle(episode.name);
-    final episodeNumberLabel = formatEpisodePrimaryLabel(
-      episode: episode.episode,
-      isFinal: episode.isFinal,
-      serverName: episode.serverName,
+    // Progress, focus and selection can rebuild a card without changing its
+    // raw episode labels. The two display lines have independent inputs.
+    final episodeTitle = useMemoized(
+      () => realEpisodeTitle(episode.name),
+      [episode.name],
+    );
+    final episodeNumberLabel = useMemoized(
+      () => formatEpisodePrimaryLabel(
+        episode: episode.episode,
+        isFinal: episode.isFinal,
+        serverName: episode.serverName,
+      ),
+      [episode.episode, episode.isFinal, episode.serverName],
     );
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
     final hasServerName = episodeTitle.isNotEmpty;
