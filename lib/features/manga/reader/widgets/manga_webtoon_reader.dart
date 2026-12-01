@@ -288,7 +288,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
 
   Widget _spread(BuildContext context, List<int> indices) {
     final primaryIndex = indices.first;
-    Widget child = indices.length == 1
+    final child = indices.length == 1
         ? _pageContent(context, primaryIndex)
         : Row(
             key: const ValueKey<String>('manga-reader-webtoon-double-page'),
@@ -298,6 +298,14 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
                 Expanded(child: _pageContent(context, index)),
             ],
           );
+    return _row(
+      primaryIndex,
+      'manga-webtoon-$primaryIndex-${indices.join('-')}',
+      child,
+    );
+  }
+
+  Widget _row(int primaryIndex, String key, Widget child) {
     if (widget.settings.showPageGaps) {
       child = Padding(
         key: const ValueKey('manga-reader-page-gap'),
@@ -308,9 +316,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     return KeepAlive(
       keepAlive: true,
       child: VisibilityDetector(
-        key: ValueKey<String>(
-          'manga-webtoon-$primaryIndex-${indices.join('-')}',
-        ),
+        key: ValueKey<String>(key),
         onVisibilityChanged: (info) => _visibilityChanged(primaryIndex, info),
         child: child,
       ),
@@ -344,7 +350,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       if (offset < dividerRows.length && dividerRows[offset] == index) {
         return dividers[page]!;
       }
-      return _spread(context, <int>[page]);
+      return _row(page, 'manga-webtoon-$page-$page', _pageContent(context, page));
     }
 
     final viewport = MediaQuery.sizeOf(context);

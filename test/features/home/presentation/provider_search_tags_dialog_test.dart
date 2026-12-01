@@ -1,7 +1,33 @@
+import 'dart:collection';
+
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/provider_search_filter_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+final class _ContainsCountedTags extends ListBase<String> {
+  final values = [for (var index = 0; index < 342; index++) 'tag$index'];
+  int containsCalls = 0;
+
+  @override
+  int get length => values.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only tags');
+
+  @override
+  String operator [](int index) => values[index];
+
+  @override
+  void operator []=(int index, String value) =>
+      throw UnsupportedError('read-only tags');
+
+  @override
+  bool contains(Object? element) {
+    containsCalls++;
+    return values.contains(element);
+  }
+}
 
 Future<void> openTags(
   WidgetTester tester, {
@@ -55,6 +81,40 @@ Future<void> openTags(
 }
 
 void main() {
+  testWidgets(
+    'expanded filter tags avoid redundant selected membership scans',
+    (tester) async {
+      final tags = _ContainsCountedTags();
+      ProviderSearchFilters? result;
+      await openTags(
+        tester,
+        options: ProviderSearchFilterOptions(tags: tags),
+        initial: const ProviderSearchFilters(tags: {'tag2', 'tag341'}),
+        onResult: (value) => result = value,
+      );
+      expect(find.byKey(const ValueKey('filterChip-tag341')), findsOneWidget);
+      expect(find.byKey(const ValueKey('filterChip-tag100')), findsNothing);
+      final more = find.byKey(const ValueKey('filter-tags-more'));
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('filterChip-tag100')), findsOneWidget);
+      final chip = find.byKey(const ValueKey('filterChip-tag0'));
+      await tester.ensureVisible(chip);
+      tags.containsCalls = 0;
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      debugPrint('NAV0686 expanded_tag_membership_scans=${tags.containsCalls}');
+      // Counting the three offered selections for Apply still needs one
+      // scan each. Creating the expanded chip list must not scan them again.
+      expect(tags.containsCalls, 3);
+      expect(find.text('تطبيق (3)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('filterApply')));
+      await tester.pumpAndSettle();
+      expect(result?.tags, {'tag0', 'tag2', 'tag341'});
+    },
+  );
+
   testWidgets('static filter options do not rebuild after a chip frame', (
     tester,
   ) async {

@@ -59,6 +59,18 @@ void main() {
     },
   );
 
+  for (final matches in [true, false]) {
+    test('large unmarked recovery keeps the exact byte ownership: $matches', () async {
+      final result = await _assemble(existingTargetMatches: matches);
+      expect(result.success, isTrue, reason: 'Existing output is never erased');
+      expect(result.completions, matches ? 1 : 0);
+      expect(result.headroomChecks, 0);
+      expect(result.stagingRetained, isFalse);
+      expect(result.digest, matches ? _fixtureSha : isNot(_fixtureSha));
+      if (!matches) expect(result.rangesRetained, _parts);
+    });
+  }
+
   for (final disturbance in ['shorter', 'longer', 'low-storage']) {
     test(
       'large assembly without publish on $disturbance range phase',
@@ -98,7 +110,7 @@ Future<
     List<ParallelAssemblyFailureReason> failures,
   })
 >
-_assemble({String? disturbance}) async {
+_assemble({String? disturbance, bool? existingTargetMatches}) async {
   final directory = await Directory.systemTemp.createTemp('parallel-assembly-');
   final parent = ParallelDownloadTask(
     taskId: 'assembly-parent',
@@ -211,13 +223,31 @@ _assemble({String? disturbance}) async {
     }
 
     await coordinator.importLegacy(parent, jsonEncode(chunks));
+    if (existingTargetMatches != null) {
+      final output = await target.open(mode: FileMode.writeOnly);
+      try {
+        for (final file in sources) {
+          await for (final chunk in file.openRead()) {
+            await output.writeFrom(chunk);
+          }
+        }
+        if (!existingTargetMatches) {
+          await output.setPosition(0);
+          await output.writeByte(0x80);
+        }
+        await output.flush();
+      } finally {
+        await output.close();
+      }
+    }
     await coordinator.start(parent, bytes);
     await coordinator.flushPendingUpdates();
     final success = await target.exists();
     String? digest;
     if (success) {
       digest = (await sha256.bind(target.openRead()).first).toString();
-    } else {
+    }
+    if (!success || existingTargetMatches != null) {
       for (final range in sources) {
         if (await range.exists()) rangesRetained++;
       }

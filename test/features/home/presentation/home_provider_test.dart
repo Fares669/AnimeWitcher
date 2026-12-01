@@ -1,6 +1,10 @@
 import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -76,6 +80,41 @@ class _FakeHomeSource extends AnimeWitcherProvider {
   }
 }
 
+class _CountingRegistrySource extends _FakeHomeSource {
+  _CountingRegistrySource(this.packageName, this.manga);
+  @override
+  final String packageName;
+  final bool manga;
+  int capabilityReads = 0;
+  int mangaCalls = 0;
+
+  @override
+  Set<ProviderType> get supportedTypes {
+    capabilityReads++;
+    return manga ? const {ProviderType.manga} : const {ProviderType.anime};
+  }
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaPage({
+    int offset = 0,
+    int limit = 30,
+  }) async {
+    mangaCalls++;
+    return const MangaLatestChapterPage(
+      items: [],
+      nextOffset: 0,
+      hasMore: false,
+    );
+  }
+}
+
+class _Registry extends ExtensionManager {
+  _Registry(this.providers);
+  final List<AnimeWitcherProvider> providers;
+  @override
+  List<AnimeWitcherProvider> build() => providers;
+}
+
 class _SnapshotCountingStorage extends MemoryStorageService {
   int snapshotWrites = 0;
 
@@ -137,6 +176,66 @@ Future<void> _flush() async {
 }
 
 void main() {
+  test(
+    'Home chooses the first alternate manga source with one traversal',
+    () async {
+      final active = _FakeHomeSource();
+      final sources = [
+        for (var index = 0; index < 6; index++)
+          _CountingRegistrySource('alternate.$index', index == 2 || index == 4),
+      ];
+      final container = ProviderContainer(
+        overrides: [
+          activeProviderProvider.overrideWithValue(active),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          extensionManagerProvider.overrideWith(() => _Registry(sources)),
+        ],
+      );
+      addTearDown(container.dispose);
+      final home = container.read(homeDataProvider.notifier);
+      await _flush();
+      active.homeCalls = 0;
+      for (final source in sources) {
+        source.capabilityReads = source.mangaCalls = 0;
+      }
+      await home.fetch();
+      expect(active.homeCalls, 1);
+      expect(sources.map((source) => source.mangaCalls), [0, 0, 1, 0, 0, 0]);
+      final reads = sources.fold(
+        0,
+        (total, source) => total + source.capabilityReads,
+      );
+      debugPrint('NAV0685 fallback_capability_reads=$reads');
+      expect(reads, 6);
+    },
+  );
+
+  test(
+    'Home still prefers the native manga source over its first alternate',
+    () async {
+      final sources = [
+        _CountingRegistrySource('alternate', true),
+        _CountingRegistrySource('not-manga', false),
+        _CountingRegistrySource(animeWitcherNativeProviderId, true),
+        _CountingRegistrySource('unvisited', true),
+      ];
+      final container = ProviderContainer(
+        overrides: [
+          activeProviderProvider.overrideWithValue(_FakeHomeSource()),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          extensionManagerProvider.overrideWith(() => _Registry(sources)),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(homeDataProvider);
+      await _flush();
+      expect(sources.map((source) => source.mangaCalls), [0, 0, 1, 0]);
+      expect(sources.map((source) => source.capabilityReads), [1, 1, 1, 0]);
+    },
+  );
+
   test('Home writes a snapshot only when serialized rows change', () async {
     final source = _FakeHomeSource();
     final storage = _SnapshotCountingStorage();

@@ -138,12 +138,13 @@ class PosterRetryPolicy {
     growable: false,
   );
 
-  final Map<String, DateTime> _cooling = <String, DateTime>{};
+  // Store instant values rather than keeping one DateTime per cooled URL.
+  final Map<String, int> _cooling = <String, int>{};
 
   bool isCooling(String url, [DateTime? now]) {
     final until = _cooling[url];
     if (until == null) return false;
-    if (until.isAfter(now ?? DateTime.now())) return true;
+    if (until > (now ?? DateTime.now()).microsecondsSinceEpoch) return true;
     _cooling.remove(url);
     return false;
   }
@@ -154,10 +155,11 @@ class PosterRetryPolicy {
     // URLs need not be seen again to be released, and a prolonged outage
     // cannot grow this history for the lifetime of the app.
     _cooling.remove(url);
-    _cooling[url] = stamp.add(cooldown);
+    _cooling[url] = stamp.add(cooldown).microsecondsSinceEpoch;
+    final stampMicros = stamp.microsecondsSinceEpoch;
     while (_cooling.isNotEmpty) {
       final oldest = _cooling.keys.first;
-      if (_cooling.length <= _maxCooling && _cooling[oldest]!.isAfter(stamp)) {
+      if (_cooling.length <= _maxCooling && _cooling[oldest]! > stampMicros) {
         break;
       }
       _cooling.remove(oldest);

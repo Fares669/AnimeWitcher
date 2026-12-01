@@ -17,14 +17,26 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
     this.isBackdrop = false,
   });
 
+  // Palettes belong to the immutable color scheme, not to individual cards.
+  // Expando entries do not keep replaced themes alive.
+  static final _palettes = Expando<({Color background, Color foreground})>();
+
+  static ({Color background, Color foreground}) _derivePalette(
+    ColorScheme scheme,
+  ) {
+    final bg = Color.alphaBlend(
+      scheme.primary.withValues(alpha: 0.08),
+      scheme.surfaceContainerHighest,
+    );
+    final fg = scheme.onSurfaceVariant.withValues(alpha: 0.6);
+    return (background: bg, foreground: fg);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final bg = Color.alphaBlend(
-      theme.colorScheme.primary.withValues(alpha: 0.08),
-      theme.colorScheme.surfaceContainerHighest,
-    );
-    final fg = theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6);
+    final scheme = Theme.of(context).colorScheme;
+    final palette = _palettes[scheme] ??= _derivePalette(scheme);
+    final (:background, :foreground) = palette;
     final size = iconSize ?? 32.0;
 
     return LayoutBuilder(
@@ -44,7 +56,7 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
           return Container(
             width: double.infinity,
             height: double.infinity,
-            color: bg,
+            color: background,
             padding: const EdgeInsets.all(4),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -54,7 +66,7 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
                       ? Icons.movie_outlined
                       : Icons.image_not_supported_outlined,
                   size: dynamicIconSize,
-                  color: fg,
+                  color: foreground,
                 ),
                 SizedBox(height: spacing),
                 Flexible(
@@ -64,7 +76,7 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
                     textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: fg,
+                      color: foreground,
                       fontSize: fontSize,
                       fontWeight: FontWeight.w500,
                     ),
@@ -83,7 +95,7 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
         // The icon-only branch needs no Container composition: it builds
         // this same ColoredBox and Center for an absent artwork label.
         return ColoredBox(
-          color: bg,
+          color: background,
           child: Center(
             child: Icon(
               label != null && label!.isNotEmpty
@@ -92,7 +104,7 @@ class ThumbnailErrorPlaceholder extends StatelessWidget {
                         : Icons.image_not_supported_outlined)
                   : Icons.broken_image,
               size: smallIconSize,
-              color: fg,
+              color: foreground,
             ),
           ),
         );

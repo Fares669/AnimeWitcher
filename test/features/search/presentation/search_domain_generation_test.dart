@@ -187,6 +187,13 @@ final class _FakeExtensionManager extends ExtensionManager {
   _FakeExtensionManager(this.provider);
 
   final AnimeWitcherProvider provider;
+  int snapshots = 0;
+
+  @override
+  List<AnimeWitcherProvider> getAllProviders() {
+    snapshots++;
+    return super.getAllProviders();
+  }
 
   @override
   List<AnimeWitcherProvider> build() => <AnimeWitcherProvider>[provider];
@@ -705,11 +712,10 @@ void main() {
 
   test('all searches every category at once and names each group', () async {
     final fake = _DeferredSearchProvider();
+    final extensions = _FakeExtensionManager(fake);
     final container = ProviderContainer(
       overrides: [
-        extensionManagerProvider.overrideWith(
-          () => _FakeExtensionManager(fake),
-        ),
+        extensionManagerProvider.overrideWith(() => extensions),
         activeProviderProvider.overrideWith(() => _TestActiveProvider(fake)),
       ],
     );
@@ -724,6 +730,16 @@ void main() {
     expect(fake.animationCalls, 1);
     expect(fake.mangaCalls, 1);
     expect(fake.characterCalls, 1);
+    final calls =
+        fake.animeCalls +
+        fake.animationCalls +
+        fake.mangaCalls +
+        fake.characterCalls;
+    // ignore: avoid_print
+    print(
+      'NAV0684 aggregate_requests=$calls registry_snapshots=${extensions.snapshots}',
+    );
+    expect(extensions.snapshots, 1);
 
     fake.anime.complete(
       ProviderMediaPage(

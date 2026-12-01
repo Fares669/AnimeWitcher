@@ -47,4 +47,13 @@ void main() {
       (playlist: input, audioTracks: 0),
     );
   });
+  test('cookie names preserve order, duplicate names and empty filtering', () {
+    expect(
+      hlsProxyCookieNames(
+        ' first=one==; second=Two ; = ;first=dup;a; ; العربية=x',
+      ),
+      ['first', 'second', 'first', 'a', 'العربية'],
+    );
+    expect(hlsProxyCookieNames(''), isEmpty);
+  });
 }

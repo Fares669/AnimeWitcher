@@ -228,17 +228,24 @@ String? downloadInternalParentTaskId(Task task) {
   }
 }
 
-/// True when a multipart child was rebound to a refreshed source and must
-/// not consume native resumeData that can still embed the previous URL.
-bool downloadInternalSourceValidationRequired(Task task) {
-  if (!isInternalDownloaderChunk(task)) return false;
+/// Read both range-start fields from the same immutable task metadata.
+({String? parentTaskId, bool sourceValidationRequired})
+downloadInternalStartMetadata(Task task) {
+  const absent = (parentTaskId: null, sourceValidationRequired: false);
+  if (!isInternalDownloaderChunk(task)) return absent;
   final raw = task.metaData.trim();
-  if (raw.isEmpty) return false;
+  if (raw.isEmpty) return absent;
   try {
     final decoded = jsonDecode(raw);
-    return decoded is Map && decoded['sourceValidationRequired'] == true;
+    if (decoded is! Map) return absent;
+    final value = decoded['parentTaskId'];
+    final parent = value is String ? value.trim() : '';
+    return (
+      parentTaskId: parent.isEmpty ? null : parent,
+      sourceValidationRequired: decoded['sourceValidationRequired'] == true,
+    );
   } catch (_) {
-    return false;
+    return absent;
   }
 }
 

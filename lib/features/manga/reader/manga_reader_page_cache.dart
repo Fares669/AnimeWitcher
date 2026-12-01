@@ -102,18 +102,11 @@ class MangaReaderPageCache {
           '${file.path}.$pid.${stamp.microsecondsSinceEpoch}.$id.tmp',
         );
         try {
-          await temp.writeAsString(
-            jsonEncode(<String, Object?>{
+          await temp.writeAsBytes(
+            JsonUtf8Encoder(null, _encodeMangaPage).convert(<String, Object?>{
               'timestamp': stamp.millisecondsSinceEpoch,
               'chapterUrl': chapter.url,
-              'pages': <Map<String, Object?>>[
-                for (final page in pages)
-                  <String, Object?>{
-                    'index': page.index,
-                    'imageUrl': page.imageUrl,
-                    if (page.headers.isNotEmpty) 'headers': page.headers,
-                  },
-              ],
+              'pages': pages,
             }),
             flush: true,
           );
@@ -281,3 +274,12 @@ Future<void> _deleteCacheEntries(_CacheTrimPlan plan) => runLocalFileIo(() {
     }
   }
 });
+
+Map<String, Object?> _encodeMangaPage(Object? value) {
+  final page = value as MangaPage;
+  return <String, Object?>{
+    'index': page.index,
+    'imageUrl': page.imageUrl,
+    if (page.headers.isNotEmpty) 'headers': page.headers,
+  };
+}

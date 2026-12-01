@@ -350,11 +350,23 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       SearchDomain.animation,
       SearchDomain.manga,
     ];
+    List<AnimeWitcherProvider>? providers;
+    AnimeWitcherProvider? catalogFor(SearchDomain domain) {
+      final snapshot = providers ??= ref
+          .read(extensionManagerProvider.notifier)
+          .getAllProviders();
+      return searchCatalogProvider(
+        domain,
+        snapshot,
+        activeAnimeProvider: provider,
+      );
+    }
+
     CancelToken? nativeToken;
     Future<ProviderMediaPage?> mediaPage(SearchDomain domain) {
       final catalog = domain == SearchDomain.anime
           ? provider
-          : _provider(domain);
+          : catalogFor(domain);
       if (catalog == null) return Future.value(null);
       // Only the native anime/animation transports accept a token here.
       // Keep manga's shared request/cache behavior and third parties intact.
@@ -380,7 +392,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
 
     try {
-      final charactersProvider = _provider(SearchDomain.characters);
+      final charactersProvider = catalogFor(SearchDomain.characters);
       final characterPage = charactersProvider == null
           ? Future<ProviderCharacterPage?>.value(null)
           : _loadCharacterPage(

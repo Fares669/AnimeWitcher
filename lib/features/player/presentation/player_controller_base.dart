@@ -61,6 +61,7 @@ import '../data/anime4k_performance.dart';
 import '../data/anime4k_video_dimensions_probe.dart';
 import '../data/hls_master_rewriter.dart';
 import '../data/playback_live_url.dart';
+import '../data/playback_subtitle_format.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
 
@@ -2837,9 +2838,7 @@ class PlayerController extends Notifier<PlayerState> {
         .map(
           (subtitle) => SubtitleTrackConfig(
             uri: subtitle.url,
-            mimeType: subtitle.url.toLowerCase().endsWith('.vtt')
-                ? 'text/vtt'
-                : 'application/x-subrip',
+            mimeType: externalSubtitleMimeType(subtitle.url),
             language: subtitle.lang ?? 'und',
           ),
         )
@@ -3005,11 +3004,7 @@ class PlayerController extends Notifier<PlayerState> {
         ? headers.map((k, v) => MapEntry(k.toLowerCase(), v))
         : null;
     if (lowerHdrs?['cookie'] case final cookie?) {
-      final cookieNames = cookie
-          .split(';')
-          .map((c) => c.trim().split('=').first.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
+      final cookieNames = hlsProxyCookieNames(cookie);
       final proxyOptions = ProxyOptions(
         mirrorHosts: const [],
         keepCookies: cookieNames,

@@ -112,6 +112,9 @@ void _expectImagePath(
   expect(source.url, url);
   expect(source.cacheManager, same(posterCacheManager));
   expect(source is QueuedPosterImageProvider, queued);
+  if (source is QueuedPosterImageProvider) {
+    expect(source.reportProgress, decodeWidth == null);
+  }
   expect(
     find.byType(CachedNetworkImage),
     queued ? findsNothing : findsOneWidget,
@@ -181,20 +184,22 @@ void main() {
     expect(title.textDirection, TextDirection.ltr);
   }, variant: TargetPlatformVariant.desktop());
 
-  testWidgets('high-quality desktop cards resize without changing the source or queue', (
-    tester,
-  ) async {
-    _configure(tester, highQuality: true);
-    await _seedDecodedPoster(_url, width: 512);
-    await tester.pumpWidget(_app(_card()));
+  testWidgets(
+    'high-quality desktop cards resize without changing the source or queue',
+    (tester) async {
+      _configure(tester, highQuality: true);
+      await _seedDecodedPoster(_url, width: 512);
+      await tester.pumpWidget(_app(_card()));
 
-    final poster = tester.widget<FallbackPosterImage>(
-      find.byType(FallbackPosterImage),
-    );
-    expect(poster.queueStaticPosterDecode, isFalse);
-    expect(poster.memCacheWidth, 512);
-    _expectImagePath(tester, queued: false, decodeWidth: 512);
-  }, variant: TargetPlatformVariant.desktop());
+      final poster = tester.widget<FallbackPosterImage>(
+        find.byType(FallbackPosterImage),
+      );
+      expect(poster.queueStaticPosterDecode, isFalse);
+      expect(poster.memCacheWidth, 512);
+      _expectImagePath(tester, queued: false, decodeWidth: 512);
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
 
   testWidgets(
     'standard handset cards keep the original resized provider',

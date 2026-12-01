@@ -53,29 +53,22 @@ void main() {
       ).readAsStringSync();
 
       final readinessWait = controller.indexOf('waitForAnime4kColorSignal');
-      final gammaRead = controller.indexOf(
-        "getProperty('video-params/gamma')",
+      final probe = controller.indexOf('read: () => probeAnime4kColorSignal');
+      final nativePropertyRead = controller.indexOf(
+        'platform.getProperty(name)',
       );
-      final colorSystemRead = controller.indexOf(
-        "getProperty('video-params/colormatrix')",
-      );
-      final classification = controller.indexOf('classifyAnime4kColorSignal');
+      final colorRead = controller.indexOf('await _readAnime4kColorSignal');
       final nonSdrGuard = controller.indexOf(
         'colorSignal != Anime4kColorSignal.sdr',
       );
       final baseApply = controller.indexOf('await super.applyAnime4kShaders()');
 
       expect(readinessWait, greaterThanOrEqualTo(0));
-      expect(gammaRead, greaterThanOrEqualTo(0));
-      expect(colorSystemRead, greaterThanOrEqualTo(0));
-      expect(classification, greaterThanOrEqualTo(0));
-      expect(nonSdrGuard, greaterThanOrEqualTo(0));
-      expect(baseApply, greaterThanOrEqualTo(0));
-      expect(readinessWait, lessThan(baseApply));
-      expect(gammaRead, lessThan(baseApply));
-      expect(colorSystemRead, lessThan(baseApply));
-      expect(classification, lessThan(baseApply));
-      expect(nonSdrGuard, lessThan(baseApply));
+      expect(probe, greaterThan(readinessWait));
+      expect(nativePropertyRead, greaterThan(probe));
+      expect(colorRead, greaterThan(nativePropertyRead));
+      expect(nonSdrGuard, greaterThan(colorRead));
+      expect(baseApply, greaterThan(nonSdrGuard));
     });
 
     test('saved Anime4K waits for settings and native playback readiness', () {
@@ -211,4 +204,26 @@ void main() {
       expect(reads, 1);
     });
   });
+  test(
+    'HDR transfer skips the color matrix property but scRGB still wins',
+    () async {
+      for (final (transfer, matrix, expected, reads) in [
+        ('SMPTE_ST_2084', 'bt2020', Anime4kColorSignal.hdr, 1),
+        ('sRGB', 'scRGB', Anime4kColorSignal.hdr, 2),
+        ('BT.1886', 'bt709', Anime4kColorSignal.sdr, 2),
+        ('auto', null, Anime4kColorSignal.unknown, 2),
+      ]) {
+        final properties = <String>[];
+        final result = await probeAnime4kColorSignal((name) async {
+          properties.add(name);
+          return name.endsWith('/gamma') ? transfer : matrix;
+        });
+        expect(result, expected);
+        expect(properties, [
+          'video-params/gamma',
+          if (reads == 2) 'video-params/colormatrix',
+        ]);
+      }
+    },
+  );
 }

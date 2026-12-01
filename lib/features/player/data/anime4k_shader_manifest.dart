@@ -40,7 +40,7 @@ class Anime4kShaderManifest {
   final List<Anime4kShaderEntry> entries;
   late final Map<String, Anime4kShaderEntry> _byName;
 
-  List<String> get names => List<String>.unmodifiable(
+  late final List<String> names = List<String>.unmodifiable(
     entries.map((entry) => entry.name),
   );
 

@@ -1133,12 +1133,33 @@ final class PackageBackgroundDownloaderGateway
   }
 
   Future<void> _waitForDurablePauseCheckpoints(Set<String> ids) async {
+    // Each fresh native start checks only its own child. Don't traverse
+    // unrelated owners, and keep the original ordered scan for parent waits.
+    final onlyId = ids.length == 1 ? ids.single : null;
+    if (onlyId != null &&
+        !_pendingDurablePauses.containsKey(onlyId) &&
+        !_pendingDurablePauseCheckpoints.containsKey(onlyId)) {
+      return;
+    }
     final deadline = DateTime.now().add(_nativeControlAckTimeoutV2);
     while (true) {
-      final acknowledgements = _pendingDurablePauses.entries
-          .where((entry) => ids.contains(entry.key)).map((entry) => entry.value).toList();
-      final pending = _pendingDurablePauseCheckpoints.entries
-          .where((entry) => ids.contains(entry.key)).toList(growable: false);
+      final acknowledgements = onlyId == null
+          ? _pendingDurablePauses.entries
+              .where((entry) => ids.contains(entry.key))
+              .map((entry) => entry.value)
+              .toList()
+          : [
+              if (_pendingDurablePauses[onlyId] case final acknowledgement?)
+                acknowledgement,
+            ];
+      final pending = onlyId == null
+          ? _pendingDurablePauseCheckpoints.entries
+              .where((entry) => ids.contains(entry.key))
+              .toList(growable: false)
+          : [
+              if (_pendingDurablePauseCheckpoints[onlyId] case final task?)
+                MapEntry(onlyId, task),
+            ];
       if (pending.isEmpty && acknowledgements.isEmpty) return;
       final remaining = deadline.difference(DateTime.now());
       if (remaining <= Duration.zero) {
@@ -1164,7 +1185,10 @@ final class PackageBackgroundDownloaderGateway
           _rejectedDurablePauses.remove(entry.key);
         }
       })).timeout(remaining);
-      if (!_pendingDurablePauseCheckpoints.keys.any(ids.contains)) return;
+      final stillPending = onlyId == null
+          ? _pendingDurablePauseCheckpoints.keys.any(ids.contains)
+          : _pendingDurablePauseCheckpoints.containsKey(onlyId);
+      if (!stillPending) return;
       if (!DateTime.now().isBefore(deadline)) {
         throw TimeoutException('Native range resume checkpoint is still being saved');
       }
@@ -1417,7 +1441,8 @@ final class PackageBackgroundDownloaderGateway
     ).timeout(_nativeControlAckTimeoutV2);
     final resumeDataPresent = resumeData != null;
     final packagePaused = pausedTask != null;
-    final sourceValidationRequired = downloadInternalSourceValidationRequired(task);
+    final (:parentTaskId, :sourceValidationRequired) =
+        downloadInternalStartMetadata(task);
 
     try {
       final canResume = !sourceValidationRequired &&
@@ -1426,7 +1451,7 @@ final class PackageBackgroundDownloaderGateway
       if (canResume &&
           await _awaitDurableStart(task, _downloader.resume(task))) {
         _diagnostics.recordTransport('recovery.decision', <String, Object?>{
-          'taskId': downloadInternalParentTaskId(task),
+          'taskId': parentTaskId,
           'childTaskId': task.taskId,
           'reason': resumeDataPresent ? 'resumeData' : 'nativeResume',
           'resumeDataPresent': resumeDataPresent,
@@ -1439,7 +1464,7 @@ final class PackageBackgroundDownloaderGateway
       }
     } catch (error) {
       _diagnostics.recordTransport('recovery.anomaly', <String, Object?>{
-        'taskId': downloadInternalParentTaskId(task),
+        'taskId': parentTaskId,
         'childTaskId': task.taskId,
         'anomaly': 'resumeRejected',
         'resumeDataPresent': resumeDataPresent,
@@ -1465,7 +1490,7 @@ final class PackageBackgroundDownloaderGateway
 
     if (progress > 0) {
       _diagnostics.recordTransport('recovery.anomaly', <String, Object?>{
-        'taskId': downloadInternalParentTaskId(task),
+        'taskId': parentTaskId,
         'childTaskId': task.taskId,
         'anomaly': resumeDataPresent ? 'resumeFailed' : 'resumeDataMissing',
         'resumeDataPresent': resumeDataPresent,
@@ -1492,7 +1517,7 @@ final class PackageBackgroundDownloaderGateway
       await _ensureDurableParallelCoordinator().markPartSourceValidated(task.taskId);
     }
     _diagnostics.recordTransport('recovery.decision', <String, Object?>{
-      'taskId': downloadInternalParentTaskId(task),
+      'taskId': parentTaskId,
       'childTaskId': task.taskId,
       'reason': sourceValidationRequired ? 'sourceValidatedRestart' :
           (progress > 0 ? 'rangeRestart' : 'freshEnqueue'),

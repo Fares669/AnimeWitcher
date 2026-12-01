@@ -141,27 +141,13 @@ class PlayerController extends base.PlayerController {
         applySerial: applySerial,
         sourceSessionId: sourceSessionId,
       ),
-      read: () async {
-        String? gamma;
-        String? colorSystem;
-
+      read: () => probeAnime4kColorSignal((name) async {
         try {
-          gamma = (await platform.getProperty('video-params/gamma')).trim();
+          return await platform.getProperty(name);
         } catch (_) {
-          gamma = null;
+          return null;
         }
-        try {
-          colorSystem =
-              (await platform.getProperty('video-params/colormatrix')).trim();
-        } catch (_) {
-          colorSystem = null;
-        }
-
-        return classifyAnime4kColorSignal(
-          transfer: gamma,
-          colorSystem: colorSystem,
-        );
-      },
+      }),
     );
   }
 

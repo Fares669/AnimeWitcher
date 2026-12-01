@@ -592,7 +592,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildMobileLayout(BuildContext context) {
     final usePersistentGlass = appleUsesPersistentLiquidGlassHeader;
     // Results of a search are on screen: back returns to the search page.
-    final searched = ref.watch(searchQueryProvider).trim().isNotEmpty;
+    final searched = ref.watch(
+      searchQueryProvider.select((query) => query.trim().isNotEmpty),
+    );
 
     // The chips ride in the bar rather than below it, so they stay put while
     // the results scroll under both.

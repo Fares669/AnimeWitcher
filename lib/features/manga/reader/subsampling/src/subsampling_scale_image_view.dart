@@ -1273,27 +1273,11 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   void _refreshTiles({required bool load}) {
     if (!_isInitialized || _resolvedFilePath == null) return;
 
-    final transformer = CoordinateTransformer(
-      scale: _scale,
-      vTranslate: _vTranslate,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
-
-    final effWidth = transformer.effectiveSWidth;
-    final double reqWidth = effWidth * _scale * widget.parentScale;
-
-    int targetSampleSize = 1;
-    if (effWidth > reqWidth) {
-      targetSampleSize = (effWidth / reqWidth).round();
-      int power = 1;
-      while (power * 2 < targetSampleSize) {
-        power *= 2;
-      }
-      targetSampleSize = power;
-    }
-    targetSampleSize = min(targetSampleSize, _tilingEngine.fullImageSampleSize);
+    final baseSampleSize = _tilingEngine.fullImageSampleSize;
+    // In the reader's single-resolution grid every tile is always visible.
+    // Gesture updates without decoding leave that grid unchanged.
+    if (!load && baseSampleSize == 1) return;
+    final targetSampleSize = baseSampleSize == 1 ? 1 : _calculateSampleSize();
 
     _tilingEngine.refreshRequiredTiles(
       scale: _scale,
@@ -1307,6 +1291,30 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         if (load) _loadTile(tile);
       },
     );
+  }
+
+  int _calculateSampleSize() {
+    final transformer = CoordinateTransformer(
+      scale: _scale,
+      vTranslate: _vTranslate,
+      rotation: widget.rotation,
+      sWidth: _sWidth,
+      sHeight: _sHeight,
+    );
+
+    final effWidth = transformer.effectiveSWidth;
+    final double reqWidth = effWidth * _scale * widget.parentScale;
+
+    int sample = 1;
+    if (effWidth > reqWidth) {
+      sample = (effWidth / reqWidth).round();
+      int power = 1;
+      while (power * 2 < sample) {
+        power *= 2;
+      }
+      sample = power;
+    }
+    return min(sample, _tilingEngine.fullImageSampleSize);
   }
 
   void _loadTile(Tile tile) {

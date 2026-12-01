@@ -32,18 +32,13 @@ class HomeData extends _$HomeData {
     // A separate Manga tab has its own load and warm-up. Home never paints
     // these rows in that layout, so don't fetch or hold its redundant copy.
     if (ref.read(mangaHasOwnTabProvider)) return null;
-    final mangaProviders = ref
-        .read(extensionManagerProvider)
-        .where(
-          (provider) => provider.supportedTypes.contains(ProviderType.manga),
-        );
-    return mangaProviders
-            .where(
-              (provider) =>
-                  provider.packageName == animeWitcherNativeProviderId,
-            )
-            .firstOrNull ??
-        mangaProviders.firstOrNull;
+    AnimeWitcherProvider? firstManga;
+    for (final provider in ref.read(extensionManagerProvider)) {
+      if (!provider.supportedTypes.contains(ProviderType.manga)) continue;
+      if (provider.packageName == animeWitcherNativeProviderId) return provider;
+      firstManga ??= provider;
+    }
+    return firstManga;
   }
 
   (AnimeWitcherNativeProvider, AnimeWitcherProvider?, bool)? _demandFor(

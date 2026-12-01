@@ -86,3 +86,18 @@ Future<Anime4kColorSignal> waitForAnime4kColorSignal({
 String _normalizeAnime4kColorValue(String? value) {
   return value?.trim().toLowerCase().replaceAll('_', '-') ?? '';
 }
+
+/// Read the other color property only when transfer alone cannot prove HDR.
+Future<Anime4kColorSignal> probeAnime4kColorSignal(
+  Future<String?> Function(String name) readProperty,
+) async {
+  final transfer = await readProperty('video-params/gamma');
+  final transferSignal = classifyAnime4kColorSignal(transfer: transfer);
+  if (transferSignal == Anime4kColorSignal.hdr) return transferSignal;
+
+  // scRGB still overrides a recognized SDR or unknown transfer.
+  final colorSystem = await readProperty('video-params/colormatrix');
+  return _normalizeAnime4kColorValue(colorSystem) == 'scrgb'
+      ? Anime4kColorSignal.hdr
+      : transferSignal;
+}

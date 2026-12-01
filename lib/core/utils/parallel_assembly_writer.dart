@@ -9,6 +9,79 @@ Future<bool> assemblyPartMatchesLength(File file, int expectedBytes) async {
   return stat.type == FileSystemEntityType.file && stat.size == expectedBytes;
 }
 
+bool _assemblyComparisonLeased = false;
+
+/// Compare a legacy marker-free target with every exact settled source range.
+/// The caller has already checked source writer ownership. This read-only job
+/// retains two bounded buffers and does not send any media bytes to the UI.
+/// An already busy worker budget returns null for the existing async fallback.
+Future<bool?> tryAssemblyWorkerMatchesRanges(
+  String target,
+  List<({String path, int bytes})> ranges,
+  int totalBytes,
+) async {
+  if (_assemblyComparisonLeased) return null;
+  _assemblyComparisonLeased = true;
+  try {
+    return await Isolate.run(() => _assemblyRangesMatch(target, ranges, totalBytes));
+  } finally {
+    _assemblyComparisonLeased = false;
+  }
+}
+
+bool _assemblyRangesMatch(
+  String target,
+  List<({String path, int bytes})> ranges,
+  int totalBytes,
+) {
+  RandomAccessFile? output;
+  try {
+    if (FileSystemEntity.typeSync(target, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    output = File(target).openSync();
+    final sourceBytes = Uint8List(64 * 1024);
+    final targetBytes = Uint8List(sourceBytes.length);
+    final sourceWords = sourceBytes.buffer.asUint64List();
+    final targetWords = targetBytes.buffer.asUint64List();
+    for (final range in ranges) {
+      final source = File(range.path);
+      if (FileSystemEntity.typeSync(range.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          source.lengthSync() != range.bytes) {
+        return false;
+      }
+      final input = source.openSync();
+      try {
+        while (true) {
+          final count = input.readIntoSync(sourceBytes);
+          if (count == 0) break;
+          if (output.readIntoSync(targetBytes, 0, count) != count) return false;
+          // Equality is independent of host byte order. Compare the full
+          // machine words first, then include every trailing byte.
+          final words = count ~/ 8;
+          for (var index = 0; index < words; index++) {
+            if (sourceWords[index] != targetWords[index]) return false;
+          }
+          for (var index = words * 8; index < count; index++) {
+            if (sourceBytes[index] != targetBytes[index]) return false;
+          }
+        }
+      } finally {
+        input.closeSync();
+      }
+    }
+    return output.positionSync() == totalBytes;
+  } on FileSystemException {
+    return false;
+  } finally {
+    try {
+      output?.closeSync();
+    } catch (_) {}
+  }
+}
+
 /// A staging writer used only while one serialized download owns assembly.
 /// The coordinator still grants each range separately after checking headroom.
 /// Only range paths and results, never file contents, cross to the caller.

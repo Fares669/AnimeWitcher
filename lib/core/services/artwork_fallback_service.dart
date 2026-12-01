@@ -256,6 +256,7 @@ class ArtworkFallbackService {
     _pendingBanners.clear();
     _pendingTitleText.clear();
     _pendingMangaQuery.clear();
+    _kitsuInFlight?.clear();
     _flushTimer?.cancel();
     _flushTimer = null;
     _mangaFlushTimer?.cancel();
@@ -329,14 +330,14 @@ class ArtworkFallbackService {
           if (ids.length == _idsPerQuery) break;
         }
       }
-      final waiting = <int>{
-        for (final id in ids)
-          if (_pendingIds.remove(id)) id,
-      };
-      final bannerWaiting = <int>{
-        for (final id in ids)
-          if (_pendingBanners.remove(id)) id,
-      };
+      Set<int> takeWaiting(Set<int> pending) => pending.isEmpty
+          ? const <int>{}
+          : <int>{
+              for (final id in ids)
+                if (pending.remove(id)) id,
+            };
+      final waiting = takeWaiting(_pendingIds);
+      final bannerWaiting = takeWaiting(_pendingBanners);
       unawaited(_runIdBatch(ids, waiting, bannerWaiting));
     }
 
@@ -783,7 +784,21 @@ class ArtworkFallbackService {
     return null;
   }
 
-  Future<Map<Object?, Object?>?> _kitsuAttributes(int kitsuId) async {
+  Map<int, Future<Map<Object?, Object?>?>>? _kitsuInFlight;
+
+  Future<Map<Object?, Object?>?> _kitsuAttributes(int kitsuId) {
+    final active = _kitsuInFlight ??= {};
+    // Separate MAL rows can map to the same Kitsu title. Join only active
+    // work; a failed fetch is not a lasting metadata answer.
+    return active.putIfAbsent(
+      kitsuId,
+      () => _fetchKitsuAttributes(kitsuId).whenComplete(() {
+        active.remove(kitsuId);
+      }),
+    );
+  }
+
+  Future<Map<Object?, Object?>?> _fetchKitsuAttributes(int kitsuId) async {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         'https://kitsu.app/api/edge/anime/$kitsuId',

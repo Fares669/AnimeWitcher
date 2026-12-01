@@ -83,4 +83,70 @@ void main() {
     expect(find.text('Missing poster'), findsOneWidget);
     expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
   });
+
+  testWidgets('reused error palettes follow actual theme changes', (
+    tester,
+  ) async {
+    final dark = ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: Colors.deepPurple,
+        brightness: Brightness.dark,
+      ),
+    );
+    final light = ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: Colors.green,
+        brightness: Brightness.light,
+      ),
+    );
+    Future<List<Color>> pumpWith(ThemeData theme) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          themeAnimationStyle: AnimationStyle.noAnimation,
+          home: Scaffold(
+            body: Wrap(
+              children: List.generate(
+                12,
+                (i) => SizedBox(
+                  width: 40,
+                  height: 24,
+                  child: ThumbnailErrorPlaceholder(label: 'Missing image $i'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final placeholders = find.byType(ThumbnailErrorPlaceholder);
+      final boxes = find.descendant(
+        of: placeholders,
+        matching: find.byType(ColoredBox),
+      );
+      final icons = find.descendant(
+        of: placeholders,
+        matching: find.byType(Icon),
+      );
+      final color = Color.alphaBlend(
+        theme.colorScheme.primary.withValues(alpha: 0.08),
+        theme.colorScheme.surfaceContainerHighest,
+      );
+      final foreground = theme.colorScheme.onSurfaceVariant.withValues(
+        alpha: 0.6,
+      );
+      expect(
+        tester.widgetList<ColoredBox>(boxes).map((w) => w.color),
+        List.filled(12, color),
+      );
+      expect(
+        tester.widgetList<Icon>(icons).map((w) => w.color),
+        List.filled(12, foreground),
+      );
+      return [color, foreground];
+    }
+
+    final first = await pumpWith(dark);
+    expect(await pumpWith(dark), first);
+    expect(await pumpWith(light), isNot(first));
+  });
 }

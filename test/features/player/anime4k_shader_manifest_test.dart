@@ -32,6 +32,9 @@ void main() {
       final manifest = await cache.load(_folder.path);
 
       expect(manifest.names, <String>['a.glsl', 'z.glsl']);
+      final names = manifest.names;
+      expect(manifest.names, same(names));
+      expect(() => names.add('other.glsl'), throwsUnsupportedError);
       expect(manifest.entries, hasLength(2));
       expect(manifest.entries.first.name, 'a.glsl');
       expect(manifest.entries.first.size, a.lengthSync());

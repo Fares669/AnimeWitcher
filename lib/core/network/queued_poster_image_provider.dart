@@ -17,8 +17,11 @@ import 'poster_decode_queue.dart';
 /// file may be followed by its refresh. Refreshing resolutions bypass the queue
 /// entirely, preserving the existing completer's ordering and lifecycle.
 class QueuedPosterImageProvider extends CachedNetworkImageProvider {
-  QueuedPosterImageProvider(super.url)
+  QueuedPosterImageProvider(super.url, {this.reportProgress = true})
     : super(cacheManager: posterCacheManager);
+
+  /// Disable chunk events when the consumer has only a static placeholder.
+  final bool reportProgress;
 
   /// Supplies a controlled stream with the standard CacheManager contract.
   @visibleForTesting
@@ -30,6 +33,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     super.headers,
     super.maxWidth,
     super.maxHeight,
+    this.reportProgress = true,
   });
 
   CachedNetworkImageProvider _provider(BaseCacheManager manager) =>
@@ -52,7 +56,10 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     if (maxWidth != null || maxHeight != null) {
       return super.loadImage(key, decode);
     }
-    final manager = _PosterResolutionCache(cacheManager!);
+    final manager = _PosterResolutionCache(
+      cacheManager!,
+      reportProgress: reportProgress,
+    );
     return _provider(manager).loadImage(key, (buffer, {getTargetSize}) async {
       final mayQueue = manager.mayQueue;
       final codec = await decode(buffer, getTargetSize: getTargetSize);
@@ -68,7 +75,10 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     if (maxWidth != null || maxHeight != null) {
       return super.loadBuffer(key, decode);
     }
-    final manager = _PosterResolutionCache(cacheManager!);
+    final manager = _PosterResolutionCache(
+      cacheManager!,
+      reportProgress: reportProgress,
+    );
     return _provider(manager).loadBuffer(key, (
       buffer, {
       cacheWidth,
@@ -97,8 +107,9 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 /// Intercepts actual stream metadata, not a racy second cache-validity lookup.
 /// All storage/network operations remain owned by the original cache manager.
 class _PosterResolutionCache implements BaseCacheManager {
-  _PosterResolutionCache(this.delegate);
+  _PosterResolutionCache(this.delegate, {required this.reportProgress});
   final BaseCacheManager delegate;
+  final bool reportProgress;
   bool _seenFile = false;
   bool mayQueue = false;
 
@@ -113,7 +124,7 @@ class _PosterResolutionCache implements BaseCacheManager {
         url,
         key: key,
         headers: headers,
-        withProgress: withProgress,
+        withProgress: reportProgress && withProgress,
       )
       .map((response) {
         if (response is FileInfo) {

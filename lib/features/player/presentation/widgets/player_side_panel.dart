@@ -410,6 +410,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     String? currentUrl,
     bool isSeries,
     bool ascending,
+    DubStatus variant,
     List<Object> rows,
     int anchorIndex,
   })?
@@ -424,23 +425,40 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     // Watch/history updates may rebuild mounted cards without changing the
     // catalogue, its ordering or the current episode used as the focus anchor.
     final previous = _rowLayout;
-    if (previous != null &&
+    final sameCatalogue =
+        previous != null &&
         identical(previous.catalogue, catalogue) &&
-        previous.currentUrl == currentUrl &&
         previous.isSeries == isSeries &&
-        previous.ascending == ascending) {
+        previous.ascending == ascending;
+    if (sameCatalogue && previous.currentUrl == currentUrl) {
       return (rows: previous.rows, anchorIndex: previous.anchorIndex);
     }
 
-    final currentEpisode = catalogue.firstWhereOrNull(
-      (e) => e.url == currentUrl,
-    );
-    Iterable<Episode> visible = catalogue;
-    if (isSeries &&
-        currentEpisode != null &&
-        currentEpisode.dubStatus != DubStatus.none) {
-      visible = catalogue.where((e) => e.dubStatus == currentEpisode.dubStatus);
+    final variant = isSeries
+        ? catalogue.firstWhereOrNull((e) => e.url == currentUrl)?.dubStatus ??
+              DubStatus.none
+        : DubStatus.none;
+    if (sameCatalogue && previous.variant == variant) {
+      // Changing the active row within this dub only moves the anchor, not
+      // any data in the sorted and grouped descriptors.
+      final anchorIndex = previous.rows.indexWhere(
+        (row) => row is Episode && row.url == currentUrl,
+      );
+      _rowLayout = (
+        catalogue: catalogue,
+        currentUrl: currentUrl,
+        isSeries: isSeries,
+        ascending: ascending,
+        variant: variant,
+        rows: previous.rows,
+        anchorIndex: anchorIndex,
+      );
+      return (rows: previous.rows, anchorIndex: anchorIndex);
     }
+
+    final visible = variant == DubStatus.none
+        ? catalogue
+        : catalogue.where((e) => e.dubStatus == variant);
     final episodes = episodesInDisplayOrder(visible, ascending: ascending);
     final bySeason = episodes.groupListsBy((episode) => episode.season);
     final seasons = bySeason.keys.toList()..sort();
@@ -461,6 +479,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
       currentUrl: currentUrl,
       isSeries: isSeries,
       ascending: ascending,
+      variant: variant,
       rows: rows,
       anchorIndex: anchorIndex,
     );

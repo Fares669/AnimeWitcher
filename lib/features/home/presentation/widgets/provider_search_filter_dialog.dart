@@ -448,10 +448,12 @@ class _ProviderSearchFilterDialogState
         if (!years.contains(year) && options.years.contains(year)) year,
     ];
 
-    final shownTags = <String>{
-      ...(_allTags ? options.tags : options.tags.take(24)),
-      ..._tags.where(options.tags.contains),
-    }.toList(growable: false);
+    final shownTags = _shownChipValues(
+      options.tags,
+      _tags,
+      previewCount: 24,
+      expanded: _allTags,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -604,6 +606,23 @@ class _ProviderSearchFilterDialogState
     );
   }
 
+  static List<String> _shownChipValues(
+    List<String> values,
+    Set<String> selected, {
+    required int previewCount,
+    required bool expanded,
+  }) {
+    final shown = <String>{...(expanded ? values : values.take(previewCount))};
+    // Expanded groups already contain every offered option. Only a
+    // selected value outside the collapsed preview needs a full lookup.
+    if (!expanded) {
+      for (final value in selected) {
+        if (!shown.contains(value) && values.contains(value)) shown.add(value);
+      }
+    }
+    return shown.toList(growable: false);
+  }
+
   Widget _buildExpandableChipCard({
     required String cardKey,
     required String title,
@@ -614,10 +633,12 @@ class _ProviderSearchFilterDialogState
     String? moreLabel,
   }) {
     final expanded = _expandedChipGroups[cardKey] ?? false;
-    final shown = <String>{
-      ...(expanded ? values : values.take(previewCount)),
-      ...selected.where(values.contains),
-    }.toList(growable: false);
+    final shown = _shownChipValues(
+      values,
+      selected,
+      previewCount: previewCount,
+      expanded: expanded,
+    );
     return _FilterCard(
       key: ValueKey<String>('filterCard-$cardKey'),
       title: title,

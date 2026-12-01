@@ -67,6 +67,26 @@ void main() {
     },
   );
 
+  test(
+    'cooling preserves its exact instant boundary through timezone changes',
+    () {
+      final policy = PosterRetryPolicy.instance;
+      const url = 'https://example.test/microseconds-poster.jpg';
+      final started = DateTime.utc(2026, 12, 1, 2, 0, 0, 0, 975);
+      final deadline = started.add(PosterRetryPolicy.cooldown);
+      addTearDown(() => policy.clear(url));
+      policy.cool(url, started);
+      expect(
+        policy.isCooling(
+          url,
+          deadline.subtract(const Duration(microseconds: 1)).toLocal(),
+        ),
+        isTrue,
+      );
+      expect(policy.isCooling(url, deadline.toLocal()), isFalse);
+    },
+  );
+
   test('new cooling activity releases unrelated expired URLs', () {
     final policy = PosterRetryPolicy.instance;
     final now = DateTime(2026, 10, 9);

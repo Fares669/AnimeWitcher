@@ -131,5 +131,18 @@ void main() {
     expect(find.text('Manga 5'), findsWidgets);
     expect(find.text('Manga 6'), findsNothing);
     expect(manga.reads, greaterThan(beforeScroll));
+
+    // Changing one nonempty committed query to another should not replace
+    // the handset header when the results are already being displayed.
+    final back = find.byKey(const ValueKey<String>('search-results-back'));
+    final firstHeader = tester.widget<IconButton>(back);
+    container.read(searchQueryProvider.notifier).set('next fixture');
+    await tester.pumpAndSettle();
+    final replaced = !identical(tester.widget<IconButton>(back), firstHeader);
+    debugPrint('NAV0688 nonempty_query_replaces_back_button=$replaced');
+    expect(replaced, isFalse);
+    container.read(searchQueryProvider.notifier).set('');
+    await tester.pumpAndSettle();
+    expect(back, findsNothing);
   });
 }

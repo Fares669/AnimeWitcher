@@ -308,6 +308,63 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('same-dub episode change reuses sorted drawer rows', (
+    tester,
+  ) async {
+    final episodes = [
+      for (var i = 1; i <= 1200; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local-dub-switch:$i',
+          season: 1,
+          episode: i,
+          dubStatus: i == 1200 ? DubStatus.dubbed : DubStatus.subbed,
+        ),
+    ];
+    final catalogue = _DrawerCatalogue(episodes);
+    final show = _DrawerShow(catalogue);
+    final controller = _NavigationPlayer(show, episodes.first);
+    final container = ProviderContainer(
+      overrides: [
+        playerControllerProvider.overrideWith(() => controller),
+        detailsControllerProvider(detailsControllerKey(show))
+            .overrideWith(_Details.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        historyRepositoryProvider.overrideWithValue(_History()),
+        episodeWatchRepositoryProvider.overrideWithValue(_Watched()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlayerEpisodesPanel(item: show, onClose: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 1'), findsOneWidget);
+    expect(find.text('Local episode 2'), findsOneWidget);
+    catalogue.reads = 0;
+    controller.select(episodes[1]);
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 2'), findsOneWidget);
+    debugPrint('PLAYBACK0852_SAME_DUB_CATALOGUE_READS ${catalogue.reads}');
+    expect(catalogue.reads, 2);
+
+    controller.select(episodes.last);
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 2'), findsNothing);
+    expect(find.text('Local episode 1200'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('watch revisions do not project the full episode drawer again', (
     tester,
   ) async {

@@ -436,6 +436,32 @@ void main() {
     expect(await found.length(), 40);
   });
 
+  test('partial selection keeps file-only handling and canonical ties', () async {
+    final root = await Directory.systemTemp.createTemp('aw-resume-shapes-');
+    addTearDown(() => root.delete(recursive: true));
+    final dest = File(p.join(root.path, 'episode.bin'));
+    final sibling = File('${dest.path}.part');
+    await dest.writeAsBytes([1, 2, 3]);
+    await sibling.writeAsBytes([4, 5, 6]);
+    await Directory('${dest.path}.tmp').create();
+    expect((await findPartialDownloadFile(destinationPath: dest.path))!.path,
+        dest.path);
+
+    await dest.delete();
+    expect((await findPartialDownloadFile(destinationPath: dest.path))!.path,
+        sibling.path);
+    await sibling.delete();
+    if (!Platform.isWindows) {
+      final linked = File(p.join(root.path, 'retained'))
+        ..writeAsBytesSync([1, 2, 3, 4]);
+      final link = Link('${dest.path}.download')..createSync(linked.path);
+      expect((await findPartialDownloadFile(destinationPath: dest.path))!.path,
+          link.path);
+      await linked.delete();
+    }
+    expect(await findPartialDownloadFile(destinationPath: dest.path), isNull);
+  });
+
   test(
     'canonicalizes the largest temp prefix without keeping a duplicate',
     () async {

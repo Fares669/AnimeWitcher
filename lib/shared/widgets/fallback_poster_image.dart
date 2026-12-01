@@ -469,7 +469,13 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       // options and original cache provider semantics, adding only the codec
       // adapter at the public provider boundary.
       final source = widget.queueStaticPosterDecode
-          ? QueuedPosterImageProvider(url)
+          ? QueuedPosterImageProvider(
+              url,
+              // Only display-sized keys are poster-specific. Let shared
+              // original-size keys retain the standard progress behavior.
+              reportProgress:
+                  coverDecodeSize == null && widget.memCacheWidth == null,
+            )
           : CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
       image = OctoImage(
         key: key,

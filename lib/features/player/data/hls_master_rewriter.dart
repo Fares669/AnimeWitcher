@@ -61,3 +61,14 @@ final _hlsDefault = RegExp(r'DEFAULT=\w+');
 
   return (playlist: lines.join('\n'), audioTracks: audio.length);
 }
+
+/// The local HLS proxy needs cookie names, not the values of auth tokens.
+List<String> hlsProxyCookieNames(String cookieHeader) {
+  final names = <String>[];
+  for (final entry in cookieHeader.split(';')) {
+    final equals = entry.indexOf('=');
+    final name = (equals < 0 ? entry : entry.substring(0, equals)).trim();
+    if (name.isNotEmpty) names.add(name);
+  }
+  return names;
+}

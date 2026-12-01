@@ -4630,6 +4630,24 @@ class PersistentParallelDownload {
     if (session.parts.any((part) => !part.complete || part.launched)) {
       return false;
     }
+    if (session.size >= _parallelAssemblyWorkerThresholdBytes) {
+      try {
+        final ranges = <({String path, int bytes})>[
+          for (final part in session.parts)
+            (path: await part.task.filePath(), bytes: part.size),
+        ];
+        final matches = await tryAssemblyWorkerMatchesRanges(
+          target.path,
+          ranges,
+          session.size,
+        );
+        if (matches != null) return matches;
+      } on IsolateSpawnException {
+        // A constrained runtime may still verify via the original async path.
+      } on FileSystemException {
+        return false;
+      }
+    }
     RandomAccessFile? reader;
     try {
       reader = await target.open(mode: FileMode.read);

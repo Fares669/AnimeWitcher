@@ -14,6 +14,7 @@ class _Cache extends BaseCacheManager {
   String? requestedUrl;
   String? requestedKey;
   Map<String, String>? requestedHeaders;
+  bool? requestedProgress;
   @override
   Stream<FileResponse> getFileStream(
     String url, {
@@ -24,6 +25,7 @@ class _Cache extends BaseCacheManager {
     requestedUrl = url;
     requestedKey = key;
     requestedHeaders = headers;
+    requestedProgress = withProgress;
     return events.stream;
   }
 
@@ -212,6 +214,70 @@ void main() {
         await _flush();
         expect(widths, [2]);
         expect(errors, isEmpty);
+        completer.removeListener(listener);
+        await cache.events.close();
+        source.dispose();
+      },
+    );
+  }
+
+  for (final reportProgress in [true, false]) {
+    test(
+      'static queued poster chunk demand (progress: $reportProgress)',
+      () async {
+        final cache = _Cache();
+        final file = MemoryFileSystem().file('/poster')
+          ..writeAsBytesSync([11, 12, 13]);
+        final native = _Codec();
+        final provider = QueuedPosterImageProvider.withCache(
+          'https://fixture.invalid/progress',
+          cacheManager: cache,
+          reportProgress: reportProgress,
+        );
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        var decodes = 0;
+        final completer = provider.loadImage(key, (
+          buffer, {
+          getTargetSize,
+        }) async {
+          expect(buffer.length, 3);
+          buffer.dispose();
+          decodes++;
+          return native;
+        });
+        final receivedBytes = <int>[];
+        final widths = <int>[];
+        final listener = ImageStreamListener((info, _) {
+          widths.add(info.image.width);
+          info.dispose();
+        }, onChunk: (event) => receivedBytes.add(event.cumulativeBytesLoaded));
+        completer.addListener(listener);
+        await _flush();
+        expect(cache.requestedProgress, reportProgress);
+        for (var i = 1; i <= 48; i++) {
+          if (cache.requestedProgress == true) {
+            cache.events.add(DownloadProgress(provider.url, 100000, 1024 * i));
+          }
+        }
+        cache.events.add(
+          FileInfo(
+            file,
+            FileSource.Online,
+            DateTime.now().add(const Duration(days: 1)),
+            provider.url,
+          ),
+        );
+        await _flush();
+        expect(
+          receivedBytes,
+          reportProgress ? List.generate(48, (i) => 1024 * (i + 1)) : isEmpty,
+        );
+        expect(decodes, 1);
+        expect(native.requests, hasLength(1));
+        final source = _image(3);
+        native.finish(source);
+        await _flush();
+        expect(widths, [3]);
         completer.removeListener(listener);
         await cache.events.close();
         source.dispose();

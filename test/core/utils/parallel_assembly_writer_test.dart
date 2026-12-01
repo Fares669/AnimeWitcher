@@ -62,6 +62,42 @@ void main() {
     }
   });
 
+  test('worker comparison verifies every range byte and rejects links', () async {
+    final directory = await Directory.systemTemp.createTemp('assembly-compare-');
+    addTearDown(() => directory.delete(recursive: true));
+    final left = File('${directory.path}/left')..writeAsBytesSync([5, 6, 7]);
+    final right = File('${directory.path}/right');
+    final tail = List<int>.generate(64 * 1024 + 9, (index) => index % 251);
+    right.writeAsBytesSync(tail);
+    final target = File('${directory.path}/existing')
+      ..writeAsBytesSync([5, 6, 7, ...tail]);
+    final ranges = [(path: left.path, bytes: 3), (path: right.path, bytes: tail.length)];
+    final length = 3 + tail.length;
+    final comparing = tryAssemblyWorkerMatchesRanges(target.path, ranges, length);
+    expect(await tryAssemblyWorkerMatchesRanges(target.path, ranges, length), isNull);
+    expect(await comparing, isTrue);
+    expect(
+      await tryAssemblyWorkerMatchesRanges(target.path, ranges, length - 1),
+      isFalse,
+    );
+
+    tail[tail.length - 1] = 255;
+    right.writeAsBytesSync(tail);
+    expect(await tryAssemblyWorkerMatchesRanges(target.path, ranges, length), isFalse);
+    right.writeAsBytesSync(tail.take(tail.length - 1).toList());
+    expect(await tryAssemblyWorkerMatchesRanges(target.path, ranges, length), isFalse);
+    if (!Platform.isWindows) {
+      final link = Link('${directory.path}/foreign-link')..createSync(target.path);
+      expect(await tryAssemblyWorkerMatchesRanges(link.path, ranges, length), isFalse);
+      final sourceLink = Link('${directory.path}/source-link')..createSync(left.path);
+      expect(await tryAssemblyWorkerMatchesRanges(
+        target.path,
+        [(path: sourceLink.path, bytes: 3), ranges.last],
+        length,
+      ), isFalse);
+    }
+  });
+
   test('failure to create staging releases the worker budget', () async {
     final directory = await Directory.systemTemp.createTemp('assembly-init-');
     try {
