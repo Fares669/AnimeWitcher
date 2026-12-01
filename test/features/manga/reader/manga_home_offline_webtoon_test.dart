@@ -324,7 +324,11 @@ void main() {
       }
 
       const page = 'manga-webtoon';
-      expect(rows(lists.first), [
+      // The leading sliver grows upward from the center. Delegate index 0
+      // is immediately before the resumed page; top-to-bottom reverses it.
+      final leadingRows = rows(lists.first).toList(growable: false);
+      expect(leadingRows.first, same(centered));
+      expect(leadingRows.reversed, [
         opening,
         const ValueKey('$page-0-0'),
         const ValueKey('$page-1-1'),
