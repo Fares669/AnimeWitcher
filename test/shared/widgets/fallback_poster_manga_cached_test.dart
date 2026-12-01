@@ -1,4 +1,5 @@
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:dio/dio.dart';
 // Match the route's Material compatibility API.
@@ -15,6 +16,16 @@ class _MeasuredArtwork extends ArtworkFallbackService {
   var containsCalls = 0;
   var cachedCalls = 0;
   final fetched = <int?>[];
+  final animeFetched = <int>[];
+
+  @override
+  bool hasResolved(int malId) => false;
+
+  @override
+  Future<String?> posterFor(int malId) async {
+    animeFetched.add(malId);
+    return null;
+  }
 
   @override
   bool hasResolvedManga(int? malId, String title) {
@@ -85,6 +96,61 @@ void main() {
         null,
       ], reason: 'only the unresolved card may fetch');
       expect(find.text('no art'), findsNWidgets(25));
+    },
+  );
+
+  testWidgets(
+    'a reused manga card follows the anime switch only in anime mode',
+    (tester) async {
+      final service = _MeasuredArtwork();
+      final initial = artworkFallbackEnabled.value;
+      applyArtworkFallbackEnabled(false);
+      addTearDown(() => applyArtworkFallbackEnabled(initial));
+      const id = 792419;
+      Future<void> mount({required bool manga}) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              artworkFallbackServiceProvider.overrideWithValue(service),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: FallbackPosterImage(
+                  imageUrl: '',
+                  malId: id,
+                  manga: manga,
+                  placeholder: (_) => const SizedBox.shrink(),
+                  errorWidget: (_) => const Text('no art'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await mount(manga: true);
+      final card = tester.state(find.byType(FallbackPosterImage));
+      applyArtworkFallbackEnabled(true);
+      tester.binding.scheduleFrame();
+      await tester.pumpAndSettle();
+      expect(service.animeFetched, isEmpty);
+      applyArtworkFallbackEnabled(false);
+      await mount(manga: false);
+      expect(tester.state(find.byType(FallbackPosterImage)), same(card));
+      applyArtworkFallbackEnabled(true);
+      // The callback defers lookup to the next frame without scheduling one.
+      tester.binding.scheduleFrame();
+      await tester.pumpAndSettle();
+      expect(service.animeFetched, [id]);
+      await mount(manga: true);
+      expect(tester.state(find.byType(FallbackPosterImage)), same(card));
+      applyArtworkFallbackEnabled(false);
+      applyArtworkFallbackEnabled(true);
+      tester.binding.scheduleFrame();
+      await tester.pumpAndSettle();
+      expect(service.animeFetched, [id]);
+      expect(service.fetched, isEmpty, reason: 'known manga misses are cached');
     },
   );
 }

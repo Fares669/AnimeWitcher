@@ -8,6 +8,7 @@ import '../manga_reader_settings.dart';
 import 'manga_page_image.dart';
 import 'manga_reader_load_scheduler.dart';
 import 'manga_reader_page_loading.dart';
+import 'manga_reader_settled_pages.dart';
 import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
 import 'manga_continuous_zoom_surface.dart';
@@ -67,13 +68,12 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   bool _visibilityUpdateScheduled = false;
   late int _lastReported;
   late final int _sessionInitialPage;
-  final Set<int> _settledPages = <int>{};
+  final _settledPages = MangaReaderSettledPages();
   late final ScrollController _controller =
       widget.controller ?? ScrollController();
   late final bool _ownsController = widget.controller == null;
   MangaReaderLoadBatchController? _loadBatches;
   MangaReaderLoadBatchController? _deferredLoadBatchUpdate;
-  bool _replayingSettledLoads = false;
   ({int pageCount, bool singleFirst, Map<int, Widget> dividers, int startPage})?
   _doublePageKey;
   ({List<_WebtoonItem> items, int start})? _doublePageProjection;
@@ -184,33 +184,24 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     _deferredLoadBatchUpdate = null;
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
-    _loadBatches = MangaReaderLoadBatchController(
+    final batches = MangaReaderLoadBatchController(
       pageCount: widget.pages.length,
       initialPage: _sessionInitialPage,
       batchSize: widget.settings.pagePreloadAmount,
-    )..addListener(_onLoadBatchChanged);
+    );
 
-    // Re-seed a rebuilt scheduler with pages already completed in this reader
-    // session so a settings rebuild can never relock or stall them.
-    final settled = _settledPages.toList()..sort();
-    _replayingSettledLoads = true;
-    try {
-      for (final pageIndex in settled) {
-        _loadBatches?.markSettled(pageIndex);
-      }
-    } finally {
-      _replayingSettledLoads = false;
+    // A rebuild is already pending. Re-seed the scheduler before attaching
+    // the listener, then check the updated tail once instead of once per batch.
+    final admittedBeforeReplay = batches.admittedPageCount;
+    _settledPages.visitAscending(batches.markSettled);
+    _loadBatches = batches..addListener(_onLoadBatchChanged);
+    if (batches.admittedPageCount != admittedBeforeReplay) {
+      checkTrailingProximitySoon();
     }
   }
 
   void _onLoadBatchChanged() {
     if (!mounted) return;
-    // A reset already has a build pending. Keep checking the tail as
-    // settled pages are replayed, without scheduling another rebuild.
-    if (_replayingSettledLoads) {
-      checkTrailingProximitySoon();
-      return;
-    }
     if (SchedulerBinding.instance.schedulerPhase !=
         SchedulerPhase.persistentCallbacks) {
       setState(() {});

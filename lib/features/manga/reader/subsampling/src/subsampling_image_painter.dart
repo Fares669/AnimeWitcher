@@ -226,24 +226,25 @@ class RenderSubsamplingImage extends RenderBox {
       _paint.colorFilter = null;
     }
 
-    // 3. Draws all visible tiles currently loaded using cached sortedKeys
-    final sortedKeys = _tilingEngine.sortedKeys;
-
-    for (final sampleSize in sortedKeys) {
-      final tiles = _tilingEngine.tileMap[sampleSize] ?? [];
-      for (final tile in tiles) {
-        final pixels = tile.pixels;
-        if (tile.visible && pixels != null) {
-          canvas.drawImageRect(
-            pixels.image,
-            pixels.sourceRect,
-            tile.sRect,
-            _paint,
-          );
-        }
-      }
-    }
+    // The base grid always draws first. At most one detail level can be
+    // visible on top, so avoid walking unpaintable finer grids on every frame.
+    _paintTiles(canvas, _tilingEngine.baseTiles);
+    _paintTiles(canvas, _tilingEngine.detailTiles);
 
     canvas.restore();
+  }
+
+  void _paintTiles(ui.Canvas canvas, List<Tile> tiles) {
+    for (final tile in tiles) {
+      final pixels = tile.pixels;
+      if (tile.visible && pixels != null) {
+        canvas.drawImageRect(
+          pixels.image,
+          pixels.sourceRect,
+          tile.sRect,
+          _paint,
+        );
+      }
+    }
   }
 }

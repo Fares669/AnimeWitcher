@@ -26,6 +26,38 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 
 void main() {
+  test('legacy grouping keeps provider-scoped aliases distinct', () {
+    DownloadItem row(String id, String provider) => DownloadItem(
+      task: DownloadTask(taskId: id, url: 'https://example.invalid/fixture'),
+      status: TaskStatus.complete,
+      progress: 1,
+      item: MultimediaItem(
+        title: 'Same title',
+        url: '/legacy',
+        posterUrl: '',
+        provider: provider,
+      ),
+      destinationPath: '/private/offline/same-file.mp4',
+      trackingUrl: 'episode://same',
+      timestamp: 1,
+    );
+    final groups = groupDownloadsByEpisodeOrFile([
+      row('native', 'AnimeWitcher'),
+      row('extension', 'witanime'),
+      row('different-extension', 'anime3rb'),
+      row('alias-extension', ' witanime '),
+      row('alias-native', 'Local'),
+    ]);
+    expect(
+      groups.map((group) => group.map((item) => item.id)),
+      [
+        ['native', 'alias-native'],
+        ['extension', 'alias-extension'],
+        ['different-extension'],
+      ],
+    );
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('tracking cleanup failure stays visible and retry deletes without restarting iOS', () async {
     const channel = MethodChannel(

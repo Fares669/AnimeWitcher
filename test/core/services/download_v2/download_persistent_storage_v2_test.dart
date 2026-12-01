@@ -197,6 +197,20 @@ void main() {
     await expectLater(storage.countResumeDataForTasks(['invalid']), throwsA(isA<TypeError>()));
   });
 
+  test('typed worker replies remain independent of other durable reads', () async {
+    final original = DownloadTask(
+      taskId: 'independent',
+      url: 'https://example.invalid/fixture',
+      headers: {'Accept': 'video/mp4'},
+    );
+    await storage.storeTaskRecord(TaskRecord(original, TaskStatus.complete, 1, 120));
+    final first = (await storage.retrieveAllTaskRecords()).single;
+    first.task.headers['Accept'] = 'application/json';
+    final second = (await storage.retrieveTaskRecord(original.taskId))!;
+    expect(second.task.headers, {'Accept': 'video/mp4'});
+    expect(second.status, TaskStatus.complete);
+  });
+
   test('reads existing extensionless v1 JSON and survives reopening', () async {
     await seedLegacy(support);
     await writeJson(support, 'backgroundDownloaderDatabase', 'metaData', {

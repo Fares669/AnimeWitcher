@@ -34,6 +34,16 @@ void main() {
     policy.clear(url);
   });
 
+  test('poster retry delays can be reused without changing their values', () {
+    final policy = PosterRetryPolicy.instance;
+    for (var retry = 0; retry < PosterRetryPolicy.limit; retry++) {
+      final delay = policy.delayFor(retry);
+      expect(delay, Duration(milliseconds: 1200 * (1 << retry)));
+      expect(policy.delayFor(retry), same(delay));
+    }
+    expect(policy.delayFor(PosterRetryPolicy.limit), isNull);
+  });
+
   test(
     'poster cooling history forgets only the oldest URLs under pressure',
     () {

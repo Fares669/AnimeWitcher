@@ -8,7 +8,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
 /// Required parameters to decode an image region
-class DecodeParams {
+final class DecodeParams {
   final String filePath;
   final int left;
   final int top;
@@ -30,27 +30,6 @@ class DecodeParams {
   int get pixelWidth => (right - left) ~/ sampleSize;
   int get pixelHeight => (bottom - top) ~/ sampleSize;
   int get pixelBytes => pixelWidth * pixelHeight * 4;
-
-  Map<String, dynamic> toJson() => {
-    "filePath": filePath,
-    "left": left,
-    "top": top,
-    "right": right,
-    "bottom": bottom,
-    "sampleSize": sampleSize,
-    "cropBorders": cropBorders,
-  };
-  factory DecodeParams.fromJson(Map<String, dynamic> json) {
-    return DecodeParams(
-      bottom: json['bottom'] as int,
-      filePath: json['filePath'] as String,
-      left: json['left'] as int,
-      top: json['top'] as int,
-      right: json['right'] as int,
-      sampleSize: json['sampleSize'] as int,
-      cropBorders: json['cropBorders'] as bool? ?? false,
-    );
-  }
 }
 
 /// Owns the native output pixels and their admission budget. Consumers must
@@ -398,15 +377,14 @@ class FfiImageDecoder {
       if (message is Map<String, dynamic>) {
         final responsePort = message['responsePort'] as SendPort;
         final action = message['action'] as String?;
-        final paramsJson = message['params'];
-        if (paramsJson is! Map<String, dynamic>) {
+        final params = message['params'];
+        if (params is! DecodeParams) {
           responsePort.send(<String, dynamic>{
             'success': false,
             'error': 'Invalid decode params',
           });
           return;
         }
-        final params = DecodeParams.fromJson(paramsJson);
 
         final key = "${params.filePath}_${params.cropBorders}";
         Pointer<Opaque> ctx = cachedContexts[key] ?? Pointer.fromAddress(0);
@@ -684,7 +662,7 @@ class FfiImageDecoder {
 
       _sendPort!.send({
         'action': job.action,
-        'params': job.params.toJson(),
+        'params': job.params,
         'responsePort': responsePort.sendPort,
       });
     }

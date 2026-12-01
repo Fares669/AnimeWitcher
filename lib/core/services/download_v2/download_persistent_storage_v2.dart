@@ -88,15 +88,18 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
     await _run('local.put', [collection, _safeId(taskId), json]);
   }
 
+  // The worker has already decoded and transferred its own typed map.
+  // Keep the defensive conversion for any older/dynamic reply shape.
+  Map<String, dynamic> _workerRow(Object? row) =>
+      row is Map<String, dynamic> ? row : Map<String, dynamic>.from(row as Map);
+
   Future<T?> _retrieve<T>(
     String collection,
     String taskId,
     T Function(Map<String, dynamic>) fromJson,
   ) async {
     final json = await _run('local.get', [collection, _safeId(taskId)]);
-    return json == null
-        ? null
-        : fromJson(Map<String, dynamic>.from(json as Map));
+    return json == null ? null : fromJson(_workerRow(json));
   }
 
   Future<List<T>> _retrieveAll<T>(
@@ -104,9 +107,7 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
     T Function(Map<String, dynamic>) fromJson,
   ) async {
     final rows = await _run('local.all', [collection]) as List;
-    return rows
-        .map((row) => fromJson(Map<String, dynamic>.from(row as Map)))
-        .toList();
+    return rows.map((row) => fromJson(_workerRow(row))).toList();
   }
 
   Future<void> _remove(String collection, String? taskId) async {
@@ -136,11 +137,7 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
       taskRecordsPath,
       parentTaskId,
     ]) as List;
-    return rows
-        .map(
-          (row) => TaskRecord.fromJson(Map<String, dynamic>.from(row as Map)),
-        )
-        .toList();
+    return rows.map((row) => TaskRecord.fromJson(_workerRow(row))).toList();
   }
 
   @override

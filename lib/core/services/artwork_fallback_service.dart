@@ -342,9 +342,11 @@ class ArtworkFallbackService {
 
     if (_pendingTitleText.isNotEmpty) {
       final keys = _pendingTitleText.keys.take(_titlesPerQuery).toList();
-      final texts = <String, String>{
-        for (final key in keys) key: _pendingTitleText.remove(key) ?? key,
-      };
+      // Stable parallel indices are already used for GraphQL aliases. Use
+      // the same indices for titles instead of rebuilding a lookup map.
+      final texts = <String>[
+        for (final key in keys) _pendingTitleText.remove(key) ?? key,
+      ];
       unawaited(_runTitleBatch(keys, texts));
     }
 
@@ -452,10 +454,7 @@ class ArtworkFallbackService {
     _bannerFlights.complete(id, url);
   }
 
-  Future<void> _runTitleBatch(
-    List<String> keys,
-    Map<String, String> texts,
-  ) async {
+  Future<void> _runTitleBatch(List<String> keys, List<String> texts) async {
     Map<String, String> found;
     var answered = true;
     try {
@@ -646,7 +645,7 @@ class ArtworkFallbackService {
   /// instead of a 404, which would discard every other result in the batch.
   Future<Map<String, String>> _aniListByTitles(
     List<String> keys,
-    Map<String, String> texts,
+    List<String> texts,
   ) async {
     final params = <String>[];
     final fields = <String>[];
@@ -657,7 +656,7 @@ class ArtworkFallbackService {
         't$i: Page(perPage: 1) { media(search: \$t$i, type: ANIME) { '
         'coverImage { extraLarge large medium } } }',
       );
-      variables['t$i'] = texts[keys[i]];
+      variables['t$i'] = texts[i];
     }
 
     final response = await _post(<String, dynamic>{

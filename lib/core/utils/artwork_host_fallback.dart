@@ -49,7 +49,10 @@ bool isMalArtworkUrl(String url) {
 /// AniList copy the catalog stores comes first.
 List<String> preferReachableArtwork(Iterable<String> candidates) {
   if (!malArtworkUnreachable.value) {
-    return candidates.where((url) => url.trim().isNotEmpty).toList();
+    return [
+      for (final url in candidates)
+        if (url.trim().isNotEmpty) url,
+    ];
   }
   final reachable = <String>[];
   final blocked = <String>[];

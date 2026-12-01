@@ -194,8 +194,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   @override
   void initState() {
     super.initState();
-    artworkFallbackEnabled.addListener(_onSwitchChanged);
-    malArtworkUnreachable.addListener(_onSwitchChanged);
+    if (!widget.manga) _listenToAnimeArtworkSwitches(true);
     _adoptCachedFallback();
     _resolveWhenNothingToShow();
   }
@@ -203,9 +202,19 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   @override
   void dispose() {
     _retryTimer?.cancel();
-    artworkFallbackEnabled.removeListener(_onSwitchChanged);
-    malArtworkUnreachable.removeListener(_onSwitchChanged);
+    if (!widget.manga) _listenToAnimeArtworkSwitches(false);
     super.dispose();
+  }
+
+  // Manga lookup has its own policy; _onSwitchChanged never acts on manga.
+  void _listenToAnimeArtworkSwitches(bool listen) {
+    if (listen) {
+      artworkFallbackEnabled.addListener(_onSwitchChanged);
+      malArtworkUnreachable.addListener(_onSwitchChanged);
+    } else {
+      artworkFallbackEnabled.removeListener(_onSwitchChanged);
+      malArtworkUnreachable.removeListener(_onSwitchChanged);
+    }
   }
 
   /// Turning the lookup on is how someone reacts to posters that are already
@@ -247,6 +256,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   @override
   void didUpdateWidget(FallbackPosterImage old) {
     super.didUpdateWidget(old);
+    if (old.manga != widget.manga) _listenToAnimeArtworkSwitches(!widget.manga);
     if (old.imageUrl != widget.imageUrl ||
         old.malId != widget.malId ||
         old.title != widget.title ||

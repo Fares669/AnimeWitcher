@@ -15,6 +15,23 @@ void main() {
     expect(preferReachableArtwork(const [mal, aniList]), const [mal, aniList]);
   });
 
+  test('healthy lazy artwork candidates preserve spelling and duplicates', () {
+    final supplied = ['  ', '  $mal', aniList, '', aniList];
+    final seen = <String>[];
+    Iterable<String> track() sync* {
+      for (final item in supplied) {
+        seen.add(item);
+        yield item;
+      }
+    }
+
+    final result = preferReachableArtwork(track());
+    expect(seen, supplied, reason: 'consume one pass in order');
+    expect(result, ['  $mal', aniList, aniList]);
+    result.add(mal);
+    expect(result.last, mal, reason: 'the result was a growable list');
+  });
+
   test('a blocked CDN puts the AniList copy first without the setting', () {
     applyArtworkFallbackEnabled(false);
     malArtworkUnreachable.value = true;

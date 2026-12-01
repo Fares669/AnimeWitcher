@@ -52,14 +52,6 @@ final class DownloadArtworkStoreV2 {
 
   int _epochFor(String logicalId) => _deletionEpochs[logicalId] ?? 0;
 
-  Future<Directory> _support() async {
-    final directory = await _supportDirectory().timeout(_fetchTimeout);
-    return runLocalFileIo(() {
-      directory.createSync(recursive: true);
-      return Directory(directory.resolveSymbolicLinksSync());
-    });
-  }
-
   static Directory? _childDirectory(
     Directory parent,
     String leaf, {
@@ -78,39 +70,45 @@ final class DownloadArtworkStoreV2 {
     return directory;
   }
 
+  static Directory? _ownedDirectorySync(
+    Directory directory,
+    String logicalId, {
+    required bool create,
+  }) {
+    directory.createSync(recursive: true);
+    final support = Directory(directory.resolveSymbolicLinksSync());
+    final root = _childDirectory(
+      support,
+      'download_artwork_v2',
+      create: create,
+    );
+    if (root == null) return null;
+    return _childDirectory(
+      root,
+      sha256.convert(utf8.encode(logicalId)).toString(),
+      create: create,
+    );
+  }
+
   Future<Directory?> _ownedDirectory(
     String logicalId, {
     bool create = false,
   }) async {
     if (kIsWeb || logicalId.trim().isEmpty) return null;
     final directory = await _supportDirectory().timeout(_fetchTimeout);
-    // Resolve the whole path in one worker round trip. Keep the same
-    // no-follow and canonical-path checks on both owned subdirectories.
-    return runLocalFileIo(() {
-      directory.createSync(recursive: true);
-      final support = Directory(directory.resolveSymbolicLinksSync());
-      final root = _childDirectory(
-        support,
-        'download_artwork_v2',
-        create: create,
-      );
-      if (root == null) return null;
-      return _childDirectory(
-        root,
-        sha256.convert(utf8.encode(logicalId)).toString(),
-        create: create,
-      );
-    });
+    return runLocalFileIo(
+      () => _ownedDirectorySync(directory, logicalId, create: create),
+    );
   }
 
   Future<File?> legacyFileFor(String taskId) async {
     if (kIsWeb || taskId.trim().isEmpty) return null;
     try {
-      final support = await _support();
-      final directory = Directory(
-        p.join(support.path, 'download_episode_artwork'),
-      );
-      final safe = await runLocalFileIo(() {
+      final supportDirectory = await _supportDirectory().timeout(_fetchTimeout);
+      return await runLocalFileIo(() {
+        supportDirectory.createSync(recursive: true);
+        final support = supportDirectory.resolveSymbolicLinksSync();
+        final directory = Directory(p.join(support, 'download_episode_artwork'));
         final type = FileSystemEntity.typeSync(
           directory.path,
           followLinks: false,
@@ -121,13 +119,11 @@ final class DownloadArtworkStoreV2 {
                   directory.resolveSymbolicLinksSync(),
                   directory.path,
                 ))) {
-          return false;
+          return null;
         }
-        return true;
+        final key = sha1.convert(taskId.codeUnits).toString();
+        return File(p.join(directory.path, '$key.img'));
       });
-      if (!safe) return null;
-      final key = sha1.convert(taskId.codeUnits).toString();
-      return File(p.join(directory.path, '$key.img'));
     } catch (_) {
       return null;
     }
@@ -321,13 +317,18 @@ final class DownloadArtworkStoreV2 {
   }
 
   Future<bool> _ownedStaging(String logicalId, Directory staging) async {
-    final parent = await _ownedDirectory(logicalId);
-    return parent != null &&
-        p.equals(parent.path, staging.parent.path) &&
-        await runLocalFileIo(() =>
-            FileSystemEntity.typeSync(staging.path, followLinks: false) ==
-                FileSystemEntityType.directory &&
-            p.equals(staging.resolveSymbolicLinksSync(), staging.path));
+    if (kIsWeb || logicalId.trim().isEmpty) return false;
+    final support = await _supportDirectory().timeout(_fetchTimeout);
+    return runLocalFileIo(() {
+      // Validate the parent and staging directories in the same worker job.
+      // Keep every no-follow and canonical-path ownership check before use.
+      final parent = _ownedDirectorySync(support, logicalId, create: false);
+      return parent != null &&
+          p.equals(parent.path, staging.parent.path) &&
+          FileSystemEntity.typeSync(staging.path, followLinks: false) ==
+              FileSystemEntityType.directory &&
+          p.equals(staging.resolveSymbolicLinksSync(), staging.path);
+    });
   }
 
   Future<void> _waitForPublication(String logicalId) =>

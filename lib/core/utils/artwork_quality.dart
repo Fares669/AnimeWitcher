@@ -56,13 +56,18 @@ class ArtworkDecode extends StatelessWidget {
       valueListenable: highQualityArtwork,
       builder: (context, highQuality, _) => builder(
         context,
-        artworkDisplayDecodeWidth(
-          paintedWidth: paintedWidth,
-          devicePixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1,
-          highQuality: highQuality,
-          sizeHighQualityToDisplay: sizeHighQualityToDisplay,
-          bucketStandardDecode: bucketStandardDecode,
-        ),
+        // Full-source artwork has no decode width on any monitor.
+        // Avoid subscribing these cards to DPI changes through MediaQuery.
+        highQuality && !sizeHighQualityToDisplay
+            ? null
+            : artworkDisplayDecodeWidth(
+                paintedWidth: paintedWidth,
+                devicePixelRatio:
+                    MediaQuery.maybeDevicePixelRatioOf(context) ?? 1,
+                highQuality: highQuality,
+                sizeHighQualityToDisplay: sizeHighQualityToDisplay,
+                bucketStandardDecode: bucketStandardDecode,
+              ),
       ),
     );
   }

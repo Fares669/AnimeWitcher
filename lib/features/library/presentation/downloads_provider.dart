@@ -263,6 +263,21 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
   final byLogicalId = <String, int>{};
   final byTracking = <String, int>{};
   final byFile = <String, int>{};
+  // Legacy aliases may use the same provider across thousands of rows.
+  // Compute each scope hash at most once in this projection.
+  final providerScopes = <String?, String?>{};
+  String? previousProvider;
+  String? previousScope;
+  String? scopeFor(String? provider) {
+    // The usual single-provider list needs no additional map lookups.
+    if (provider == previousProvider) return previousScope;
+    final scope = providerScopes.putIfAbsent(
+      provider,
+      () => downloadProviderScopeV2(provider),
+    );
+    previousProvider = provider;
+    return previousScope = scope;
+  }
 
   void unionKey(Map<String, int> map, String key, int i) {
     if (key.isEmpty) return;
@@ -283,7 +298,7 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
     String scoped(String value) {
       if (value.isEmpty) return '';
       final scope = items[i].mediaKind == DownloadMediaKind.videoEpisode
-          ? downloadProviderScopeV2(items[i].item.provider)
+          ? scopeFor(items[i].item.provider)
           : null;
       return jsonEncode([scope, value]);
     }

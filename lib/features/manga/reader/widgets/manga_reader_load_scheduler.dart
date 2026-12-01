@@ -52,6 +52,8 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
   int _forwardStart = 0;
   int _backwardEnd = 0;
 
+  int get admittedPageCount => _unlocked.length;
+
   bool canLoad(int pageIndex) => _unlocked.contains(pageIndex);
 
   @visibleForTesting

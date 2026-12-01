@@ -132,6 +132,11 @@ class PosterRetryPolicy {
   static const Duration base = Duration(milliseconds: 1200);
   static const Duration cooldown = Duration(minutes: 10);
   static const int _maxCooling = 1024;
+  static final _retryDelays = List<Duration>.generate(
+    limit,
+    (retry) => base * (1 << retry),
+    growable: false,
+  );
 
   final Map<String, DateTime> _cooling = <String, DateTime>{};
 
@@ -164,7 +169,8 @@ class PosterRetryPolicy {
   /// The wait before retry number [retry] (from 0), or null past the limit.
   Duration? delayFor(int retry) {
     if (retry >= limit) return null;
-    return base * (1 << retry);
+    // Reuse the fixed wait durations while a row of posters retries.
+    return retry < 0 ? base * (1 << retry) : _retryDelays[retry];
   }
 
   bool canRetry(String url, int retry) =>

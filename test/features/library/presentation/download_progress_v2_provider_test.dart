@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:collection/collection.dart';
@@ -25,7 +26,66 @@ final class _EmptyDownloadsNotifier extends DownloadsNotifier {
   Future<List<DownloadItem>> build() async => const <DownloadItem>[];
 }
 
+final class _CountedRows extends ListBase<DownloadItem> {
+  _CountedRows(this._rows);
+
+  final List<DownloadItem> _rows;
+  int visits = 0;
+
+  @override
+  int get length => _rows.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only fixture');
+
+  @override
+  DownloadItem operator [](int index) {
+    visits++;
+    return _rows[index];
+  }
+
+  @override
+  void operator []=(int index, DownloadItem value) =>
+      throw UnsupportedError('read-only fixture');
+}
+
+final class _FixedDownloadsNotifier extends DownloadsNotifier {
+  _FixedDownloadsNotifier(this.rows);
+  final List<DownloadItem> rows;
+
+  @override
+  Future<List<DownloadItem>> build() async => rows;
+}
+
 void main() {
+  test('legacy progress projection visits each row only once', () async {
+    const rowCount = 500;
+    final legacy = DownloadItem(
+      task: DownloadTask(
+        taskId: 'legacy',
+        url: 'https://example.invalid/offline-fixture',
+      ),
+      item: MultimediaItem(title: 'Example', url: '/legacy', posterUrl: ''),
+      status: TaskStatus.complete,
+      progress: 1,
+      timestamp: 1,
+    );
+    final rows = _CountedRows(List.filled(rowCount, legacy));
+    final container = ProviderContainer(
+      overrides: [
+        downloadsProvider.overrideWith(() => _FixedDownloadsNotifier(rows)),
+        downloadManagerV2Provider.overrideWith(
+          (ref) => throw StateError('Legacy progress must not start V2'),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(downloadsProvider.future);
+    rows.visits = 0;
+    expect(container.read(downloadProgressProvider), isEmpty);
+    expect(rows.visits, rowCount);
+  });
+
   for (final (count, selection, accepted) in [
     (3, [0], true),
     (3, [1, 2], true),

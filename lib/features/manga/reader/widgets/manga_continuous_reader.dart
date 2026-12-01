@@ -9,6 +9,7 @@ import '../manga_reader_settings.dart';
 import 'manga_page_image.dart';
 import 'manga_reader_load_scheduler.dart';
 import 'manga_reader_page_loading.dart';
+import 'manga_reader_settled_pages.dart';
 import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
 import 'manga_continuous_zoom_surface.dart';
@@ -37,6 +38,12 @@ class _ContinuousEntry {
       parts.isNotEmpty ? parts.first.pageIndex : dividerPageIndex!;
 }
 
+bool _isWideContinuousPage(Size? size) =>
+    size != null &&
+    size.width > 0 &&
+    size.height > 0 &&
+    size.width > size.height * 1.2;
+
 List<MangaReaderPageSlice> mangaContinuousPageSlices({
   required MangaReaderSettings settings,
   required Size? imageSize,
@@ -49,11 +56,7 @@ List<MangaReaderPageSlice> mangaContinuousPageSlices({
   }
   return mangaReaderWidePageSlices(
     settings: settings,
-    isWide:
-        imageSize != null &&
-        imageSize.width > 0 &&
-        imageSize.height > 0 &&
-        imageSize.width > imageSize.height * 1.2,
+    isWide: _isWideContinuousPage(imageSize),
     isRtl: isRtl,
     doublePageActive: doublePageActive,
   );
@@ -113,8 +116,8 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   late final bool _ownsController = widget.controller == null;
   final ListController _listController = ListController();
   final _visiblePages = MangaReaderVisiblePages();
-  final Map<int, Size> _imageSizes = <int, Size>{};
-  final Set<int> _settledPages = <int>{};
+  final Map<int, Size> _wideImageSizes = <int, Size>{};
+  final _settledPages = MangaReaderSettledPages();
   late final int _sessionInitialPage;
   late int _lastReported;
   late bool _initialJumpPending;
@@ -196,7 +199,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
       if (divider != null) {
         entries.add(_ContinuousEntry.dividerEntry(divider, index));
       }
-      final size = _imageSizes[index];
+      final size = _wideImageSizes[index];
       final slices = mangaContinuousPageSlices(
         settings: widget.settings,
         imageSize: size,
@@ -271,10 +274,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
     // Re-seed a rebuilt scheduler with pages already completed in this reader
     // session so a settings rebuild can never relock or stall them.
-    final settled = _settledPages.toList()..sort();
-    for (final pageIndex in settled) {
-      _loadBatches?.markSettled(pageIndex);
-    }
+    _settledPages.visitAscending(_loadBatches!.markSettled);
   }
 
   void _onLoadBatchChanged() {
@@ -335,31 +335,31 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   void _imageSizeChanged(int index, Size size) {
     if (!mounted || size.width <= 0 || size.height <= 0) return;
-    final previous = _imageSizes[index];
+    final previous = _wideImageSizes[index];
     if (previous == size) return;
-    _imageSizes[index] = size;
-    if (!widget.settings.splitWidePages || _doublePageActive) return;
+    final isWide = _isWideContinuousPage(size);
+    if (isWide) {
+      // Retain potential split dimensions even while split mode is off.
+      _wideImageSizes[index] = size;
+    } else if (previous != null) {
+      _wideImageSizes.remove(index);
+    } else {
+      return; // Normal portrait dimensions only affect the child image.
+    }
+    if (!widget.settings.splitWidePages ||
+        _doublePageActive ||
+        widget.pageBuilder != null) {
+      return;
+    }
 
-    // The image handles its own layout. Refresh the reader only if the old
-    // or new dimensions affect the split spread or its crop rectangles.
-    bool isSplit(Size? dimensions) =>
-        mangaContinuousPageSlices(
-          settings: widget.settings,
-          imageSize: dimensions,
-          isRtl: widget.reverse,
-          doublePageActive: false,
-          hasCustomPageBuilder: widget.pageBuilder != null,
-        ).length >
-        1;
-    final wasSplit = isSplit(previous);
-    final nowSplit = isSplit(size);
-    if (wasSplit != nowSplit) _splitRevision++;
-    if (wasSplit || nowSplit) setState(() {});
+    if ((previous != null) != isWide) _splitRevision++;
+    // One side of the change is wide, so update the spread or its crop.
+    setState(() {});
   }
 
   Rect? _sourceRectFor(_ContinuousPagePart part) {
     if (part.slice == MangaReaderPageSlice.full) return null;
-    final size = _imageSizes[part.pageIndex];
+    final size = _wideImageSizes[part.pageIndex];
     if (size == null || size.width <= 0 || size.height <= 0) return null;
     final halfWidth = size.width / 2;
     return switch (part.slice) {

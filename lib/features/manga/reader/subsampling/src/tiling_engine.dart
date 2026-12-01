@@ -45,7 +45,10 @@ class Tile {
 class TilingEngine {
   Map<int, List<Tile>> tileMap = {};
   int fullImageSampleSize = 1;
-  List<int> sortedKeys = [];
+  int? _detailSampleSize;
+
+  List<Tile> get baseTiles => tileMap[fullImageSampleSize] ?? const [];
+  List<Tile> get detailTiles => tileMap[_detailSampleSize] ?? const [];
 
   /// Initializes the tile grid for different sampleSizes (powers of 2)
   void initialiseTileMap({
@@ -61,7 +64,6 @@ class TilingEngine {
     dispose();
 
     tileMap = {};
-    sortedKeys = [];
     fullImageSampleSize = baseSampleSize;
     int sampleSize = fullImageSampleSize;
 
@@ -96,7 +98,6 @@ class TilingEngine {
         sampleSize = sampleSize ~/ 2;
       }
     }
-    sortedKeys = tileMap.keys.toList()..sort((a, b) => b.compareTo(a));
   }
 
   /// Updates visibility and loads tiles.
@@ -111,6 +112,9 @@ class TilingEngine {
     required int targetSampleSize,
     required void Function(Tile tile) loadTileCallback,
   }) {
+    _detailSampleSize = targetSampleSize == fullImageSampleSize
+        ? null
+        : targetSampleSize;
     for (final entry in tileMap.entries) {
       final tiles = entry.value;
 
@@ -146,6 +150,6 @@ class TilingEngine {
       }
     }
     tileMap.clear();
-    sortedKeys.clear();
+    _detailSampleSize = null;
   }
 }
