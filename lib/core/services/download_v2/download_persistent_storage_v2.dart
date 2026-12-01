@@ -175,6 +175,16 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   Future<ResumeData?> retrieveResumeData(String taskId) =>
       _retrieve(resumeDataPath, taskId, ResumeData.fromJson);
 
+  /// Reads the two package-owned rows together, without returning their
+  /// parsed task, headers, or opaque resume payload to the main isolate.
+  Future<bool> matchesNativePauseCheckpoint(String taskId, String metadata) async =>
+      await _run('local.matchesNativePauseCheckpoint', [
+        resumeDataPath,
+        _safeId(taskId),
+        taskId,
+        metadata,
+      ]) as bool;
+
   /// Counts checkpoints for the supplied paused-task IDs in bounded
   /// worker requests. Keeps duplicates without returning their payloads.
   Future<int> countResumeDataForTasks(Iterable<String> taskIds) async {

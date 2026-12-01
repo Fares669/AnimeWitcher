@@ -310,6 +310,25 @@ Future<dynamic> _dispatch(
                 when record.taskId.startsWith(prefix))
               record,
         ];
+      case 'local.matchesNativePauseCheckpoint':
+        if (collection != LocalStorePersistentStorage.resumeDataPath) {
+          throw StateError('Pause checkpoint match requires resume data');
+        }
+        final filename = args[1] as String;
+        final taskId = args[2] as String;
+        final metadata = args[3] as String;
+        final resumeJson = _readJson(_localFile(directory, collection, filename));
+        final resume = resumeJson == null ? null : ResumeData.fromJson(resumeJson);
+        final pausedJson = _readJson(_localFile(
+          directory,
+          LocalStorePersistentStorage.pausedTasksPath,
+          filename,
+        ));
+        final paused = pausedJson == null ? null : Task.createFromJson(pausedJson);
+        return resume?.task.taskId == taskId &&
+            paused?.taskId == taskId &&
+            resume?.task.metaData == metadata &&
+            paused?.metaData == metadata;
       case 'local.countResumeData':
         if (collection != LocalStorePersistentStorage.resumeDataPath) {
           throw StateError('Resume data count requires the resume collection');

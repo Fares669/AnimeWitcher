@@ -2610,8 +2610,6 @@ class PlayerController extends Notifier<PlayerState> {
         _enterStartupPhase(kind: requestedPhaseKind);
     }
 
-    state = state.copyWith();
-
     if (await _handleSpecialProviders()) return;
 
     final activeProvider = _resolveProvider();
@@ -2627,7 +2625,6 @@ class PlayerController extends Notifier<PlayerState> {
 
     try {
       if (_videoUrl.isNotEmpty) {
-        state = state.copyWith();
         final rawStreams =
             await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
         if (!_isCurrentSourceSession(sourceSessionId)) return;
@@ -5043,9 +5040,10 @@ class PlayerController extends Notifier<PlayerState> {
     try {
       var duration = _player.state.duration;
       if (duration == Duration.zero) {
-        duration = await _player.stream.duration
-            .firstWhere((d) => d != Duration.zero)
-            .timeout(const Duration(seconds: 8));
+        duration = await waitForKnownPlaybackDuration(
+          _player.stream.duration,
+          const Duration(seconds: 8),
+        );
       }
 
       if (!_isCurrentSourceSession(sourceSessionId)) return null;
@@ -5146,6 +5144,17 @@ class PlayerController extends Notifier<PlayerState> {
   Future<bool> _waitUntilNearResumePosition(int targetMs) async {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
+    if (!state.useExoPlayer) {
+      final player = _player;
+      return waitForPlaybackSeekToSettle(
+        positions: player.stream.position,
+        readPosition: () => player.state.position,
+        isCurrent: () => _isCurrentSourceSession(sourceSessionId) &&
+            identical(_player, player),
+        targetMs: targetMs,
+      );
+    }
+
     bool near() => PlaybackResume.isNear(
       currentMs: _currentPosition.inMilliseconds,
       targetMs: targetMs,

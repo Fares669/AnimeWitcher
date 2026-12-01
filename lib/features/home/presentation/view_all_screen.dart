@@ -121,9 +121,11 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     _providerOffset = widget.initialOffset ?? 0;
     _providerHasMore = widget.loadPage != null && widget.initialHasMore;
 
-    for (final item in widget.initialMediaList) {
-      final key = _itemKey(item);
-      if (_providerSeen.add(key)) _providerItems.add(item);
+    if (_isProvider) {
+      for (final item in widget.initialMediaList) {
+        final key = _itemKey(item);
+        if (_providerSeen.add(key)) _providerItems.add(item);
+      }
     }
 
     _isPortrait = true;
@@ -349,19 +351,21 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         isLoading: isLoading,
         emptyMessage: !_providerHasMore ? widget.emptyMessage : null,
         errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
-        errorWidget: MouseDragRefreshIndicator(
-          onRefresh: _retryProviderPage,
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            children: [
-              SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
-              _ProviderPageLoadError(
-                isEmptyCatalog: true,
-                onRetry: _retryProviderPage,
-              ),
-            ],
-          ),
-        ),
+        errorWidget: hasProviderLoadError && items.isEmpty
+            ? MouseDragRefreshIndicator(
+                onRefresh: _retryProviderPage,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  children: [
+                    SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
+                    _ProviderPageLoadError(
+                      isEmptyCatalog: true,
+                      onRetry: _retryProviderPage,
+                    ),
+                  ],
+                ),
+              )
+            : null,
         scrollController: _scrollController,
         footer: isLoading
             ? CatalogFooter.loading

@@ -132,7 +132,7 @@ class FfiImageDecoder {
   bool _isRunning = false;
   Future<void>? _startFuture;
   Isolate? _cIsolate;
-  ReceivePort? _receivePort;
+  _NativeReplyInbox? _replyInbox;
   SendPort? _sendPort;
 
   final List<_DecodeJob> _queue = [];
@@ -233,44 +233,47 @@ class FfiImageDecoder {
   }
 
   Future<void> start() {
-    if (_isRunning) {
-      return Future.value();
-    }
-    _startFuture ??= _doStart();
-    return _startFuture!;
+    if (_isRunning) return Future.value();
+    final pending = _startFuture;
+    if (pending != null) return pending;
+    final start = _doStart();
+    _startFuture = start;
+    unawaited(
+      start.whenComplete(() {
+        if (identical(_startFuture, start)) _startFuture = null;
+      }),
+    );
+    return start;
   }
 
   Future<void> _doStart() async {
+    final generation = _workerGeneration;
     try {
-      await _initCIsolate();
+      final inbox = _NativeReplyInbox();
+      _replyInbox = inbox;
+      final worker = await Isolate.spawn(_cIsolateEntryPoint, (
+        inbox.sendPort,
+        _nativeCacheBudget,
+      ));
+      if (!identical(_replyInbox, inbox)) {
+        worker.kill(priority: Isolate.immediate);
+        inbox.close();
+        return;
+      }
+      _cIsolate = worker;
+      final port = await inbox.ready;
+      if (!identical(_replyInbox, inbox)) return;
+      if (port == null)
+        throw StateError('Native decoder inbox closed at startup');
+      _sendPort = port;
+      _isRunning = true;
     } catch (e, stackTrace) {
       if (kDebugMode) {
         print('Error starting FFI isolate: $e');
         print(stackTrace);
       }
-      await stop();
-    } finally {
-      _startFuture = null;
+      if (generation == _workerGeneration) await stop();
     }
-  }
-
-  Future<void> _initCIsolate() async {
-    _receivePort = ReceivePort();
-
-    _cIsolate = await Isolate.spawn(_cIsolateEntryPoint, (
-      _receivePort!.sendPort,
-      _nativeCacheBudget,
-    ));
-
-    final completer = Completer<SendPort>();
-    _receivePort!.listen((message) {
-      if (message is SendPort) {
-        completer.complete(message);
-      }
-    });
-
-    _sendPort = await completer.future;
-    _isRunning = true;
   }
 
   static DynamicLibrary get dylib {
@@ -446,7 +449,8 @@ class FfiImageDecoder {
 
     receivePort.listen((message) async {
       if (message is _DecodeRequest) {
-        final responsePort = message.replyTo;
+        void reply(_DecodeReply value) =>
+            mainSendPort.send((message.replyId, value));
         final params = message.params;
 
         final key = "${params.filePath}_${params.cropBorders}";
@@ -471,7 +475,7 @@ class FfiImageDecoder {
               hPtr,
             );
             if (newCtx.address == 0) {
-              responsePort.send(
+              reply(
                 _DecodeReply(
                   error:
                       "Failed to initialize decoder for file: ${params.filePath}",
@@ -487,9 +491,7 @@ class FfiImageDecoder {
             cachedDimensions[key] = [imgWidth, imgHeight];
             updateResidentSize(key, ctx);
           } catch (e) {
-            responsePort.send(
-              _DecodeReply(error: "Error initializing FFI decoder: $e"),
-            );
+            reply(_DecodeReply(error: "Error initializing FFI decoder: $e"));
             return;
           } finally {
             calloc.free(pathPtr);
@@ -506,7 +508,7 @@ class FfiImageDecoder {
         }
 
         if (message.dimensions) {
-          responsePort.send(_DecodeReply(width: imgWidth, height: imgHeight));
+          reply(_DecodeReply(width: imgWidth, height: imgHeight));
           return;
         }
 
@@ -539,13 +541,11 @@ class FfiImageDecoder {
 
           if (!success) {
             calloc.free(rgbaBuffer);
-            responsePort.send(
-              const _DecodeReply(error: "Region decoding failed."),
-            );
+            reply(const _DecodeReply(error: "Region decoding failed."));
             return;
           }
 
-          responsePort.send(
+          reply(
             _DecodeReply(
               pointerAddress: rgbaBuffer.address,
               width: imgWidth,
@@ -554,11 +554,16 @@ class FfiImageDecoder {
           );
         } catch (e) {
           calloc.free(rgbaBuffer);
-          responsePort.send(_DecodeReply(error: "FFI error: $e"));
+          reply(_DecodeReply(error: "FFI error: $e"));
         }
       } else if (message == 'clearCache' || message == 'dispose') {
         clearCache();
-        if (message == 'dispose') receivePort.close();
+        if (message == 'dispose') {
+          // Acknowledge on the same inbox, after all preceding job
+          // replies, so their caller-owned pixels can be released.
+          mainSendPort.send(const _NativeWorkerStopped());
+          receivePort.close();
+        }
       } else if (message case ('retainedBufferBytes', final SendPort reply)) {
         reply.send(residentBytes);
       } else if (message is SendPort) {
@@ -671,9 +676,7 @@ class FfiImageDecoder {
       _activeJobs++;
       _nativeCacheMayBeDirty = true;
 
-      final responsePort = ReceivePort();
-      responsePort.listen((response) {
-        responsePort.close();
+      final id = _replyInbox!.register((response) {
         final current = generation == _workerGeneration;
         if (current) _activeJobs--;
         var transferred = false;
@@ -732,7 +735,7 @@ class FfiImageDecoder {
       _sendPort!.send(
         _DecodeRequest(
           job.params,
-          responsePort.sendPort,
+          id,
           dimensions: job.action == 'getDimensions',
         ),
       );
@@ -772,19 +775,13 @@ class FfiImageDecoder {
   }
 
   Future<void> stop() async {
+    final oldInbox = _replyInbox;
+    final oldWorker = _cIsolate;
+    final oldPort = _sendPort;
     _startFuture = null;
-    if (!_isRunning && _cIsolate == null && _receivePort == null) {
-      return;
-    }
-
-    try {
-      _sendPort?.send('dispose');
-    } catch (_) {}
-    _cIsolate?.kill(priority: Isolate.immediate);
-    _receivePort?.close();
     _sendPort = null;
     _cIsolate = null;
-    _receivePort = null;
+    _replyInbox = null;
     _isRunning = false;
     _workerGeneration++;
     _activeJobs = 0;
@@ -800,15 +797,78 @@ class FfiImageDecoder {
     }
     _queue.clear();
     _lastQueuedDimensions = null;
+
+    if (oldInbox == null) return;
+    if (oldPort != null) {
+      try {
+        oldPort.send('dispose');
+        await oldInbox.closed.timeout(const Duration(seconds: 3));
+        return;
+      } catch (_) {
+        // A stalled native worker must not block shutdown indefinitely.
+      }
+    }
+    oldWorker?.kill(priority: Isolate.immediate);
+    oldInbox.close();
   }
 }
 
 final class _DecodeRequest {
-  const _DecodeRequest(this.params, this.replyTo, {required this.dimensions});
+  const _DecodeRequest(this.params, this.replyId, {required this.dimensions});
 
   final DecodeParams params;
-  final SendPort replyTo;
+  final int replyId;
   final bool dimensions;
+}
+
+final class _NativeWorkerStopped {
+  const _NativeWorkerStopped();
+}
+
+final class _NativeReplyInbox {
+  _NativeReplyInbox() {
+    _port.listen((message) {
+      if (message is SendPort) {
+        _ready.complete(message);
+      } else if (message case (final int id, final _DecodeReply reply)) {
+        final complete = _receivers.remove(id);
+        if (complete != null) {
+          complete(reply);
+        } else if (reply.pointerAddress case final int address) {
+          calloc.free(Pointer<Uint8>.fromAddress(address));
+        }
+      } else if (message is _NativeWorkerStopped) {
+        close();
+      }
+    });
+  }
+
+  final _port = ReceivePort();
+  final _ready = Completer<SendPort?>();
+  final _closed = Completer<void>();
+  final _receivers = <int, void Function(_DecodeReply?)>{};
+  var _nextId = 0;
+
+  SendPort get sendPort => _port.sendPort;
+  Future<SendPort?> get ready => _ready.future;
+  Future<void> get closed => _closed.future;
+
+  int register(void Function(_DecodeReply?) complete) {
+    final id = _nextId++;
+    _receivers[id] = complete;
+    return id;
+  }
+
+  void close() {
+    if (_closed.isCompleted) return;
+    _port.close();
+    if (!_ready.isCompleted) _ready.complete(null);
+    for (final complete in _receivers.values) {
+      complete(null);
+    }
+    _receivers.clear();
+    _closed.complete();
+  }
 }
 
 // Only these same-code isolates consume the reply. A typed payload

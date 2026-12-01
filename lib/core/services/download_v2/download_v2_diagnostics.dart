@@ -324,9 +324,12 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
     File active,
     int incomingBytes,
   ) async {
-    if (!await active.exists()) return;
-    final length = await active.length();
-    if (length == 0 || length + incomingBytes <= maxBytes) return;
+    final stat = await active.stat();
+    if (stat.type != FileSystemEntityType.file ||
+        stat.size == 0 ||
+        stat.size + incomingBytes <= maxBytes) {
+      return;
+    }
     if (maxFiles == 1) {
       await active.delete();
       return;

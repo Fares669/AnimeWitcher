@@ -307,6 +307,8 @@ Future<void> _mount(
   vv.VideoController? videoView,
   GlobalKey? paintBoundaryKey,
   VoidCallback? onBack,
+  ValueChanged<bool>? onVisibilityChanged,
+  FocusNode? rootFocus,
   bool tv = false,
 }) async {
   _mockVolume(tester);
@@ -317,8 +319,13 @@ Future<void> _mount(
       platformService: PlayerPlatformService(nativePip: false),
       title: 'Offline fixture',
       onBackPointer: onBack ?? () {},
+      onVisibilityChanged: onVisibilityChanged,
+      onRequestRootFocus: rootFocus?.requestFocus,
     ),
   );
+  final surface = paintBoundaryKey == null
+      ? controls
+      : RepaintBoundary(key: paintBoundaryKey, child: controls);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -334,9 +341,9 @@ Future<void> _mount(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: paintBoundaryKey == null
-              ? controls
-              : RepaintBoundary(key: paintBoundaryKey, child: controls),
+          body: rootFocus == null
+              ? surface
+              : Focus(focusNode: rootFocus, child: surface),
         ),
       ),
     ),
@@ -575,6 +582,88 @@ void main() {
         seekBuilds: 0,
       ), reason: "Settled hidden MediaKit clock must not drive frames.");
     } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('desktop hover extends chrome inactivity and restores root focus', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..setPlaying(true);
+    final player = mk.Player(platformPlayer: source);
+    final visibility = <bool>[];
+    final root = FocusNode(debugLabel: 'Player keyboard root');
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    try {
+      await _mount(
+        tester,
+        player,
+        _Controller(),
+        onVisibilityChanged: visibility.add,
+        rootFocus: root,
+      );
+      await pointer.addPointer(location: _showPoint);
+      await tester.pump();
+      for (var i = 1; i <= 180; i++) {
+        await pointer.moveTo(_showPoint + Offset(i.isEven ? 1 : 0, 0));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(visibility.last, isTrue);
+      await tester.pump(const Duration(milliseconds: 2989));
+      expect(visibility.last, isTrue);
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pump();
+      expect(visibility, [true, false]);
+      expect(root.hasPrimaryFocus, isTrue);
+
+      await pointer.moveTo(_showPoint + const Offset(2, 0));
+      await tester.pump();
+      expect(visibility.last, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      final before = visibility.length;
+      await tester.pump(const Duration(seconds: 4));
+      expect(visibility, hasLength(before));
+      debugPrint('PLAYBACK0865_MOUSE_TIMEOUT_FOCUS_CLEANUP');
+    } finally {
+      await pointer.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+      root.dispose();
+      await player.dispose();
+    }
+  });
+
+  testWidgets('same-x mouse hover does not rebuild the scrubber', (
+    tester,
+  ) async {
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    final previous = debugOnRebuildDirtyWidget;
+    try {
+      await _mount(tester, player, _Controller());
+      await tester.tapAt(_showPoint);
+      await tester.pumpAndSettle();
+      final center = tester.getRect(_seekTrack).center;
+      await pointer.addPointer(location: center);
+      await pointer.moveTo(center + const Offset(0, -6));
+      await tester.pump();
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        previous?.call(element, built);
+        if (element.widget.runtimeType.toString() == '_SeekBar') rebuilds++;
+      };
+      for (var i = 0; i < 10; i++) {
+        await pointer.moveTo(center + Offset(0, i - 4.0));
+        await tester.pump();
+      }
+      debugPrint('PLAYBACK0868_VERTICAL_HOVER_REBUILDS $rebuilds');
+      expect(rebuilds, 0);
+      await pointer.moveTo(center + const Offset(3, 0));
+      await tester.pump();
+      expect(rebuilds, 1);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+      await pointer.removePointer();
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
     }

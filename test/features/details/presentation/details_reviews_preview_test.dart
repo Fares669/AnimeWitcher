@@ -13,10 +13,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 final class _PreviewService extends AnimeWitcherAccountService {
   _PreviewService()
-      : super(
-          storage: StorageService(),
-          secureStorage: SecureTokenStorage(StorageService()),
-        );
+    : super(
+        storage: StorageService(),
+        secureStorage: SecureTokenStorage(StorageService()),
+      );
 
   int loads = 0;
 
@@ -33,6 +33,23 @@ final class _PreviewService extends AnimeWitcherAccountService {
       cursor: null,
       hasMore: false,
     );
+  }
+}
+
+final class _CountedReviewItem extends MultimediaItem {
+  _CountedReviewItem()
+    : super(
+        title: 'Review count fixture',
+        url: 'https://animewitcher.com/anime/anime-id',
+        posterUrl: '',
+      );
+
+  var urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
   }
 }
 
@@ -101,6 +118,55 @@ void main() {
       },
     );
   }
+
+  testWidgets('scrolling exhausted reviews skips canonical target work', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final service = _PreviewService();
+    final item = _CountedReviewItem();
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          animeWitcherAccountServiceProvider.overrideWithValue(service),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              controller: controller,
+              child: Column(
+                children: [
+                  const SizedBox(height: 2000),
+                  DetailsCommentsPreview(item: item),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(service.loads, 0);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(service.loads, 1);
+    expect(find.text('لا توجد مراجعات منشورة بعد.'), findsOneWidget);
+    item.urlReads = 0;
+    for (var i = 1; i <= 12; i++) {
+      controller.jumpTo(controller.position.maxScrollExtent - i * 4);
+      await tester.pump();
+    }
+    debugPrint('DETAILS0191 exhausted target URL reads=${item.urlReads}');
+    const stock = bool.fromEnvironment('AW_CYCLE0191_STOCK');
+    expect(item.urlReads, stock ? greaterThanOrEqualTo(24) : 0);
+    expect(service.loads, 1);
+  });
 
   testWidgets('details footer shows reviews where comments used to be', (
     tester,

@@ -202,6 +202,51 @@ Future<void> _flush() async {
 }
 
 void main() {
+  test('Home without a Manga rail counts no empty-branch callback', () async {
+    final active = _FakeHomeSource();
+    final ignored = _DeferredHomeManga();
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(active),
+        mangaHasOwnTabProvider.overrideWithValue(true),
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        extensionManagerProvider.overrideWith(() => _Registry([ignored])),
+      ],
+    );
+    addTearDown(container.dispose);
+    final home = container.read(homeDataProvider.notifier);
+    await _flush();
+    final initial = active.homeCalls;
+    final samples = <int>[];
+    for (var i = 0; i < 9; i++) {
+      var scheduled = 0;
+      await runZoned(
+        () async {
+          await home.fetch(keepCurrent: true);
+          await _flush();
+        },
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, callback) {
+            scheduled++;
+            parent.scheduleMicrotask(zone, callback);
+          },
+        ),
+      );
+      samples.add(scheduled);
+    }
+    final calls = active.homeCalls - initial;
+    final actual = container.read(homeDataProvider) as HomeSuccess;
+    expect(actual.latestManga, isEmpty);
+    expect(actual.data.values.single.single.title, 'First');
+    expect(ignored.pages, isEmpty);
+    expect(calls, 9);
+    expect(samples.toSet(), hasLength(1));
+    debugPrint(
+      'NAV0701 home_requests=$calls manga_requests=${ignored.pages.length} '
+      'microtasks=${samples.join(",")}',
+    );
+  });
+
   test('empty optional Manga pages do not republish unchanged Home', () async {
     final source = _FakeHomeSource();
     final manga = _DeferredHomeManga();

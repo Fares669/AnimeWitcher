@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -21,11 +23,27 @@ Future<bool> isMangaPageImageV2(File file) async {
 /// Inspect and hash a completed page from one open file. A missing or empty
 /// path has zero bytes; a readable non-image has bytes but no digest.
 Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
-  File file,
-) async {
+  File file, {
+  bool offloadLarge = false,
+}) async {
   final stat = await file.stat();
   if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
     return (bytes: 0, digest: null);
+  }
+
+  if (offloadLarge &&
+      stat.size >= 4 * 1024 * 1024 &&
+      !_largePageCheckInFlight) {
+    _largePageCheckInFlight = true;
+    try {
+      final path = file.path;
+      final size = stat.size;
+      return await Isolate.run(() => _inspectLargeMangaPage(path, size));
+    } on IsolateSpawnException {
+      // A worker startup failure is not grounds to reject downloaded bytes.
+    } finally {
+      _largePageCheckInFlight = false;
+    }
   }
 
   RandomAccessFile? input;
@@ -50,6 +68,43 @@ Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
     return inspection;
   } finally {
     await input?.close();
+  }
+}
+
+// One large page at a time; small pages and concurrent chapters retain the
+// existing asynchronous path rather than allocating additional worker heaps.
+var _largePageCheckInFlight = false;
+
+({int bytes, String? digest}) _inspectLargeMangaPage(String path, int size) {
+  RandomAccessFile? input;
+  try {
+    final List<int> header;
+    try {
+      input = File(path).openSync();
+      header = input.readSync(64);
+    } on FileSystemException {
+      return (bytes: size, digest: null);
+    }
+    if (!isMangaPageImageHeaderV2(header)) {
+      return (bytes: size, digest: null);
+    }
+    final result = _PageDigestSink();
+    final hash = sha256.startChunkedConversion(result)..add(header);
+    final buffer = Uint8List(64 * 1024);
+    var bytes = header.length;
+    while (true) {
+      final count = input.readIntoSync(buffer);
+      if (count == 0) break;
+      bytes += count;
+      hash.addSlice(buffer, 0, count, false);
+    }
+    hash.close();
+    if (bytes != size) {
+      throw FileSystemException('Manga page changed during validation', path);
+    }
+    return (bytes: bytes, digest: result.result.toString());
+  } finally {
+    input?.closeSync();
   }
 }
 

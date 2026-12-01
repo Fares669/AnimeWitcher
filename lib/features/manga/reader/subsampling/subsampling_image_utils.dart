@@ -9,6 +9,9 @@ import 'package:path/path.dart' as p;
 
 import '../manga_image_signatures.dart';
 
+final _pendingImageFileWrites = <String, Future<File>>{};
+var _imageFileWriteSerial = 0;
+
 Future<File> cacheImageBytesToTempFile({
   required Directory tempDir,
   required String baseName,
@@ -16,10 +19,55 @@ Future<File> cacheImageBytesToTempFile({
   required FutureOr<Uint8List> Function() bytesProvider,
 }) async {
   final file = File(p.join(tempDir.path, '$baseName$extension'));
-  if (!await file.exists()) {
-    await file.writeAsBytes(await bytesProvider(), flush: true);
+  // The cache filename identifies the encoded result. A miss already
+  // being filled should not run another full PNG/AVIF encode.
+  while (true) {
+    final existing = _pendingImageFileWrites[file.path];
+    if (existing != null) {
+      try {
+        return await existing;
+      } catch (_) {
+        // The original caller still receives its failure. Let a waiting
+        // caller try its own provider instead of poisoning the shared key.
+        if (identical(_pendingImageFileWrites[file.path], existing)) {
+          _pendingImageFileWrites.remove(file.path);
+        }
+        continue;
+      }
+    }
+
+    final writer = _publishCachedImage(file, bytesProvider);
+    _pendingImageFileWrites[file.path] = writer;
+    try {
+      return await writer;
+    } finally {
+      if (identical(_pendingImageFileWrites[file.path], writer)) {
+        _pendingImageFileWrites.remove(file.path);
+      }
+    }
   }
-  return file;
+}
+
+Future<File> _publishCachedImage(
+  File file,
+  FutureOr<Uint8List> Function() bytesProvider,
+) async {
+  if (await file.exists()) return file;
+
+  final sequence = _imageFileWriteSerial++;
+  final temporary = File(
+    '${file.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.$sequence.tmp',
+  );
+  try {
+    await temporary.writeAsBytes(await bytesProvider(), flush: true);
+    // A renderer or another isolate must never open partially encoded data.
+    return await temporary.rename(file.path);
+  } catch (_) {
+    try {
+      if (await temporary.exists()) await temporary.delete();
+    } catch (_) {}
+    rethrow;
+  }
 }
 
 String detectImageExtension(Uint8List bytes) {
@@ -73,7 +121,9 @@ Future<Uint8List> decodeAvifToPng(Uint8List bytes) async {
   }
   final completer = Completer<ui.Image>();
   ui.decodeImageFromPixels(
-    frame.data is Uint8List ? frame.data as Uint8List : Uint8List.fromList(frame.data),
+    frame.data is Uint8List
+        ? frame.data as Uint8List
+        : Uint8List.fromList(frame.data),
     frame.width,
     frame.height,
     ui.PixelFormat.rgba8888,

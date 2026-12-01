@@ -624,22 +624,28 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         'cacheimage',
       ];
 
-      final dirs = <Directory>[];
-      try {
-        dirs.add(await getApplicationCacheDirectory());
-      } catch (_) {}
-      try {
-        dirs.add(await getTemporaryDirectory());
-      } catch (_) {}
-
-      for (final baseDir in dirs) {
+      File? findIn(Directory baseDir) {
         for (final folder in foldersToCheck) {
           final file = File('${baseDir.path}/$folder/$hash');
-          if (file.existsSync()) {
-            return file;
-          }
+          if (file.existsSync()) return file;
         }
+        return null;
       }
+
+      Directory? primary;
+      try {
+        primary = await getApplicationCacheDirectory();
+      } catch (_) {}
+      if (primary != null) {
+        final file = findIn(primary);
+        if (file != null) return file;
+      }
+
+      Directory? fallback;
+      try {
+        fallback = await getTemporaryDirectory();
+      } catch (_) {}
+      if (fallback != null) return findIn(fallback);
     } catch (_) {}
     return null;
   }
@@ -691,36 +697,42 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       return;
     }
 
-    // Duck-typing for ExtendedFileImageProvider (or any provider exposing a File)
-    try {
-      final dynamic dynProvider = provider;
-      final dynamic candidateFile = dynProvider.file;
-      if (candidateFile is File) {
-        _resolvedFilePath = candidateFile.path;
-        await _initImage();
-        return;
-      }
-    } catch (_) {}
+    // The package's exact network provider has none of the legacy file,
+    // byte or image-cache-folder getters. Keep duck typing for subclasses
+    // and other provider types that may actually expose those properties.
+    final legacyProvider = provider.runtimeType != CachedNetworkImageProvider;
+    if (legacyProvider) {
+      // Duck-typing for ExtendedFileImageProvider (or any provider exposing a File)
+      try {
+        final dynamic dynProvider = provider;
+        final dynamic candidateFile = dynProvider.file;
+        if (candidateFile is File) {
+          _resolvedFilePath = candidateFile.path;
+          await _initImage();
+          return;
+        }
+      } catch (_) {}
 
-    // 2. Fast path: Memory-based providers (MemoryImage, ExtendedMemoryImageProvider, etc.)
-    try {
-      final dynamic dynProvider = provider;
-      final dynamic candidateBytes = dynProvider.bytes;
-      if (candidateBytes is Uint8List) {
-        final bytes = candidateBytes;
-        final cacheKey = provider.hashCode.abs();
-        final tempFile = await cacheImageBytesToTempFile(
-          tempDir: await getTemporaryDirectory(),
-          baseName: 'ssiv_cache_$cacheKey',
-          extension: detectImageExtension(bytes),
-          bytesProvider: () => bytes,
-        );
-        if (!isCurrentSource()) return;
-        _resolvedFilePath = tempFile.path;
-        await _initImage();
-        return;
-      }
-    } catch (_) {}
+      // 2. Fast path: Memory-based providers (MemoryImage, ExtendedMemoryImageProvider, etc.)
+      try {
+        final dynamic dynProvider = provider;
+        final dynamic candidateBytes = dynProvider.bytes;
+        if (candidateBytes is Uint8List) {
+          final bytes = candidateBytes;
+          final cacheKey = provider.hashCode.abs();
+          final tempFile = await cacheImageBytesToTempFile(
+            tempDir: await getTemporaryDirectory(),
+            baseName: 'ssiv_cache_$cacheKey',
+            extension: detectImageExtension(bytes),
+            bytesProvider: () => bytes,
+          );
+          if (!isCurrentSource()) return;
+          _resolvedFilePath = tempFile.path;
+          await _initImage();
+          return;
+        }
+      } catch (_) {}
+    }
 
     // 3. The app's network pages: the file the cache manager downloaded,
     // as it came. Read straight from disk, a page shown before comes back
@@ -739,15 +751,18 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     // 3b. Fast path: Network/Cached-based providers (CustomExtendedNetworkImageProvider)
     String? networkUrl;
     String? cacheFolderName;
-    try {
-      final dynamic dynProvider = provider;
-      final dynamic candidateUrl = dynProvider.url;
-      final dynamic candidateCacheFolderName = dynProvider.imageCacheFolderName;
-      if (candidateUrl is String) networkUrl = candidateUrl;
-      if (candidateCacheFolderName is String) {
-        cacheFolderName = candidateCacheFolderName;
-      }
-    } catch (_) {}
+    if (legacyProvider) {
+      try {
+        final dynamic dynProvider = provider;
+        final dynamic candidateUrl = dynProvider.url;
+        final dynamic candidateCacheFolderName =
+            dynProvider.imageCacheFolderName;
+        if (candidateUrl is String) networkUrl = candidateUrl;
+        if (candidateCacheFolderName is String) {
+          cacheFolderName = candidateCacheFolderName;
+        }
+      } catch (_) {}
+    }
 
     if (networkUrl != null) {
       final cachedFile = await _findCachedFile(networkUrl, cacheFolderName);
@@ -850,6 +865,26 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   /// after a mode change, a resize, a new chapter and back — skips even the
   /// cache lookup.
   static final Map<String, String> _networkFiles = <String, String>{};
+  static final _defaultNetworkFileKeys = <String>{};
+  static const _defaultNetworkFileLimit = 512;
+
+  String _rememberNetworkFile(
+    String key,
+    String path, {
+    required bool bounded,
+  }) {
+    _networkFiles[key] = path;
+    _defaultNetworkFileKeys.remove(key);
+    if (bounded) {
+      _defaultNetworkFileKeys.add(key);
+      if (_defaultNetworkFileKeys.length > _defaultNetworkFileLimit) {
+        final oldest = _defaultNetworkFileKeys.first;
+        _defaultNetworkFileKeys.remove(oldest);
+        _networkFiles.remove(oldest);
+      }
+    }
+    return path;
+  }
 
   /// The downloaded file for [provider], fetched into the cache first when
   /// it is not there yet, or null if it cannot be had.
@@ -858,14 +893,26 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     bool Function() isCurrentSource,
   ) async {
     final key = provider.cacheKey ?? provider.url;
+    final standardProvider = provider.runtimeType == CachedNetworkImageProvider;
     final known = _networkFiles[key];
-    if (known != null && File(known).existsSync()) return known;
-    final manager = provider.cacheManager ?? DefaultCacheManager();
+    if (known != null && File(known).existsSync()) {
+      // Only the default cache promises a persisted lookup on eviction.
+      // Keep externally supplied managers' previous path behavior.
+      if (_defaultNetworkFileKeys.remove(key) &&
+          standardProvider &&
+          provider.cacheManager == null) {
+        _defaultNetworkFileKeys.add(key);
+      }
+      return known;
+    }
+    final suppliedManager = provider.cacheManager;
+    final bounded = standardProvider && suppliedManager == null;
+    final manager = suppliedManager ?? DefaultCacheManager();
     try {
       final cached = await manager.getFileFromCache(key);
       if (!isCurrentSource()) return null;
       if (cached != null && cached.file.existsSync()) {
-        return _networkFiles[key] = cached.file.path;
+        return _rememberNetworkFile(key, cached.file.path, bounded: bounded);
       }
       await for (final response in manager.getFileStream(
         provider.url,
@@ -882,7 +929,11 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
             ),
           );
         } else if (response is FileInfo) {
-          return _networkFiles[key] = response.file.path;
+          return _rememberNetworkFile(
+            key,
+            response.file.path,
+            bounded: bounded,
+          );
         }
       }
     } catch (e) {

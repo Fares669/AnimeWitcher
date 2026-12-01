@@ -72,6 +72,9 @@ class _DetailsCommentsPreviewState
       }
       return;
     }
+    // Completed/loading pages cannot request more. Avoid rebuilding the
+    // canonical review target on every pixel of a scroll in that state.
+    if (_loading || _loadingMore || !_hasMore) return;
     final position = _watchedPosition;
     if (position == null || !position.hasContentDimensions) return;
     final remaining = position.maxScrollExtent - position.pixels;

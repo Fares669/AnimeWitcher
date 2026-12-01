@@ -27,6 +27,29 @@ void main() {
     },
   );
 
+  test('large checkpoint worker preserves length, SHA and unsupported body', () async {
+    final root = await Directory.systemTemp.createTemp('aw-large-page-');
+    addTearDown(() => root.delete(recursive: true));
+    final size = 5 * 1024 * 1024 + 11;
+    final data = Uint8List(size)
+      ..setAll(0, [0xff, 0xd8, 0xff])
+      ..[size - 1] = 149;
+    final valid = File('${root.path}/page.jpg');
+    final bad = File('${root.path}/bad.jpg');
+    await valid.writeAsBytes(data);
+    await bad.writeAsBytes(data..[0] = 0);
+    data[0] = 0xff;
+
+    final expected = (bytes: size, digest: sha256.convert(data).toString());
+    // Simultaneous chapters may fall back to the existing asynchronous hash.
+    expect(await Future.wait([
+      inspectCompletedMangaPageV2(valid, offloadLarge: true),
+      inspectCompletedMangaPageV2(valid, offloadLarge: true),
+    ]), [expected, expected]);
+    expect(await inspectCompletedMangaPageV2(bad, offloadLarge: true),
+        (bytes: size, digest: null));
+  });
+
   test('missing or empty page is distinguishable from a non-image', () async {
     final root = await Directory.systemTemp.createTemp('aw-page-inspection-');
     addTearDown(() => root.delete(recursive: true));

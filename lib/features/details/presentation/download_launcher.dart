@@ -40,6 +40,24 @@ import 'download_start_preflight_v2.dart';
 import 'source_picker.dart';
 part 'download_launcher.g.dart';
 
+List<Episode> _orderedBatchEpisodes(List<Episode> episodes) {
+  for (var i = 1; i < episodes.length; i++) {
+    final previous = episodes[i - 1];
+    final current = episodes[i];
+    final season = previous.season.compareTo(current.season);
+    if (season < 0 || (season == 0 && previous.episode < current.episode)) {
+      continue;
+    }
+    // Even numeric ties use the prior sort: its URL selection and ordering
+    // are observable when variants point to the same download.
+    return List<Episode>.of(episodes)..sort((a, b) {
+      final season = a.season.compareTo(b.season);
+      return season != 0 ? season : a.episode.compareTo(b.episode);
+    });
+  }
+  return episodes;
+}
+
 @Riverpod(keepAlive: true)
 DownloadLauncher downloadLauncher(Ref ref) {
   return DownloadLauncher(ref);
@@ -144,11 +162,7 @@ class DownloadLauncher {
         mediaId: mediaId,
         providerId: provider.packageName,
       );
-      final ordered = List<Episode>.of(selectedEpisodes)
-        ..sort((a, b) {
-          final season = a.season.compareTo(b.season);
-          return season != 0 ? season : a.episode.compareTo(b.episode);
-        });
+      final ordered = _orderedBatchEpisodes(selectedEpisodes);
       final episodes = <Episode>[];
       for (final episode in ordered) {
         final episodeKey = episode.url.trim();

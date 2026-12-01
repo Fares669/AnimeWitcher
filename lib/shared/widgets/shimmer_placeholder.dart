@@ -40,12 +40,13 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
   static const _motionBudget = Duration(seconds: 3);
   Timer? _stop;
   bool _motionFinished = false;
+  late bool _reduceMotion;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    if (reduceMotion) {
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion) {
       _stop?.cancel();
       _stop = null;
     } else if (!_motionFinished) {
@@ -73,7 +74,7 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
 
     // Long waits keep the same skeleton geometry but stop asking the engine
     // to repaint every frame. Removing Shimmer also drops its shader layer.
-    if (_motionFinished || MediaQuery.disableAnimationsOf(context)) {
+    if (_motionFinished || _reduceMotion) {
       return placeholder;
     }
     return Shimmer.fromColors(

@@ -23,6 +23,77 @@ import 'manga_chapter_browse.dart';
 import 'manga_chapter_download_index.dart';
 import 'manga_chapter_row.dart';
 
+/// Keep only membership for the list filter, not every live byte tick.
+final class _ChapterProgressMembership {
+  const _ChapterProgressMembership(
+    this.complete,
+    this.incompleteLogical,
+    this.hasLogicalMangaProgress,
+  );
+
+  const _ChapterProgressMembership.empty() : this(const {}, const {}, false);
+
+  factory _ChapterProgressMembership.from(
+    Map<String, DownloadProgressData> progress,
+  ) {
+    if (progress.isEmpty) return const _ChapterProgressMembership.empty();
+    final complete = <String>{};
+    final incompleteLogical = <String>{};
+    var hasLogicalMangaProgress = false;
+    for (final entry in progress.entries) {
+      final logical = entry.key.startsWith('manga_');
+      if (logical) hasLogicalMangaProgress = true;
+      if (entry.value.status == TaskStatus.complete) {
+        complete.add(entry.key);
+      } else if (logical) {
+        incompleteLogical.add(entry.key);
+      }
+    }
+    if (complete.isEmpty) return const _ChapterProgressMembership.empty();
+    return _ChapterProgressMembership(
+      complete,
+      incompleteLogical,
+      hasLogicalMangaProgress,
+    );
+  }
+
+  final Set<String> complete;
+  final Set<String> incompleteLogical;
+  final bool hasLogicalMangaProgress;
+
+  bool contains(MangaChapter chapter) {
+    if (complete.isEmpty) return false;
+    if (hasLogicalMangaProgress &&
+        chapter.mangaId.trim().isNotEmpty &&
+        chapter.id.trim().isNotEmpty) {
+      final id = logicalDownloadIdForMangaChapter(
+        mangaId: chapter.mangaId,
+        chapterId: chapter.id,
+      ).value;
+      if (complete.contains(id)) return true;
+      // The logical record keeps authority over a legacy URL, even while
+      // incomplete. Do not accidentally promote an ancient complete alias.
+      if (incompleteLogical.contains(id)) return false;
+    }
+    return complete.contains(chapter.url);
+  }
+
+  static bool _sameKeys(Set<String> left, Set<String> right) =>
+      left.length == right.length && left.every(right.contains);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ChapterProgressMembership &&
+      _sameKeys(complete, other.complete) &&
+      _sameKeys(incompleteLogical, other.incompleteLogical);
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAllUnordered(complete),
+    Object.hashAllUnordered(incompleteLogical),
+  );
+}
+
 class MangaChapterSortButton extends ConsumerWidget {
   const MangaChapterSortButton({super.key});
 
@@ -88,7 +159,9 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   List<List<MangaChapter>>? _ranges;
   ({MangaReadingRepository repository, int revision, List<int> counts})?
   _rangeReadCache;
-  ({int index, List<MangaChapter> chapters})? _rangeMembers;
+  // Small enough for low-memory devices while supporting switches between
+  // adjacent ranges without rescanning the entire chapter catalog.
+  final _rangeMembers = <int, List<MangaChapter>>{};
   ({
     int? range,
     String query,
@@ -135,8 +208,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _ranges ??= mangaChapterRanges(widget.chapters);
 
   List<MangaChapter> _membersForRange(int range) {
-    final previous = _rangeMembers;
-    if (previous != null && previous.index == range) return previous.chapters;
+    final previous = _rangeMembers.remove(range);
+    if (previous != null) {
+      _rangeMembers[range] = previous;
+      return previous;
+    }
     final allowedIds = _chapterRanges[range]
         .map((chapter) => chapter.id)
         .toSet();
@@ -146,12 +222,20 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       for (final chapter in widget.chapters)
         if (allowedIds.contains(chapter.id)) chapter,
     ];
-    _rangeMembers = (index: range, chapters: chapters);
-    return chapters;
+    // Duplicate IDs can expand a nominal 50-row range. In that case
+    // retain only one group, as before, rather than a second large list.
+    if (chapters.length > mangaChapterRangeSize ||
+        _rangeMembers.values.any(
+          (entry) => entry.length > mangaChapterRangeSize,
+        )) {
+      _rangeMembers.clear();
+    } else if (_rangeMembers.length >= 2) {
+      _rangeMembers.remove(_rangeMembers.keys.first);
+    }
+    return _rangeMembers[range] = chapters;
   }
 
   List<MangaChapter> _chaptersForRangeAndQuery(int? range) {
-    if (range == null) _rangeMembers = null;
     final query = _query.trim();
     if (range == null && query.isEmpty) {
       _narrowed = null;
@@ -253,7 +337,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     if (!identical(oldWidget.chapters, widget.chapters)) {
       _ranges = null;
       _rangeReadCache = null;
-      _rangeMembers = null;
+      _rangeMembers.clear();
       _narrowed = null;
       _unread = null;
     }
@@ -298,29 +382,12 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   /// search does, rather than jumping to one chapter.
   void _search(String raw) => setState(() => _query = raw);
 
-  DownloadProgressData? _progressFor(
-    MangaChapter chapter,
-    Map<String, DownloadProgressData> progressById,
-  ) {
-    if (progressById.isEmpty) return null;
-    DownloadProgressData? data;
-    final mangaId = chapter.mangaId.trim();
-    if (mangaId.isNotEmpty && chapter.id.trim().isNotEmpty) {
-      data =
-          progressById[logicalDownloadIdForMangaChapter(
-            mangaId: mangaId,
-            chapterId: chapter.id,
-          ).value];
-    }
-    return data ?? progressById[chapter.url];
-  }
-
   bool _isDownloaded(
     MangaChapter chapter,
-    Map<String, DownloadProgressData> progressById,
+    _ChapterProgressMembership progress,
   ) =>
       _completedDownloads.completed(chapter) != null ||
-      _progressFor(chapter, progressById)?.status == TaskStatus.complete;
+      progress.contains(chapter);
 
   List<int> _rangeReadCounts(
     List<List<MangaChapter>> ranges,
@@ -916,9 +983,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             rangeCache.revision != readingRevision)) {
       _rangeReadCache = null;
     }
-    final progressById = _filter == MangaChapterFilter.downloaded
-        ? ref.watch(downloadProgressProvider)
-        : const <String, DownloadProgressData>{};
+    final downloadedProgress = _filter == MangaChapterFilter.downloaded
+        ? ref.watch(
+            downloadProgressProvider.select(_ChapterProgressMembership.from),
+          )
+        : const _ChapterProgressMembership.empty();
     final l10n = AppLocalizations.of(context);
 
     final ascending = ref.watch(episodeSortAscendingProvider);
@@ -945,7 +1014,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       ),
       MangaChapterFilter.downloaded =>
         narrowed
-            .where((chapter) => _isDownloaded(chapter, progressById))
+            .where((chapter) => _isDownloaded(chapter, downloadedProgress))
             .toList(growable: false),
     };
     // Slivers need random access to individual displayed rows, not a

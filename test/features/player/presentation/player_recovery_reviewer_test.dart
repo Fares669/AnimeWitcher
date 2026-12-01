@@ -767,6 +767,34 @@ void main() {
     );
   }
 
+  test('source discovery publishes fetching phase once while provider waits', () async {
+    final pending = Completer<List<StreamResult>>();
+    catalog.pendingStreams = pending;
+    final observed = <PlayerState>[];
+    final listener = container.listen(playerControllerProvider, (_, next) {
+      if (next.uiPhase.kind == PlaybackUiPhaseKind.fetchingSources) {
+        observed.add(next);
+      }
+    });
+    addTearDown(listener.close);
+    final startup = controller.init(
+      player: player,
+      item: _item([], type: MultimediaContentType.movie),
+      videoUrl: 'https://video.test/search/fixture',
+    );
+    await flush();
+    final calls = catalog.streamCalls;
+    final visible = controller.currentState.uiPhase;
+    final publishes = observed.length;
+    pending.complete(const []);
+    await startup;
+    expect(calls, 1);
+    expect(visible.kind, PlaybackUiPhaseKind.fetchingSources);
+    debugPrint('PLAYBACK0866_FETCHING_PHASE_PUBLISHES $publishes');
+    expect(publishes, 1);
+    expect(player.opened, isEmpty);
+  });
+
   for (final live in [false, true]) {
     test('native cache config writes one setting per open (live=$live)', () async {
       final native = _ReadinessNative()..renderer.complete();

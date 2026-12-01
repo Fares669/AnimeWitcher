@@ -1169,16 +1169,13 @@ final class PackageBackgroundDownloaderGateway
         await Future.wait(acknowledgements).timeout(remaining);
         continue;
       }
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
       await Future.wait(pending.map((entry) async {
         final task = entry.value;
-        // ignore: invalid_use_of_visible_for_testing_member
-        final storage = _downloader.database.storage;
-        final resumeData = await storage.retrieveResumeData(entry.key);
-        final paused = await storage.retrievePausedTask(entry.key);
-        final matching = resumeData?.task.taskId == entry.key &&
-            paused?.taskId == entry.key &&
-            resumeData?.task.metaData == task.metaData &&
-            paused?.metaData == task.metaData;
+        final matching = storage is DownloadPersistentStorageV2
+            ? await storage.matchesNativePauseCheckpoint(entry.key, task.metaData)
+            : await _matchesNativePauseCheckpoint(storage, entry.key, task.metaData);
         if (matching &&
             identical(_pendingDurablePauseCheckpoints[entry.key], task)) {
           _pendingDurablePauseCheckpoints.remove(entry.key);
@@ -1194,6 +1191,19 @@ final class PackageBackgroundDownloaderGateway
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+  }
+
+  Future<bool> _matchesNativePauseCheckpoint(
+    PersistentStorage storage,
+    String taskId,
+    String metadata,
+  ) async {
+    final resumeData = await storage.retrieveResumeData(taskId);
+    final paused = await storage.retrievePausedTask(taskId);
+    return resumeData?.task.taskId == taskId &&
+        paused?.taskId == taskId &&
+        resumeData?.task.metaData == metadata &&
+        paused?.metaData == metadata;
   }
 
   Set<String> _durablePauseIdsForParent(String parentTaskId) => {

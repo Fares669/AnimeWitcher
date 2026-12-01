@@ -1346,8 +1346,9 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                 });
               },
               onHover: (event) {
-                if (widget.canSeek) {
-                  setState(() => _hoverX = event.localPosition.dx);
+                final x = event.localPosition.dx;
+                if (widget.canSeek && _hoverX != x) {
+                  setState(() => _hoverX = x);
                 }
               },
               cursor: widget.canSeek

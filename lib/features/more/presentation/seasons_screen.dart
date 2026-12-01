@@ -367,14 +367,24 @@ final _archiveSeasonPattern = RegExp(r'^(شتاء|ربيع|صيف|خريف)\s+ع
 }
 
 class _SeasonArchiveYear {
-  _SeasonArchiveYear(this.year, List<String?> seasons)
-    : _winter = seasons[0],
-      _spring = seasons[1],
-      _summer = seasons[2],
-      _autumn = seasons[3];
+  _SeasonArchiveYear(this.year);
 
   final int year;
-  final String? _winter, _spring, _summer, _autumn;
+  String? _winter, _spring, _summer, _autumn;
+
+  // Only used while grouping, before the archive list is published.
+  void _storeSeason(int index, String value) {
+    switch (index) {
+      case 0:
+        _winter = value;
+      case 1:
+        _spring = value;
+      case 2:
+        _summer = value;
+      case 3:
+        _autumn = value;
+    }
+  }
 
   String? seasonAt(int index) => switch (index) {
     0 => _winter,
@@ -385,20 +395,19 @@ class _SeasonArchiveYear {
 }
 
 List<_SeasonArchiveYear> _groupArchiveYears(List<String> allSeasons) {
-  final grouped = <int, List<String?>>{};
+  final grouped = <int, _SeasonArchiveYear>{};
   for (final raw in allSeasons) {
     final value = raw.trim();
     final key = _archiveSeasonKey(value);
     if (key == null) continue;
     final (season, year) = key;
     // Preserve the exact supplied label and last occurrence for this slot.
-    grouped.putIfAbsent(year, () => List<String?>.filled(4, null))[season] =
-        value;
+    grouped
+        .putIfAbsent(year, () => _SeasonArchiveYear(year))
+        ._storeSeason(season, value);
   }
-  final years = [
-    for (final entry in grouped.entries)
-      _SeasonArchiveYear(entry.key, entry.value),
-  ]..sort((a, b) => b.year.compareTo(a.year));
+  final years = grouped.values.toList()
+    ..sort((a, b) => b.year.compareTo(a.year));
   return List<_SeasonArchiveYear>.unmodifiable(years);
 }
 

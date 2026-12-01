@@ -742,14 +742,23 @@ class ArtworkFallbackService {
     // AniZip's TVDB backgrounds lead for banners; Kitsu leads for posters
     // since TVDB sometimes refuses poster requests.
     final images = data['images'];
-    final banner = needBanner ? _pickWideAniZipImage(images) : null;
-    // A wide-only request is complete if AniZip has its backdrop. Kitsu
-    // metadata cannot change that preference, and no poster was requested.
-    if (!needCover && banner != null) return (cover: null, banner: banner);
-    final needKitsuCover = needBanner && banner == null;
+    // A wide-only direct hit never needs to examine Kitsu's mappings.
+    final directWide = needBanner && !needCover
+        ? _pickWideAniZipImage(images)
+        : null;
+    if (directWide != null) return (cover: null, banner: directWide);
     final mappings = data['mappings'];
     final kitsuId = mappings is Map ? mappings['kitsu_id'] : null;
     final kitsu = kitsuId is num ? kitsuId.toInt() : null;
+    // Without a usable Kitsu ID, both answers come from the same AniZip
+    // rows. Classify them together instead of walking the rows twice.
+    if (needCover && needBanner && (kitsu == null || kitsu <= 0)) {
+      return _pickAniZipPosterAndWide(images);
+    }
+    final banner = needBanner && needCover
+        ? _pickWideAniZipImage(images)
+        : null;
+    final needKitsuCover = needBanner && banner == null;
     Map<Object?, Object?>? attributes;
     if (kitsu != null && kitsu > 0 && (needCover || needKitsuCover)) {
       // The known backdrop will not change while Kitsu answers the poster.
@@ -798,6 +807,34 @@ class ArtworkFallbackService {
       }
     }
     return background ?? banner;
+  }
+
+  ({String? cover, String? banner}) _pickAniZipPosterAndWide(Object? images) {
+    if (images is! List) return (cover: null, banner: null);
+    String? poster;
+    String? fanart;
+    String? background;
+    String? banner;
+    for (final raw in images) {
+      if (raw is! Map) continue;
+      switch ('${raw['coverType']}'.toLowerCase()) {
+        case 'poster' when poster == null:
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) poster = url;
+        case 'fanart' when fanart == null:
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) fanart = url;
+        case 'background' when fanart == null && background == null:
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) background = url;
+        case 'banner'
+            when fanart == null && background == null && banner == null:
+          final url = '${raw['url']}'.trim();
+          if (url.isNotEmpty) banner = url;
+      }
+      if (poster != null && fanart != null) break;
+    }
+    return (cover: poster, banner: fanart ?? background ?? banner);
   }
 
   /// The first image whose `coverType` is one of [types], in that order.

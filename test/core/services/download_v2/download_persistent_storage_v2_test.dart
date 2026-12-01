@@ -279,6 +279,73 @@ void main() {
         'wall median us ${original[1]} -> ${batched[1]} all $original / $batched');
   });
 
+  test('range pause checkpoint pair retains exact task and attempt ownership', () async {
+    final children = List.generate(
+      48,
+      (i) => task('native:range/$i', metadata: '{"attemptGeneration":${i + 1}}'),
+    );
+    for (var i = 0; i < children.length; i++) {
+      final child = children[i];
+      if (i % 5 != 0) {
+        await storage.storeResumeData(ResumeData(child, 'opaque resume $i'));
+      }
+      if (i % 7 != 0) {
+        final paused = i % 3 == 0
+            ? task(child.taskId, metadata: '{"attemptGeneration":0}')
+            : child;
+        await storage.storePausedTask(paused);
+      }
+    }
+    Future<bool> individual(DownloadTask child) async {
+      final resume = await storage.retrieveResumeData(child.taskId);
+      final paused = await storage.retrievePausedTask(child.taskId);
+      return resume?.task.taskId == child.taskId &&
+          paused?.taskId == child.taskId &&
+          resume?.task.metaData == child.metaData &&
+          paused?.metaData == child.metaData;
+    }
+
+    Future<({List<bool> values, int us})> run(bool usePair) async {
+      final elapsed = Stopwatch()..start();
+      final values = <bool>[];
+      // Native range waits use a bounded, typically 16-child cohort.
+      for (var start = 0; start < children.length; start += 16) {
+        values.addAll(await Future.wait(
+          children.skip(start).take(16).map((child) => usePair
+              ? storage.matchesNativePauseCheckpoint(child.taskId, child.metaData)
+              : individual(child)),
+        ));
+      }
+      elapsed.stop();
+      return (values: values, us: elapsed.elapsedMicroseconds);
+    }
+
+    final baseline = await run(false);
+    expect((await run(true)).values, baseline.values);
+    expect(baseline.values, [
+      for (var i = 0; i < children.length; i++)
+        i % 5 != 0 && i % 7 != 0 && i % 3 != 0,
+    ]);
+    final before = <int>[], paired = <int>[];
+    for (final usePair in [false, true, true, false, false, true]) {
+      final result = await run(usePair);
+      expect(result.values, baseline.values);
+      (usePair ? paired : before).add(result.us);
+    }
+    before.sort();
+    paired.sort();
+    print('0375 48 exact range rows, IPC 96->48, '
+        'wall median us ${before[1]} -> ${paired[1]}, $before / $paired');
+
+    final invalid = File(p.join(support.path,
+        DownloadPersistentStorageV2.resumeDataPath, 'invalid_resume'));
+    await invalid.writeAsString('{}');
+    await expectLater(
+      storage.matchesNativePauseCheckpoint('invalid/resume', ''),
+      throwsA(isA<TypeError>()),
+    );
+  });
+
   test('typed worker replies remain independent of other durable reads', () async {
     final original = DownloadTask(
       taskId: 'independent',

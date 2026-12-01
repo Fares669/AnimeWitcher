@@ -14,6 +14,7 @@ import 'package:video_view/video_view.dart' as vv;
 
 import '../../../../l10n/generated/app_localizations.dart';
 import '../episode_navigation.dart';
+import '../playback_chrome_deadline.dart';
 import '../player_controller.dart';
 import '../player_shortcuts.dart';
 import '../../../details/presentation/playback_launcher.dart';
@@ -142,7 +143,10 @@ class AnimeWitcherPlayerControlsState
 
   void togglePlayPause() => _togglePlay();
 
-  Timer? _hideTimer;
+  late final _hideDeadline = PlaybackChromeDeadline(
+    _onHideDeadline,
+    const Duration(seconds: 3),
+  );
 
   // Metadata scrim (Netflix-style info panel on pause, TV/desktop only)
   final GlobalKey<PlayerMetadataScrimState> _metadataScrimKey = GlobalKey();
@@ -515,7 +519,7 @@ class AnimeWitcherPlayerControlsState
     _scrubFocusNode.dispose();
     _nextEpFocusNode.dispose();
     _skipFocusNode.dispose();
-    _hideTimer?.cancel();
+    _hideDeadline.cancel();
     _seekOverlayTimer?.cancel();
     _seekAnimController.dispose();
     unawaited(
@@ -782,7 +786,7 @@ class AnimeWitcherPlayerControlsState
 
   void hideControls() {
     if (mounted) {
-      _hideTimer?.cancel();
+      _hideDeadline.cancel();
       setState(() => _isVisible = false);
       widget.onVisibilityChanged?.call(false);
       _returnFocusToRoot();
@@ -850,20 +854,19 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _startHideTimer() {
-    _hideTimer?.cancel();
-    // No point arming the timer if controls are already hidden â the timer's
-    // body would no-op the setState anyway. Also never arm while the side
-    // panel is open: it must stay until the user dismisses it.
-    if (!_isVisible || _panelOpen) return;
-    _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _isPlaying) {
-        setState(() {
-          _isVisible = false;
-        });
-        widget.onVisibilityChanged?.call(false);
-        _returnFocusToRoot();
-      }
-    });
+    // Hidden chrome and an active episode panel do not own an idle deadline.
+    if (!_isVisible || _panelOpen) {
+      _hideDeadline.cancel();
+      return;
+    }
+    _hideDeadline.restart();
+  }
+
+  void _onHideDeadline() {
+    if (!mounted || !_isPlaying) return;
+    setState(() => _isVisible = false);
+    widget.onVisibilityChanged?.call(false);
+    _returnFocusToRoot();
   }
 
   void onUserInteraction() {
@@ -894,7 +897,7 @@ class AnimeWitcherPlayerControlsState
   /// to false). Cancelling the hide-timer and showing the controls are two
   /// separate concerns â keep them separate.
   void _cancelHideTimer() {
-    _hideTimer?.cancel();
+    _hideDeadline.cancel();
   }
 
   // --- video_view bridge listeners ---

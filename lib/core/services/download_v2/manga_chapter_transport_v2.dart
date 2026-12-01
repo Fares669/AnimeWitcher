@@ -464,7 +464,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       final file = File(
         p.join(directory.path, _pageFileName(index, spec.pages[index])),
       );
-      final page = await inspectCompletedMangaPageV2(file);
+      final page = await inspectCompletedMangaPageV2(file, offloadLarge: true);
       if (_disposed || _canceled || _failing || generation != _generation || _current.isFinal) return;
       if (page.bytes == 0) {
         await _fail(

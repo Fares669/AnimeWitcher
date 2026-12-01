@@ -94,6 +94,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
   Size? _imageSize;
   int _retryEpoch = 0;
   bool _loadSettledNotified = false;
+  int? _scheduledSettledEpoch;
   late ImageProvider<Object> _imageProvider;
   File? _localFile;
   late bool _useSubsampling;
@@ -198,8 +199,12 @@ class _MangaPageImageState extends State<MangaPageImage> {
   }
 
   void _scheduleLoadSettled() {
+    final epoch = _retryEpoch;
+    if (_loadSettledNotified || _scheduledSettledEpoch == epoch) return;
+    _scheduledSettledEpoch = epoch;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _notifyLoadSettled();
+      if (_scheduledSettledEpoch == epoch) _scheduledSettledEpoch = null;
+      if (mounted && _retryEpoch == epoch) _notifyLoadSettled();
     });
   }
 

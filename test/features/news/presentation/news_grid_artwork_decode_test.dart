@@ -56,6 +56,19 @@ class _NewsSource extends Fake implements AnimeWitcherProvider {
   }
 }
 
+class _CountedNewsCard extends NewsCard {
+  const _CountedNewsCard({required super.item, required this.onBuild})
+    : super(compact: false);
+
+  final VoidCallback onBuild;
+
+  @override
+  Widget build(BuildContext context) {
+    onBuild();
+    return super.build(context);
+  }
+}
+
 Future<Uint8List> _png(Size size, Color color) async {
   final recorder = ui.PictureRecorder();
   ui.Canvas(recorder).drawColor(color, BlendMode.src);
@@ -172,6 +185,130 @@ void main() {
     } finally {
       PathProviderPlatform.instance = originalPaths;
     }
+  });
+
+  testWidgets('regenerated news cards share one static image scrim', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0036_BASELINE');
+    final revision = ValueNotifier<int>(0);
+    addTearDown(revision.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<int>(
+            valueListenable: revision,
+            builder: (_, number, _) => SingleChildScrollView(
+              child: Wrap(
+                children: [
+                  for (var i = 0; i < 24; i++)
+                    NewsCard(
+                      item: NewsItem(
+                        id: '$i',
+                        title: 'News $i-$number',
+                        imageUrl: '',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final scrims = find.byWidgetPredicate((widget) {
+      if (widget is! DecoratedBox || widget.decoration is! BoxDecoration) {
+        return false;
+      }
+      final gradient = (widget.decoration as BoxDecoration).gradient;
+      return gradient is LinearGradient && gradient.stops?.first == 0.42;
+    });
+    final distinct = Set<DecoratedBox>.identity();
+    for (var i = 0; i < 4; i++) {
+      if (i > 0) {
+        revision.value = i;
+        await tester.pump();
+      }
+      final current = tester.widgetList<DecoratedBox>(scrims).toList();
+      expect(current, hasLength(24));
+      distinct.addAll(current);
+      expect(
+        (current.first.decoration as BoxDecoration).gradient,
+        LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.black.withValues(alpha: 0.88)],
+          stops: const [0.42, 1],
+        ),
+      );
+    }
+    expect(distinct, hasLength(baseline ? 96 : 1));
+    expect(find.text('News 0-3'), findsOneWidget);
+  });
+
+  testWidgets('viewport changes refresh standard news artwork, not the card', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0039_BASELINE');
+    final oldQuality = highQualityArtwork.value;
+    highQualityArtwork.value = true;
+    addTearDown(() => highQualityArtwork.value = oldQuality);
+    final viewport = ValueNotifier<MediaQueryData>(
+      const MediaQueryData(size: Size(844, 390), devicePixelRatio: 1),
+    );
+    addTearDown(viewport.dispose);
+    var cardBuilds = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<MediaQueryData>(
+            valueListenable: viewport,
+            builder: (_, data, child) => MediaQuery(data: data, child: child!),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: 250,
+                child: _CountedNewsCard(
+                  onBuild: () => cardBuilds++,
+                  item: const NewsItem(
+                    id: 'viewport',
+                    title: 'News viewport',
+                    imageUrl:
+                        'https://fixture.invalid/news-844.0-true-coverage.png',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    int? decodeWidth() => tester
+        .widget<CachedNetworkImage>(find.byType(CachedNetworkImage))
+        .memCacheWidth;
+    expect(cardBuilds, 1);
+    expect(decodeWidth(), isNull);
+    for (final width in [880.0, 960.0, 1000.0]) {
+      viewport.value = viewport.value.copyWith(size: Size(width, 390));
+      await tester.pump();
+      expect(decodeWidth(), isNull);
+    }
+    expect(cardBuilds, baseline ? 4 : 1);
+    highQualityArtwork.value = false;
+    await tester.pump();
+    expect(decodeWidth(), 1000);
+    viewport.value = viewport.value.copyWith(
+      size: const Size(900, 390),
+      devicePixelRatio: 1.5,
+    );
+    await tester.pump();
+    expect(cardBuilds, baseline ? 5 : 1);
+    expect(decodeWidth(), 1350);
+    expect(find.text('News viewport'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    imageCache
+      ..clear()
+      ..clearLiveImages();
   });
 
   for (final view in [

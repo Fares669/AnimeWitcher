@@ -3544,15 +3544,11 @@ final class DownloadManagerV2 {
     final valid = <int, File>{};
     await for (final entity in directory.list(followLinks: false)) {
       if (entity is! File) continue;
-      final match = RegExp(r'^([0-9]+)\.[^.]+$')
-          .firstMatch(p.basename(entity.path));
-      final page = match == null ? null : int.tryParse(match.group(1)!);
-      if (page == null ||
-          page <= 0 ||
-          page > manifest.pageCount ||
-          valid.containsKey(page - 1))
-        continue;
-      final index = page - 1;
+      final index = _checkpointMangaPageIndex(
+        p.basename(entity.path),
+        manifest.pageCount,
+      );
+      if (index == null || valid.containsKey(index)) continue;
       if (checkpointOnly && !manifest.completedIndexes.contains(index))
         continue;
       if (await manifest.isPageValid(index, entity)) {
@@ -4533,4 +4529,23 @@ final class _DownloadSnapshotIndex {
     _values.remove(id);
     if (_measured.isNotEmpty) _measured.remove(id);
   }
+}
+
+
+// Recovery directories may contain foreign names. Accept exactly a positive
+// ASCII decimal page, one dot and a non-empty suffix without another dot.
+int? _checkpointMangaPageIndex(String filename, int pageCount) {
+  final dot = filename.indexOf('.');
+  if (dot <= 0 || dot == filename.length - 1 ||
+      filename.indexOf('.', dot + 1) != -1) return null;
+  final maxTens = pageCount ~/ 10;
+  final lastDigitLimit = pageCount % 10;
+  var page = 0;
+  for (var i = 0; i < dot; i++) {
+    final digit = filename.codeUnitAt(i) - 48;
+    if (digit < 0 || digit > 9 || page > maxTens ||
+        (page == maxTens && digit > lastDigitLimit)) return null;
+    page = page * 10 + digit;
+  }
+  return page == 0 ? null : page - 1;
 }

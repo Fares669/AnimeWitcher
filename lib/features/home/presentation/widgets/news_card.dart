@@ -40,7 +40,7 @@ class NewsCard extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         _buildImage(context),
-        Positioned.fill(
+        const Positioned.fill(
           child: IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -49,9 +49,9 @@ class NewsCard extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   colors: [
                     Colors.transparent,
-                    Colors.black.withValues(alpha: 0.88),
+                    Color.from(alpha: 0.88, red: 0, green: 0, blue: 0),
                   ],
-                  stops: const [0.42, 1],
+                  stops: [0.42, 1],
                 ),
               ),
             ),
@@ -167,9 +167,21 @@ class NewsCard extends StatelessWidget {
     final url = item.imageUrl.trim();
     if (url.isEmpty) return _imageFallback(colors);
 
-    return ArtworkDecode(
-      paintedWidth: compact ? 200 : MediaQuery.sizeOf(context).width,
-      builder: (context, decodeWidth) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: highQualityArtwork,
+      builder: (context, highQuality, _) {
+        // Full-source news images do not size the decode from the viewport.
+        // Keep standard width/DPR changes inside the artwork subtree.
+        final dpr = highQuality
+            ? 1.0
+            : MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+        final decodeWidth = highQuality
+            ? null
+            : artworkDisplayDecodeWidth(
+                paintedWidth: compact ? 200 : MediaQuery.sizeOf(context).width,
+                devicePixelRatio: dpr,
+                highQuality: false,
+              );
         Widget original() => CachedNetworkImage(
           imageUrl: url,
           fit: BoxFit.cover,
@@ -189,7 +201,6 @@ class NewsCard extends StatelessWidget {
         if (kIsWeb || compact || !expandToFill || decodeWidth == null) {
           return original();
         }
-        final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
         return LayoutBuilder(
           builder: (context, slot) {
             final width = slot.maxWidth * dpr;

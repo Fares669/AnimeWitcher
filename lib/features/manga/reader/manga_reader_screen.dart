@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -98,6 +99,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// the opened chapter, with next chapters appended below as reading
   /// reaches them — no chapter jumps, and nothing connected above.
   List<_StreamSegment> _streamSegments = const <_StreamSegment>[];
+  List<int> _streamSegmentEnds = const <int>[];
   List<MangaPage>? _streamPageProjection;
   ({String mangaName, Map<int, Widget> dividers})? _streamDividerProjection;
   MangaChapter? _streamNextProjection;
@@ -246,18 +248,40 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     });
   }
 
-  int _streamSegmentStart(int segmentIndex) {
-    var start = 0;
-    for (var i = 0; i < segmentIndex; i++) {
-      start += _streamSegments[i].pages.length;
+  int _streamSegmentStart(int segmentIndex) =>
+      segmentIndex == 0 ? 0 : _streamSegmentEnds[segmentIndex - 1];
+
+  ({int segmentIndex, int localPage}) _translateStreamPage(int flatIndex) {
+    // Each boundary is exclusive. Use the first end greater than the
+    // requested page; repeated ends also handle an empty segment.
+    final ends = _streamSegmentEnds;
+    var lo = 0;
+    var hi = ends.length;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (ends[mid] <= flatIndex) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
     }
-    return start;
+    if (lo == _streamSegmentEnds.length) {
+      return (
+        segmentIndex: lo - 1,
+        localPage: _streamSegments.last.pages.length - 1,
+      );
+    }
+    return (segmentIndex: lo, localPage: flatIndex - _streamSegmentStart(lo));
   }
 
   // New segment membership is committed only here. Segment page lists
   // have already been snapshotted by the anchor or fetchChapterPages.
   void _replaceStreamSegments(List<_StreamSegment> segments) {
     _streamSegments = segments;
+    var offset = 0;
+    _streamSegmentEnds = [
+      for (final segment in segments) offset += segment.pages.length,
+    ];
     _streamPageProjection = null;
     _streamDividerProjection = null;
     _streamNextResolved = false;
@@ -265,11 +289,29 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   List<MangaPage> get _streamFlatPages =>
-      _streamPageProjection ??= _streamSegments.length == 1
-      ? _streamSegments.single.pages
-      : List<MangaPage>.unmodifiable(
-          _streamSegments.expand((segment) => segment.pages),
-        );
+      _streamPageProjection ??= _buildStreamFlatPages();
+
+  List<MangaPage> _buildStreamFlatPages() {
+    final segments = _streamSegments;
+    if (segments.length == 1) return segments.single.pages;
+    if (segments.isEmpty || _streamSegmentEnds.last == 0) {
+      return const <MangaPage>[];
+    }
+    // Allocate the immutable view's backing list exactly once. Each
+    // already-immutable segment can copy its contiguous references in bulk.
+    final firstPage = segments
+        .firstWhere((segment) => segment.pages.isNotEmpty)
+        .pages
+        .first;
+    final flat = List<MangaPage>.filled(_streamSegmentEnds.last, firstPage);
+    var offset = 0;
+    for (final segment in segments) {
+      final end = offset + segment.pages.length;
+      flat.setRange(offset, end, segment.pages);
+      offset = end;
+    }
+    return UnmodifiableListView<MangaPage>(flat);
+  }
 
   /// The flattened page index reading should start from: the controller's
   /// page inside its own segment of the stream.
@@ -373,15 +415,26 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (_streamSegments.isEmpty) return;
     var segment = _streamSegments.last;
     var local = segment.pages.length - 1;
-    var start = 0;
-    for (final candidate in _streamSegments) {
-      if (flatIndex < start + candidate.pages.length) {
-        segment = candidate;
-        local = flatIndex - start;
-        break;
+    if (_streamSegments.length <= 8) {
+      // Preserve the short-stream path: lower-bound bookkeeping only pays
+      // off once the connected session contains more than a few chapters.
+      var start = 0;
+      for (final candidate in _streamSegments) {
+        if (flatIndex < start + candidate.pages.length) {
+          segment = candidate;
+          local = flatIndex - start;
+          break;
+        }
+        start += candidate.pages.length;
       }
-      start += candidate.pages.length;
+    } else {
+      final (segmentIndex: index, localPage: page) = _translateStreamPage(
+        flatIndex,
+      );
+      segment = _streamSegments[index];
+      local = page;
     }
+
     if (segment.chapter.id != _controller.currentChapter.id ||
         local != _controller.pageIndex) {
       _streamAdopting = true;

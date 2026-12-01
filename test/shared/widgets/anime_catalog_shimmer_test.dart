@@ -126,6 +126,56 @@ void main() {
     expect(find.byType(Shimmer), findsNothing);
   });
 
+  testWidgets(
+    'shimmer parent rebuilds preserve accessibility and timer behavior',
+    (tester) async {
+      final changes = ValueNotifier<(double, bool)>((40, false));
+      addTearDown(changes.dispose);
+      debugPrint('ARTWORK_0038_MOUNT_BEGIN');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<(double, bool)>(
+              valueListenable: changes,
+              builder: (_, settings, _) => MediaQuery(
+                data: MediaQueryData(disableAnimations: settings.$2),
+                child: Wrap(
+                  children: [
+                    for (var i = 0; i < 18; i++)
+                      ShimmerPlaceholder.rectangular(
+                        key: ValueKey(i),
+                        width: settings.$1,
+                        height: 20,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Shimmer), findsNWidgets(18));
+      for (final width in [52.0, 60.0, 68.0]) {
+        changes.value = (width, false);
+        await tester.pump();
+        expect(tester.getSize(find.byKey(const ValueKey(0))).width, width);
+        expect(find.byType(Shimmer), findsNWidgets(18));
+      }
+      debugPrint('ARTWORK_0038_MOUNT_END');
+      changes.value = (68, true);
+      await tester.pump();
+      expect(find.byType(Shimmer), findsNothing);
+      changes.value = (68, false);
+      await tester.pump();
+      expect(find.byType(Shimmer), findsNWidgets(18));
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(find.byType(Shimmer), findsNWidgets(18));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(Shimmer), findsNothing);
+      expect(tester.getSize(find.byKey(const ValueKey(0))), const Size(68, 20));
+    },
+  );
+
   testWidgets('anime skeleton renders poster, name and metadata lines', (
     tester,
   ) async {

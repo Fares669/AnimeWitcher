@@ -214,31 +214,30 @@ class HomeData extends _$HomeData {
     // rows are in, and the other two join it when they land. Held back, the
     // page opened only when the slowest of the three answered.
     final news = _orNull(() => activeProvider.getHomeNewsPage(limit: 10));
-    final manga = mangaProvider == null
-        ? Future<MangaLatestChapterPage?>.value(null)
-        : _orNull(() => mangaProvider.getLatestMangaPage(limit: 20));
     MangaLatestChapterPage? mangaPage;
     // Manga may arrive before or after the anime home request.
-    unawaited(
-      manga.then((page) {
-        if (!ref.mounted ||
-            page == null ||
-            generation != _fetchGeneration ||
-            ref.read(mangaHasOwnTabProvider)) {
-          return;
-        }
-        mangaPage = page;
-        final current = state;
-        if (current is HomeSuccess &&
-            (current.latestManga.isNotEmpty || page.items.isNotEmpty)) {
-          state = HomeSuccess(
-            current.data,
-            news: current.news,
-            latestManga: page.items,
-          );
-        }
-      }),
-    );
+    if (mangaProvider != null) {
+      unawaited(
+        _orNull(() => mangaProvider.getLatestMangaPage(limit: 20)).then((page) {
+          if (!ref.mounted ||
+              page == null ||
+              generation != _fetchGeneration ||
+              ref.read(mangaHasOwnTabProvider)) {
+            return;
+          }
+          mangaPage = page;
+          final current = state;
+          if (current is HomeSuccess &&
+              (current.latestManga.isNotEmpty || page.items.isNotEmpty)) {
+            state = HomeSuccess(
+              current.data,
+              news: current.news,
+              latestManga: page.items,
+            );
+          }
+        }),
+      );
+    }
 
     try {
       final items = await activeProvider.getHome();
