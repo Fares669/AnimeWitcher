@@ -46,6 +46,8 @@ final class DownloadPersistenceWorker {
 
   static final _workers = <String, DownloadPersistenceWorker>{};
 
+  static const maxChildCheckpointCleanupBatch = 32;
+
   static Future<DownloadPersistenceWorker> application() async {
     final support = await getApplicationSupportDirectory();
     final documents = await getApplicationDocumentsDirectory();
@@ -337,6 +339,31 @@ Future<dynamic> _dispatch(
           durableRecords.stored(id, args[2]);
         }
         return null;
+      case 'local.removeChildCheckpoints':
+        if (collection != LocalStorePersistentStorage.resumeDataPath &&
+            collection != LocalStorePersistentStorage.pausedTasksPath) {
+          throw StateError('Child cleanup requires a checkpoint collection');
+        }
+        final ids = (args[1] as List).cast<String>();
+        if (ids.length > DownloadPersistenceWorker.maxChildCheckpointCleanupBatch) {
+          throw ArgumentError('Too many child checkpoints');
+        }
+        Object? firstError;
+        StackTrace? firstStack;
+        for (final id in ids) {
+          try {
+            _removeLocalRow(directory, collection, id);
+          } catch (error, stack) {
+            // Like Future.wait over individual removals, every accepted
+            // deletion runs even when another child path cannot be removed.
+            firstError ??= error;
+            firstStack ??= stack;
+          }
+        }
+        if (firstError != null) {
+          Error.throwWithStackTrace(firstError, firstStack!);
+        }
+        return null;
       case 'local.remove':
         final id = args[1] as String?;
         final isTaskRecord =
@@ -347,8 +374,7 @@ Future<dynamic> _dispatch(
           final folder = _localDirectory(directory, collection);
           if (folder.existsSync()) folder.deleteSync(recursive: true);
         } else {
-          final file = _localFile(directory, collection, id);
-          if (file.existsSync()) file.deleteSync();
+          _removeLocalRow(directory, collection, id);
           if (isTaskRecord) durableRecords.removed(id);
         }
         return null;
@@ -528,6 +554,11 @@ File _localFile(String root, String collection, String id) {
     );
   }
   return file;
+}
+
+void _removeLocalRow(String directory, String collection, String id) {
+  final file = _localFile(directory, collection, id);
+  if (file.existsSync()) file.deleteSync();
 }
 
 List<Map<String, dynamic>> _localJsonRows(Directory folder) {

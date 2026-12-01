@@ -309,7 +309,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     SearchDomain domain,
   ) async {
     // The committed Manga filter path shares pending catalog requests only
-    // without a token. Leave it, aggregate results and other providers alone.
+    // without a token. Leave it and other providers alone in the single-domain path.
     if (provider is! AnimeWitcherNativeProvider ||
         (domain != SearchDomain.anime && domain != SearchDomain.animation)) {
       return _loadPage(provider, offset, domain);
@@ -350,52 +350,71 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       SearchDomain.animation,
       SearchDomain.manga,
     ];
+    CancelToken? nativeToken;
     Future<ProviderMediaPage?> mediaPage(SearchDomain domain) {
       final catalog = domain == SearchDomain.anime
           ? provider
           : _provider(domain);
       if (catalog == null) return Future.value(null);
-      return _loadPage(catalog, 0, domain).then<ProviderMediaPage?>(
+      // Only the native anime/animation transports accept a token here.
+      // Keep manga's shared request/cache behavior and third parties intact.
+      final cancellable =
+          catalog is AnimeWitcherNativeProvider && domain != SearchDomain.manga;
+      if (cancellable && nativeToken == null) {
+        _nativePage = nativeToken = CancelToken();
+      }
+      return _loadPage(
+        catalog,
+        0,
+        domain,
+        cancelToken: cancellable ? nativeToken : null,
+      ).then<ProviderMediaPage?>(
         (page) => page,
         onError: (Object e) {
-          debugPrint('[SEARCH ALL] ${domain.name} failed: $e');
+          if (e is! DioException || !CancelToken.isCancel(e)) {
+            debugPrint('[SEARCH ALL] ${domain.name} failed: $e');
+          }
           return null;
         },
       );
     }
 
-    final charactersProvider = _provider(SearchDomain.characters);
-    final characterPage = charactersProvider == null
-        ? Future<ProviderCharacterPage?>.value(null)
-        : _loadCharacterPage(
-            charactersProvider,
-            0,
-          ).then<ProviderCharacterPage?>(
-            (page) => page,
-            onError: (Object e) {
-              debugPrint('[SEARCH ALL] characters failed: $e');
-              return null;
-            },
-          );
-    final pages = await Future.wait(media.map(mediaPage));
-    final characters = await characterPage;
+    try {
+      final charactersProvider = _provider(SearchDomain.characters);
+      final characterPage = charactersProvider == null
+          ? Future<ProviderCharacterPage?>.value(null)
+          : _loadCharacterPage(
+              charactersProvider,
+              0,
+            ).then<ProviderCharacterPage?>(
+              (page) => page,
+              onError: (Object e) {
+                debugPrint('[SEARCH ALL] characters failed: $e');
+                return null;
+              },
+            );
+      final pages = await Future.wait(media.map(mediaPage));
+      final characters = await characterPage;
 
-    if (pages.every((page) => page == null) && characters == null) {
-      throw StateError('Every search category failed.');
+      if (pages.every((page) => page == null) && characters == null) {
+        throw StateError('Every search category failed.');
+      }
+      return SearchAggregateState(
+        results: <ProviderSearchResult>[
+          for (var i = 0; i < media.length; i++)
+            if (pages[i]?.items.isNotEmpty ?? false)
+              ProviderSearchResult(
+                providerId: media[i].name,
+                providerName: media[i].name,
+                results: pages[i]!.items,
+              ),
+        ],
+        characters: characters?.items ?? const <Actor>[],
+        isLoading: false,
+      );
+    } finally {
+      if (identical(_nativePage, nativeToken)) _nativePage = null;
     }
-    return SearchAggregateState(
-      results: <ProviderSearchResult>[
-        for (var i = 0; i < media.length; i++)
-          if (pages[i]?.items.isNotEmpty ?? false)
-            ProviderSearchResult(
-              providerId: media[i].name,
-              providerName: media[i].name,
-              results: pages[i]!.items,
-            ),
-      ],
-      characters: characters?.items ?? const <Actor>[],
-      isLoading: false,
-    );
   }
 
   Future<void> _scheduleReload({
@@ -705,23 +724,25 @@ class SearchSuggestionController extends _$SearchSuggestionController {
       final token = CancelToken();
       _inFlight = token;
       try {
-        final manager = ref.read(extensionManagerProvider.notifier);
-        final providers = manager.getAllProviders();
         final domain = ref.read(searchDomainProvider);
-        final animationProvider = searchCatalogProvider(
-          SearchDomain.animation,
-          providers,
-        );
-        final mangaProvider = searchCatalogProvider(
-          SearchDomain.manga,
-          providers,
-        );
-        final charactersProvider = searchCatalogProvider(
-          SearchDomain.characters,
-          providers,
-          activeAnimeProvider: ref.read(activeProviderProvider),
-        );
+        final everything = domain == SearchDomain.all;
         final animeProvider = ref.read(activeProviderProvider);
+        List<AnimeWitcherProvider>? providers;
+        AnimeWitcherProvider? catalogFor(SearchDomain category) {
+          if (!everything && domain != category) return null;
+          final snapshot = providers ??= ref
+              .read(extensionManagerProvider.notifier)
+              .getAllProviders();
+          return searchCatalogProvider(
+            category,
+            snapshot,
+            activeAnimeProvider: animeProvider,
+          );
+        }
+
+        final animationProvider = catalogFor(SearchDomain.animation);
+        final mangaProvider = catalogFor(SearchDomain.manga);
+        final charactersProvider = catalogFor(SearchDomain.characters);
         const none = ProviderSearchFilters();
         Future<List<MultimediaItem>> quiet(
           Future<ProviderMediaPage> Function() request,
@@ -730,10 +751,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
             .catchError((Object _) => const <MultimediaItem>[]);
         // Each category its own catalogue; "all" asks them all at once, as
         // the full search does, and a category that fails is left out.
-        final everything = domain == SearchDomain.all;
-        final animationFuture =
-            animationProvider != null &&
-                (everything || domain == SearchDomain.animation)
+        final animationFuture = animationProvider != null
             ? quiet(
                 () => animationProvider.searchAnimationPage(
                   query,
@@ -744,9 +762,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
                 ),
               )
             : Future.value(const <MultimediaItem>[]);
-        final mangaFuture =
-            mangaProvider != null &&
-                (everything || domain == SearchDomain.manga)
+        final mangaFuture = mangaProvider != null
             ? quiet(
                 () => mangaProvider.searchMangaPage(
                   query,
@@ -757,9 +773,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
                 ),
               )
             : Future.value(const <MultimediaItem>[]);
-        final charactersFuture =
-            (everything || domain == SearchDomain.characters) &&
-                charactersProvider?.supportsCharacters == true
+        final charactersFuture = charactersProvider?.supportsCharacters == true
             ? charactersProvider!
                   .searchCharacterPage(query)
                   .then((page) => page.items)

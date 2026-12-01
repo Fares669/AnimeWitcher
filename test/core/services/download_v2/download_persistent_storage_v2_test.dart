@@ -260,6 +260,42 @@ void main() {
     expect(await storage.retrieveTaskRecord('unrelated-1'), isNotNull);
   });
 
+  test('bounded settled-child cleanup attempts later batches after a failure', () async {
+    await storage.initialize();
+    final ids = List.generate(70, (index) => 'settled/child:$index');
+    final rows = [
+      for (final collection in [
+        DownloadPersistentStorageV2.resumeDataPath,
+        DownloadPersistentStorageV2.pausedTasksPath,
+      ])
+        Directory(p.join(support.path, collection))..createSync(),
+    ];
+    for (final folder in rows) {
+      for (var index = 0; index < ids.length; index++) {
+        File(p.join(folder.path, 'settled_child_$index')).writeAsStringSync('{}');
+      }
+      File(p.join(folder.path, 'unrelated')).writeAsStringSync('unchanged');
+    }
+    final first = File(p.join(rows.first.path, 'settled_child_0'));
+    if (!Platform.isWindows) {
+      first.deleteSync();
+      final external = File(p.join(root.path, 'do-not-follow'))..writeAsStringSync('safe');
+      final link = Link(first.path)..createSync(external.path);
+      await expectLater(
+        storage.removeSettledChildCheckpoints([...ids, ids.last]),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await external.readAsString(), 'safe');
+      expect(await link.exists(), isTrue);
+      await link.delete();
+    } else {
+      await storage.removeSettledChildCheckpoints([...ids, ids.last]);
+    }
+    for (final folder in rows) {
+      expect(folder.listSync().map((entry) => p.basename(entry.path)), ['unrelated']);
+    }
+  });
+
   test('reads existing extensionless v1 JSON and survives reopening', () async {
     await seedLegacy(support);
     await writeJson(support, 'backgroundDownloaderDatabase', 'metaData', {

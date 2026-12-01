@@ -87,10 +87,22 @@ class DetailsCharacterRails extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // A provider can supply its complete cast. Keep the rendered prefix,
+    // but count every role to preserve Show More and the rail's reset rules.
     final main = <Actor>[];
     final supporting = <Actor>[];
+    var mainCount = 0;
+    var supportingCount = 0;
     for (final actor in cast) {
-      (isMainCast(actor) ? main : supporting).add(actor);
+      if (isMainCast(actor)) {
+        mainCount++;
+        if (main.length < animeWitcherAnimeCastStripLimit) main.add(actor);
+      } else {
+        supportingCount++;
+        if (supporting.length < animeWitcherAnimeCastStripLimit) {
+          supporting.add(actor);
+        }
+      }
     }
     if (main.isEmpty && supporting.isEmpty) {
       return const SizedBox.shrink();
@@ -103,6 +115,7 @@ class DetailsCharacterRails extends StatelessWidget {
           _CharacterRoleRail(
             title: animeWitcherMainCharactersHeader,
             characters: main,
+            fetchedCount: mainCount,
             role: 'Main',
             onCharacterTap: onCharacterTap,
             onShowMore: onShowMore,
@@ -113,6 +126,7 @@ class DetailsCharacterRails extends StatelessWidget {
           _CharacterRoleRail(
             title: animeWitcherSupportingCharactersHeader,
             characters: supporting,
+            fetchedCount: supportingCount,
             role: 'Supporting',
             onCharacterTap: onCharacterTap,
             onShowMore: onShowMore,
@@ -126,6 +140,7 @@ class _CharacterRoleRail extends StatefulWidget {
   const _CharacterRoleRail({
     required this.title,
     required this.characters,
+    required this.fetchedCount,
     required this.role,
     required this.onCharacterTap,
     this.onShowMore,
@@ -133,6 +148,7 @@ class _CharacterRoleRail extends StatefulWidget {
 
   final String title;
   final List<Actor> characters;
+  final int fetchedCount;
   final String role;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
@@ -161,7 +177,7 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   @override
   void didUpdateWidget(covariant _CharacterRoleRail oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.characters.length != widget.characters.length ||
+    if (oldWidget.fetchedCount != widget.fetchedCount ||
         oldWidget.role != widget.role) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _pinToRtlStart());
     }
@@ -197,11 +213,9 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   @override
   Widget build(BuildContext context) {
     final showMore =
-        animeWitcherCastStripShowsMore(widget.characters.length) &&
+        animeWitcherCastStripShowsMore(widget.fetchedCount) &&
         widget.onShowMore != null;
-    final visibleCount = animeWitcherCastStripVisibleCount(
-      widget.characters.length,
-    );
+    final visibleCount = widget.characters.length;
     const cardWidth = detailsCharacterRailCardWidth;
     const rowHeight = detailsCharacterRailRowHeight;
     const cardStride = cardWidth + 12;

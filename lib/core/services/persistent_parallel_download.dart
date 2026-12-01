@@ -1073,17 +1073,8 @@ class PersistentParallelDownload {
     }
   }
 
-  int? _taskAttemptGeneration(Task task) {
-    try {
-      final raw = task.metaData.trim();
-      if (raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      return (decoded['attemptGeneration'] as num?)?.toInt();
-    } catch (_) {
-      return null;
-    }
-  }
+  int? _taskAttemptGeneration(Task task) =>
+      _attemptGenerationFromMetadata(task.metaData);
 
   String _partAttemptMetadata(_ParallelSession session, _DownloadPart part) {
     final metadata = <String, dynamic>{};
@@ -3572,7 +3563,7 @@ class PersistentParallelDownload {
             return;
           final part = session.partsByTaskId[update.task.taskId];
           if (part == null) return;
-          final callbackAttempt = _taskAttemptGeneration(update.task);
+          final callbackAttempt = part.attemptFromCallback(update.task.metaData);
           if (callbackAttempt != null &&
               part.attemptGeneration > 0 &&
               callbackAttempt != part.attemptGeneration) {
@@ -5605,6 +5596,18 @@ DownloadTask _canonicalMultipartPartTask(DownloadTask task, int from, int to) {
   return task.copyWith(headers: headers);
 }
 
+int? _attemptGenerationFromMetadata(String metadata) {
+  try {
+    final raw = metadata.trim();
+    if (raw.isEmpty) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return null;
+    return (decoded['attemptGeneration'] as num?)?.toInt();
+  } catch (_) {
+    return null;
+  }
+}
+
 class _DownloadPart {
   _DownloadPart(
     DownloadTask task,
@@ -5636,6 +5639,24 @@ class _DownloadPart {
   DownloadTask task;
   final int from;
   final int to;
+
+  ({String metadata, int? attempt})? _attemptMetadata;
+
+  int? attemptFromCallback(String metadata) {
+    // Late or unfamiliar callbacks still go through the full parser without
+    // evicting or poisoning the one-entry cache for the current transport.
+    final currentMetadata = task.metaData;
+    if (metadata != currentMetadata) {
+      return _attemptGenerationFromMetadata(metadata);
+    }
+    final cached = _attemptMetadata;
+    if (cached != null && cached.metadata == currentMetadata) {
+      return cached.attempt;
+    }
+    final attempt = _attemptGenerationFromMetadata(currentMetadata);
+    _attemptMetadata = (metadata: currentMetadata, attempt: attempt);
+    return attempt;
+  }
 
   /// Raw native/resume marker. This may legitimately be 0.999 while the
   /// complete callback is pending, so it is not used for parent byte totals.

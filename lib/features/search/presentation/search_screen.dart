@@ -996,9 +996,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           key: ValueKey('search-all-${state.results[index].providerId}'),
           providerName: state.results[index].providerName,
           providerId: state.results[index].providerId,
-          results: state.results[index].results
-              .take(limit)
-              .toList(growable: false),
+          results: state.results[index].results,
+          maxResults: limit,
           isLoadingMore: false,
           firstCardFocusNode: index == 0 ? _firstResultFocusNode : null,
         ),
@@ -1007,8 +1006,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         heading(SearchDomain.characters),
         _characterGrid(
           context,
-          state.characters.take(limit).toList(growable: false),
+          state.characters,
           loadingMore: false,
+          maxResults: limit,
         ),
       ],
       const SliverToBoxAdapter(child: SizedBox(height: 100)),
@@ -1019,7 +1019,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     BuildContext context,
     List<Actor> characters, {
     required bool loadingMore,
+    int? maxResults,
   }) {
+    final length = characters.length;
+    final itemCount = maxResults == null || maxResults >= length
+        ? length
+        : maxResults;
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(
         MultimediaCardLayout.catalogGridHorizontalPadding(context),
@@ -1048,7 +1053,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ),
         delegate: SliverChildBuilderDelegate(
           (context, index) {
-            if (index >= characters.length) {
+            if (index >= itemCount) {
               return const AnimePosterShimmer();
             }
             final character = characters[index];
@@ -1077,7 +1082,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             );
           },
           childCount:
-              characters.length +
+              itemCount +
               (loadingMore
                   ? MultimediaCardLayout.handsetPortraitGridColumns
                   : 0),

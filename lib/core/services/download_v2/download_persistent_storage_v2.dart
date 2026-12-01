@@ -197,6 +197,28 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   Future<List<ResumeData>> retrieveAllResumeData() =>
       _retrieveAll(resumeDataPath, ResumeData.fromJson);
 
+  /// Retire the paused and resume checkpoints of already-settled children.
+  /// Submit all batches in collection order just as individual deletes were
+  /// submitted; a failed deletion must not prevent the remaining batches.
+  Future<void> removeSettledChildCheckpoints(Iterable<String> taskIds) async {
+    const batchSize = DownloadPersistenceWorker.maxChildCheckpointCleanupBatch;
+    final batches = <List<String>>[];
+    var batch = <String>[];
+    for (final id in taskIds) {
+      batch.add(_safeId(id));
+      if (batch.length == batchSize) {
+        batches.add(batch);
+        batch = <String>[];
+      }
+    }
+    if (batch.isNotEmpty) batches.add(batch);
+    await Future.wait([
+      for (final collection in [resumeDataPath, pausedTasksPath])
+        for (final ids in batches)
+          _run('local.removeChildCheckpoints', [collection, ids]),
+    ]);
+  }
+
   @override
   Future<void> removeResumeData(String? taskId) =>
       _remove(resumeDataPath, taskId);

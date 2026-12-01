@@ -213,9 +213,16 @@ class _Extensions extends ExtensionManager {
   _Extensions(this.source);
 
   final AnimeWitcherProvider source;
+  int snapshots = 0;
 
   @override
   List<AnimeWitcherProvider> build() => [source];
+
+  @override
+  List<AnimeWitcherProvider> getAllProviders() {
+    snapshots++;
+    return super.getAllProviders();
+  }
 }
 
 class _OfflineArtwork extends ArtworkFallbackService {
@@ -260,6 +267,47 @@ Future<String> _previewDigest(
 }
 
 void main() {
+  testWidgets('anime-only suggestions do not copy other catalog providers', (
+    tester,
+  ) async {
+    final storage = MemoryStorageService();
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final source = _Source(dio, storage);
+    final extensions = _Extensions(source);
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(source),
+        extensionManagerProvider.overrideWith(() => extensions),
+      ],
+    );
+    addTearDown(container.dispose);
+    // The real search field holds a live watch while its debounce resolves.
+    container.listen(searchSuggestionControllerProvider, (_, _) {});
+    final controller = container.read(
+      searchSuggestionControllerProvider.notifier,
+    );
+    for (final query in [_first, _second, _short]) {
+      controller.onQueryChanged(query);
+      await tester.pump(const Duration(milliseconds: 360));
+      await tester.pump();
+      expect(
+        container.read(searchSuggestionControllerProvider).items,
+        isNotEmpty,
+      );
+    }
+    debugPrint(
+      'NAV0679 typed_anime_requests=${source.requests.length} '
+      'catalog_snapshots=${extensions.snapshots}',
+    );
+    expect(source.requests.map((request) => request.$1), [
+      'typed-anime',
+      'typed-anime',
+      'typed-anime',
+    ]);
+    expect(extensions.snapshots, 0);
+  });
+
   testWidgets(
     'Arabic Search renders the same ranked suggestions with bounded work',
     (tester) async {

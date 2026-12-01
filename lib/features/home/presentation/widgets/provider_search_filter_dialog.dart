@@ -706,14 +706,12 @@ class _ProviderSearchFilterDialogState
         // Picking a category loads its filters once; the cards wait for
         // them rather than showing the last category's.
         key: ValueKey<String?>(_category),
-        future: _category == null
-            ? Future.value(widget.options)
-            : _optionsOf(_category!),
-        initialData: _category == null || _category == widget.category
-            ? widget.options
-            : null,
+        future: _category == null ? null : _optionsOf(_category!),
+        initialData: _category == widget.category ? widget.options : null,
         builder: (context, snapshot) {
-          final options = snapshot.data;
+          // A dialog without categories already has its options. Do not
+          // resubscribe to an immediately completed Future after each chip.
+          final options = _category == null ? widget.options : snapshot.data;
           if (options != null) _shownOptions = options;
           final count = _selectedCount;
           final loading =

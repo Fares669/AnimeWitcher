@@ -2,6 +2,7 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/account/account_providers.dart';
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/providers/episode_sort_provider.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
@@ -85,6 +86,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     _completedRows,
   );
   List<List<MangaChapter>>? _ranges;
+  ({MangaReadingRepository repository, int revision, List<int> counts})?
+  _rangeReadCache;
   ({int index, List<MangaChapter> chapters})? _rangeMembers;
   ({
     int? range,
@@ -249,6 +252,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.chapters, widget.chapters)) {
       _ranges = null;
+      _rangeReadCache = null;
       _rangeMembers = null;
       _narrowed = null;
       _unread = null;
@@ -318,12 +322,49 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _completedDownloads.completed(chapter) != null ||
       _progressFor(chapter, progressById)?.status == TaskStatus.complete;
 
+  List<int> _rangeReadCounts(
+    List<List<MangaChapter>> ranges,
+    MangaReadingRepository repository,
+    int revision,
+  ) {
+    // A pending cloud mutation may change read flags before the account
+    // revision reaches this widget. Guest flags are entirely local.
+    var canReuse = false;
+    try {
+      canReuse = !ref
+          .read(animeWitcherAccountServiceProvider)
+          .hasRestorableSession;
+    } catch (_) {
+      // If the account owner can't be established, take a fresh snapshot.
+    }
+    if (!canReuse) _rangeReadCache = null;
+    final existing = _rangeReadCache;
+    if (existing != null &&
+        identical(existing.repository, repository) &&
+        existing.revision == revision) {
+      return existing.counts;
+    }
+    final counts = <int>[
+      for (final range in ranges)
+        range.where((c) => repository.isChapterRead(c.mangaId, c.id)).length,
+    ];
+    if (canReuse) {
+      _rangeReadCache = (
+        repository: repository,
+        revision: revision,
+        counts: counts,
+      );
+    }
+    return counts;
+  }
+
   /// The range menu: every chapter, or one run of fifty, each with how many
   /// of it are read.
   Widget _rangeMenu(
     BuildContext context,
     int? range,
     MangaReadingRepository repository,
+    int readingRevision,
   ) {
     final colors = Theme.of(context).colorScheme;
     const all = 'كل الفصول';
@@ -339,6 +380,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         // Hundreds of off-screen rows may arrive at once. Build the
         // reading-order groups only when this menu or a selection needs them.
         final ranges = _chapterRanges;
+        final counts = _rangeReadCounts(ranges, repository, readingRevision);
         return <PopupMenuEntry<int>>[
           const PopupMenuItem<int>(value: -1, child: Text(all)),
           for (var i = 0; i < ranges.length; i++)
@@ -350,11 +392,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                   const SizedBox(width: 16),
                   Text(
                     () {
-                      final read = ranges[i]
-                          .where(
-                            (c) => repository.isChapterRead(c.mangaId, c.id),
-                          )
-                          .length;
+                      final read = counts[i];
                       if (read == ranges[i].length) {
                         return 'مكتمل';
                       }
@@ -499,6 +537,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     required int rangeCount,
     required int? range,
     required MangaReadingRepository repository,
+    required int readingRevision,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -508,7 +547,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            if (rangeCount > 1) _rangeMenu(context, range, repository),
+            if (rangeCount > 1)
+              _rangeMenu(context, range, repository, readingRevision),
             _goToField(context),
           ],
         ),
@@ -870,6 +910,12 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   Widget build(BuildContext context) {
     final readingRevision = ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
+    final rangeCache = _rangeReadCache;
+    if (rangeCache != null &&
+        (!identical(rangeCache.repository, repository) ||
+            rangeCache.revision != readingRevision)) {
+      _rangeReadCache = null;
+    }
     final progressById = _filter == MangaChapterFilter.downloaded
         ? ref.watch(downloadProgressProvider)
         : const <String, DownloadProgressData>{};
@@ -950,6 +996,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       rangeCount: rangeCount,
       range: range,
       repository: repository,
+      readingRevision: readingRevision,
     );
 
     if (widget.embedded) {

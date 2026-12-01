@@ -55,6 +55,24 @@ Future<void> openTags(
 }
 
 void main() {
+  testWidgets('static filter options do not rebuild after a chip frame', (
+    tester,
+  ) async {
+    await openTags(tester);
+    final apply = find.byKey(const ValueKey('filterApply'));
+    final chip = find.byKey(const ValueKey('filterChip-بطل مضاد'));
+    await tester.tap(chip);
+    await tester.pump();
+    expect(find.text('تطبيق (1)'), findsOneWidget);
+    final tappedFrame = tester.widget<FilledButton>(apply);
+    await tester.pump();
+    final rebuilt = !identical(tester.widget<FilledButton>(apply), tappedFrame);
+    // ignore: avoid_print
+    print('NAV0682 idle_apply_rebuilt=$rebuilt');
+    expect(rebuilt, isFalse);
+    expect(find.text('تطبيق (1)'), findsOneWidget);
+  });
+
   testWidgets('tags apply independently from genres and preserve sorting', (
     tester,
   ) async {
@@ -187,7 +205,10 @@ void main() {
       expect(find.byKey(const ValueKey('filterCard-version')), findsOneWidget);
 
       // Selected value stays visible while the rest stay behind "عرض الكل".
-      expect(find.byKey(const ValueKey('filterChip-Studio 19')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filterChip-Studio 19')),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('filterChip-Studio 12')), findsNothing);
       expect(find.byKey(const ValueKey('filterChip-Source 11')), findsNothing);
 
@@ -199,13 +220,19 @@ void main() {
       );
       await tester.tap(moreStudios);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('filterChip-Studio 12')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filterChip-Studio 12')),
+        findsOneWidget,
+      );
 
       final moreSources = find.byKey(const ValueKey('filter-source-more'));
       await tester.ensureVisible(moreSources);
       await tester.tap(moreSources);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('filterChip-Source 11')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filterChip-Source 11')),
+        findsOneWidget,
+      );
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('filterChip-Source 11')),

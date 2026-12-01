@@ -41,12 +41,15 @@ Set<String> activeVideoDownloadUrlsForItem(
   MultimediaItem details,
 ) {
   final urls = <String>{};
+  final seriesUrl = details.url.trim();
   for (final download in downloads) {
+    // Drop terminal or other-title rows before resolving provider aliases.
+    // Extension provider scopes compute a digest on each comparison.
     if (download.mediaKind != DownloadMediaKind.videoEpisode ||
-        !sameDownloadProvider(download.item, details) ||
-        download.item.url.trim() != details.url.trim() ||
         download.status == TaskStatus.complete ||
-        download.status == TaskStatus.canceled) {
+        download.status == TaskStatus.canceled ||
+        download.item.url.trim() != seriesUrl ||
+        !sameDownloadProvider(download.item, details)) {
       continue;
     }
     final trackingUrl = download.trackingUrl.trim();
@@ -57,14 +60,8 @@ Set<String> activeVideoDownloadUrlsForItem(
   return urls;
 }
 
-String episodeSelectionKey(Episode episode) {
-  return [
-    episode.season,
-    episode.episode,
-    episode.dubStatus.name,
-    episode.url,
-  ].join('|');
-}
+String episodeSelectionKey(Episode episode) =>
+    '${episode.season}|${episode.episode}|${episode.dubStatus.name}|${episode.url}';
 
 class DetailsState {
   final AsyncValue<MultimediaItem?> details;
@@ -179,21 +176,37 @@ class DetailsController extends _$DetailsController {
   int _catalogFilterGeneration = 0;
   bool? _hidesEcchiAtLoad;
   List<Episode>? _lastPlaybackInput;
+  List<Episode>? _canonicalPlaybackRows;
 
   @override
   DetailsState build(String itemUrl) {
+    List<DownloadItem>? lastDownloads;
+    (String?, String)? lastDownloadScope;
+    Set<String>? lastActiveDownloadUrls;
     ref.listen(downloadsProvider, (prev, next) {
       final details = state.details.asData?.value;
-      if (details == null) return;
+      if (details == null) {
+        lastDownloads = null;
+        lastDownloadScope = null;
+        lastActiveDownloadUrls = null;
+        return;
+      }
 
-      final previousSet = activeVideoDownloadUrlsForItem(
-        prev?.value ?? const <DownloadItem>[],
-        details,
-      );
-      final currentSet = activeVideoDownloadUrlsForItem(
-        next.value ?? const <DownloadItem>[],
-        details,
-      );
+      final scope = (details.provider, details.url);
+      final before = prev?.value ?? const <DownloadItem>[];
+      final after = next.value ?? const <DownloadItem>[];
+      // Downloads publishes a fresh snapshot whenever rows change. The
+      // previous value was already projected on the last notification.
+      final previousSet =
+          identical(lastDownloads, before) && lastDownloadScope == scope
+          ? lastActiveDownloadUrls!
+          : activeVideoDownloadUrlsForItem(before, details);
+      final currentSet = identical(before, after)
+          ? previousSet
+          : activeVideoDownloadUrlsForItem(after, details);
+      lastDownloads = after;
+      lastDownloadScope = scope;
+      lastActiveDownloadUrls = currentSet;
       final finishingUrls = previousSet.difference(currentSet);
 
       if (finishingUrls.isNotEmpty) {
@@ -1099,12 +1112,12 @@ class DetailsController extends _$DetailsController {
   }
 
   Episode _choosePlaybackTarget(
-    List<Episode> normalizedEpisodes,
+    List<Episode> orderedEpisodes,
     MultimediaItem item,
   ) {
     final repository = ref.read(episodeWatchRepositoryProvider);
     return detailsPlaybackTarget(
-      detailsPlaybackOrder(normalizedEpisodes),
+      orderedEpisodes,
       linkedUrl: _linkedEpisodeUrl,
       isWatched: (episode) => episodeIsWatchedFor(repository, item, episode),
     );
@@ -1127,7 +1140,12 @@ class DetailsController extends _$DetailsController {
 
     // A watch/history tick doesn't replace the catalog. Keep the published
     // normalized rows and recompute only the history-dependent next target.
-    final target = _choosePlaybackTarget(normalized, details);
+    final target = _choosePlaybackTarget(
+      identical(normalized, _canonicalPlaybackRows)
+          ? normalized
+          : detailsPlaybackOrder(normalized),
+      details,
+    );
     if (!identical(target, state.targetEpisode) || state.selectedSeason != 1) {
       state = state.copyWith(targetEpisode: target, selectedSeason: 1);
     }
@@ -1140,6 +1158,7 @@ class DetailsController extends _$DetailsController {
   }) {
     if (episodes == null || episodes.isEmpty) {
       _lastPlaybackInput = null;
+      _canonicalPlaybackRows = null;
       state = state.copyWith(
         isMovie:
             contextItem.contentType == MultimediaContentType.movie ||
@@ -1161,6 +1180,7 @@ class DetailsController extends _$DetailsController {
 
     if (isMovie) {
       _lastPlaybackInput = null;
+      _canonicalPlaybackRows = null;
       state = state.copyWith(
         isMovie: true,
         seasonMap: {1: episodes},
@@ -1188,10 +1208,16 @@ class DetailsController extends _$DetailsController {
     final result = normalizedEpisodesChanged ? normalizedEpisodes : episodes;
     // Some enrichment paths publish their input before processing; the
     // regular load publishes the returned snapshot instead.
+    final orderedEpisodes = detailsPlaybackOrder(normalizedEpisodes);
     _lastPlaybackInput = identical(episodes, state.episodes.asData?.value)
         ? episodes
         : result;
-    final targetEpisode = _choosePlaybackTarget(normalizedEpisodes, contextItem);
+    // The strictly ordered fast path returns the published rows themselves.
+    // Avoid revalidating their order without retaining another sorted list.
+    _canonicalPlaybackRows = identical(orderedEpisodes, normalizedEpisodes)
+        ? normalizedEpisodes
+        : null;
+    final targetEpisode = _choosePlaybackTarget(orderedEpisodes, contextItem);
 
     final selectedDubStatus = isInitial
         ? detailsInitialDubStatus(normalizedEpisodes)

@@ -1,3 +1,6 @@
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -38,6 +41,14 @@ final class _Storage extends StorageService {
   }
 }
 
+final class _RestorableAccount extends AnimeWitcherAccountService {
+  _RestorableAccount(StorageService storage)
+    : super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  @override
+  bool get hasRestorableSession => true;
+}
+
 MangaChapter _chapter(int n) => MangaChapter(
   id: 'c$n',
   mangaId: 'm1',
@@ -62,9 +73,12 @@ Future<MangaReadingRepository> _readUpTo(int last) async {
 Widget _app(
   MangaReadingRepository repository, {
   List<MangaChapter>? chapters,
+  AnimeWitcherAccountService? account,
 }) => ProviderScope(
   overrides: [
     storageServiceProvider.overrideWithValue(_Storage()),
+    if (account != null)
+      animeWitcherAccountServiceProvider.overrideWithValue(account),
     mangaReadingRepositoryProvider.overrideWithValue(repository),
   ],
   child: MaterialApp(
@@ -159,6 +173,83 @@ void main() {
       expect(find.text('Chapter 999'), findsOneWidget);
       expect(find.text('Chapter 1000'), findsNothing);
     });
+
+    testWidgets(
+      'repeat chapter range opens skip progress work until reading changes',
+      (tester) async {
+        final storage = _Storage();
+        final repository = MangaReadingRepository(storage);
+        final many = [for (var n = 1000; n > 0; n--) _chapter(n)];
+        await tester.pumpWidget(_app(repository, chapters: many));
+        final menu = find.byKey(
+          const ValueKey<String>('manga-chapter-range-menu'),
+        );
+        final list = tester.element(find.byType(MangaChapterList));
+        final container = ProviderScope.containerOf(list);
+        Future<void> open() async {
+          await tester.tap(menu);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> close() async {
+          Navigator.of(list).pop();
+          await tester.pumpAndSettle();
+        }
+
+        await open();
+        expect(find.text('0/50'), findsWidgets);
+        await close();
+        storage.progressReads = 0;
+        await open();
+        expect(find.text('0/50'), findsWidgets);
+        debugPrint(
+          'DETAILS0177 repeat range-menu localReads=${storage.progressReads}',
+        );
+        const baseline = bool.fromEnvironment('AW_CYCLE0177_STOCK');
+        expect(
+          storage.progressReads,
+          baseline ? greaterThanOrEqualTo(1000) : lessThan(50),
+        );
+        await close();
+
+        await repository.setReadStates('m1', ['c1'], read: true);
+        container.read(mangaReadingRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        await open();
+        expect(find.text('1/50'), findsOneWidget);
+        await close();
+      },
+    );
+
+    testWidgets(
+      'signed-in range counts notice cloud changes even before revision',
+      (tester) async {
+        final storage = _Storage();
+        var cloudRead = false;
+        final repository = MangaReadingRepository(
+          storage,
+          isCloudRead: (_, chapterId) => cloudRead && chapterId == 'c1',
+        );
+        await tester.pumpWidget(
+          _app(repository, account: _RestorableAccount(storage)),
+        );
+        final list = tester.element(find.byType(MangaChapterList));
+        final menu = find.byKey(
+          const ValueKey<String>('manga-chapter-range-menu'),
+        );
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text('1/50'), findsNothing);
+        Navigator.of(list).pop();
+        await tester.pumpAndSettle();
+        cloudRead = true;
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text('1/50'), findsOneWidget);
+        Navigator.of(list).pop();
+        await tester.pumpAndSettle();
+      },
+    );
 
     testWidgets('a range narrows the list to its fifty', (tester) async {
       await tester.pumpWidget(_app(await _readUpTo(0)));

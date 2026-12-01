@@ -374,23 +374,36 @@ Future<void> configurePackageNotificationsV2(
 Set<String> activeDurablePartTaskIdsV2({
   required Iterable<Task> packageTasks,
   required Iterable<Task> pausedTasks,
+}) => _durablePartInventory(
+  packageTasks: packageTasks,
+  pausedTasks: pausedTasks,
+).activeIds;
+
+({Set<String> activeIds, int pausedDurableCount}) _durablePartInventory({
+  required Iterable<Task> packageTasks,
+  required Iterable<Task> pausedTasks,
 }) {
   final pausedOccurrences = <String, int>{};
   for (final task in pausedTasks) {
     pausedOccurrences.update(task.taskId, (count) => count + 1, ifAbsent: () => 1);
   }
   final active = <String>{};
+  var pausedDurableCount = 0;
   for (final task in packageTasks) {
     if (task.group != kPersistentDownloadChunkGroup) continue;
-    final paused = pausedOccurrences[task.taskId] ?? 0;
-    if (paused > 0) {
-      // allTasks concatenates stored paused rows and independently live native tasks.
-      pausedOccurrences[task.taskId] = paused - 1;
-    } else {
-      active.add(task.taskId);
+    final paused = pausedOccurrences[task.taskId];
+    if (paused != null) {
+      // The diagnostic count includes live duplicates of known paused IDs.
+      pausedDurableCount++;
+      if (paused > 0) {
+        // allTasks concatenates stored paused rows and independently live native tasks.
+        pausedOccurrences[task.taskId] = paused - 1;
+        continue;
+      }
     }
+    active.add(task.taskId);
   }
-  return active;
+  return (activeIds: active, pausedDurableCount: pausedDurableCount);
 }
 
 final class PackageBackgroundDownloaderGateway
@@ -980,13 +993,7 @@ final class PackageBackgroundDownloaderGateway
       _handles.remove(id)?.dispose();
       _downloader.transfers.remove(id);
     }
-    await Future.wait<void>([
-      _downloader.database.deleteRecordsWithIds(ids),
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...ids.map(_downloader.database.storage.removeResumeData),
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...ids.map(_downloader.database.storage.removePausedTask),
-    ]);
+    await _deleteChildTrackingRecords(ids);
   }
 
   Future<void> _cleanupDurableChildTracking(String parentTaskId) async {
@@ -1010,14 +1017,21 @@ final class PackageBackgroundDownloaderGateway
     for (final taskId in childIds) {
       _downloader.transfers.remove(taskId);
     }
+    await _deleteChildTrackingRecords(childIds);
+  }
+
+  Future<void> _deleteChildTrackingRecords(List<String> childIds) async {
+    // FileDownloader exposes task record removal but not resume/paused cleanup.
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
     await Future.wait<void>([
       _downloader.database.deleteRecordsWithIds(childIds),
-      // background_downloader 9.6.2 does not expose resume/paused cleanup on
-      // FileDownloader. Keep the storage escape hatch confined to this adapter.
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...childIds.map(_downloader.database.storage.removeResumeData),
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...childIds.map(_downloader.database.storage.removePausedTask),
+      if (storage is DownloadPersistentStorageV2)
+        storage.removeSettledChildCheckpoints(childIds)
+      else ...[
+        ...childIds.map(storage.removeResumeData),
+        ...childIds.map(storage.removePausedTask),
+      ],
     ]);
   }
 
@@ -1031,18 +1045,10 @@ final class PackageBackgroundDownloaderGateway
     // ignore: invalid_use_of_visible_for_testing_member
     final pausedTasks = await _downloader.database.storage
         .retrieveAllPausedTasks().timeout(_nativeControlAckTimeoutV2);
-    final active = activeDurablePartTaskIdsV2(
+    final (activeIds: active, :pausedDurableCount) = _durablePartInventory(
       packageTasks: packageTasks,
       pausedTasks: pausedTasks,
     );
-    final pausedIds = pausedTasks.map((task) => task.taskId).toSet();
-    final pausedDurableCount = packageTasks
-        .where(
-          (task) =>
-              task.group == kPersistentDownloadChunkGroup &&
-              pausedIds.contains(task.taskId),
-        )
-        .length;
     final signature =
         '${packageTasks.length}:${pausedTasks.length}:${active.length}:$pausedDurableCount';
     if (_lastOwnershipSignature != signature) {
@@ -2611,18 +2617,33 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
   Stream<DownloadTransportSnapshot> get snapshots => _controller.stream;
   @override
   DownloadTransportSnapshot get current {
-    final live = children.where((child) => !child.current.isFinal &&
-        child.current.status != DownloadTransportStatus.missing).toList();
-    final running = live.where((child) => child.current.status != DownloadTransportStatus.paused).toList();
-    final status = running.isNotEmpty
+    var hasLive = false;
+    var hasUnpaused = false;
+    var activeConnections = 0;
+    for (final child in children) {
+      final snapshot = child.current;
+      if (snapshot.isFinal ||
+          snapshot.status == DownloadTransportStatus.missing) {
+        continue;
+      }
+      hasLive = true;
+      if (snapshot.status == DownloadTransportStatus.paused) continue;
+      hasUnpaused = true;
+      if (snapshot.status == DownloadTransportStatus.running) activeConnections++;
+    }
+    final status = hasUnpaused
         ? DownloadTransportStatus.running
-        : live.isNotEmpty
-          ? DownloadTransportStatus.paused
-          : _cancelRequested ? DownloadTransportStatus.canceled : DownloadTransportStatus.missing;
+        : hasLive
+        ? DownloadTransportStatus.paused
+        : _cancelRequested
+        ? DownloadTransportStatus.canceled
+        : DownloadTransportStatus.missing;
     return DownloadTransportSnapshot(
-      taskId: taskId, status: status, progress: 0,
+      taskId: taskId,
+      status: status,
+      progress: 0,
       configuredConnections: configuredConnections,
-      activeConnections: running.where((child) => child.current.status == DownloadTransportStatus.running).length,
+      activeConnections: activeConnections,
     );
   }
 

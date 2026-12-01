@@ -1,0 +1,316 @@
+import 'dart:collection';
+import 'dart:io';
+
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/details/presentation/details_controller.dart';
+import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:background_downloader/background_downloader.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
+
+class _Downloads extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => const [];
+
+  void publish(List<DownloadItem> rows) => state = AsyncData(rows);
+}
+
+class _Sort extends EpisodeSortAscendingNotifier {
+  @override
+  bool build() => true;
+}
+
+class _History extends WatchHistory {
+  @override
+  List<HistoryItem> build() => const [];
+}
+
+class _Watch extends Fake implements EpisodeWatchRepository {
+  bool firstWatched = false;
+
+  @override
+  bool isWatched(String mainUrl, Episode episode) =>
+      firstWatched && episode.url == 'episode://1';
+}
+
+class _Files extends DownloadedFiles {
+  final checked = <String>[];
+
+  @override
+  Map<String, File?> build() => const {};
+
+  @override
+  Future<void> checkFile(MultimediaItem item, {Episode? episode}) async =>
+      checked.add(episode?.url ?? item.url);
+}
+
+class _CountedRows extends ListBase<DownloadItem> {
+  _CountedRows(this.items);
+
+  final List<DownloadItem> items;
+  int reads = 0;
+
+  @override
+  int get length => items.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('snapshot');
+
+  @override
+  DownloadItem operator [](int index) {
+    reads++;
+    return items[index];
+  }
+
+  @override
+  void operator []=(int index, DownloadItem value) =>
+      throw UnsupportedError('snapshot');
+}
+
+class _Reads {
+  int count = 0;
+}
+
+class _CountedEpisode extends Episode {
+  _CountedEpisode(int number, this.reads)
+    : super(
+        name: 'Episode $number',
+        url: 'episode://$number',
+        season: 1,
+        episode: number,
+      );
+
+  final _Reads reads;
+
+  @override
+  int get episode {
+    reads.count++;
+    return super.episode;
+  }
+}
+
+class _CountedProviderItem extends MultimediaItem {
+  _CountedProviderItem(String url, this.reads)
+    : super(
+        title: 'Downloads fixture',
+        url: url,
+        posterUrl: '',
+        provider: 'unrelated.extension',
+      );
+
+  final _Reads reads;
+
+  @override
+  String? get provider {
+    reads.count++;
+    return super.provider;
+  }
+}
+
+MultimediaItem _title(List<Episode> episodes) => MultimediaItem(
+  title: 'Details snapshots',
+  url: 'https://details.fixture/show',
+  posterUrl: '',
+  provider: 'Local',
+  contentType: MultimediaContentType.anime,
+  episodes: episodes,
+);
+
+DownloadItem _download(
+  MultimediaItem parent,
+  int row,
+  TaskStatus status, {
+  Episode? episode,
+  String? alias,
+  double progress = .20,
+}) => DownloadItem(
+  task: DownloadTask(
+    taskId: 'snapshot-$row',
+    url: 'https://details.fixture/stream.mp4',
+    filename: 'stream.mp4',
+  ),
+  item: parent,
+  episode: episode,
+  trackingUrl: alias,
+  timestamp: row,
+  status: status,
+  progress: progress,
+);
+
+ProviderContainer _container(_Downloads downloads, _Watch watch, _Files files) {
+  final value = ProviderContainer(
+    overrides: [
+      storageServiceProvider.overrideWithValue(MemoryStorageService()),
+      episodeSortAscendingProvider.overrideWith(_Sort.new),
+      downloadsProvider.overrideWith(() => downloads),
+      watchHistoryProvider.overrideWith(_History.new),
+      episodeWatchRepositoryProvider.overrideWithValue(watch),
+      downloadedFilesProvider.overrideWith(() => files),
+    ],
+  );
+  addTearDown(value.dispose);
+  return value;
+}
+
+void main() {
+  test('Details completion scans each warm Downloads snapshot once', () async {
+    final downloads = _Downloads();
+    final files = _Files();
+    final container = _container(downloads, _Watch(), files);
+    final first = Episode(
+      name: 'One',
+      url: 'episode://1',
+      season: 1,
+      episode: 1,
+    );
+    final second = Episode(
+      name: 'Two',
+      url: 'episode://2',
+      season: 1,
+      episode: 2,
+    );
+    final item = _title([first, second]);
+    final controller = detailsControllerProvider(item.url);
+    addTearDown(container.listen(controller, (_, _) {}).close);
+    await container.read(controller.notifier).loadDetails(item);
+    await container.read(downloadsProvider.future);
+
+    final foreign = item.copyWith(url: 'https://details.fixture/elsewhere');
+    final foreignRows = [
+      for (var i = 0; i < 1500; i++) _download(foreign, i, TaskStatus.complete),
+    ];
+    final wrongProvider = _download(
+      item.copyWith(provider: 'unrelated.extension'),
+      1800,
+      TaskStatus.running,
+      episode: first,
+    );
+    final historyAlias = item.copyWith(provider: 'AnimeWitcher');
+    final ours = _download(
+      historyAlias,
+      1801,
+      TaskStatus.running,
+      episode: second,
+      alias: first.url,
+    );
+    final oneOff = _download(item, 1802, TaskStatus.running, alias: item.url);
+    _CountedRows snapshot(double progress) => _CountedRows([
+      ...foreignRows,
+      wrongProvider,
+      ours,
+      oneOff,
+      _download(foreign, 1803, TaskStatus.running, progress: progress),
+    ]);
+    final warm = snapshot(.1);
+    downloads.publish(warm);
+    warm.reads = 0;
+    var reads = 0;
+    final measured = <_CountedRows>[warm];
+    for (var i = 1; i <= 8; i++) {
+      final next = snapshot(i / 10);
+      measured.add(next);
+      downloads.publish(next);
+    }
+    for (final snap in measured) {
+      reads += snap.reads;
+    }
+    debugPrint('DETAILS0178 warm Downloads row reads=$reads');
+    const stock = bool.fromEnvironment('AW_CYCLE0178_STOCK');
+    expect(reads, (stock ? 16 : 8) * warm.length);
+    expect(files.checked, isEmpty);
+
+    downloads.publish([
+      ...foreignRows,
+      wrongProvider,
+      _download(
+        historyAlias,
+        1801,
+        TaskStatus.complete,
+        episode: second,
+        alias: first.url,
+      ),
+      _download(item, 1802, TaskStatus.canceled, alias: item.url),
+    ]);
+    expect(files.checked, [item.url, first.url, second.url]);
+  });
+
+  test(
+    'Details playback verifies canonical episode order only at publication',
+    () async {
+      final probe = _Reads();
+      final watch = _Watch();
+      final container = _container(_Downloads(), watch, _Files());
+      final item = _title([
+        for (var i = 1; i <= 1600; i++) _CountedEpisode(i, probe),
+      ]);
+      final controller = detailsControllerProvider(item.url);
+      addTearDown(container.listen(controller, (_, _) {}).close);
+      await container.read(controller.notifier).loadDetails(item);
+
+      probe.count = 0;
+      final outcomes = <String?>[];
+      for (var i = 0; i < 8; i++) {
+        watch.firstWatched = i.isEven;
+        container.read(episodeWatchRevisionProvider.notifier).bump();
+        outcomes.add(container.read(controller).targetEpisode?.url);
+      }
+      debugPrint('DETAILS0179 order-number reads=${probe.count}');
+      const stock = bool.fromEnvironment('AW_CYCLE0179_STOCK');
+      expect(probe.count, stock ? 8 * 2 * 1599 : 0);
+      expect(outcomes, [
+        for (var i = 0; i < 8; i++) 'episode://${i.isEven ? 2 : 1}',
+      ]);
+    },
+  );
+
+  test(
+    'Details rejects unrelated and finished rows before resolving providers',
+    () {
+      final probe = _Reads();
+      final episode = Episode(name: 'One', url: 'episode://1');
+      final item = _title([episode]);
+      final foreignUrl = _CountedProviderItem(
+        'https://details.fixture/elsewhere',
+        probe,
+      );
+      final sameUrl = _CountedProviderItem(item.url, probe);
+      final legacy = item.copyWith(provider: 'AnimeWitcher');
+      final rows = [
+        for (var i = 0; i < 1500; i++)
+          _download(foreignUrl, i, TaskStatus.running),
+        for (var i = 1500; i < 1600; i++)
+          _download(sameUrl, i, TaskStatus.complete),
+        _download(
+          sameUrl,
+          1800,
+          TaskStatus.running,
+          alias: 'unrelated-provider',
+        ),
+        _download(
+          legacy,
+          1801,
+          TaskStatus.running,
+          episode: episode,
+          alias: item.url,
+        ),
+      ];
+      expect(activeVideoDownloadUrlsForItem(rows, item), {
+        item.url,
+        episode.url,
+      });
+      debugPrint('DETAILS0180 extension provider getter reads=${probe.count}');
+      const stock = bool.fromEnvironment('AW_CYCLE0180_STOCK');
+      // sameDownloadProvider first compares the raw ID, then reads it again
+      // for the equivalence scope. Each such pair computes one SHA digest.
+      expect(probe.count, stock ? 3202 : 2);
+    },
+  );
+}
