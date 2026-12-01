@@ -27,6 +27,51 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
+// A selection changes the individual cards, not the list projection.
+// The current item is identity-sensitive because MultimediaItem equality
+// omits some playback and artwork details.
+class _EpisodeListInputs {
+  const _EpisodeListInputs({
+    this.episodes = const <Episode>[],
+    this.ascending = true,
+    this.isMovie = false,
+    this.dubStatus = DubStatus.none,
+    this.details,
+  });
+
+  factory _EpisodeListInputs.from(DetailsState state) => _EpisodeListInputs(
+    episodes: state.seasonMap[state.selectedSeason] ?? const <Episode>[],
+    ascending: state.isAscending,
+    isMovie: state.isMovie,
+    dubStatus: state.selectedDubStatus,
+    details: state.item ?? state.details.asData?.value,
+  );
+
+  final List<Episode> episodes;
+  final bool ascending;
+  final bool isMovie;
+  final DubStatus dubStatus;
+  final MultimediaItem? details;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _EpisodeListInputs &&
+      identical(episodes, other.episodes) &&
+      ascending == other.ascending &&
+      isMovie == other.isMovie &&
+      dubStatus == other.dubStatus &&
+      identical(details, other.details);
+
+  @override
+  int get hashCode => Object.hash(
+    identityHashCode(episodes),
+    ascending,
+    isMovie,
+    dubStatus,
+    identityHashCode(details),
+  );
+}
+
 class _EpisodePresentation {
   _EpisodePresentation({
     required List<Episode> episodes,
@@ -101,7 +146,7 @@ bool _sameEpisodeRows(List<Episode> first, List<Episode> second) {
 /// rather than mutating them, and new row objects invalidate the memo.
 _EpisodePresentation _useEpisodePresentation(
   List<Episode> episodes,
-  DetailsState details,
+  _EpisodeListInputs details,
 ) {
   final memo =
       useRef<
@@ -111,11 +156,7 @@ _EpisodePresentation _useEpisodePresentation(
           _EpisodePresentation projection,
         })?
       >(null);
-  final options = (
-    details.isAscending,
-    details.isMovie,
-    details.selectedDubStatus,
-  );
+  final options = (details.ascending, details.isMovie, details.dubStatus);
   final previous = memo.value;
   if (previous != null &&
       previous.options == options &&
@@ -131,9 +172,9 @@ _EpisodePresentation _useEpisodePresentation(
   }
   final projection = _EpisodePresentation(
     episodes: episodes,
-    ascending: details.isAscending,
+    ascending: details.ascending,
     isMovie: details.isMovie,
-    selectedDubStatus: details.selectedDubStatus,
+    selectedDubStatus: details.dubStatus,
   );
   memo.value = (source: episodes, options: options, projection: projection);
   return projection;
@@ -529,13 +570,13 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final detailsState = isMovie
-        ? const DetailsState()
-        : ref.watch(detailsControllerProvider(itemUrl));
-    final episodes =
-        detailsState.seasonMap[detailsState.selectedSeason] ??
-        const <Episode>[];
-    final presentation = _useEpisodePresentation(episodes, detailsState);
+    final inputs = isMovie
+        ? const _EpisodeListInputs()
+        : ref.watch(
+            detailsControllerProvider(itemUrl).select(_EpisodeListInputs.from),
+          );
+    final episodes = inputs.episodes;
+    final presentation = _useEpisodePresentation(episodes, inputs);
     if (isMovie || episodes.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
@@ -550,7 +591,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
             parentItem: parentItem,
             presentation: presentation,
           ),
-          details: detailsState.item ?? detailsState.details.asData?.value,
+          details: inputs.details,
         ),
       ),
     );
@@ -866,13 +907,13 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final detailsState = isMovie
-        ? const DetailsState()
-        : ref.watch(detailsControllerProvider(itemUrl));
-    final episodes =
-        detailsState.seasonMap[detailsState.selectedSeason] ??
-        const <Episode>[];
-    final presentation = _useEpisodePresentation(episodes, detailsState);
+    final inputs = isMovie
+        ? const _EpisodeListInputs()
+        : ref.watch(
+            detailsControllerProvider(itemUrl).select(_EpisodeListInputs.from),
+          );
+    final episodes = inputs.episodes;
+    final presentation = _useEpisodePresentation(episodes, inputs);
     if (isMovie || episodes.isEmpty) return const SizedBox.shrink();
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
@@ -901,7 +942,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
             displayedEpisodes,
             query,
             presentation: presentation,
-            details: detailsState.item ?? detailsState.details.asData?.value,
+            details: inputs.details,
           );
         },
       ),

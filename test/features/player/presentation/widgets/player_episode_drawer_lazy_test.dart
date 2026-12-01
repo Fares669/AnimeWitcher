@@ -662,6 +662,16 @@ void main() {
           container.read(playerControllerProvider).showEpisodeList,
           isFalse,
         );
+        final beforeClosedRevisions = watched.reads;
+        for (var i = 0; i < 10; i++) {
+          watched.firstWatched = i.isEven;
+          container.read(episodeWatchRevisionProvider.notifier).bump();
+          container.read(accountDataRevisionProvider.notifier).bump();
+          await tester.pump();
+        }
+        final hiddenReads = watched.reads - beforeClosedRevisions;
+        debugPrint('METRIC playback_closed_drawer_history_reads=$hiddenReads');
+        expect(hiddenReads, 0);
         await tester.tap(find.byTooltip(l10n.episodes));
         await tester.pumpAndSettle();
         expect(
@@ -679,6 +689,7 @@ void main() {
         expect(tester.element(panel), same(openingElement));
 
         if (anchorInViewport) {
+          expect(currentProgress, findsOneWidget);
           final next = show.episodes![1];
           await tester.tap(find.text(next.name));
           await tester.pumpAndSettle();

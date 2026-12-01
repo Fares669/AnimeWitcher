@@ -273,6 +273,72 @@ Future<ProviderContainer> _pumpPanel(
 }
 
 void main() {
+  testWidgets('open episode progress stays untouched by unrelated transfers', (
+    tester,
+  ) async {
+    final active = _download(status: TaskStatus.running);
+    final downloads = _Downloads([active]);
+    final container = await _pumpPanel(
+      tester,
+      downloads: downloads,
+      cached: false,
+      liveProgress: true,
+    );
+    final progress = container.read(_progressUpdates.notifier);
+    DownloadProgressData snapshot(double value) => DownloadProgressData(
+      taskId: active.id,
+      progress: value,
+      status: TaskStatus.running,
+    );
+    final dialog = find.byType(DownloadProgressDialog);
+    Finder textInDialog(String text) =>
+        find.descendant(of: dialog, matching: find.text(text));
+
+    await tester.tap(find.byType(EpisodeActionChip));
+    await tester.pumpAndSettle();
+    expect(textInDialog('40%'), findsOneWidget);
+    progress.replace({'episode-nine-logical': snapshot(0.5)});
+    await tester.pump();
+    expect(textInDialog('50%'), findsOneWidget);
+
+    var previous = tester.widget<DownloadProgressDialog>(dialog);
+    var rebuilds = 0;
+    final otherShow = _show.copyWith(url: '${_show.url}/other');
+    for (var i = 0; i < 20; i++) {
+      final unrelated = _download(
+        item: otherShow,
+        status: TaskStatus.running,
+        taskId: 'other-task',
+        logicalId: 'other-logical',
+        progress: i / 20,
+      );
+      // Model reconstruction must not make identical visible values dirty.
+      downloads.replace([_download(status: TaskStatus.running), unrelated]);
+      progress.replace({
+        'episode-nine-logical': snapshot(0.5),
+        'other-logical': DownloadProgressData(
+          taskId: unrelated.id,
+          progress: i / 20,
+          status: TaskStatus.running,
+        ),
+      });
+      await tester.pump();
+      final current = tester.widget<DownloadProgressDialog>(dialog);
+      if (!identical(previous, current)) rebuilds++;
+      previous = current;
+    }
+    debugPrint('METRIC playback_episode_progress_dialog_rebuilds=$rebuilds');
+    expect(rebuilds, 0);
+
+    progress.replace({'episode-nine-logical': snapshot(0.75)});
+    await tester.pump();
+    expect(textInDialog('75%'), findsOneWidget);
+    expect(
+      tester.widget<DownloadProgressDialog>(dialog),
+      isNot(same(previous)),
+    );
+  });
+
   testWidgets('unrelated transfer ticks do not rebuild the episode row', (
     tester,
   ) async {

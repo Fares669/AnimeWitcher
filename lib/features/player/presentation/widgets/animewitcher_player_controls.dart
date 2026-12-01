@@ -1818,6 +1818,7 @@ class AnimeWitcherPlayerControlsState
                       isTv: _isTv,
                       onDismiss: closeEpisodesPanel,
                       child: PlayerEpisodesPanel(
+                        isVisible: showEpisodeList && !_isLocked,
                         item: ref
                             .read(playerControllerProvider.notifier)
                             .multimediaItem!,

@@ -81,34 +81,57 @@ void _showPendingEpisodeDownloadProgress(
   String logicalId,
 ) {
   final taskId = download.id;
+  final parentKey = parentItem.url.trim();
+  final episodeKey = episode.url.trim();
   showDialog<void>(
     context: context,
     builder: (dialogContext) => Consumer(
       builder: (context, ref, _) {
-        final downloads =
-            ref.watch(downloadsProvider).value ?? const <DownloadItem>[];
-        final current = downloads.firstWhereOrNull(
-          (item) =>
-              item.id == taskId &&
-              item.mediaKind == DownloadMediaKind.videoEpisode &&
-              item.logicalId?.trim() == logicalId &&
-              sameDownloadProvider(item.item, parentItem) &&
-              item.item.url.trim() == parentItem.url.trim() &&
-              (item.trackingUrl.trim() == episode.url.trim() ||
-                  item.episode?.url.trim() == episode.url.trim()) &&
-              item.status != TaskStatus.complete &&
-              item.status != TaskStatus.canceled,
+        final current = ref.watch(
+          downloadsProvider.select((snapshot) {
+            final row = snapshot.value?.firstWhereOrNull(
+              (item) =>
+                  item.id == taskId &&
+                  item.mediaKind == DownloadMediaKind.videoEpisode &&
+                  item.logicalId?.trim() == logicalId &&
+                  sameDownloadProvider(item.item, parentItem) &&
+                  item.item.url.trim() == parentKey &&
+                  (item.trackingUrl.trim() == episodeKey ||
+                      item.episode?.url.trim() == episodeKey) &&
+                  item.status != TaskStatus.complete &&
+                  item.status != TaskStatus.canceled,
+            );
+            return row == null
+                ? null
+                : (
+                    progress: row.progress,
+                    status: row.status,
+                    totalSize: row.totalBytes ?? -1,
+                  );
+          }),
         );
-        final observed = ref.watch(downloadProgressProvider)[logicalId];
+        final observed = ref.watch(
+          downloadProgressProvider.select((progress) {
+            final row = progress[logicalId];
+            if (row == null || row.taskId != taskId) return null;
+            return (
+              progress: row.progress,
+              status: row.status,
+              totalSize: row.totalSize,
+              completedPages: row.completedPages,
+              totalPages: row.totalPages,
+            );
+          }),
+        );
         final snapshot = current == null
             ? null
-            : observed?.taskId == taskId
-            ? observed
             : DownloadProgressData(
                 taskId: taskId,
-                progress: current.progress,
-                status: current.status,
-                totalSize: current.totalBytes ?? -1,
+                progress: observed?.progress ?? current.progress,
+                status: observed?.status ?? current.status,
+                totalSize: observed?.totalSize ?? current.totalSize,
+                completedPages: observed?.completedPages,
+                totalPages: observed?.totalPages,
               );
 
         // The V2 task can exist before its first progress projection. Supply
@@ -363,6 +386,7 @@ class _PanelSurface extends StatelessWidget {
 class PlayerEpisodesPanel extends ConsumerStatefulWidget {
   final MultimediaItem item;
   final bool isTv;
+  final bool isVisible;
   final VoidCallback onClose;
 
   const PlayerEpisodesPanel({
@@ -370,6 +394,7 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
     required this.item,
     required this.onClose,
     this.isTv = false,
+    this.isVisible = true,
   });
 
   @override
@@ -501,9 +526,15 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
       ),
     );
     final historyRepo = ref.read(historyRepositoryProvider);
-    ref.watch(episodeWatchRevisionProvider);
-    ref.watch(accountDataRevisionProvider);
-    final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
+    // The closed shell keeps this element for scroll/focus continuity, but
+    // should not project history again until those rows can be seen.
+    if (widget.isVisible) {
+      ref.watch(episodeWatchRevisionProvider);
+      ref.watch(accountDataRevisionProvider);
+    }
+    final episodeWatchRepo = widget.isVisible
+        ? ref.watch(episodeWatchRepositoryProvider)
+        : ref.read(episodeWatchRepositoryProvider);
 
     Widget buildRow(BuildContext _, int index) {
       final row = rows[index];
