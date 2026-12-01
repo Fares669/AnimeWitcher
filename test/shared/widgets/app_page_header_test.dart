@@ -210,6 +210,59 @@ void main() {
     expect(find.byType(BackdropFilter).evaluate().length, lessThanOrEqualTo(1));
   });
 
+  for (final (brightness, titleColor, tint) in [
+    (Brightness.light, Colors.white, Colors.black),
+    (Brightness.dark, Colors.black, Colors.white),
+  ]) {
+    testWidgets('tints opposite the title even in a $brightness theme', (
+      tester,
+    ) async {
+      const title = 'القادم قريبًا';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            brightness: brightness,
+            appBarTheme: AppBarThemeData(foregroundColor: titleColor),
+          ),
+          home: const Scaffold(appBar: AppPageAppBar(title: title)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final titleStyle = tester
+          .renderObject<RenderParagraph>(find.text(title))
+          .text
+          .style!;
+      expect(titleStyle.color, titleColor);
+      final gradient = headerGradient(tester);
+      expect(
+        gradient.colors.map((color) => color.withValues(alpha: 1)),
+        everyElement(tint),
+      );
+      expect(gradient.colors.first.a, greaterThan(0.75));
+      expect(gradient.colors[1].a, greaterThan(0.65));
+      expect(gradient.colors.last.a, 0);
+      expect(gradient.begin, Alignment.topCenter);
+      expect(gradient.end, Alignment.bottomCenter);
+    });
+  }
+
+  testWidgets('untitled headers use the theme foreground for the tint', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: const Scaffold(
+          body: SizedBox(height: 100, child: AppProgressiveHeaderBackdrop()),
+        ),
+      ),
+    );
+    expect(
+      headerGradient(tester).colors.first.withValues(alpha: 1),
+      Colors.black,
+    );
+  });
+
   testWidgets('uses one fixed blur with a soft visual fade at the edge', (
     tester,
   ) async {
@@ -236,19 +289,22 @@ void main() {
       findsOneWidget,
     );
 
-    final gradients = find.descendant(
-      of: backdrop,
-      matching: find.byWidgetPredicate(
-        (widget) =>
-            widget is DecoratedBox &&
-            widget.decoration is BoxDecoration &&
-            (widget.decoration as BoxDecoration).gradient is LinearGradient,
-      ),
-    );
-    expect(gradients, findsOneWidget);
-
-    final box = tester.widget<DecoratedBox>(gradients);
-    final gradient = (box.decoration as BoxDecoration).gradient! as LinearGradient;
-    expect(gradient.colors.last.a, 0);
+    expect(headerGradient(tester).colors.last.a, 0);
   });
+}
+
+LinearGradient headerGradient(WidgetTester tester) {
+  final gradients = find.descendant(
+    of: find.byType(AppProgressiveHeaderBackdrop),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is DecoratedBox &&
+          widget.decoration is BoxDecoration &&
+          (widget.decoration as BoxDecoration).gradient is LinearGradient,
+    ),
+  );
+  expect(gradients, findsOneWidget);
+
+  final box = tester.widget<DecoratedBox>(gradients);
+  return (box.decoration as BoxDecoration).gradient! as LinearGradient;
 }
