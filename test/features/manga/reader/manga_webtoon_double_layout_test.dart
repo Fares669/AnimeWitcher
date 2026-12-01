@@ -53,7 +53,8 @@ void main() {
       final before = slivers.first.delegate as SliverChildBuilderDelegate;
       final center = slivers.last.delegate as SliverChildBuilderDelegate;
       final row = center.builder(context, 0) as KeepAlive;
-      return [row.child.key, before.builder(context, before.childCount! - 1)];
+      // The leading sliver grows backward from the center.
+      return [row.child.key, before.builder(context, 0)];
     }
 
     expect(firstVisibleAndDivider(), [
