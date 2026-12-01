@@ -248,6 +248,59 @@ void main() {
       expect(find.textContaining('سارة'), findsOneWidget);
     },
   );
+  testWidgets('marking one notification retains other loaded inbox rows', (
+    tester,
+  ) async {
+    final service = _Service()
+      ..items = [
+        _item(),
+        for (var index = 1; index < animeWitcherNotificationPageSize; index++)
+          AnimeWitcherNotification(
+            path: 'users/p/notifications/row-$index',
+            type: 'review_like',
+            clicked: false,
+            actorName: 'قارئ $index',
+          ),
+      ];
+    final write = Completer<void>();
+    service.marking = write;
+    addTearDown(() {
+      if (!write.isCompleted) write.complete();
+    });
+    await tester.pumpWidget(_app(service));
+    await tester.pumpAndSettle();
+    final selected = find.byKey(const ValueKey('users/p/notifications/n'));
+    final neighbor = find.byKey(const ValueKey('users/p/notifications/row-1'));
+    final selectedCard = find.descendant(of: selected, matching: find.byType(Card));
+    final neighborCard = find.descendant(of: neighbor, matching: find.byType(Card));
+    final loadedBeforeAction = service.loads;
+    final before = tester.widget<Card>(selectedCard).color;
+    final neighborBefore = tester.widget<Card>(neighborCard).color;
+    final menu = find.descendant(
+      of: selected,
+      matching: find.byIcon(Icons.more_vert_rounded),
+    );
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تمت المشاهدة'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(service.clicked, 0);
+    expect(tester.widget<Card>(selectedCard).color, before);
+    expect(tester.widget<Card>(neighborCard).color, neighborBefore);
+    write.complete();
+    await tester.pumpAndSettle();
+    expect(service.clicked, 1);
+    expect(service.loads, loadedBeforeAction);
+    expect(tester.widget<Card>(selectedCard).color, isNot(before));
+    expect(tester.widget<Card>(neighborCard).color, neighborBefore);
+    expect(find.textContaining('سارة'), findsOneWidget);
+    expect(find.textContaining('قارئ 1'), findsWidgets);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('تمت المشاهدة'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('failed deletion leaves notification and shows retryable error', (
     tester,
   ) async {

@@ -195,15 +195,16 @@ class _NotificationsState
         }
         await service.markNotificationClicked(item.path);
         if (!_current(generation, accountId)) return;
-        setState(
-          () => _items = _items
-              .map(
-                (value) => value.path == item.path
-                    ? value.copyWith(clicked: true)
-                    : value,
-              )
-              .toList(),
-        );
+        setState(() {
+          // This growable list belongs to the current inbox route. Update
+          // matching rows without copying every notification on each click.
+          for (var index = 0; index < _items.length; index++) {
+            final value = _items[index];
+            if (value.path == item.path && !value.clicked) {
+              _items[index] = value.copyWith(clicked: true);
+            }
+          }
+        });
         if (target != null) {
           await navigator.push<void>(
             MaterialPageRoute<void>(

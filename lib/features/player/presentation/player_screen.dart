@@ -27,6 +27,7 @@ import 'widgets/player_subtitle_overlay.dart';
 import 'player_controller.dart';
 import 'player_shortcuts.dart';
 import 'player_teardown.dart';
+import 'player_startup_watchdog.dart';
 import 'player_platform_service.dart';
 import 'player_gesture_handler.dart';
 import 'subtitle_typography.dart';
@@ -96,11 +97,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _spaceHeldForSpeed = false;
   double? _speedBeforeSpaceHold;
   Timer? _spaceHoldTimer;
-  Timer? _startupTimeoutTimer;
+  late final PlayerStartupWatchdog _startupWatchdog;
 
   late final PlayerController _playerController;
   ProviderSubscription<AsyncValue<PlayerSettings>>? _settingsSub;
-  ProviderSubscription<PlayerState>? _playerStateSub;
 
   @override
   void initState() {
@@ -210,18 +210,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _playerController = ref.read(playerControllerProvider.notifier);
-    _playerStateSub = ref.listenManual<PlayerState>(playerControllerProvider, (
-      _,
-      next,
-    ) {
-      // The startup timeout is only for the period before the first real
-      // playback frame. Once position advances, runtime buffering/source
-      // switching must never be allowed to eject the user from the player.
-      if (_playerController.hasConfirmedPlaybackFrame) {
-        _startupTimeoutTimer?.cancel();
-        _startupTimeoutTimer = null;
-      }
-    });
+    _startupWatchdog = PlayerStartupWatchdog(
+      listen: (onChange) {
+        final subscription = ref.listenManual<PlayerState>(
+          playerControllerProvider,
+          (_, _) => onChange(),
+        );
+        return subscription.close;
+      },
+      hasConfirmed: () => _playerController.hasConfirmedPlaybackFrame,
+      onTimeout: () {
+        if (mounted) unawaited(_handleBack());
+      },
+    );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isExiting) return;
@@ -236,17 +237,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         videoViewController: _videoViewController,
         localPlaybackReady: localPlaybackReady,
       );
-    });
-
-    // Do not leave the user trapped on a source that never becomes playable.
-    // This timer is strictly a FIRST-FRAME timeout. It is cancelled as soon as
-    // real playback is confirmed, so later buffering/retries cannot pop the route.
-    _startupTimeoutTimer = Timer(const Duration(seconds: 30), () {
-      if (!mounted) return;
-      _startupTimeoutTimer = null;
-      if (!_playerController.hasConfirmedPlaybackFrame) {
-        unawaited(_handleBack());
-      }
     });
   }
 
@@ -359,7 +349,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _settingsSub?.close();
-    _playerStateSub?.close();
+    _startupWatchdog.close();
     _playerController.disposeController(player: _player);
 
     unawaited(disposePlayerAfterExit(_player));
@@ -387,7 +377,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         if (kDebugMode) debugPrint('PlayerScreen.dispose: $e');
       }
     }
-    _startupTimeoutTimer?.cancel();
     super.dispose();
   }
 
@@ -674,7 +663,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!context.mounted || _isExiting) return;
     _isExiting = true;
     final orientationRestored = _restoreOrientation();
-    _startupTimeoutTimer?.cancel();
+    _startupWatchdog.close();
     // Invalidate startup/resume work BEFORE stop yields. A late cloud bookmark
     // must not reopen the engine after stop, or target a subsequently opened route.
     _playerController.disposeController(player: _player);
