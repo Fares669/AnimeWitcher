@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
@@ -49,7 +51,97 @@ class _MeasuredArtwork extends ArtworkFallbackService {
   }
 }
 
+class _RetitledArtwork extends ArtworkFallbackService {
+  _RetitledArtwork() : super(Dio(), MemoryStorageService());
+
+  final mangaCalls = <(int?, String)>[];
+  final bannerCalls = <int>[];
+  final mangaResult = Completer<({String? cover, String? banner})>();
+  final bannerResult = Completer<String?>();
+
+  @override
+  ({String? cover, String? banner})? cachedManga(int? malId, String title) =>
+      null;
+
+  @override
+  Future<({String? cover, String? banner})> mangaArtwork({
+    int? malId,
+    String title = '',
+  }) {
+    mangaCalls.add((malId, title));
+    return mangaResult.future;
+  }
+
+  @override
+  bool hasResolvedBanner(int malId) => false;
+
+  @override
+  Future<String?> bannerFor(int malId) {
+    bannerCalls.add(malId);
+    return bannerResult.future;
+  }
+}
+
 void main() {
+  for (final (label, manga, malId) in [
+    ('known manga id', true, 2761940),
+    ('manga title lookup', true, null),
+    ('anime wide id', false, 2761941),
+  ]) {
+    testWidgets(
+      'a metadata-only rename preserves the needed artwork route ($label)',
+      (tester) async {
+        const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0046_BASELINE');
+        final service = _RetitledArtwork();
+        final title = ValueNotifier<String>('Original label');
+        final oldEnabled = artworkFallbackEnabled.value;
+        applyArtworkFallbackEnabled(true);
+        addTearDown(() {
+          applyArtworkFallbackEnabled(oldEnabled);
+          title.dispose();
+        });
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              artworkFallbackServiceProvider.overrideWithValue(service),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: ValueListenableBuilder<String>(
+                  valueListenable: title,
+                  builder: (_, label, _) => FallbackPosterImage(
+                    imageUrl: '',
+                    malId: malId,
+                    title: label,
+                    manga: manga,
+                    preferBanner: !manga,
+                    placeholder: (_) => const SizedBox.shrink(),
+                    errorWidget: (_) => Text(label),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        title.value = 'Updated label';
+        await tester.pump();
+        if (manga) {
+          expect(service.mangaCalls, [
+            (malId, 'Original label'),
+            if (baseline || malId == null) (malId, 'Updated label'),
+          ]);
+          service.mangaResult.complete((cover: null, banner: null));
+        } else {
+          expect(service.bannerCalls, [malId, if (baseline) malId]);
+          service.bannerResult.complete(null);
+        }
+        await tester.pump();
+        expect(find.text('Updated label'), findsOneWidget);
+        expect(find.text('Original label'), findsNothing);
+      },
+    );
+  }
+
   testWidgets(
     'a cached manga miss skips duplicate key construction and fetch',
     (tester) async {

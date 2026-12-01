@@ -340,12 +340,11 @@ class AnimeWitcherPlayerControlsState
     // OPTIMIZATION: Removed setState calls for position/buffering - now using StreamBuilder widgets
     // This reduces rebuilds from 60+/second to only when visibility/lock state changes
     _subscriptions.addAll([
-      // Playing state: Only for timer/PiP sync, NOT for UI rebuilds (StreamBuilder handles that)
+      // The overlays only need a rebuild when the playing value changes.
       widget.player.stream.playing.listen((val) {
-        final oldPlaying = _isPlaying;
-        _isPlaying = val; // Update local cache
-        if (mounted) {
-          setState(() {}); // Sync isPlaying to overlays (next ep countdown)
+        if (_isPlaying != val) {
+          _isPlaying = val;
+          if (mounted) setState(() {});
         }
         if (val) {
           _startHideTimer();
@@ -357,10 +356,6 @@ class AnimeWitcherPlayerControlsState
           _metadataScrimKey.currentState?.resetSchedule();
         }
 
-        // REBUILD: If we transition to playing but were stuck in loading UI, trigger rebuild
-        if (mounted && val && !oldPlaying && _duration == Duration.zero) {
-          setState(() {});
-        }
         _syncPipSession();
       }),
       // Duration: Only setState when transitioning from zero (to show controls)

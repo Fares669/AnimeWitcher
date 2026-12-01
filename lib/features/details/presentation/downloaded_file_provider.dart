@@ -22,7 +22,7 @@ String downloadedFileKey(MultimediaItem item, {Episode? episode}) {
 /// Tracks completed files from V2 logical records only.
 @Riverpod(keepAlive: true)
 class DownloadedFiles extends _$DownloadedFiles {
-  final _pendingChecks = <String, _FileCheck>{};
+  var _pendingChecks = <String, _FileCheck>{};
   final _latestChecks = <String, _FileCheck>{};
   int _generation = 0;
 
@@ -150,8 +150,10 @@ class DownloadedFiles extends _$DownloadedFiles {
 
   Future<void> _flushChecks() async {
     if (_pendingChecks.isEmpty) return;
-    final batch = Map.of(_pendingChecks);
-    _pendingChecks.clear();
+    // Transfer the owned map before awaiting the store; new checks go to
+    // their own batch. No queued entries need to be copied.
+    final batch = _pendingChecks;
+    _pendingChecks = <String, _FileCheck>{};
     final resolved = <String, File?>{};
     try {
       if (!ref.mounted) return;
@@ -243,10 +245,9 @@ Map<String, List<LogicalDownloadRecordV2>>? _indexBatchCandidates(
     final unit = record.unitKey.trim();
     if (requested.contains(unit)) (buckets[unit] ??= []).add(record);
   }
-  return Map.unmodifiable({
-    for (final entry in buckets.entries)
-      entry.key: List<LogicalDownloadRecordV2>.unmodifiable(entry.value),
-  });
+  // Private to this flush; resolvers only read these buckets and materialize
+  // a separate list when choosing a variant.
+  return buckets;
 }
 
 class _FileCheck {

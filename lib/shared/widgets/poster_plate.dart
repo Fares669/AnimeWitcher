@@ -19,8 +19,8 @@ class PosterPlate extends StatelessWidget {
   /// Harbor's string hash: the same title always gives the same hue.
   static int hueOf(String seed) {
     var h = 0;
-    for (final unit in seed.codeUnits) {
-      h = (((h << 5).toSigned(32)) - h + unit).toSigned(32);
+    for (var i = 0; i < seed.length; i++) {
+      h = (((h << 5).toSigned(32)) - h + seed.codeUnitAt(i)).toSigned(32);
     }
     return h.abs() % 360;
   }

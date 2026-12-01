@@ -471,10 +471,12 @@ final class _DownloadProjectionOrder {
         indices.length != _orderedRows.length) {
       return null;
     }
+    var unchanged = true;
     for (var i = 0; i < current.length; i++) {
       final before = _orderedRows[i];
       final after = current[indices[i]];
       if (identical(before, after)) continue;
+      unchanged = false;
       if (before.logicalId != after.logicalId ||
           before.id != after.id ||
           before.status != after.status ||
@@ -482,6 +484,7 @@ final class _DownloadProjectionOrder {
         return null;
       }
     }
+    if (unchanged) return _orderedRows;
     return _orderedRows = List<DownloadItem>.generate(
       current.length,
       (i) => current[indices[i]],
@@ -678,7 +681,13 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   }
 
   void _refreshPresentationState() {
-    state = AsyncData(_projectList());
+    final projected = _projectList();
+    final previous = state;
+    if (previous is AsyncData<List<DownloadItem>> &&
+        identical(previous.value, projected)) {
+      return;
+    }
+    state = AsyncData(projected);
   }
 
   Future<void> _reloadDurableState() {

@@ -82,6 +82,39 @@ Future<void> openTags(
 
 void main() {
   testWidgets(
+    'other filter chips reuse expanded tag membership for the count',
+    (tester) async {
+      final tags = _ContainsCountedTags();
+      ProviderSearchFilters? result;
+      await openTags(
+        tester,
+        options: ProviderSearchFilterOptions(
+          tags: tags,
+          genres: const ['أكشن'],
+        ),
+        initial: const ProviderSearchFilters(tags: {'tag2', 'tag341'}),
+        onResult: (value) => result = value,
+      );
+      final more = find.byKey(const ValueKey('filter-tags-more'));
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final genre = find.byKey(const ValueKey('filterChip-أكشن')).first;
+      await tester.ensureVisible(genre);
+      tags.containsCalls = 0;
+      await tester.tap(genre);
+      await tester.pumpAndSettle();
+      debugPrint('NAV0710 expanded_tags_contains_calls=${tags.containsCalls}');
+      expect(tags.containsCalls, 0);
+      expect(find.text('تطبيق (3)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('filterApply')));
+      await tester.pumpAndSettle();
+      expect(result?.tags, {'tag2', 'tag341'});
+      expect(result?.genres, {'أكشن'});
+    },
+  );
+
+  testWidgets(
     'expanded filter tags avoid redundant selected membership scans',
     (tester) async {
       final tags = _ContainsCountedTags();
@@ -105,9 +138,8 @@ void main() {
       await tester.tap(chip);
       await tester.pumpAndSettle();
       debugPrint('NAV0686 expanded_tag_membership_scans=${tags.containsCalls}');
-      // Counting the three offered selections for Apply still needs one
-      // scan each. Creating the expanded chip list must not scan them again.
-      expect(tags.containsCalls, 3);
+      // The expanded chip list and Apply count share the same projection.
+      expect(tags.containsCalls, 0);
       expect(find.text('تطبيق (3)'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('filterApply')));
       await tester.pumpAndSettle();

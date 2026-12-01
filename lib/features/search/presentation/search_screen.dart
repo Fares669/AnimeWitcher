@@ -410,8 +410,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final profile = ref.watch(deviceProfileProvider).asData?.value;
-    final isTv = profile?.isTv == true || context.isTv;
+    final reportsTv = ref.watch(
+      deviceProfileProvider.select((state) => state.asData?.value.isTv == true),
+    );
+    final isTv = reportsTv || context.isTv;
     final isWidescreen = isTv || context.isTabletOrLarger;
 
     final theme = Theme.of(context);
@@ -448,6 +450,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       alignment: Alignment.bottomCenter,
                       child: SearchHeaderBar(
                         textController: _controller,
+                        displayText: _fieldText,
                         searchFocusNode: _focusNode,
                         clearButtonFocusNode: _clearButtonFocusNode,
                         isCompact: false,

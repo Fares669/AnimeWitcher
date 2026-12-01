@@ -195,6 +195,7 @@ class AppRoot extends StatefulWidget {
   const AppRoot({super.key})
     : _storage = null,
       _setupDisplay = null,
+      _setupAlwaysOnTop = null,
       _probeArtwork = probeMalArtworkUnreachable,
       _application = const MyApp();
 
@@ -205,10 +206,13 @@ class AppRoot extends StatefulWidget {
     this._application, {
     super.key,
     Future<void> Function()? setupDisplay,
-  }) : _setupDisplay = setupDisplay;
+    Future<void> Function(bool)? setupAlwaysOnTop,
+  }) : _setupDisplay = setupDisplay,
+       _setupAlwaysOnTop = setupAlwaysOnTop;
 
   final StorageService? _storage;
   final Future<void> Function()? _setupDisplay;
+  final Future<void> Function(bool)? _setupAlwaysOnTop;
   final Future<bool?> Function({required Duration timeout}) _probeArtwork;
   final Widget _application;
 
@@ -277,9 +281,20 @@ class _AppRootState extends State<AppRoot> {
       }
       if (!mounted) return;
 
-      if (Platform.isMacOS || Platform.isWindows) {
-        final alwaysOnTop = _storageService.isAlwaysOnTop();
-        await windowManager.setAlwaysOnTop(alwaysOnTop);
+      final setupAlwaysOnTop =
+          widget._setupAlwaysOnTop ??
+          (Platform.isMacOS || Platform.isWindows
+              ? windowManager.setAlwaysOnTop
+              : null);
+      if (setupAlwaysOnTop != null) {
+        // Applying a saved optional window mode need not hold the first UI.
+        unawaited(
+          Future<void>.sync(
+            () => setupAlwaysOnTop(_storageService.isAlwaysOnTop()),
+          ).catchError((Object error) {
+            appDiagnostics.recordException('desktopStartupWindowMode', error);
+          }),
+        );
       }
 
       if (mounted) {

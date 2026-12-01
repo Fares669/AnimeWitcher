@@ -133,17 +133,20 @@ List<SeasonsBarEntry> applyAniZipSeasonNumbers(
     rootTitle: mainItems.first.title,
     aniZipSeasonNumbers: seasonNumbers,
   );
-  final relabeled = entries.toList(growable: false);
+  List<SeasonsBarEntry>? relabeled;
   for (var i = 0; i < mainIndexes.length; i++) {
     final index = mainIndexes[i];
     final entry = entries[index];
-    relabeled[index] = SeasonsBarEntry(
+    final label = labels[i];
+    if (label == entry.label) continue;
+    final output = relabeled ??= entries.toList(growable: false);
+    output[index] = SeasonsBarEntry(
       item: entry.item,
       isCurrent: entry.isCurrent,
-      label: labels[i],
+      label: label,
     );
   }
-  return relabeled;
+  return relabeled ?? entries;
 }
 
 /// A movie's or an OVA's name: what its title adds to the franchise name
@@ -372,26 +375,29 @@ _walkChain({
   MultimediaItem? parent;
 
   final queue = <MultimediaItem>[start];
-  var first = true;
-  while (queue.isNotEmpty) {
-    final node = queue.removeAt(0);
+  // Ranks are recorded on discovery, so the unfetched tail is already part
+  // of the result. It cannot change the graph once this budget is spent.
+  for (
+    var index = 0;
+    index < queue.length &&
+        ((index == 0 && startRelated != null) || budget.remaining > 0);
+    index++
+  ) {
+    final node = queue[index];
     final rank = ranks[node.url]!.rank;
     List<MultimediaItem> list;
-    if (first && startRelated != null) {
+    if (index == 0 && startRelated != null) {
       list = startRelated;
     } else {
-      if (budget.remaining <= 0) continue;
       budget.remaining--;
       try {
         list = await fetchRelated(node.url);
       } catch (_) {
         // One season that will not answer shortens the bar; it does not
         // stop the rest of it being drawn.
-        first = false;
         continue;
       }
     }
-    first = false;
     for (final r in list) {
       final type = _relationOf(r);
       if (type == 'SEQUEL' || type == 'PREQUEL') {

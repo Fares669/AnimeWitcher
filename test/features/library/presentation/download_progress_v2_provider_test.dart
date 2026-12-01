@@ -211,6 +211,69 @@ void main() {
     );
   });
 
+  test('identical live snapshots do not republish the downloads list', () async {
+    final temp = await Directory.systemTemp.createTemp('aw-v2-noop-tick-');
+    final store = InMemoryLogicalDownloadStoreV2();
+    final storage = _DownloadMetadataStorage();
+    final gateway = _ReaddGateway();
+    final manager = DownloadManagerV2(store: store, gateway: gateway,
+        sourceResolver: StaticSourceResolverV2(), maxConcurrentDownloads: () => 4);
+    final container = ProviderContainer(overrides: [
+      downloadManagerV2Provider.overrideWithValue(manager),
+      logicalDownloadStoreV2Provider.overrideWithValue(store),
+      storageServiceProvider.overrideWithValue(storage),
+    ]);
+    var publications = 0;
+    final subscription = container.listen(downloadsProvider, (_, next) {
+      if (next.hasValue) publications++;
+    });
+    addTearDown(() async {
+      subscription.close();
+      container.dispose();
+      await manager.dispose();
+      await temp.delete(recursive: true);
+    });
+    await container.read(downloadsProvider.future);
+    final handles = <_ReaddHandle>[];
+    for (var index = 0; index < 2; index++) {
+      final id = logicalDownloadIdFor(animeId: 'anilist:1',
+          episodeKey: '$index', variantKey: 'sub:480p');
+      storage.metadata[id.value] = {
+        'logicalId': id.value, 'timestamp': index + 1,
+        'item': MultimediaItem(title: 'Example $index',
+            url: 'anime://example', posterUrl: '').toJson(),
+      };
+      final started = await manager.start(DownloadStartRequestV2(
+        logicalId: id, mediaId: 'anilist:1', unitKey: '$index',
+        variantKey: 'sub:480p', sourceDescriptor: const {},
+        destinationPath: '${temp.path}/episode-$index.mp4',
+        allowPause: true, retries: 0, parallelChunks: 1,
+      ));
+      handles.add(gateway.handles[started.taskId]!);
+    }
+    await _waitForDownloadCount(container, 2);
+    await Future<void>.delayed(Duration.zero);
+    final previous = container.read(downloadsProvider).requireValue;
+    publications = 0;
+    var transportTicks = 0;
+    final observed = manager.presentationChanges.listen((_) => transportTicks++);
+    addTearDown(observed.cancel);
+    for (var i = 0; i < 20; i++) {
+      handles.first.emitCurrent();
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(transportTicks, 20);
+    expect(publications, 0);
+    expect(identical(previous, container.read(downloadsProvider).requireValue),
+        isTrue);
+
+    handles.first.setProgress(.3);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 1);
+    expect(container.read(downloadsProvider).requireValue
+        .firstWhere((item) => item.id == handles.first.taskId).progress, .3);
+  });
+
   test('a re-downloaded episode is visible without rebuilding the downloads provider', () async {
     final temp = await Directory.systemTemp.createTemp('aw-v2-readd-');
     final store = InMemoryLogicalDownloadStoreV2();
@@ -578,6 +641,17 @@ final class _ReaddHandle implements DownloadTransportHandle {
 
   @override
   Stream<DownloadTransportSnapshot> get snapshots => _changes.stream;
+
+  void emitCurrent() => _changes.add(_current);
+
+  void setProgress(double value) {
+    _current = DownloadTransportSnapshot(
+      taskId: taskId,
+      status: DownloadTransportStatus.running,
+      progress: value,
+    );
+    emitCurrent();
+  }
 
   void expireSource() {
     _current = DownloadTransportSnapshot(

@@ -37,6 +37,54 @@ class _CountedRows extends ListBase<MultimediaItem> {
 }
 
 void main() {
+  testWidgets('View All layout-only changes preserve request and scroll state', (
+    tester,
+  ) async {
+    final originalFallback = artworkFallbackEnabled.value;
+    artworkFallbackEnabled.value = false;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.reset();
+      artworkFallbackEnabled.value = originalFallback;
+    });
+    final offsets = <int>[];
+    Future<ProviderMediaPage> load(int offset) async {
+      offsets.add(offset);
+      return ProviderMediaPage(
+        items: [for (var index = 0; index < 60; index++) _item(index)],
+        nextOffset: 60,
+        hasMore: false,
+      );
+    }
+
+    Widget layout({required bool forced}) => MaterialApp(
+      home: ViewAllScreen(
+        title: 'Layout-invariant catalogue',
+        initialMediaList: const [],
+        category: ViewAllCategory.providerContent,
+        loadPage: load,
+        forcePortrait: forced,
+      ),
+    );
+    await tester.pumpWidget(layout(forced: true));
+    await tester.pumpAndSettle();
+    expect(offsets, [0]);
+    final controller = tester
+        .widget<GridView>(find.byType(GridView))
+        .controller!;
+    controller.jumpTo(780);
+    await tester.pumpAndSettle();
+    expect(controller.offset, 780);
+    await tester.pumpWidget(layout(forced: false));
+    await tester.pumpAndSettle();
+    debugPrint(
+      'NAV0709 provider_requests=${offsets.length} axis_offset=${controller.offset}',
+    );
+    expect(offsets, [0]);
+    expect(controller.offset, 780);
+  });
+
   testWidgets('standalone View All does not seed an unused provider copy', (
     tester,
   ) async {

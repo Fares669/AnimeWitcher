@@ -1876,6 +1876,37 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
 
     const auto& pixels = ctx->linux_ctx;
 
+    if (sample_size == 1 && pixels.channels == 4) {
+        const size_t row_bytes = (size_t)dest_w * 4;
+        const unsigned char* src = pixels.bytes + (size_t)raw_top * pixels.row_stride + (size_t)raw_left * 4;
+        if (!pixels.pixbuf && row_bytes == pixels.row_stride) {
+            memcpy(out_rgba_buffer, src, row_bytes * (size_t)dest_h);
+            return true;
+        }
+        for (int dy = 0; dy < dest_h; dy++) {
+            const unsigned char* src_row = src + (size_t)dy * pixels.row_stride;
+            unsigned char* dst = out_rgba_buffer + (size_t)dy * row_bytes;
+            // Preserve owned codec bytes as-is. Borrowed Pixbuf bytes
+            // still need the same straight-alpha conversion as before.
+            if (!pixels.pixbuf) {
+                memcpy(dst, src_row, row_bytes);
+                continue;
+            }
+            for (size_t x = 0; x < row_bytes; x += 4) {
+                const unsigned char alpha = src_row[x + 3];
+                if (alpha == 255) {
+                    memcpy(dst + x, src_row + x, 4);
+                } else {
+                    dst[x] = (unsigned char)((src_row[x] * alpha + 127) / 255);
+                    dst[x + 1] = (unsigned char)((src_row[x + 1] * alpha + 127) / 255);
+                    dst[x + 2] = (unsigned char)((src_row[x + 2] * alpha + 127) / 255);
+                    dst[x + 3] = alpha;
+                }
+            }
+        }
+        return true;
+    }
+
     for (int dy = 0; dy < dest_h; dy++) {
         int sy = raw_top + dy * sample_size;
         const unsigned char* src_row = pixels.bytes + (size_t)sy * pixels.row_stride;

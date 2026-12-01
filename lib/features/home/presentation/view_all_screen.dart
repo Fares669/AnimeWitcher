@@ -78,6 +78,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   int _providerOffset = 0;
   int _emptyProviderPages = 0;
   int _sourceGeneration = 0;
+  int _aspectProbeGeneration = 0;
 
   bool get _isProvider => widget.category == ViewAllCategory.providerContent;
 
@@ -99,8 +100,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         oldWidget.loadPage == widget.loadPage &&
         oldWidget.initialOffset == widget.initialOffset &&
         oldWidget.initialHasMore == widget.initialHasMore &&
-        oldWidget.forcePortrait == widget.forcePortrait &&
         listEquals(oldWidget.initialMediaList, widget.initialMediaList)) {
+      // Orientation changes must not restart paging or reset scroll position.
+      if (oldWidget.forcePortrait != widget.forcePortrait) _resetAspectRatio();
       return;
     }
     if (oldWidget.category == ViewAllCategory.providerContent) {
@@ -128,6 +130,11 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       }
     }
 
+    _resetAspectRatio();
+  }
+
+  void _resetAspectRatio() {
+    _aspectProbeGeneration++;
     _isPortrait = true;
     if (!widget.forcePortrait && widget.initialMediaList.isNotEmpty) {
       _checkAspectRatio();
@@ -275,10 +282,10 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     if (widget.forcePortrait || widget.initialMediaList.isEmpty) return;
     final url = widget.initialMediaList.first.posterImageUrl;
     if (url.isEmpty) return;
-    final generation = _sourceGeneration;
+    final generation = _aspectProbeGeneration;
     final isPortrait = await ImageUtils.isImagePortrait(url);
     if (mounted &&
-        generation == _sourceGeneration &&
+        generation == _aspectProbeGeneration &&
         _isPortrait != isPortrait) {
       setState(() => _isPortrait = isPortrait);
     }

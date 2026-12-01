@@ -23,6 +23,7 @@ import '../../../library/presentation/download_delete_confirmation.dart';
 import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/downloads_provider.dart';
 
+import '../player_episode_rows.dart';
 import '../player_controller.dart';
 import '../../../details/presentation/details_controller.dart';
 import '../../../details/presentation/playback_launcher.dart';
@@ -460,17 +461,8 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
         ? catalogue
         : catalogue.where((e) => e.dubStatus == variant);
     final episodes = episodesInDisplayOrder(visible, ascending: ascending);
-    final bySeason = episodes.groupListsBy((episode) => episode.season);
-    final seasons = bySeason.keys.toList()..sort();
-    final multiSeason = seasons.length > 1;
-
-    // Project only row descriptors, not widgets or watch history. The sliver
-    // still creates cards lazily and reads live history for mounted rows.
-    final rows = <Object>[];
-    for (final season in seasons) {
-      if (multiSeason) rows.add(season);
-      rows.addAll(bySeason[season]!);
-    }
+    // Descriptors only; the sliver still creates cards and history lazily.
+    final rows = buildPlayerEpisodeRows(episodes);
     final anchorIndex = rows.indexWhere(
       (row) => row is Episode && row.url == currentUrl,
     );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/painting.dart';
 
 /// Shares a display-sized decode across the More and profile views.
@@ -14,6 +15,8 @@ final class AccountProfileAvatar
   const AccountProfileAvatar(this.source);
 
   static const double largestPaintedDiameter = 116;
+  // The concrete network provider differs between the native and Web SDKs.
+  static final _stockNetworkType = const NetworkImage('').runtimeType;
 
   final ImageProvider<Object> source;
 
@@ -30,7 +33,14 @@ final class AccountProfileAvatar
   ) {
     final diameter =
         (largestPaintedDiameter * (configuration.devicePixelRatio ?? 1)).ceil();
-    return source
+    // Stock avatar sources use themselves as keys for every configuration.
+    // Other providers (including subclasses) can use density or async keys.
+    final provider = source;
+    final type = provider.runtimeType;
+    if (type == _stockNetworkType || type == MemoryImage) {
+      return SynchronousFuture((source: provider, diameter: diameter));
+    }
+    return provider
         .obtainKey(configuration)
         .then((key) => (source: key, diameter: diameter));
   }

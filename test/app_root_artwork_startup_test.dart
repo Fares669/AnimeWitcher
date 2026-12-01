@@ -58,6 +58,13 @@ class _Storage extends MemoryStorageService {
   }
 }
 
+class _WindowStartupStorage extends _Storage {
+  _WindowStartupStorage() : super(probedAt: DateTime.now());
+
+  @override
+  bool isAlwaysOnTop() => true;
+}
+
 class _CountedArtworkStorage extends _Storage {
   _CountedArtworkStorage() : super(probedAt: DateTime.now());
 
@@ -214,6 +221,52 @@ Future<int> _firstArtwork(WidgetTester tester, [String? url]) async {
 }
 
 void main() {
+  testWidgets('optional desktop window mode does not delay app startup', (
+    tester,
+  ) async {
+    final applied = <bool>[];
+    final windowMode = Completer<void>();
+    await tester.pumpWidget(
+      AppRoot.test(
+        _WindowStartupStorage(),
+        ({required timeout}) async => false,
+        const Text('Desktop app ready', textDirection: TextDirection.ltr),
+        setupAlwaysOnTop: (value) {
+          applied.add(value);
+          return windowMode.future;
+        },
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    final ready = find.text('Desktop app ready').evaluate().isNotEmpty;
+    debugPrint(
+      'NAV0714 desktop_app_visible_at_100ms=$ready window_mode_requests=${applied.length}',
+    );
+    expect(applied, [true]);
+    expect(ready, isTrue);
+    windowMode.complete();
+    await tester.pump();
+    expect(find.text('Desktop app ready'), findsOneWidget);
+    expect(applied, [true]);
+  });
+
+  testWidgets('an unavailable optional desktop mode still shows the app', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      AppRoot.test(
+        _WindowStartupStorage(),
+        ({required timeout}) async => false,
+        const Text('Desktop app unaffected', textDirection: TextDirection.ltr),
+        setupAlwaysOnTop: (_) async =>
+            throw StateError('window hint unavailable'),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Desktop app unaffected'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('warm startup reads the stored artwork decision only once', (
     tester,
   ) async {

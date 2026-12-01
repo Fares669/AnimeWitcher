@@ -55,15 +55,20 @@ List<String> preferReachableArtwork(Iterable<String> candidates) {
     ];
   }
   final reachable = <String>[];
-  final blocked = <String>[];
+  List<String>? blocked;
   for (final url in candidates) {
     if (url.trim().isEmpty) continue;
-    // Keep both groups stable, but classify each URL only once.
-    (isMalArtworkUrl(url) ? blocked : reachable).add(url);
+    // Allocate a second group only if this title has a blocked source.
+    if (isMalArtworkUrl(url)) {
+      (blocked ??= <String>[]).add(url);
+    } else {
+      reachable.add(url);
+    }
   }
   // Blocked URLs stay at the end rather than being dropped: they are better
   // than showing nothing if the probe was wrong or the block is partial.
-  return reachable..addAll(blocked);
+  if (blocked != null) reachable.addAll(blocked);
+  return reachable;
 }
 
 /// A tiny asset on the same CDN as the posters. Fetching it is enough to know

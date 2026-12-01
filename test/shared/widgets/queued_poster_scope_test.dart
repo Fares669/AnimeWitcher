@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -165,6 +166,55 @@ void main() {
     PathProviderPlatform.instance = originalPaths;
     await directory.delete(recursive: true);
   });
+
+  testWidgets(
+    'failed poster rebuilds keep one pending retry for the same URL',
+    (tester) async {
+      _configure(tester);
+      const url = 'https://fixture.invalid/retry-paint.png';
+      final encoded = CachedNetworkImageProvider(
+        url,
+        cacheManager: posterCacheManager,
+      );
+      final frame = Completer<ImageInfo>();
+      PaintingBinding.instance.imageCache.putIfAbsent(
+        encoded,
+        () => OneFrameImageStreamCompleter(frame.future),
+        onError: (exception, stack) {},
+      );
+      final revision = ValueNotifier<int>(0);
+      addTearDown(revision.dispose);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<int>(
+            valueListenable: revision,
+            builder: (_, value, _) => FallbackPosterImage(
+              imageUrl: url,
+              malId: null,
+              width: 100,
+              height: 100,
+              placeholder: (_) => const SizedBox.shrink(),
+              errorWidget: (_) => Text('Failed tile $value'),
+            ),
+          ),
+        ),
+      );
+      frame.completeError(StateError('fixture no media'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Failed tile 0'), findsOneWidget);
+      debugPrint('ARTWORK_0048_REPAINT_BEGIN');
+      for (var i = 1; i <= 8; i++) {
+        revision.value = i;
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.text('Failed tile $i'), findsOneWidget);
+      }
+      debugPrint('ARTWORK_0048_REPAINT_END');
+      expect(find.byKey(const ValueKey<String>('$url#0')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('standard desktop cards use the queued resized provider', (
     tester,

@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 
 /// Answers AniList's GraphQL endpoint with one manga per alias, and keeps
@@ -89,6 +90,39 @@ void main() {
     expect(service.hasResolvedManga(id, ''), isTrue);
     expect(service.hasResolvedManga(null, ' $id  '), isTrue);
   });
+
+  test(
+    'queued manga batches bind raw IDs and original trimmed title spellings',
+    () async {
+      final anilist = _AniList();
+      final service = ArtworkFallbackService(anilist.dio(), StorageService());
+      final fixtures = <Object>[
+        for (var i = 0; i < 26; i++)
+          i.isEven ? 94873102 + i : 'Title & عنوان $i',
+      ];
+      debugPrint('ARTWORK_0043_QUEUE_BEGIN');
+      final active = [
+        for (final value in fixtures)
+          if (value is int)
+            service.mangaArtwork(malId: value, title: '  Never queried  ')
+          else
+            service.mangaArtwork(title: ' $value '),
+      ];
+      debugPrint('ARTWORK_0043_QUEUE_END');
+      final result = await Future.wait(active);
+      final batches = anilist.bodies
+          .map((body) => (body['variables'] as Map).values.toList())
+          .toList();
+      expect(batches.map((batch) => batch.length), [10, 10, 6]);
+      expect(batches.expand((b) => b), fixtures);
+      for (var i = 0; i < result.length; i++) {
+        expect(
+          result[i].cover,
+          'https://anilist.test/cover-${fixtures[i]}.jpg',
+        );
+      }
+    },
+  );
 
   test('an answer is remembered for the next card', () async {
     final anilist = _AniList();

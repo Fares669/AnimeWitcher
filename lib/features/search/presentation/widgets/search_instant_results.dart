@@ -65,10 +65,12 @@ class SearchInstantResults extends StatefulWidget {
   /// The shared name of a series: the title before a colon, or with a
   /// trailing season or part number taken off.
   static String seriesNameOf(String title) {
-    final lowerTitle = title.toLowerCase();
-    final colon = lowerTitle.indexOf(':');
-    final head = colon == -1 ? lowerTitle : lowerTitle.substring(0, colon);
-    return head.trim().replaceAll(_seasonSuffix, '').trim();
+    final colon = title.indexOf(':');
+    final head = (colon == -1 ? title : title.substring(0, colon))
+        .toLowerCase()
+        .trim();
+    final suffix = _seasonSuffix.firstMatch(head);
+    return suffix == null ? head : head.substring(0, suffix.start).trimRight();
   }
 
   /// Other entries of [top]'s series among [items]: sequels, prequels and

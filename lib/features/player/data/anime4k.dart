@@ -288,11 +288,28 @@ Anime4kChain resolveAnime4kChain({
   if (mode == Anime4kMode.off) {
     return const Anime4kChain(files: <String>[], missing: <String>[]);
   }
+  return resolveAnime4kChainFromNames(
+    mode: mode,
+    quality: quality,
+    present: normalizedAnime4kNames(available),
+  );
+}
 
-  final present = available
-      .map((name) => name.trim())
-      .where((name) => name.isNotEmpty)
-      .toSet();
+/// Canonical shader inventory; an immutable manifest may retain this projection.
+Set<String> normalizedAnime4kNames(Iterable<String> available) => available
+    .map((name) => name.trim())
+    .where((name) => name.isNotEmpty)
+    .toSet();
+
+/// Resolves against the normalized names associated with an immutable manifest.
+Anime4kChain resolveAnime4kChainFromNames({
+  required Anime4kMode mode,
+  required Anime4kQuality quality,
+  required Set<String> present,
+}) {
+  if (mode == Anime4kMode.off) {
+    return const Anime4kChain(files: <String>[], missing: <String>[]);
+  }
   final files = <String>[];
   final used = <String>{};
   final missing = <String>[];

@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
@@ -12,6 +11,7 @@ import '../../../core/services/download_v2/manga_chapter_manifest_v2.dart';
 import '../../../core/services/download_v2/manga_chapter_transport_v2.dart';
 import '../../../core/storage/manga_reading_repository.dart';
 import '../presentation/widgets/manga_chapter_browse.dart';
+import 'manga_reader_offline_pages.dart';
 import 'manga_reader_page_cache.dart';
 import 'manga_reader_settings.dart';
 
@@ -343,39 +343,11 @@ class MangaReaderController extends ChangeNotifier {
       return const <MangaPage>[];
     }
 
-    // Keep directory order within each prefix, including alternate extensions.
-    // Looking up exact prefixes avoids rescanning all filenames for every page,
-    // without retaining paths or integrity decisions across opens.
-    final filesByPrefix = <String, List<File>>{};
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is! File) continue;
-      final name = p.basename(entity.path);
-      if (name == MangaChapterManifestV2.fileName || name.endsWith('.tmp')) {
-        continue;
-      }
-      final separator = name.indexOf('.');
-      if (separator < 4) continue;
-      (filesByPrefix[name.substring(0, separator)] ??= <File>[]).add(entity);
-    }
-
-    final pages = <MangaPage>[];
-    for (var index = 0; index < manifest.pageCount; index++) {
-      final prefix = (index + 1).toString().padLeft(4, '0');
-      final candidates = filesByPrefix[prefix];
-      if (candidates == null) return const <MangaPage>[];
-      File? pageFile;
-      for (final file in candidates) {
-        if (await manifest.isPageValid(index, file)) {
-          pageFile = file;
-          break;
-        }
-      }
-      if (pageFile == null) {
-        return const <MangaPage>[];
-      }
-      pages.add(MangaPage(index: index, imageUrl: pageFile.uri.toString()));
-    }
-    return pages;
+    return validateOfflineMangaReaderPages(
+      directory,
+      manifest,
+      shouldAbort: () => _disposed,
+    );
   }
 
   void setMode(MangaReaderMode value) {
@@ -486,10 +458,8 @@ class MangaReaderController extends ChangeNotifier {
     _progressTimer?.cancel();
     _preloadedChapterPages.clear();
     _preloadingChapterIds.clear();
-    _closing = Future.wait<void>([
-      ..._cacheOperations,
-      flushProgress(),
-    ]).whenComplete(_pageCache.waitForMaintenance);
+    _closing = Future.wait<void>([..._cacheOperations, flushProgress()])
+        .whenComplete(_pageCache.waitForMaintenance);
     // Widgets dispose synchronously; close() still exposes a flush failure to
     // callers that explicitly await shutdown.
     _closing!.ignore();

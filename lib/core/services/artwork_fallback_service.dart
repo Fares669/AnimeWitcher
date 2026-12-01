@@ -504,7 +504,7 @@ class ArtworkFallbackService {
   /// some unrelated anime, or with nothing. One answer carries both the cover
   /// and the banner, keyed by its numeric ID or normalized title.
   static final _mangaCache = LinkedHashMap<Object, _MangaArt>();
-  final _pendingMangaQuery = <Object, ({int? malId, String title})>{};
+  final _pendingMangaQuery = <Object, Object>{};
   Timer? _mangaFlushTimer;
 
   // ID and title keys are disjoint by type without a prefixed string.
@@ -536,7 +536,9 @@ class ArtworkFallbackService {
     if (pending != null) return pending;
 
     final completer = _mangaFlights.start(key);
-    _pendingMangaQuery[key] = (malId: malId, title: title.trim());
+    // The original spelling matters only for searches. The numeric key is
+    // already the complete GraphQL variable for an ID lookup.
+    _pendingMangaQuery[key] = key is int ? key : title.trim();
     _mangaFlushTimer ??= Timer(_batchWindow, _flushManga);
     return completer.future;
   }
@@ -544,7 +546,7 @@ class ArtworkFallbackService {
   void _flushManga() {
     _mangaFlushTimer = null;
     final keys = _pendingMangaQuery.keys.take(_titlesPerQuery).toList();
-    final queries = <Object, ({int? malId, String title})>{
+    final queries = <Object, Object>{
       for (final key in keys) key: _pendingMangaQuery.remove(key)!,
     };
     unawaited(_runMangaBatch(keys, queries));
@@ -555,21 +557,21 @@ class ArtworkFallbackService {
 
   Future<void> _runMangaBatch(
     List<Object> keys,
-    Map<Object, ({int? malId, String title})> queries,
+    Map<Object, Object> queries,
   ) async {
     final params = <String>[];
     final fields = <String>[];
     final variables = <String, dynamic>{};
     for (var i = 0; i < keys.length; i++) {
       final query = queries[keys[i]]!;
-      final byId = query.malId != null && query.malId! > 0;
+      final byId = query is int;
       params.add(byId ? '\$m$i: Int' : '\$m$i: String');
       fields.add(
         'm$i: Page(perPage: 1) { media('
         '${byId ? 'idMal' : 'search'}: \$m$i, type: MANGA) { '
         'bannerImage coverImage { extraLarge large medium } } }',
       );
-      variables['m$i'] = byId ? query.malId : query.title;
+      variables['m$i'] = query;
     }
 
     Map<String, dynamic>? data;
@@ -869,6 +871,10 @@ class ArtworkFallbackService {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         'https://kitsu.app/api/edge/anime/$kitsuId',
+        // Both fields let concurrent aliases keep sharing this request.
+        queryParameters: const <String, dynamic>{
+          'fields[anime]': 'posterImage,coverImage',
+        },
         options: Options(
           headers: <String, String>{'Accept': 'application/vnd.api+json'},
         ),

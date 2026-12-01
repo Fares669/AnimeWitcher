@@ -21,21 +21,37 @@ class _ContinuousPagePart {
   final MangaReaderPageSlice slice;
 }
 
+String _continuousVisibilityKey(
+  int primaryIndex,
+  _ContinuousPagePart first,
+  _ContinuousPagePart? second,
+) {
+  if (second == null) {
+    return 'manga-continuous-$primaryIndex-${first.pageIndex}:${first.slice.name}';
+  }
+  return 'manga-continuous-$primaryIndex-${first.pageIndex}:${first.slice.name}-${second.pageIndex}:${second.slice.name}';
+}
+
 class _ContinuousEntry {
-  const _ContinuousEntry(this.parts) : divider = null, dividerPageIndex = null;
+  const _ContinuousEntry(this.first, [this.second])
+    : divider = null,
+      dividerPageIndex = null;
 
   const _ContinuousEntry.dividerEntry(this.divider, this.dividerPageIndex)
-    : parts = const <_ContinuousPagePart>[];
+    : first = null,
+      second = null;
 
-  final List<_ContinuousPagePart> parts;
+  // Each projected row contains one page slice, a two-page spread, or a
+  // divider. Keep the two available slots inline instead of a list per row.
+  final _ContinuousPagePart? first;
+  final _ContinuousPagePart? second;
 
   /// A between-chapters divider shown in the stream instead of pages.
   final Widget? divider;
   final int? dividerPageIndex;
 
   bool get isDivider => divider != null;
-  int get primaryIndex =>
-      parts.isNotEmpty ? parts.first.pageIndex : dividerPageIndex!;
+  int get primaryIndex => first?.pageIndex ?? dividerPageIndex!;
 }
 
 bool _isWideContinuousPage(Size? size) =>
@@ -173,27 +189,30 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   }
 
   List<_ContinuousEntry> _buildEntries() {
+    final entries = <_ContinuousEntry>[];
     if (_doublePageActive) {
-      return <_ContinuousEntry>[
-        for (final spread in mangaReaderPageSpreads(
-          pageCount: widget.pages.length,
-          singleFirst: widget.settings.doublePageSingleFirstPage,
-          sectionStarts: widget.sectionDividers.keys,
-        )) ...<_ContinuousEntry>[
-          if (widget.sectionDividers.containsKey(spread.first))
-            _ContinuousEntry.dividerEntry(
-              widget.sectionDividers[spread.first],
-              spread.first,
-            ),
-          _ContinuousEntry(<_ContinuousPagePart>[
-            for (final index in spread)
-              _ContinuousPagePart(index, MangaReaderPageSlice.full),
-          ]),
-        ],
-      ];
+      for (final spread in mangaReaderPageSpreads(
+        pageCount: widget.pages.length,
+        singleFirst: widget.settings.doublePageSingleFirstPage,
+        sectionStarts: widget.sectionDividers.keys,
+      )) {
+        final first = spread.first;
+        final divider = widget.sectionDividers[first];
+        if (divider != null) {
+          entries.add(_ContinuousEntry.dividerEntry(divider, first));
+        }
+        entries.add(
+          _ContinuousEntry(
+            _ContinuousPagePart(first, MangaReaderPageSlice.full),
+            spread.length == 2
+                ? _ContinuousPagePart(spread[1], MangaReaderPageSlice.full)
+                : null,
+          ),
+        );
+      }
+      return entries;
     }
 
-    final entries = <_ContinuousEntry>[];
     for (var index = 0; index < widget.pages.length; index++) {
       final divider = widget.sectionDividers[index];
       if (divider != null) {
@@ -208,11 +227,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         hasCustomPageBuilder: widget.pageBuilder != null,
       );
       for (final slice in slices) {
-        entries.add(
-          _ContinuousEntry(<_ContinuousPagePart>[
-            _ContinuousPagePart(index, slice),
-          ]),
-        );
+        entries.add(_ContinuousEntry(_ContinuousPagePart(index, slice)));
       }
     }
     return entries;
@@ -235,12 +250,30 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   int _spreadIndexForPage(int pageIndex) {
     final entries = _entries;
-    for (var index = 0; index < entries.length; index++) {
-      if (entries[index].parts.any((part) => part.pageIndex == pageIndex)) {
-        return index;
+    var low = 0;
+    var high = entries.length;
+    // Row ends are ordered, even with separate left/right rows for one page.
+    // A divider precedes its page: rank it just below that page so it cannot
+    // block the first real row matching the requested resume index.
+    while (low < high) {
+      final middle = (low + high) >>> 1;
+      final entry = entries[middle];
+      final last =
+          entry.second?.pageIndex ??
+          entry.first?.pageIndex ??
+          (entry.dividerPageIndex! - 1);
+      if (last < pageIndex) {
+        low = middle + 1;
+      } else {
+        high = middle;
       }
     }
-    return 0;
+    if (low >= entries.length) return 0;
+    final entry = entries[low];
+    return entry.first?.pageIndex == pageIndex ||
+            entry.second?.pageIndex == pageIndex
+        ? low
+        : 0;
   }
 
   void _jumpToInitialSpread([int attempt = 0]) {
@@ -402,14 +435,16 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   Widget _spread(BuildContext context, _ContinuousEntry entry) {
     if (entry.isDivider) return entry.divider!;
     final primaryIndex = entry.primaryIndex;
-    Widget child = entry.parts.length == 1
-        ? _pageContent(context, entry.parts.first)
+    final first = entry.first!;
+    final second = entry.second;
+    Widget child = second == null
+        ? _pageContent(context, first)
         : Row(
             key: const ValueKey<String>('manga-reader-continuous-double-page'),
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              for (final part in entry.parts)
-                Expanded(child: _pageContent(context, part)),
+              Expanded(child: _pageContent(context, first)),
+              Expanded(child: _pageContent(context, second)),
             ],
           );
 
@@ -429,8 +464,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
       keepAlive: true,
       child: VisibilityDetector(
         key: ValueKey<String>(
-          'manga-continuous-$primaryIndex-'
-          '${entry.parts.map((part) => '${part.pageIndex}:${part.slice.name}').join('-')}',
+          _continuousVisibilityKey(primaryIndex, first, second),
         ),
         onVisibilityChanged: (info) => _changed(primaryIndex, info),
         child: child,

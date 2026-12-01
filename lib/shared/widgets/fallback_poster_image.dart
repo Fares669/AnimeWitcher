@@ -257,9 +257,12 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   void didUpdateWidget(FallbackPosterImage old) {
     super.didUpdateWidget(old);
     if (old.manga != widget.manga) _listenToAnimeArtworkSwitches(!widget.manga);
+    final followsTitle = widget.manga
+        ? (widget.malId ?? 0) <= 0
+        : !widget.preferBanner;
     if (old.imageUrl != widget.imageUrl ||
         old.malId != widget.malId ||
-        old.title != widget.title ||
+        (followsTitle && old.title != widget.title) ||
         old.manga != widget.manga ||
         old.preferBanner != widget.preferBanner) {
       _artworkGeneration++;
@@ -456,9 +459,13 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
             if (_isCurrentImage(generation, url)) _resolveFallback();
           });
         }
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_isCurrentImage(generation, url)) _scheduleRetry(url);
-        });
+        // The retry already has this failed URL. A synchronous paint
+        // rebuild cannot run its timer before this frame's callbacks.
+        if (_failedUrl != url || !(_retryTimer?.isActive ?? false)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_isCurrentImage(generation, url)) _scheduleRetry(url);
+          });
+        }
       }
       return widget.errorWidget(context);
     }

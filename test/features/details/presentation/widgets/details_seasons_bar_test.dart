@@ -2,6 +2,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/anilist_franchise_service.dart';
 import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_seasons_bar.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 MultimediaItem _item(String url, {String? type, int? year}) => MultimediaItem(
@@ -14,6 +15,105 @@ MultimediaItem _item(String url, {String? type, int? year}) => MultimediaItem(
 );
 
 void main() {
+  test(
+    'wide franchise keeps discovered tail after exhausting fetch budget',
+    () async {
+      const count = 180;
+      const budget = 12;
+      final current = _item('root', year: 1999);
+      final related = List.generate(
+        count,
+        (i) => _item('s$i', year: 2000 + i, type: 'SEQUEL'),
+      );
+      final requests = <String>[];
+      final original = debugPrint;
+      var visits = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0200_VISIT_QUEUE') visits++;
+      };
+      late final List<SeasonsBarEntry> entries;
+      try {
+        entries = await walkSeasonsBar(
+          current: current,
+          related: related,
+          maxFetches: budget,
+          fetchRelated: (url) async {
+            requests.add(url);
+            if (url == 's3') throw StateError('unavailable season');
+            return const [];
+          },
+        );
+      } finally {
+        debugPrint = original;
+      }
+      expect(requests, [for (var i = 0; i < budget; i++) 's$i']);
+      expect(entries.map((x) => x.item), [current, ...related]);
+      expect(entries.where((x) => x.isCurrent).single.item, same(current));
+      if (const bool.fromEnvironment('AW_CYCLE0200_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0200_STOCK');
+        expect(visits, stock ? count + 1 : budget + 1);
+        debugPrint('DETAILS0200 franchise queue visits=$visits');
+      }
+    },
+  );
+
+  test('season relabeling preserves unaffected entries and source order', () {
+    const count = 24;
+    final seasons = <SeasonsBarEntry>[
+      for (var i = 1; i <= count; i++)
+        SeasonsBarEntry(
+          item: MultimediaItem(
+            title: 'Franchise Season $i',
+            url: 's$i',
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+            catalogType: 'مسلسل',
+          ),
+          isCurrent: i == 7,
+          label: 'الموسم $i',
+        ),
+    ];
+    final original = debugPrint;
+    final allocations = <String>[];
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message?.startsWith('DETAILS0201_ALLOC_') ?? false) {
+        allocations.add(message!);
+      }
+    };
+    final mappings = {for (var i = 1; i <= count; i++) 's$i': i};
+    const stock = bool.fromEnvironment('AW_CYCLE0201_STOCK');
+    try {
+      final unchanged = applyAniZipSeasonNumbers(seasons, mappings);
+      expect(unchanged.map((x) => x.label), seasons.map((x) => x.label));
+      if (!stock) expect(unchanged, same(seasons));
+      mappings['s7'] = 109;
+      final changed = applyAniZipSeasonNumbers(seasons, mappings);
+      expect(changed[6].label, 'الموسم 109');
+      expect(changed[6].item, same(seasons[6].item));
+      expect(changed[6].isCurrent, isTrue);
+      for (var i = 0; i < count; i++) {
+        if (i == 6) continue;
+        expect(changed[i].label, seasons[i].label);
+        if (!stock) expect(changed[i], same(seasons[i]));
+      }
+    } finally {
+      debugPrint = original;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0201_INSTRUMENTED')) {
+      expect(
+        allocations.where((event) => event == 'DETAILS0201_ALLOC_LIST').length,
+        stock ? 2 : 1,
+      );
+      expect(
+        allocations.where((event) => event == 'DETAILS0201_ALLOC_ROW').length,
+        stock ? 48 : 1,
+      );
+      debugPrint(
+        'DETAILS0201 relabel allocations=${allocations.length} (lists plus rows)',
+      );
+    }
+  });
+
   final current = _item('s2', year: 2022);
 
   test('no bar for a show with nothing in the same story', () {
@@ -146,10 +246,7 @@ void main() {
           s('aot-final', 'Attack on Titan: The Final Season'),
           s('aot-final-p2', 'Attack on Titan: The Final Season Part 2'),
         ],
-        aniZipSeasonNumbers: const {
-          'aot-final': 4,
-          'aot-final-p2': 4,
-        },
+        aniZipSeasonNumbers: const {'aot-final': 4, 'aot-final-p2': 4},
       ),
       ['الموسم 4', 'الموسم 4 - الجزء 2'],
     );
@@ -163,10 +260,7 @@ void main() {
             'Re:ZERO -Starting Life in Another World- Season 2 Part 2',
           ),
         ],
-        aniZipSeasonNumbers: const {
-          'rezero-s2': 2,
-          'rezero-s2-p2': 2,
-        },
+        aniZipSeasonNumbers: const {'rezero-s2': 2, 'rezero-s2-p2': 2},
       ),
       ['الموسم 2', 'الموسم 2 - الجزء 2'],
     );
@@ -177,10 +271,7 @@ void main() {
           s('mushoku', 'Mushoku Tensei: Jobless Reincarnation'),
           s('mushoku-c2', 'Mushoku Tensei: Jobless Reincarnation Cour 2'),
         ],
-        aniZipSeasonNumbers: const {
-          'mushoku': 1,
-          'mushoku-c2': 1,
-        },
+        aniZipSeasonNumbers: const {'mushoku': 1, 'mushoku-c2': 1},
       ),
       ['الموسم 1', 'الموسم 1 - الجزء 2'],
     );
@@ -194,10 +285,7 @@ void main() {
             "JoJo's Bizarre Adventure: Stardust Crusaders - Battle in Egypt",
           ),
         ],
-        aniZipSeasonNumbers: const {
-          'jojo-sc': 2,
-          'jojo-egypt': 2,
-        },
+        aniZipSeasonNumbers: const {'jojo-sc': 2, 'jojo-egypt': 2},
       ),
       ['الموسم 2', 'الموسم 2 - الجزء 2'],
     );

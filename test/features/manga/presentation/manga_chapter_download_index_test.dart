@@ -7,6 +7,7 @@ import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_download_index.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 MangaChapter _chapter(String mangaId, String id, String url) => MangaChapter(
@@ -46,6 +47,56 @@ DownloadItem _row(
 );
 
 void main() {
+  test('legacy completed rows dominate later logical aliases', () {
+    const count = 1600;
+    final chapters = List.generate(
+      count,
+      (i) => _chapter('manga', 'chapter-$i', 'https://legacy.test/$i'),
+    );
+    final rows = [
+      for (var i = 0; i < count; i++) _row(i, url: chapters[i].url),
+      _row(count, status: TaskStatus.running, logicalId: 'running'),
+      _row(count + 1, logicalId: ' later-logical '),
+    ];
+    final index = MangaChapterDownloadIndex(rows);
+    final original = debugPrint;
+    var logicalBuilds = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0198_COMPLETED_DIGEST') logicalBuilds++;
+    };
+    try {
+      for (var i = 0; i < count; i++) {
+        expect(index.completed(chapters[i]), same(rows[i]));
+      }
+    } finally {
+      debugPrint = original;
+    }
+
+    // An earlier complete logical alias can still beat a raw or URL alias.
+    final logical = logicalDownloadIdForMangaChapter(
+      mangaId: chapters[0].mangaId,
+      chapterId: chapters[0].id,
+    ).value;
+    final exact = _row(count + 2, logicalId: ' $logical ');
+    expect(
+      MangaChapterDownloadIndex([exact, rows[0]]).completed(chapters[0]),
+      same(exact),
+    );
+    final active = _row(
+      count + 3,
+      status: TaskStatus.paused,
+      logicalId: logical,
+    );
+    final onlyActive = MangaChapterDownloadIndex([active]);
+    expect(onlyActive.completed(chapters[0]), isNull);
+    expect(onlyActive.alreadyPresent(chapters[0]), isTrue);
+    if (const bool.fromEnvironment('AW_CYCLE0198_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0198_STOCK');
+      expect(logicalBuilds, stock ? count : 0);
+      debugPrint('DETAILS0198 completed chapter digest builds=$logicalBuilds');
+    }
+  });
+
   const logicalOnlyManga = 'alias-id';
   const logicalOnlyChapter = 'alias-chapter';
   final logical = logicalDownloadIdForMangaChapter(

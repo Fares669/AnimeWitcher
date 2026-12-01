@@ -45,6 +45,22 @@ void main() {
       expect(manifest.entries.last.size, z.lengthSync());
     });
 
+    test('the normalized filename inventory is immutable and shared', () async {
+      _write('one.glsl', '// one');
+      _write('  two.glsl', '// two');
+      final cache = Anime4kShaderManifestCache();
+      final manifest = await cache.load(_folder.path);
+      final names = manifest.normalizedNames;
+      expect(names, {'one.glsl', 'two.glsl'});
+      expect(manifest.normalizedNames, same(names));
+      expect(() => names.add('other.glsl'), throwsUnsupportedError);
+      expect((await cache.load(_folder.path)).normalizedNames, same(names));
+      _write('three.glsl', '// three');
+      final changed = await cache.load(_folder.path);
+      expect(changed.normalizedNames, {'one.glsl', 'two.glsl', 'three.glsl'});
+      expect(changed.normalizedNames, isNot(same(names)));
+    });
+
     test('reuses an unchanged directory manifest', () async {
       _write('one.glsl', '// one');
       final cache = Anime4kShaderManifestCache();

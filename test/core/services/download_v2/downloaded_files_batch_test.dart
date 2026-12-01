@@ -7,6 +7,7 @@ import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,6 +16,53 @@ Episode _episode(int number) =>
     Episode(name: '$number', url: 'episode://$number');
 
 void main() {
+  test('a full card batch reads its completed files once', () async {
+    const count = 128;
+    final root = await Directory.systemTemp.createTemp('aw-file-owned-batch-');
+    addTearDown(() => root.delete(recursive: true));
+    final file = await File('${root.path}/episode.mp4').writeAsBytes([1, 2]);
+    final store = _CountingStore();
+    for (var i = 0; i < count; i++) {
+      await store.put(_record(file.path, number: i));
+    }
+    final container = ProviderContainer(
+      overrides: [logicalDownloadStoreV2Provider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+    final files = container.read(downloadedFilesProvider.notifier);
+    final original = debugPrint;
+    final copies = <String>[];
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message?.startsWith('DETAILS0199_COPY_') ?? false) {
+        copies.add(message!);
+      }
+    };
+    try {
+      await Future.wait([
+        for (var i = 0; i < count; i++)
+          files.checkFile(_item, episode: _episode(i)),
+      ]);
+    } finally {
+      debugPrint = original;
+    }
+    expect(store.scans, 1);
+    expect(container.read(downloadedFilesProvider).length, count);
+    for (var i = 0; i < count; i++) {
+      final key = downloadedFileKey(_item, episode: _episode(i));
+      expect(container.read(downloadedFilesProvider)[key]?.path, file.path);
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0199_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0199_STOCK');
+      expect(
+        copies,
+        stock
+            ? ['DETAILS0199_COPY_BATCH=128', 'DETAILS0199_COPY_BUCKETS=128/128']
+            : ['DETAILS0199_COPY_BATCH=0', 'DETAILS0199_COPY_BUCKETS=0/0'],
+      );
+      debugPrint('DETAILS0199 copied references=$copies');
+    }
+  });
+
   test('older absent batch cannot overwrite a newer completed file', () async {
     final root = await Directory.systemTemp.createTemp('aw-file-race-');
     addTearDown(() => root.delete(recursive: true));
@@ -97,21 +145,22 @@ void main() {
   );
 }
 
-LogicalDownloadRecordV2 _record(String path) => LogicalDownloadRecordV2(
-  schemaVersion: kLogicalDownloadSchemaVersionV2,
-  logicalId: const DownloadLogicalId('one'),
-  mediaId: 'show://one',
-  unitKey: 'episode://1',
-  variantKey: 'sub',
-  generation: 1,
-  taskId: 'task-one',
-  intent: DownloadUserIntent.active,
-  destinationPath: path,
-  sourceDescriptor: const {},
-  updatedAtMillis: 1,
-  completedAtMillis: 1,
-  expectedBytes: 2,
-);
+LogicalDownloadRecordV2 _record(String path, {int number = 1}) =>
+    LogicalDownloadRecordV2(
+      schemaVersion: kLogicalDownloadSchemaVersionV2,
+      logicalId: DownloadLogicalId('one-$number'),
+      mediaId: 'show://one',
+      unitKey: 'episode://$number',
+      variantKey: 'sub',
+      generation: 1,
+      taskId: 'task-one',
+      intent: DownloadUserIntent.active,
+      destinationPath: path,
+      sourceDescriptor: const {},
+      updatedAtMillis: 1,
+      completedAtMillis: 1,
+      expectedBytes: 2,
+    );
 
 class _CountingStore implements LogicalDownloadStoreV2 {
   _CountingStore({this.firstScanGate});

@@ -176,6 +176,94 @@ void main() {
     },
   );
 
+  testWidgets(
+    'unchanged shimmer surfaces are retained across parent refreshes',
+    (tester) async {
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0050_BASELINE');
+      const original = Color(0xff345a78);
+      const newer = Color(0xff896723);
+      final style = ValueNotifier<(int, double?, Color, bool)>((
+        0,
+        40,
+        original,
+        false,
+      ));
+      addTearDown(style.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<(int, double?, Color, bool)>(
+              valueListenable: style,
+              builder: (context, entry, _) => MediaQuery(
+                data: const MediaQueryData(disableAnimations: true),
+                child: Theme(
+                  data: Theme.of(context).copyWith(
+                    colorScheme: Theme.of(context).colorScheme
+                        .copyWith(surfaceContainerHighest: entry.$3),
+                  ),
+                  child: Wrap(
+                    children: [
+                      for (var i = 0; i < 18; i++)
+                        entry.$4
+                            ? ShimmerPlaceholder.circular(
+                                key: ValueKey(i),
+                                width: entry.$2,
+                                height: 20,
+                              )
+                            : ShimmerPlaceholder.rectangular(
+                                key: ValueKey(i),
+                                width: entry.$2,
+                                height: 20,
+                                borderRadius: 4,
+                              ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      List<Container> surfaces() => tester
+          .widgetList<Container>(
+            find.descendant(
+              of: find.byType(ShimmerPlaceholder),
+              matching: find.byType(Container),
+            ),
+          )
+          .toList();
+      final distinct = Set<Container>.identity();
+      for (var i = 0; i < 4; i++) {
+        if (i > 0) {
+          style.value = (i, 40, original, false);
+          await tester.pump();
+        }
+        final current = surfaces();
+        expect(current, hasLength(18));
+        distinct.addAll(current);
+        expect((current.first.decoration as ShapeDecoration).color, original);
+      }
+      expect(distinct, hasLength(baseline ? 72 : 18));
+      final prior = surfaces().first;
+      style.value = (4, 64, newer, true);
+      await tester.pump();
+      final changed = surfaces().first;
+      final shape = changed.decoration as ShapeDecoration;
+      expect(changed, isNot(same(prior)));
+      expect(shape.shape, isA<CircleBorder>());
+      expect(shape.color, newer);
+      expect(tester.getSize(find.byKey(const ValueKey(0))), const Size(64, 20));
+
+      style.value = (5, 0, newer, true);
+      await tester.pump();
+      expect(surfaces().first.constraints!.hasTightWidth, isTrue);
+      expect(tester.getSize(find.byKey(const ValueKey(0))).width, 0);
+      style.value = (6, null, newer, true);
+      await tester.pump();
+      expect(surfaces().first.constraints!.hasTightWidth, isFalse);
+    },
+  );
+
   testWidgets('anime skeleton renders poster, name and metadata lines', (
     tester,
   ) async {

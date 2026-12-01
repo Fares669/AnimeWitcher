@@ -91,6 +91,7 @@ class MangaPageImage extends StatefulWidget {
 class _MangaPageImageState extends State<MangaPageImage> {
   ImageStream? _sizeStream;
   ImageStreamListener? _sizeListener;
+  int? _activeSizeEpoch;
   Size? _imageSize;
   int _retryEpoch = 0;
   bool _loadSettledNotified = false;
@@ -150,10 +151,15 @@ class _MangaPageImageState extends State<MangaPageImage> {
     }
   }
 
-  void _listenForImageSize() {
-    final oldListener = _sizeListener;
-    if (oldListener != null) _sizeStream?.removeListener(oldListener);
+  void _stopListeningForImageSize() {
+    final listener = _sizeListener;
+    if (listener != null) _sizeStream?.removeListener(listener);
+    _sizeStream = null;
+    _sizeListener = null;
+    _activeSizeEpoch = null;
+  }
 
+  void _listenForImageSize() {
     // Local GIFs have a fixed logical canvas. A hidden network page needs
     // its initial layout, but must not keep an extra animation listener
     // alive after that. Once visible, listen again for a refreshed remote
@@ -162,10 +168,15 @@ class _MangaPageImageState extends State<MangaPageImage> {
         !_useSubsampling &&
         (_imageProvider is FileImage || !TickerMode.valuesOf(context).enabled);
     if (_useSubsampling || (measureOnce && _imageSize != null)) {
-      _sizeStream = null;
-      _sizeListener = null;
+      _stopListeningForImageSize();
       return;
     }
+    // These built-in file/network providers ignore ImageConfiguration when
+    // choosing a stream key. On a settled visible GIF, unrelated inherited
+    // updates (size, DPR or locale) need not detach and resolve it again.
+    // Source replacement and retry each move to a new epoch.
+    if (_imageSize != null && _activeSizeEpoch == _retryEpoch) return;
+    _stopListeningForImageSize();
     final ImageProvider<Object> provider = _imageProvider;
     final stream = provider.resolve(createLocalImageConfiguration(context));
     late final ImageStreamListener listener;
@@ -178,9 +189,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
         info.dispose();
       }
       if (measureOnce && identical(_sizeListener, listener)) {
-        stream.removeListener(listener);
-        _sizeListener = null;
-        _sizeStream = null;
+        _stopListeningForImageSize();
       }
       if (!mounted || size == _imageSize) return;
       setState(() => _imageSize = size);
@@ -189,6 +198,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
     });
     _sizeStream = stream;
     _sizeListener = listener;
+    _activeSizeEpoch = _retryEpoch;
     stream.addListener(listener);
   }
 
@@ -210,8 +220,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
 
   @override
   void dispose() {
-    final listener = _sizeListener;
-    if (listener != null) _sizeStream?.removeListener(listener);
+    _stopListeningForImageSize();
     super.dispose();
   }
 

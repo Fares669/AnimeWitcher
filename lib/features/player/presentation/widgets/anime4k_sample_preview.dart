@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 
+import '../../data/anime4k_preview_cache.dart';
 import '../../data/anime4k.dart';
 import '../../data/anime4k_metal_ffi.dart';
 import '../../data/anime4k_shader_library.dart';
@@ -43,23 +44,7 @@ class Anime4kPreviewCacheKey {
   int get hashCode => Object.hash(mode, quality, backend, pipelineHash);
 }
 
-class _Anime4kMetalPreviewCache {
-  final Map<Anime4kPreviewCacheKey, Uint8List> _images =
-      <Anime4kPreviewCacheKey, Uint8List>{};
-
-  Uint8List? lookup(Anime4kPreviewCacheKey key) => _images[key];
-
-  void store(Anime4kPreviewCacheKey key, Uint8List bytes) {
-    // The preview has a tiny configuration space, but keep the process-wide
-    // cache bounded in case a user cycles through many downloaded shader sets.
-    if (_images.length >= 16 && !_images.containsKey(key)) {
-      _images.remove(_images.keys.first);
-    }
-    _images[key] = bytes;
-  }
-}
-
-final _metalPreviewCache = _Anime4kMetalPreviewCache();
+final _metalPreviewCache = Anime4kPreviewCache<Anime4kPreviewCacheKey>();
 
 /// A sample picture with the chosen mode running on it, beside the same
 /// picture untouched.

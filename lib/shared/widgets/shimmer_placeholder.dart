@@ -41,6 +41,7 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
   Timer? _stop;
   bool _motionFinished = false;
   late bool _reduceMotion;
+  Container? _cachedSurface;
 
   @override
   void didChangeDependencies() {
@@ -62,15 +63,41 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
     super.dispose();
   }
 
+  Widget _surfaceFor(Color color) {
+    final cached = _cachedSurface;
+    final width = widget.width;
+    final height = widget.height;
+    final shape = widget.shapeBorder;
+    if (cached != null) {
+      final decoration = cached.decoration as ShapeDecoration;
+      final constraints = cached.constraints;
+      // This container only receives width/height, so each explicit
+      // dimension is a tight constraint and each omitted one stays loose.
+      final oldWidth = constraints != null && constraints.hasTightWidth
+          ? constraints.minWidth
+          : null;
+      final oldHeight = constraints != null && constraints.hasTightHeight
+          ? constraints.minHeight
+          : null;
+      if (decoration.color == color &&
+          decoration.shape == shape &&
+          oldWidth == width &&
+          oldHeight == height) {
+        return cached;
+      }
+    }
+    return _cachedSurface = Container(
+      width: width,
+      height: height,
+      decoration: ShapeDecoration(color: color, shape: shape),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final baseColor = colors.surfaceContainerHighest;
-    final placeholder = Container(
-      width: widget.width,
-      height: widget.height,
-      decoration: ShapeDecoration(color: baseColor, shape: widget.shapeBorder),
-    );
+    final placeholder = _surfaceFor(baseColor);
 
     // Long waits keep the same skeleton geometry but stop asking the engine
     // to repaint every frame. Removing Shimmer also drops its shader layer.

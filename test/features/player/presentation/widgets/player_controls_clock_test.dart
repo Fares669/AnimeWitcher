@@ -395,6 +395,37 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  testWidgets('unchanged playing samples do not rebuild player chrome', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..setPlaying(true);
+    final player = mk.Player(platformPlayer: source);
+    final previous = debugOnRebuildDirtyWidget;
+    try {
+      await _mount(tester, player, _Controller());
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        previous?.call(element, built);
+        if (element.widget is AnimeWitcherPlayerControls) rebuilds++;
+      };
+      for (var i = 0; i < 15; i++) {
+        source.setPlaying(true);
+        await tester.idle();
+        await tester.pump();
+      }
+      debugPrint('PLAYBACK0883_CHROME_REBUILDS $rebuilds');
+      expect(rebuilds, 0);
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      expect(rebuilds, 1);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('skip prompts update without rebuilding player chrome', (
     tester,
   ) async {

@@ -13,6 +13,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'anime4k.dart';
+
 class Anime4kShaderEntry {
   const Anime4kShaderEntry({
     required this.name,
@@ -42,6 +44,10 @@ class Anime4kShaderManifest {
 
   late final List<String> names = List<String>.unmodifiable(
     entries.map((entry) => entry.name),
+  );
+
+  late final Set<String> normalizedNames = Set<String>.unmodifiable(
+    normalizedAnime4kNames(names),
   );
 
   bool get isEmpty => entries.isEmpty;

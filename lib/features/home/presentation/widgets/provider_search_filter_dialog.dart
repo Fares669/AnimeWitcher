@@ -201,9 +201,9 @@ class _ProviderSearchFilterDialogState
 
   // Painting the controls only needs a count. Keep the independent sets
   // in _value for Apply, not for every dialog build.
-  int get _selectedCount {
+  int _selectedCount(Set<String>? shownTags) {
     final options = _shownOptions;
-    int countOffered(Set<String> chosen, List<String>? offered) {
+    int countOffered(Set<String> chosen, Iterable<String>? offered) {
       if (offered == null) return chosen.length;
       if (offered.isEmpty) return 0;
       var count = 0;
@@ -220,7 +220,7 @@ class _ProviderSearchFilterDialogState
         countOffered(_years, options?.years) +
         countOffered(_seasons, options?.seasons) +
         countOffered(_genres, options?.genres) +
-        countOffered(_tags, options?.tags) +
+        countOffered(_tags, shownTags ?? options?.tags) +
         countOffered(_studios, options?.studios) +
         countOffered(_sources, options?.sources) +
         countOffered(_versions, options?.versions);
@@ -375,7 +375,11 @@ class _ProviderSearchFilterDialogState
 
   /// The small groups two to a row where there is room, then year and
   /// genres the full width: their lists are long.
-  Widget _cards(BuildContext context, ProviderSearchFilterOptions options) {
+  Widget _cards(
+    BuildContext context,
+    ProviderSearchFilterOptions options,
+    Set<String> shownTags,
+  ) {
     final small = <Widget>[
       if (options.statuses.isNotEmpty)
         _FilterCard(
@@ -448,12 +452,7 @@ class _ProviderSearchFilterDialogState
         if (!years.contains(year) && options.years.contains(year)) year,
     ];
 
-    final shownTags = _shownChipValues(
-      options.tags,
-      _tags,
-      previewCount: 24,
-      expanded: _allTags,
-    );
+    final tagValues = shownTags.toList(growable: false);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -582,7 +581,7 @@ class _ProviderSearchFilterDialogState
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _ChipWrap(
-                      values: shownTags,
+                      values: tagValues,
                       selected: _tags,
                       onToggle: (value) => _toggle(_tags, value),
                     ),
@@ -606,7 +605,7 @@ class _ProviderSearchFilterDialogState
     );
   }
 
-  static List<String> _shownChipValues(
+  static Set<String> _projectChipValues(
     List<String> values,
     Set<String> selected, {
     required int previewCount,
@@ -620,7 +619,7 @@ class _ProviderSearchFilterDialogState
         if (!shown.contains(value) && values.contains(value)) shown.add(value);
       }
     }
-    return shown.toList(growable: false);
+    return shown;
   }
 
   Widget _buildExpandableChipCard({
@@ -633,12 +632,12 @@ class _ProviderSearchFilterDialogState
     String? moreLabel,
   }) {
     final expanded = _expandedChipGroups[cardKey] ?? false;
-    final shown = _shownChipValues(
+    final shown = _projectChipValues(
       values,
       selected,
       previewCount: previewCount,
       expanded: expanded,
-    );
+    ).toList(growable: false);
     return _FilterCard(
       key: ValueKey<String>('filterCard-$cardKey'),
       title: title,
@@ -734,7 +733,20 @@ class _ProviderSearchFilterDialogState
           // resubscribe to an immediately completed Future after each chip.
           final options = _category == null ? widget.options : snapshot.data;
           if (options != null) _shownOptions = options;
-          final count = _selectedCount;
+          // A projection already contains every valid selected tag, even
+          // when those tags are beyond the collapsed preview. Count from
+          // that same set rather than searching the complete list again.
+          final shownTags = options == null
+              ? null
+              : options.tags.isEmpty
+              ? const <String>{}
+              : _projectChipValues(
+                  options.tags,
+                  _tags,
+                  previewCount: 24,
+                  expanded: _allTags,
+                );
+          final count = _selectedCount(shownTags);
           final loading =
               options == null &&
               snapshot.connectionState != ConnectionState.done;
@@ -753,7 +765,7 @@ class _ProviderSearchFilterDialogState
                   child: loading
                       ? const Center(child: CircularProgressIndicator())
                       : hasFilters
-                      ? _cards(context, options)
+                      ? _cards(context, options, shownTags!)
                       : _noFiltersNote(context),
                 ),
                 _applyBar(context, count),

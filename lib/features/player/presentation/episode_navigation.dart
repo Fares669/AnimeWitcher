@@ -128,3 +128,27 @@ Episode? nextEpisodeAfterCompleted(List<Episode>? episodes, Episode completed) {
   }
   return null;
 }
+
+/// Retain the completed-episode neighbor while pause and Back save the same
+/// route. The provider replaces catalogue snapshots when their order changes.
+class CompletedEpisodeLookup {
+  List<Episode>? _catalogue;
+  Episode? _completed;
+  Episode? _next;
+
+  Episode? next(List<Episode>? catalogue, Episode completed) {
+    if (!identical(catalogue, _catalogue) ||
+        !identical(completed, _completed)) {
+      _catalogue = catalogue;
+      _completed = completed;
+      _next = nextEpisodeAfterCompleted(catalogue, completed);
+    }
+    return _next;
+  }
+
+  void clear() {
+    _catalogue = null;
+    _completed = null;
+    _next = null;
+  }
+}

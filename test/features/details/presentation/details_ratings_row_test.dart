@@ -245,6 +245,38 @@ Map<String, String> _ratedSync({
 }
 
 void main() {
+  testWidgets('a signed in rating row reads once per opened title', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(signedIn: true, userRating: 8);
+    final first = _item(syncData: _ratedSync())
+        .copyWith(url: 'https://animewitcher.com/anime/123');
+    final second = first.copyWith(url: 'https://animewitcher.com/anime/456');
+    Future<void> show(MultimediaItem item) async {
+      await tester.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(item: item),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    const stock = bool.fromEnvironment('AW_CYCLE0202_STOCK');
+    await show(first);
+    expect(service.reads, stock ? ['123', '123'] : ['123']);
+    expect(find.text('8/10'), findsOneWidget);
+    await show(first);
+    expect(service.reads.length, stock ? 2 : 1);
+    service.userRating = 9;
+    await show(second);
+    expect(service.reads, stock ? ['123', '123', '456'] : ['123', '456']);
+    expect(find.text('9/10'), findsOneWidget);
+    if (const bool.fromEnvironment('AW_CYCLE0202_INSTRUMENTED')) {
+      debugPrint('DETAILS0202 signed-in rating lookups=${service.reads}');
+    }
+  });
+
   testWidgets('sits between the adult warning and the story card', (
     tester,
   ) async {

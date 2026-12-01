@@ -62,6 +62,21 @@ void main() {
     }
   });
 
+  test('combined flush and close frees the lease before publication', () async {
+    final root = await Directory.systemTemp.createTemp('assembly-flush-close-');
+    addTearDown(() => root.delete(recursive: true));
+    final part = File('${root.path}/part')..writeAsBytesSync([5, 6, 7]);
+    final output = File('${root.path}/staged');
+    final worker = (await ParallelAssemblyWriter.tryOpen(output.path, 3, 2))!;
+    expect(await worker.copy(part.path, 3), isTrue);
+    await worker.flushAndClose();
+    expect(await output.readAsBytes(), [5, 6, 7]);
+    final second = (await ParallelAssemblyWriter.tryOpen(
+      '${root.path}/next', 3, 2,
+    ))!;
+    await second.close();
+  });
+
   test('worker comparison verifies every range byte and rejects links', () async {
     final directory = await Directory.systemTemp.createTemp('assembly-compare-');
     addTearDown(() => directory.delete(recursive: true));

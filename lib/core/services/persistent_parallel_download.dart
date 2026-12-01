@@ -5419,7 +5419,16 @@ class PersistentParallelDownload {
         final input = await file.open();
         try {
           while (true) {
-            final bytes = await input.read(_parallelAssemblyReadBytes);
+            // The async Dart read allocates its requested capacity. Once a
+            // range is nearly exhausted, one extra byte is enough to detect
+            // growth; don't reserve another full block just to prove EOF.
+            final bytes = await input.read(
+              assemblyReadLimit(
+                _parallelAssemblyReadBytes,
+                remainingPartBytes,
+                session.size - assembledBytes,
+              ),
+            );
             if (session.deleted) return;
             if (bytes.isEmpty) break;
             if (bytes.length > remainingPartBytes ||
@@ -5445,7 +5454,8 @@ class PersistentParallelDownload {
       }
       final worker = writer;
       if (worker != null) {
-        await worker.flush();
+        writer = null;
+        await worker.flushAndClose();
       } else {
         await output!.flush();
       }
@@ -5465,7 +5475,7 @@ class PersistentParallelDownload {
       } catch (_) {}
     }
     if (session.deleted) return;
-    if (!await staging.exists() || await staging.length() != session.size) {
+    if (!await assemblyPartMatchesLength(staging, session.size)) {
       await _pause(session);
       return;
     }

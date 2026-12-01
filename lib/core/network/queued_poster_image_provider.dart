@@ -1,6 +1,8 @@
 // Preserve both public provider entry points and the legacy cache interface.
 // ignore_for_file: deprecated_member_use
 
+import 'dart:ui' show Codec;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file/file.dart';
 import 'package:flutter/foundation.dart';
@@ -60,10 +62,10 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       cacheManager!,
       reportProgress: reportProgress,
     );
-    return _provider(manager).loadImage(key, (buffer, {getTargetSize}) async {
+    return _provider(manager).loadImage(key, (buffer, {getTargetSize}) {
       final mayQueue = manager.mayQueue;
-      final codec = await decode(buffer, getTargetSize: getTargetSize);
-      return mayQueue ? PosterDecodeCodec.wrap(codec) : codec;
+      final codec = decode(buffer, getTargetSize: getTargetSize);
+      return mayQueue ? _queued(codec) : codec;
     });
   }
 
@@ -84,24 +86,25 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       cacheWidth,
       cacheHeight,
       bool? allowUpscaling,
-    }) async {
+    }) {
       final mayQueue = manager.mayQueue;
       // ResizeImage distinguishes absence from an explicitly supplied option.
       final codec = allowUpscaling == null
-          ? await decode(
-              buffer,
-              cacheWidth: cacheWidth,
-              cacheHeight: cacheHeight,
-            )
-          : await decode(
+          ? decode(buffer, cacheWidth: cacheWidth, cacheHeight: cacheHeight)
+          : decode(
               buffer,
               cacheWidth: cacheWidth,
               cacheHeight: cacheHeight,
               allowUpscaling: allowUpscaling,
             );
-      return mayQueue ? PosterDecodeCodec.wrap(codec) : codec;
+      return mayQueue ? _queued(codec) : codec;
     });
   }
+
+  // Stale resolutions already use the native order. Only allocate the
+  // extra async codec adapter when the first frame actually needs queuing.
+  static Future<Codec> _queued(Future<Codec> codec) async =>
+      PosterDecodeCodec.wrap(await codec);
 }
 
 /// Intercepts actual stream metadata, not a racy second cache-validity lookup.

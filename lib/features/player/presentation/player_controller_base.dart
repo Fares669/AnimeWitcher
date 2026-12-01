@@ -499,6 +499,7 @@ class PlayerController extends Notifier<PlayerState> {
 
   bool _suppressNextEpisodeDetection = false;
   bool _isNextEpisodeOverlayForced = false;
+  final _completedEpisodeLookup = CompletedEpisodeLookup();
   bool _userDismissedOverlay = false;
   ({
     List<Episode>? episodes,
@@ -709,6 +710,7 @@ class PlayerController extends Notifier<PlayerState> {
     // disposeController() being called, clean up subscriptions.
     ref.onDispose(() {
       _liveUrlClassifier.clear();
+      _completedEpisodeLookup.clear();
       _isDisposed = true;
       _clearVideoViewListeners();
       _skipDuration.cancel();
@@ -792,6 +794,7 @@ class PlayerController extends Notifier<PlayerState> {
     Future<void>? localPlaybackReady,
   }) async {
     _liveUrlClassifier.clear();
+    _completedEpisodeLookup.clear();
     _localPlaybackReady = localPlaybackReady;
     _cancelAutoSubtitleSelection();
     _isDisposed = false;
@@ -944,6 +947,7 @@ class PlayerController extends Notifier<PlayerState> {
         }
       }
       if (!identical(updated, _item.episodes)) {
+        _completedEpisodeLookup.clear();
         _item = _item.copyWith(episodes: updated);
       }
       // Reconcile the episode that is active now, never the one that started
@@ -4266,7 +4270,7 @@ class PlayerController extends Notifier<PlayerState> {
           unawaited(continueNotifier.removeForItem(_item));
           return;
         } else if (currentEpisode != null) {
-          final nextEpisode = nextEpisodeAfterCompleted(
+          final nextEpisode = _completedEpisodeLookup.next(
             _item.episodes,
             currentEpisode,
           );
@@ -4397,6 +4401,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (player != null && _isInitialized && !identical(_player, player)) return;
     if (_isDisposed) return;
     _liveUrlClassifier.clear();
+    _completedEpisodeLookup.clear();
     _isDisposed = true;
     _clearVideoViewListeners();
     _skipDuration.cancel();

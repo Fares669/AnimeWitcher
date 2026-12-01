@@ -84,10 +84,10 @@ class Anime4kShaderLibrary {
     // and leave the hash detached from the exact manifest used to resolve the
     // chain if the folder changed between those two calls.
     final manifest = await _manifestCache.load(directory);
-    final chain = resolveAnime4kChain(
+    final chain = resolveAnime4kChainFromNames(
       mode: mode,
       quality: quality,
-      available: manifest.names,
+      present: manifest.normalizedNames,
     );
     if (chain.files.isEmpty) {
       return Anime4kPipeline(

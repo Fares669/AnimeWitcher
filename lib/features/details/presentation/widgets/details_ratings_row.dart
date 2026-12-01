@@ -278,6 +278,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   int? _userRating;
   bool _loadingRating = false;
   bool _loadedRating = false;
+  bool _ratingLoadScheduled = false;
   String? _loadedAnimeId;
 
   AnimeDetailsRatings get _ratings => AnimeDetailsRatings.fromItem(widget.item);
@@ -285,8 +286,17 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   @override
   void initState() {
     super.initState();
+    _scheduleUserRatingLoad();
+  }
+
+  void _scheduleUserRatingLoad() {
+    // initState and the first signed-in build can both request the same
+    // initial read before post-frame callbacks run.
+    if (_ratingLoadScheduled) return;
+    _ratingLoadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _loadUserRating();
+      _ratingLoadScheduled = false;
+      if (mounted && !_loadingRating) _loadUserRating();
     });
   }
 
@@ -483,9 +493,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     if (signedIn &&
         !_loadingRating &&
         (!_loadedRating || _loadedAnimeId != animeId)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadUserRating();
-      });
+      _scheduleUserRatingLoad();
     }
 
     final ratings = _ratings;

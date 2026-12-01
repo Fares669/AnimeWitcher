@@ -9,6 +9,15 @@ Future<bool> assemblyPartMatchesLength(File file, int expectedBytes) async {
   return stat.type == FileSystemEntityType.file && stat.size == expectedBytes;
 }
 
+/// Keep the same bounded block on ordinary reads. At a range boundary,
+/// request at most one excess byte so a mutated source still fails closed.
+int assemblyReadLimit(int blockBytes, int rangeRemaining, int totalRemaining) {
+  final remaining = rangeRemaining < totalRemaining
+      ? rangeRemaining
+      : totalRemaining;
+  return remaining >= blockBytes ? blockBytes : remaining + 1;
+}
+
 typedef AssemblyRangeLength = ({String path, int bytes});
 
 /// Read-only preflight for several already owned ranges. The assembly loop
@@ -188,9 +197,14 @@ final class ParallelAssemblyWriter {
     await _request(true);
   }
 
-  Future<void> close() async {
+  Future<void> close() => _close();
+
+  /// Flush settled assembly bytes and release the worker in one request.
+  Future<void> flushAndClose() => _close(flush: true);
+
+  Future<void> _close({bool flush = false}) async {
     try {
-      if (!_stopped) await _request(false);
+      if (!_stopped) await _request(flush ? #flushAndClose : false);
     } finally {
       try {
         _inbox.close();
@@ -232,6 +246,20 @@ Future<void> _assemblyWriterMain(
     replies.send((commands.sendPort, null, null));
     await for (final command in commands) {
       try {
+        if (command == #flushAndClose) {
+          try {
+            output!.flushSync();
+          } finally {
+            // The coordinator already treated a close after flush as cleanup.
+            // Retain a flush error even if closing that handle also fails.
+            try {
+              output?.closeSync();
+            } catch (_) {}
+            output = null;
+          }
+          replies.send((null, null, null));
+          break;
+        }
         if (command == false) {
           output!.closeSync();
           output = null;

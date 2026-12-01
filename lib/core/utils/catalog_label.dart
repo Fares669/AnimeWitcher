@@ -45,7 +45,7 @@ int? multimediaCardYear(MultimediaItem item) {
 }
 
 String? dubbedPosterBadge(MultimediaItem item) {
-  if (_hasLatestEpisodeBadge(item) || !item.isDubbed) return null;
+  if (!item.isDubbed || _hasLatestEpisodeBadge(item)) return null;
   return 'مدبلج';
 }
 

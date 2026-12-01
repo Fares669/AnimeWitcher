@@ -24,6 +24,63 @@ void main() {
       temp.deleteSync(recursive: true);
     });
 
+    test('Linux contiguous RGBA tiles match the sampled PNG path', () async {
+      final png = pixel.Image(width: 48, height: 36, numChannels: 4);
+      for (var y = 0; y < png.height; y++) {
+        for (var x = 0; x < png.width; x++) {
+          png.setPixelRgba(
+            x,
+            y,
+            (x * 17 + y) & 255,
+            (x + y * 31) & 255,
+            (x * 9 + y * 7) & 255,
+            (x * 35 + y * 37) & 255,
+          );
+        }
+      }
+      final file = File('${temp.path}/alpha-grid.png')
+        ..writeAsBytesSync(pixel.encodePng(png));
+      Future<Uint8List> decode(int step) async {
+        final tile = await ffiImageDecoder.decodeRegionAsync(
+          DecodeParams(
+            filePath: file.path,
+            left: 3,
+            top: 4,
+            right: 43,
+            bottom: 32,
+            sampleSize: step,
+          ),
+        );
+        expect(tile?.error, isNull);
+        expect(tile?.pointerAddress, isNotNull);
+        try {
+          return Uint8List.fromList(
+            Pointer<Uint8>.fromAddress(tile!.pointerAddress!)
+                .asTypedList((40 ~/ step) * (28 ~/ step) * 4),
+          );
+        } finally {
+          tile?.dispose();
+        }
+      }
+
+      final contiguous = await decode(1);
+      final sampled = await decode(2);
+      for (var y = 0; y < 14; y++) {
+        for (var x = 0; x < 20; x++) {
+          final full = (y * 2 * 40 + x * 2) * 4;
+          final half = (y * 20 + x) * 4;
+          expect(
+            contiguous.sublist(full, full + 4),
+            sampled.sublist(half, half + 4),
+          );
+          expect(
+            sampled[half + 3],
+            ((x * 2 + 3) * 35 + (y * 2 + 4) * 37) & 255,
+          );
+        }
+      }
+    });
+
     testWidgets('local JPEG in the paged reader paints both halves', (
       tester,
     ) async {

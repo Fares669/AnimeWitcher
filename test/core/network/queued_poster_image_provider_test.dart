@@ -5,6 +5,7 @@ import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/network/poster_decode_queue.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file/memory.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -455,6 +456,55 @@ void main() {
     },
   );
 
+  for (final legacy in [false, true]) {
+    test(
+      'a direct stale decoder error reaches the listener (legacy: $legacy)',
+      () async {
+        final cache = _Cache();
+        final file = MemoryFileSystem().file('/stale-error')
+          ..writeAsBytesSync([5]);
+        final provider = QueuedPosterImageProvider.withCache(
+          'https://fixture.invalid/stale-error-$legacy',
+          cacheManager: cache,
+        );
+        final error = StateError('decode failed synchronously');
+        final completer = legacy
+            ? provider.loadBuffer(provider, (
+                buffer, {
+                cacheWidth,
+                cacheHeight,
+                bool? allowUpscaling,
+              }) {
+                buffer.dispose();
+                throw error;
+              })
+            : provider.loadImage(provider, (buffer, {getTargetSize}) {
+                buffer.dispose();
+                throw error;
+              });
+        final received = <Object>[];
+        final listener = ImageStreamListener((info, _) {
+          info.dispose();
+          fail('An invalid stale image cannot produce a frame.');
+        }, onError: (Object failure, StackTrace? _) => received.add(failure));
+        completer.addListener(listener);
+        cache.events.add(
+          FileInfo(
+            file,
+            FileSource.Cache,
+            DateTime.now().subtract(const Duration(days: 1)),
+            provider.url,
+          ),
+        );
+        await _flush();
+        expect(received.single, same(error));
+        expect(PosterDecodeQueue.shared.queuedCount, 0);
+        completer.removeListener(listener);
+        await cache.events.close();
+      },
+    );
+  }
+
   for (final queued in <bool>[false, true]) {
     for (final reattach in <bool>[false, true]) {
       test(
@@ -483,6 +533,7 @@ void main() {
                   'https://fixture.invalid/refresh',
                   cacheManager: cache,
                 );
+          if (queued) debugPrint('ARTWORK_0044_STALE_BEGIN');
           final completer = provider.loadImage(provider, (
             buffer, {
             getTargetSize,
@@ -552,6 +603,7 @@ void main() {
           await cache.events.close();
           oldImage.dispose();
           freshImage.dispose();
+          if (queued) debugPrint('ARTWORK_0044_STALE_END');
         },
       );
     }
