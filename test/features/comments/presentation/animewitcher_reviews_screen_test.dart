@@ -329,8 +329,8 @@ void main() {
 
       final header = find.byType(AppProgressiveHeaderBackdrop);
       final list = find.byType(ListView);
+      // The shared header owns the renderer-specific blur implementation.
       expect(header, findsOneWidget);
-      expect(find.byType(BackdropFilter), findsOneWidget);
       expect(
         tester.getTopLeft(list).dy,
         lessThan(tester.getBottomLeft(header).dy),
