@@ -171,6 +171,25 @@ class DetailsScreen extends ConsumerStatefulWidget {
   ConsumerState<DetailsScreen> createState() => _DetailsScreenState();
 }
 
+// The domain item equality is intended for list membership and omits some
+// artwork fields. A new Details item or AsyncValue must still reach the hero.
+class _DetailsPageItem {
+  const _DetailsPageItem(this.details, this.item);
+
+  final AsyncValue<MultimediaItem?> details;
+  final MultimediaItem? item;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _DetailsPageItem &&
+      identical(details, other.details) &&
+      identical(item, other.item);
+
+  @override
+  int get hashCode =>
+      Object.hash(identityHashCode(details), identityHashCode(item));
+}
+
 class _DetailsScreenState extends ConsumerState<DetailsScreen>
     with TickerProviderStateMixin, DetailsLibraryMembership<DetailsScreen> {
   bool _didTriggerAutoPlay = false;
@@ -354,8 +373,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   String? _firstTrailerUrl(MultimediaItem item) {
     final trailers =
         ref
-            .watch(detailsControllerProvider(detailsControllerKey(widget.item)))
-            .trailers
+            .watch(
+              detailsControllerProvider(detailsControllerKey(widget.item))
+                  .select((state) => state.trailers),
+            )
             .asData
             ?.value ??
         item.trailers ??
@@ -885,10 +906,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     listenToLibraryAccount();
     final isLarge = context.isTabletOrLarger;
 
-    final detailsAsync = ref.watch(
+    final pageItem = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.details),
+          .select((s) => _DetailsPageItem(s.details, s.item)),
     );
+    final detailsAsync = pageItem.details;
     final details = detailsAsync.value;
     final episodesAsync = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
@@ -910,10 +932,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       detailsControllerProvider(detailsControllerKey(widget.item))
           .select((s) => s.recommendations),
     );
-    final currentItem = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.item),
-    );
+    final currentItem = pageItem.item;
     final initialPageReady = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
           .select((s) => s.isShellReady),
@@ -933,11 +952,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       episodes: episodesAsync.asData?.value,
     );
     _ensureUserRatingLoaded(item);
-    final selectedEpisodeCount = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((state) => state.selectedEpisodeKeys.length),
-    );
-
     final l10n = AppLocalizations.of(context)!;
 
     if (!initialPageReady) {
@@ -970,7 +984,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         recommendationsAsync,
         isMovie,
         l10n,
-        selectedEpisodeCount,
       );
     }
 
@@ -986,11 +999,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     // pinned bar over two tabs with the episodes behind the second.
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      bottomNavigationBar: selectedEpisodeCount == 0
-          ? null
-          : _buildEpisodeSelectionBar(context, selectedEpisodeCount),
+    return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         compact: true,
@@ -1188,6 +1197,33 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         transitionOffset: const Offset(0, -0.045),
       ),
     ];
+  }
+
+  Widget _buildSelectionScaffold({
+    required PreferredSizeWidget? appBar,
+    required Widget body,
+  }) {
+    final details = detailsControllerProvider(
+      detailsControllerKey(widget.item),
+    );
+    return Consumer(
+      child: body,
+      builder: (context, ref, body) {
+        final count = ref.watch(
+          details.select((state) => state.selectedEpisodeKeys.length),
+        );
+        // Episode selection updates the dock, without reconstructing the
+        // details page or its above/below-viewport sections on each tap.
+        return Scaffold(
+          extendBodyBehindAppBar: true,
+          appBar: appBar,
+          bottomNavigationBar: count == 0
+              ? null
+              : _buildEpisodeSelectionBar(context, count),
+          body: body,
+        );
+      },
+    );
   }
 
   Widget _buildEpisodeSelectionBar(BuildContext context, int selectedCount) {
@@ -1521,7 +1557,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     AsyncValue<List<MultimediaItem>> recommendationsState,
     bool isMovie,
     AppLocalizations l10n,
-    int selectedEpisodeCount,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = Theme.of(context).colorScheme.onSurface;
@@ -1534,17 +1569,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           : Theme.of(context).colorScheme.surfaceContainerHigh,
     );
 
-    return Scaffold(
-      // One page now, so this shows whenever episodes are selected rather
-      // than only while the episodes tab was the one on screen.
-      bottomNavigationBar: selectedEpisodeCount == 0
-          ? null
-          : _buildEpisodeSelectionBar(context, selectedEpisodeCount),
-      // The banner starts at the top edge of the window, with the back button
-      // and the two tabs floating over it. They used to sit in a bar of their
-      // own above the artwork, which cut a black strip across the top of
-      // every anime.
-      extendBodyBehindAppBar: true,
+    return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         showPoster: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,

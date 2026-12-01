@@ -1,4 +1,3 @@
-
 import 'package:dio/dio.dart';
 
 import '../domain/entity/multimedia_item.dart';
@@ -43,15 +42,16 @@ class AniZipService {
       <String, Future<_AniZipPayload?>>{};
 
   AniZipService({Dio? dio})
-      : _useSharedCache = dio == null,
-        _dio = dio ??
-            Dio(
-              BaseOptions(
-                baseUrl: 'https://api.ani.zip',
-                connectTimeout: const Duration(seconds: 8),
-                receiveTimeout: const Duration(seconds: 8),
-              ),
-            );
+    : _useSharedCache = dio == null,
+      _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              baseUrl: 'https://api.ani.zip',
+              connectTimeout: const Duration(seconds: 8),
+              receiveTimeout: const Duration(seconds: 8),
+            ),
+          );
 
   Future<AniZipMapping?> fetchSeasonMapping(int aniListId) {
     if (aniListId <= 0) return Future<AniZipMapping?>.value();
@@ -142,10 +142,7 @@ class AniZipService {
     return changed ?? episodes;
   }
 
-  Future<_AniZipPayload?> _fetchMappings(
-    String type,
-    String value,
-  ) {
+  Future<_AniZipPayload?> _fetchMappings(String type, String value) {
     final cache = _useSharedCache ? _sharedMappingsCache : _localMappingsCache;
     final cacheKey = '$type:$value';
     final cached = cache.remove(cacheKey);
@@ -182,11 +179,10 @@ class AniZipService {
       final byEpisode = <int, _AniZipEpisode>{};
       final byAbsolute = <int, _AniZipEpisode>{};
 
-      void addEpisode(Map raw, {int? mapKey}) {
+      void addEpisode(Map<Object?, Object?> raw, {int? mapKey}) {
         final map = _episodeJson(raw);
         final episode = _AniZipEpisode.fromJson(map);
-        final keyNum =
-            mapKey ?? int.tryParse('${map['episode'] ?? ''}'.trim());
+        final keyNum = mapKey ?? int.tryParse('${map['episode'] ?? ''}'.trim());
         if (keyNum != null && keyNum > 0) {
           byKey.putIfAbsent(keyNum, () => episode);
         }
@@ -224,8 +220,9 @@ class AniZipService {
   }
 
   Future<Map<String, dynamic>?> _requestAniListMappings(Object id) {
-    final active =
-        _useSharedCache ? _sharedAniListRequests : _localAniListRequests;
+    final active = _useSharedCache
+        ? _sharedAniListRequests
+        : _localAniListRequests;
     final key = id.toString();
     return active.putIfAbsent(
       key,
@@ -264,7 +261,7 @@ class AniZipService {
 
 // Incoming JSON already has string keys; only normalize differently
 // typed maps at the parsing boundary.
-Map<String, dynamic> _episodeJson(Map raw) =>
+Map<String, dynamic> _episodeJson(Map<Object?, Object?> raw) =>
     raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
 
 AniZipMapping? aniZipMappingFromJson(Map<String, dynamic> data) {
@@ -280,14 +277,18 @@ AniZipMapping? aniZipMappingFromJson(Map<String, dynamic> data) {
   final candidates = <Map<String, dynamic>>[];
 
   if (episodes is Map) {
-    final ordered = episodes.entries
-        .map((entry) => (key: int.tryParse('${entry.key}'), value: entry.value))
-        .where(
-          (entry) =>
-              entry.key != null && entry.key! > 0 && entry.value is Map,
-        )
-        .toList()
-      ..sort((a, b) => a.key!.compareTo(b.key!));
+    final ordered =
+        episodes.entries
+            .map(
+              (entry) =>
+                  (key: int.tryParse('${entry.key}'), value: entry.value),
+            )
+            .where(
+              (entry) =>
+                  entry.key != null && entry.key! > 0 && entry.value is Map,
+            )
+            .toList()
+          ..sort((a, b) => a.key!.compareTo(b.key!));
     for (final entry in ordered) {
       candidates.add(_episodeJson(entry.value as Map));
     }
@@ -310,7 +311,9 @@ AniZipMapping? aniZipMappingFromJson(Map<String, dynamic> data) {
 // A map payload only needs the earliest eligible episode, not every episode
 // sorted. Preserve legacy ordering/errors for non-JSON maps, ambiguous keys,
 // and malformed seasonal metadata instead of guessing at their precedence.
-(bool, Map<String, dynamic>?) _lowestSeasonEpisode(Map episodes) {
+(bool, Map<String, dynamic>?) _lowestSeasonEpisode(
+  Map<Object?, Object?> episodes,
+) {
   int? selectedKey;
   Map<String, dynamic>? selected;
   for (final entry in episodes.entries) {
@@ -363,8 +366,7 @@ class _AniZipPayload {
     required this.byAbsolute,
   });
 
-  bool get isEmpty =>
-      byKey.isEmpty && byEpisode.isEmpty && byAbsolute.isEmpty;
+  bool get isEmpty => byKey.isEmpty && byEpisode.isEmpty && byAbsolute.isEmpty;
 
   _AniZipEpisode? episodeFor(int number) {
     if (number <= 0) return null;
@@ -392,9 +394,9 @@ class _AniZipEpisode {
   });
 
   factory _AniZipEpisode.fromJson(Map<String, dynamic> json) => _AniZipEpisode(
-        episodeNumber: (json['episodeNumber'] as num?)?.toInt() ?? 0,
-        absoluteEpisodeNumber:
-            (json['absoluteEpisodeNumber'] as num?)?.toInt() ?? 0,
-        image: json['image']?.toString(),
-      );
+    episodeNumber: (json['episodeNumber'] as num?)?.toInt() ?? 0,
+    absoluteEpisodeNumber:
+        (json['absoluteEpisodeNumber'] as num?)?.toInt() ?? 0,
+    image: json['image']?.toString(),
+  );
 }

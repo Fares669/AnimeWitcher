@@ -746,7 +746,7 @@ class ArtworkFallbackService {
     return null;
   }
 
-  Future<Map?> _kitsuAttributes(int kitsuId) async {
+  Future<Map<Object?, Object?>?> _kitsuAttributes(int kitsuId) async {
     try {
       final response = await _dio.get<Map<String, dynamic>>(
         'https://kitsu.app/api/edge/anime/$kitsuId',

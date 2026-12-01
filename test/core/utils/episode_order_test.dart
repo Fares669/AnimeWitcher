@@ -49,6 +49,16 @@ void main() {
       );
     });
 
+    test('reverses a filtered iterable into an independent fixed list', () {
+      final rows = [_episode(1), _episode(2), _episode(3), _episode(4)];
+      final visible = rows.where((episode) => episode.episode.isOdd);
+      final result = episodesInDisplayOrder(visible, ascending: false);
+      expect(result, [same(rows[2]), same(rows[0])]);
+      expect(() => result.add(rows[3]), throwsUnsupportedError);
+      rows[2] = _episode(30);
+      expect(result.map((episode) => episode.episode), [3, 1]);
+    });
+
     test('never mutates the source list', () {
       final source = [_episode(1), _episode(2)];
       episodesInDisplayOrder(source, ascending: false);

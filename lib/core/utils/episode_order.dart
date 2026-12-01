@@ -9,8 +9,19 @@ List<Episode> episodesInDisplayOrder(
   Iterable<Episode> episodes, {
   required bool ascending,
 }) {
-  final ordered = List<Episode>.of(episodes);
-  return ascending ? ordered : ordered.reversed.toList(growable: false);
+  if (ascending) return List<Episode>.of(episodes);
+  if (episodes is List<Episode>) {
+    return episodes.reversed.toList(growable: false);
+  }
+  // An Iterable may be filtering a catalogue on demand. Materialize its
+  // selected rows once, then reverse that owned list without another copy.
+  final ordered = List<Episode>.of(episodes, growable: false);
+  for (var left = 0, right = ordered.length - 1; left < right; left++, right--) {
+    final first = ordered[left];
+    ordered[left] = ordered[right];
+    ordered[right] = first;
+  }
+  return ordered;
 }
 
 /// Sorts items that each represent an episode into the same visible direction

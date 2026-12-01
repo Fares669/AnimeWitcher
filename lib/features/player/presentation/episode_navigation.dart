@@ -92,9 +92,8 @@ Episode? episodeAtOffsetInVariant(
   var index = 0;
   for (; index < episodes.length; index++) {
     final row = episodes[index];
-    final isAnchor = row.url == url;
     if (!inVariant(row)) continue;
-    if (isAnchor) break;
+    if (row.url == url) break;
     previous = row;
   }
   if (index == episodes.length) return empty;

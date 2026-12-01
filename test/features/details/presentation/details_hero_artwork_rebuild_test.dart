@@ -423,6 +423,29 @@ void main() {
         final after = await _frameHash(tester);
         expect(after, before);
 
+        final selectionController = container.read(provider.notifier);
+        final hero = find.byType(DetailsDesktopHero);
+        var heroReplacements = 0;
+        var previousHero = tester.widget<DetailsDesktopHero>(hero);
+        for (var i = 0; i < 4; i++) {
+          selectionController.toggleEpisodeSelection(source.episodes![i ~/ 2]);
+          await tester.pumpAndSettle();
+          final newHero = tester.widget<DetailsDesktopHero>(hero);
+          if (!identical(previousHero, newHero)) heroReplacements++;
+          previousHero = newHero;
+          expect(
+            find.byKey(const ValueKey('batch-download-episodes')),
+            i.isEven ? findsOneWidget : findsNothing,
+          );
+        }
+        debugPrint(
+          'METRIC selection_hero_replacements=$heroReplacements '
+          'at_width=${size.width}',
+        );
+        const selectionBaseline = bool.fromEnvironment('AW_SELECTION_BASELINE');
+        expect(heroReplacements, selectionBaseline ? 4 : 0);
+        expect(await _frameHash(tester), before);
+
         final scroll = find.byKey(_scrollKey);
         final scrollable = find
             .descendant(of: scroll, matching: find.byType(Scrollable))
