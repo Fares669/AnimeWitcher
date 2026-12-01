@@ -33,8 +33,9 @@ String? downloadIfRangeValidator(Map<String, String>? headers) {
   }
   if (duplicateDate) return null;
   final modifiedAt = _parseValidatorDate(modified);
+  if (modifiedAt == null) return null;
   final responseAt = _parseValidatorDate(date);
-  if (modifiedAt == null || responseAt == null) return null;
+  if (responseAt == null) return null;
   // RFC 9110 8.8.2.2: without same-clock evidence, allow a clock-skew margin.
   return responseAt.difference(modifiedAt) >= const Duration(seconds: 60)
       ? modified

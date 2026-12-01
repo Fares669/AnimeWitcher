@@ -1,4 +1,6 @@
 // Adapted from Mangayomi's continuous reader behavior (Apache-2.0).
+import 'dart:collection';
+
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -12,6 +14,7 @@ import 'manga_reader_page_loading.dart';
 import 'manga_reader_settled_pages.dart';
 import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
+import 'manga_continuous_plain_layout.dart';
 import 'manga_continuous_zoom_surface.dart';
 
 class _ContinuousPagePart {
@@ -52,6 +55,38 @@ class _ContinuousEntry {
 
   bool get isDivider => divider != null;
   int get primaryIndex => first?.pageIndex ?? dividerPageIndex!;
+}
+
+/// Single, unsplit pages use their arithmetic row positions instead of
+/// materializing and retaining a separate entry for every page.
+class _PlainContinuousEntries extends ListBase<_ContinuousEntry> {
+  _PlainContinuousEntries(int pageCount, this._dividers)
+    : layout = MangaContinuousPlainLayout(pageCount, _dividers.keys);
+
+  final MangaContinuousPlainLayout layout;
+  final Map<int, Widget> _dividers;
+
+  @override
+  int get length => layout.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Reader layout is read-only');
+
+  @override
+  _ContinuousEntry operator [](int index) {
+    final entry = layout.pageOrDividerAt(index);
+    if (entry < 0) {
+      final page = ~entry;
+      return _ContinuousEntry.dividerEntry(_dividers[page]!, page);
+    }
+    return _ContinuousEntry(
+      _ContinuousPagePart(entry, MangaReaderPageSlice.full),
+    );
+  }
+
+  @override
+  void operator []=(int index, _ContinuousEntry value) =>
+      throw UnsupportedError('Reader layout is read-only');
 }
 
 bool _isWideContinuousPage(Size? size) =>
@@ -185,7 +220,9 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
     _entryDividers = dividers.isEmpty
         ? const {}
         : Map<int, Widget>.of(dividers);
-    return _projectedEntries = _buildEntries();
+    return _projectedEntries = key.pageCount >= 128 && !doublePage && !splits
+        ? _PlainContinuousEntries(key.pageCount, _entryDividers!)
+        : _buildEntries();
   }
 
   List<_ContinuousEntry> _buildEntries() {
@@ -250,6 +287,9 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   int _spreadIndexForPage(int pageIndex) {
     final entries = _entries;
+    if (entries is _PlainContinuousEntries) {
+      return entries.layout.rowForPage(pageIndex);
+    }
     var low = 0;
     var high = entries.length;
     // Row ends are ordered, even with separate left/right rows for one page.
