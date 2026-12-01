@@ -18,6 +18,58 @@ Future<bool> isMangaPageImageV2(File file) async {
   }
 }
 
+/// Inspect and hash a completed page from one open file. A missing or empty
+/// path has zero bytes; a readable non-image has bytes but no digest.
+Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
+  File file,
+) async {
+  final stat = await file.stat();
+  if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+    return (bytes: 0, digest: null);
+  }
+
+  RandomAccessFile? input;
+  try {
+    final List<int> header;
+    try {
+      input = await file.open();
+      header = await input.read(64);
+    } on FileSystemException {
+      return (bytes: stat.size, digest: null);
+    }
+    if (!_isMangaPageImageHeader(header)) {
+      return (bytes: stat.size, digest: null);
+    }
+    final inspection = await _readPageDigest(input!, header);
+    if (inspection.bytes != stat.size) {
+      throw FileSystemException(
+        'Manga page changed during validation',
+        file.path,
+      );
+    }
+    return inspection;
+  } finally {
+    await input?.close();
+  }
+}
+
+Future<({int bytes, String digest})> _readPageDigest(
+  RandomAccessFile input,
+  List<int> header,
+) async {
+  final result = _PageDigestSink();
+  final hash = sha256.startChunkedConversion(result)..add(header);
+  var bytes = header.length;
+  while (true) {
+    final block = await input.read(64 * 1024);
+    if (block.isEmpty) break;
+    bytes += block.length;
+    hash.add(block);
+  }
+  hash.close();
+  return (bytes: bytes, digest: result.result.toString());
+}
+
 bool _isMangaPageImageHeader(List<int> header) {
   bool matches(int offset, List<int> bytes) {
     if (offset + bytes.length > header.length) return false;
@@ -120,15 +172,9 @@ final class MangaChapterManifestV2 {
       try {
         final header = await input.read(64);
         if (!_isMangaPageImageHeader(header)) return false;
-        final result = _PageDigestSink();
-        final hash = sha256.startChunkedConversion(result)..add(header);
-        while (true) {
-          final block = await input.read(64 * 1024);
-          if (block.isEmpty) break;
-          hash.add(block);
+        if ((await _readPageDigest(input, header)).digest != expected) {
+          return false;
         }
-        hash.close();
-        if (result.result.toString() != expected) return false;
       } finally {
         await input.close();
       }

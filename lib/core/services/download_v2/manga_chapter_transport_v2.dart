@@ -456,23 +456,24 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       final file = File(
         p.join(directory.path, _pageFileName(index, spec.pages[index])),
       );
-      if (!await file.exists() || await file.length() <= 0) {
+      final page = await inspectCompletedMangaPageV2(file);
+      if (_disposed || _canceled || _failing || generation != _generation || _current.isFinal) return;
+      if (page.bytes == 0) {
         await _fail(
           category: DownloadFailureCategory.integrity,
           message: 'Manga page file is missing or empty',
         );
         return;
       }
-      if (!await isMangaPageImageV2(file)) {
+      final digest = page.digest;
+      if (digest == null) {
         await _fail(
           category: DownloadFailureCategory.sourceExpired,
           message: 'Manga page source returned an unsupported image body',
         );
         return;
       }
-      _recordPageByteCount(index, await file.length());
-      final digest = await MangaChapterManifestV2.pageDigest(file);
-      if (_disposed || _canceled || _failing || generation != _generation || _current.isFinal) return;
+      _recordPageByteCount(index, page.bytes);
 
       final completed = Set<int>.from(_manifest.completedIndexes)..add(index);
       final digests = Map<int, String>.from(_manifest.pageDigests)..[index] = digest;

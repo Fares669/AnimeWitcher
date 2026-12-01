@@ -1,32 +1,31 @@
 /// Keeps viewport samples for one reader session without scheduling callbacks.
 final class MangaReaderVisiblePages {
-  final _fractions = <int, double>{};
-  final _seenRounds = <int, int>{};
+  final _samples = <int, ({double fraction, int seenRound})>{};
   int _round = 0;
 
-  bool get isEmpty => _fractions.isEmpty;
-  double fractionOf(int pageIndex) => _fractions[pageIndex] ?? 0;
+  bool get isEmpty => _samples.isEmpty;
+  double fractionOf(int pageIndex) => _samples[pageIndex]?.fraction ?? 0;
 
   void record(int pageIndex, double fraction) {
-    _fractions[pageIndex] = fraction;
-    _seenRounds[pageIndex] = _round + 1;
+    _samples[pageIndex] = (fraction: fraction, seenRound: _round + 1);
   }
 
   // A recycled page must stop outweighing the visible pages following it.
+  // Expiring a sample also drops its age; long sessions cannot retain keys
+  // for every page the reader has visited.
   void advanceRound() {
     _round++;
-    _fractions.removeWhere(
-      (index, _) => (_seenRounds[index] ?? -1) < _round - 1,
-    );
+    _samples.removeWhere((_, sample) => sample.seenRound < _round - 1);
   }
 
   int? get mostVisiblePage {
     int? page;
     var fraction = 0.0;
-    for (final entry in _fractions.entries) {
-      if (entry.value > fraction) {
+    for (final entry in _samples.entries) {
+      final current = entry.value.fraction;
+      if (current > fraction) {
         page = entry.key;
-        fraction = entry.value;
+        fraction = current;
       }
     }
     return page;

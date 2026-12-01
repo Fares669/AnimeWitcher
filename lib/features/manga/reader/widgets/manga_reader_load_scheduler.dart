@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 
 List<List<int>> mangaReaderOrderedPreloadBatches({
@@ -43,7 +45,7 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
   final int _pageCount;
   final int _width;
   final Set<int> _unlocked = <int>{};
-  final Set<int> _settled = <int>{};
+  late final _settled = Uint8List((_pageCount + 7) ~/ 8);
 
   // The active batches are contiguous ranges. Keep only their frontiers
   // instead of materializing every batch in the chapter when the reader opens.
@@ -56,7 +58,11 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
   Set<int> get unlockedPages => Set<int>.unmodifiable(_unlocked);
 
   void markSettled(int pageIndex) {
-    if (_pageCount <= 0 || !_settled.add(pageIndex)) return;
+    if (pageIndex < 0 || pageIndex >= _pageCount) return;
+    final byte = pageIndex ~/ 8;
+    final bit = 1 << (pageIndex & 7);
+    if (_settled[byte] & bit != 0) return;
+    _settled[byte] |= bit;
     final previousCount = _unlocked.length;
     _advanceBackward();
     _advanceForward();
@@ -70,7 +76,7 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
 
   bool _isRangeSettled(int start, int end) {
     for (var index = start; index < end; index++) {
-      if (!_settled.contains(index)) return false;
+      if (_settled[index ~/ 8] & (1 << (index & 7)) == 0) return false;
     }
     return true;
   }
