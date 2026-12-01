@@ -215,8 +215,11 @@ final class DownloadArtworkStoreV2 {
     if (!allowed()) return null;
     if (saved != null) return saved;
     final key = '$logicalId:${kind.name}';
-    final candidates = <String>{
-      for (final value in [url, ...fallbackUrls])
+    // Snapshot the incoming iterable before waiting, as before. Successful
+    // shared writes never need to parse or deduplicate their alternative URLs.
+    final requestedUrls = [url, ...fallbackUrls];
+    Set<String> normalizedCandidates() => {
+      for (final value in requestedUrls)
         if (AppImageFallbacks.optional(value) case final String normalized)
           normalized,
     };
@@ -224,8 +227,10 @@ final class DownloadArtworkStoreV2 {
     if (pending != null && pending.allowed()) {
       final result = await pending.future;
       if (!allowed()) return null;
-      if (result != null || candidates.every(pending.candidates.contains))
+      if (result != null ||
+          normalizedCandidates().every(pending.candidates.contains)) {
         return result;
+      }
       if (identical(_writes[key], pending)) _writes.remove(key);
       return _ensure(
         logicalId: logicalId,
@@ -237,6 +242,7 @@ final class DownloadArtworkStoreV2 {
         legacyTaskId: legacyTaskId,
       );
     }
+    final candidates = normalizedCandidates();
     final operation = _persist(
       logicalId,
       kind,

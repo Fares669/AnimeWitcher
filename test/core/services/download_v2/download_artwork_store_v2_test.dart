@@ -141,6 +141,35 @@ void main() {
     expect(fetches, 0);
   });
 
+  test('a successful pending artwork write does not try later callers’ fallbacks', () async {
+    final entered = Completer<void>();
+    final release = Completer<List<int>>();
+    final fetched = <Uri>[];
+    final artwork = store(fetchBytes: (url) {
+      fetched.add(url);
+      if (!entered.isCompleted) entered.complete();
+      return release.future;
+    });
+    final first = artwork.ensure(
+      logicalId: 'same-artwork', kind: DownloadArtworkKindV2.episode,
+      url: 'http://127.0.0.1/first.png',
+    );
+    await entered.future;
+    final more = List.generate(24, (index) => artwork.ensure(
+      logicalId: 'same-artwork', kind: DownloadArtworkKindV2.episode,
+      url: 'http://127.0.0.1/distinct-$index.png',
+      fallbackUrls: ['  NULL ', 'http://127.0.0.1/fallback-$index.png'],
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 12));
+    release.complete(tinyMangaPng);
+    final published = (await first)!;
+    for (final result in await Future.wait(more)) {
+      expect(result?.path, published.path);
+    }
+    expect(fetched, [Uri.parse('http://127.0.0.1/first.png')]);
+    expect(await published.readAsBytes(), tinyMangaPng);
+  });
+
   test('a richer caller retains its cached fallback after an older shared write fails', () async {
     final started = Completer<void>();
     final release = Completer<List<int>?>();

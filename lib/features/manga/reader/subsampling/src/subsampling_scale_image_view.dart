@@ -489,7 +489,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
   VoidCallback? _releaseDecoderCache;
   late final void Function(Tile) _dispatchTile = _loadTile;
-  bool _warmBaseTilesComplete = false;
+  bool _singleGridNeedsLoad = true;
 
   void _updateDecoderCacheRetention() {
     // Cold kept rows still need their initial dimensions/base tile. Once
@@ -612,6 +612,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         for (final grid in _tilingEngine.tileMap.values) {
           for (final tile in grid) {
             if (tile.loading) {
+              // Visibility can return before cancellation is delivered.
+              // Re-arm synchronously when a tile leaves the admitted set.
+              _singleGridNeedsLoad = true;
               ffiImageDecoder.cancel(tile);
               tile.loading = false;
             }
@@ -709,7 +712,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   }
 
   void _invalidateSource() {
-    _warmBaseTilesComplete = false;
+    _singleGridNeedsLoad = true;
     _clearPendingProgress();
     _sourceGeneration++;
     _sourceWidth = _sourceHeight = 0;
@@ -1259,7 +1262,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _tilingEngine.dispose();
       _tilingEngine = TilingEngine();
     }
-    _warmBaseTilesComplete = false;
+    _singleGridNeedsLoad = true;
     _tileSourceRect = sourceRect;
     _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
     _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
@@ -1399,7 +1402,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     // Cancel/rescind outstanding results before clearing their Flutter
     // image handles. The render size and source bounds stay mounted.
     _tileRequestsGeneration++;
-    _warmBaseTilesComplete = false;
+    _singleGridNeedsLoad = true;
     _tilingEngine.dispose();
     _tilesRevision++;
   }
@@ -1416,12 +1419,16 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _ensureTileGrid();
     }
     final baseSampleSize = _tilingEngine.fullImageSampleSize;
-    // In the reader's single-resolution grid every tile is always visible.
-    // Gesture updates without decoding leave that grid unchanged.
-    if (baseSampleSize == 1 && (!load || _warmBaseTilesComplete)) return;
+    // Every tile of the single-resolution reader grid is visible and
+    // admitted in one pass. Each completion can repaint without rescanning
+    // the same loaded/in-flight tiles; only a failure re-arms the load pass.
+    if (baseSampleSize == 1) {
+      if (!load || !_singleGridNeedsLoad) return;
+      _singleGridNeedsLoad = false;
+    }
     final targetSampleSize = baseSampleSize == 1 ? 1 : _calculateSampleSize();
 
-    final complete = _tilingEngine.refreshRequiredTiles(
+    _tilingEngine.refreshRequiredTiles(
       scale: _scale,
       vTranslate: _vTranslate,
       viewSize: _viewSize,
@@ -1431,7 +1438,6 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       targetSampleSize: targetSampleSize,
       loadTileCallback: load ? _dispatchTile : null,
     );
-    if (baseSampleSize == 1 && complete) _warmBaseTilesComplete = true;
   }
 
   int _calculateSampleSize() {
@@ -1496,6 +1502,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       }
       if (result?.pointerAddress == null) {
         tile.loading = false;
+        _singleGridNeedsLoad = true;
         final message = result?.error;
         if (message != null && message != 'Cancelled') {
           if (kDebugMode) {
@@ -1513,6 +1520,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       } catch (error) {
         if (!currentGrid()) return;
         tile.loading = false;
+        _singleGridNeedsLoad = true;
         widget.onTileError?.call(error.toString());
         return;
       }

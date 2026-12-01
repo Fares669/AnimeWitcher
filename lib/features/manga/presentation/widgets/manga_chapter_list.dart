@@ -94,6 +94,22 @@ final class _ChapterProgressMembership {
   );
 }
 
+final _chapterActionProgressProvider = Provider.autoDispose(
+  (ref) => _ChapterActionProgress(ref.watch(downloadProgressProvider)),
+);
+
+final class _ChapterActionProgress {
+  _ChapterActionProgress(this.rows);
+
+  final Map<String, DownloadProgressData> rows;
+
+  // A small foreign-only map is common while downloading an episode. Check
+  // its keys once for all mounted chapter actions. Avoid walking a big
+  // download inventory just to prove the absence of one kind of key.
+  late final mayHaveLogicalManga =
+      rows.length > 16 || rows.keys.any((key) => key.startsWith('manga_'));
+}
+
 class MangaChapterSortButton extends ConsumerWidget {
   const MangaChapterSortButton({super.key});
 
@@ -918,9 +934,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     return Consumer(
       builder: (context, ref, _) {
         final action = ref.watch(
-          downloadProgressProvider.select((map) {
+          _chapterActionProgressProvider.select((snapshot) {
+            final map = snapshot.rows;
             if (map.isEmpty) return null;
-            final id = logicalId;
+            final id = snapshot.mayHaveLogicalManga ? logicalId : null;
             final logical = id == null ? null : map[id];
             final identity = logical != null ? id! : chapter.url;
             final data = logical ?? map[identity];

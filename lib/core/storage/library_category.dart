@@ -63,19 +63,15 @@ enum LibraryCategory {
     };
   }
 
-  static LibraryCategory fromStorageKey(String? raw) {
-    final value = (raw ?? '').trim();
-    if (value == 'on_Hold' ||
-        value == 'onHold' ||
-        value == 'continueLater' ||
-        value == 'continue_later') {
-      return LibraryCategory.continueLater;
-    }
-    for (final category in LibraryCategory.values) {
-      if (category.storageKey == value) return category;
-    }
-    if (value == 'no_watching') return LibraryCategory.notInterested;
-    if (value == 'pin') return LibraryCategory.planToWatch;
-    return LibraryCategory.favorite;
-  }
+  static LibraryCategory fromStorageKey(String? raw) => switch (raw?.trim()) {
+    'watching' => LibraryCategory.watching,
+    'on_Hold' ||
+    'onHold' ||
+    'continueLater' ||
+    'continue_later' => LibraryCategory.continueLater,
+    'pinned' || 'pin' => LibraryCategory.planToWatch,
+    'completed' => LibraryCategory.completed,
+    'noWatching' || 'no_watching' => LibraryCategory.notInterested,
+    _ => LibraryCategory.favorite,
+  };
 }

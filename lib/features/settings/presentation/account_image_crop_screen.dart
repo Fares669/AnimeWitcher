@@ -9,6 +9,7 @@ import 'package:image/image.dart' as img;
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/localized_text.dart';
+import 'account_crop_raster.dart';
 
 const double _minimumCropScale = 0.2;
 const double _initialCropScale = 0.88;
@@ -481,10 +482,16 @@ class _AnimeWitcherAccountImageCropScreenState
         Paint()..filterQuality = FilterQuality.high,
       );
       final picture = recorder.endRecording();
-      final rendered = await picture.toImage(targetWidth, targetHeight);
-      picture.dispose();
+      final rendered = await rasterizeAccountCropPicture(
+        picture,
+        targetWidth,
+        targetHeight,
+      );
       late final Uint8List pixels;
       try {
+        // The system can remove the route during native rasterization.
+        // Release the returned frame without producing unused upload bytes.
+        if (!mounted) return;
         final data = await rendered.toByteData(
           format: kIsWeb
               ? ui.ImageByteFormat.png
@@ -500,6 +507,7 @@ class _AnimeWitcherAccountImageCropScreenState
       } finally {
         rendered.dispose();
       }
+      if (!mounted) return;
       final result = await compute(_encodeAccountCrop, <String, Object>{
         'bytes': pixels,
         'kind': widget.kind.name,

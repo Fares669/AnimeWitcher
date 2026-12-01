@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +26,73 @@ final class _MemoryStorage extends StorageService {
 }
 
 void main() {
+  test('visible Manga progress decodes the same stored data only once', () async {
+    final storage = _MemoryStorage();
+    var cloudRead = false;
+    var cloudReads = 0;
+    final repository = MangaReadingRepository(
+      storage,
+      isCloudRead: (_, chapterId) {
+        cloudReads++;
+        return cloudRead && chapterId == '1';
+      },
+    );
+    for (var n = 1; n <= 16; n++) {
+      await repository.save(
+        MangaReadingProgress(
+          mangaId: 'title',
+          chapterId: '$n',
+          pageIndex: n,
+          pageCount: 33,
+          updatedAt: n,
+        ),
+      );
+    }
+    cloudReads = 0;
+    var decodes = 0;
+    var first = 0;
+    runZoned(
+      () {
+        for (var round = 0; round <= 8; round++) {
+          for (var n = 1; n <= 16; n++) {
+            final row = repository.get('title', '$n')!;
+            expect(row.pageIndex, n);
+            expect(row.isRead, isFalse);
+            expect(row.updatedAt, n);
+          }
+          if (round == 0) first = decodes;
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        print: (_, __, ___, line) {
+          if (line == 'DETAILS0228_PARSE_MANGA_PROGRESS') decodes++;
+        },
+      ),
+    );
+    expect(cloudReads, 16 * 9);
+    if (const bool.fromEnvironment('AW_CYCLE0228_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0228_STOCK');
+      print(
+        'DETAILS0228 Manga local JSON cold=$first, eight revisits=${decodes - first}',
+      );
+      expect(first, 16);
+      expect(decodes - first, stock ? 128 : 0);
+    }
+    final key = storage.values.keys.first;
+    storage.values[key] = storage.values[key]!.replaceFirst(
+      '"pageIndex":1',
+      '"pageIndex":6',
+    );
+    expect(repository.get('title', '1')?.pageIndex, 6);
+    cloudRead = true;
+    expect(repository.get('title', '1')?.pageIndex, 32);
+    expect(repository.get('title', '1')?.isRead, isTrue);
+    cloudRead = false;
+    expect(repository.get('title', '1')?.pageIndex, 6);
+    storage.values.remove(key);
+    expect(repository.get('title', '1'), isNull);
+  });
+
   test('reading progress survives repository round trip', () async {
     final repository = MangaReadingRepository(_MemoryStorage());
 

@@ -3059,9 +3059,8 @@ class PlayerController extends Notifier<PlayerState> {
     _scheduleAutoSubtitleSelection();
   }
 
-  /// What mpv reported for `glsl-shaders` after the last apply, for the
-  /// debug line below: a value mpv rejected and one it accepted are
-  /// indistinguishable from the outside otherwise.
+  /// What mpv reported after applying a nonempty `glsl-shaders` chain.
+  /// Clearing it has no acceptance probe; its awaited write still runs.
   String _anime4kApplied = '';
   Anime4kMetalBridge? _anime4kMetalBridge;
   int? _anime4kMetalHandle;
@@ -3250,8 +3249,9 @@ class PlayerController extends Notifier<PlayerState> {
 
       final glslValue = route.enableMpvShaders ? pipeline.value : '';
       await platform.setProperty('glsl-shaders', glslValue);
-      final applied = await platform.getProperty('glsl-shaders');
-      _anime4kApplied = applied.trim();
+      _anime4kApplied = glslValue.isEmpty
+          ? ''
+          : (await platform.getProperty('glsl-shaders')).trim();
       if (glslValue.isNotEmpty && _anime4kApplied.isEmpty) {
         if (kDebugMode) {
           _debugPrint('Anime4K: mpv did not accept the shader chain');

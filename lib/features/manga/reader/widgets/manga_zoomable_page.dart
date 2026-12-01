@@ -76,6 +76,7 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
   TapDownDetails? _doubleTapDetails;
   bool _panEnabled = false;
   bool _landscapeZoomApplied = false;
+  bool _landscapeZoomScheduled = false;
   Duration? _lastWheelTurn;
 
   @override
@@ -132,8 +133,21 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
   }
 
   void _scheduleLandscapeZoom() {
-    if (_landscapeZoomApplied || widget.contentSize == null) return;
+    final contentSize = widget.contentSize;
+    if (_landscapeZoomApplied ||
+        _landscapeZoomScheduled ||
+        !widget.settings.landscapeZoom ||
+        widget.settings.scaleType != MangaReaderScaleType.fitScreen ||
+        contentSize == null ||
+        contentSize.width <= contentSize.height ||
+        contentSize.height <= 0) {
+      return;
+    }
+    // An update and its build can both request this check. Use the latest
+    // settings and dimensions once the viewport for this frame is laid out.
+    _landscapeZoomScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _landscapeZoomScheduled = false;
       if (!mounted || _landscapeZoomApplied) return;
       final viewport = context.size;
       final contentSize = widget.contentSize;

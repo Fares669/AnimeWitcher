@@ -13,6 +13,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _Paths extends PathProviderPlatform {
@@ -63,6 +64,7 @@ void main() {
   late PathProviderPlatform originalPaths;
   late BaseCacheManager defaultCache;
   final requests = <String, int>{};
+  late Uint8List animatedGif;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('portrait_probe_cache_');
@@ -82,6 +84,17 @@ void main() {
       image.dispose();
     }
 
+    final first = img.Image(width: 44, height: 27);
+    img.fill(first, color: img.ColorRgb8(32, 96, 142));
+    first.frameDuration = 100;
+    for (var i = 0; i < 3; i++) {
+      final next = img.Image(width: 44, height: 27);
+      img.fill(next, color: img.ColorRgb8(208 - i * 7, 86 + i, 113));
+      next.frameDuration = 100;
+      first.addFrame(next);
+    }
+    animatedGif = img.encodeGif(first);
+
     // Each real cache manager captures its HTTP client on initialization;
     // supply only synthetic responses, without opening a network socket.
     await http.runWithClient(
@@ -94,12 +107,13 @@ void main() {
       () => MockClient((request) async {
         final url = request.url.toString();
         requests.update(url, (count) => count + 1, ifAbsent: () => 1);
+        final isGif = url.endsWith('.gif');
         return http.Response.bytes(
-          png,
+          isGif ? animatedGif : png,
           200,
           headers: {
             HttpHeaders.cacheControlHeader: 'max-age=3600',
-            HttpHeaders.contentTypeHeader: 'image/png',
+            HttpHeaders.contentTypeHeader: isGif ? 'image/gif' : 'image/png',
           },
         );
       }),
@@ -150,7 +164,7 @@ void main() {
       picture.dispose();
       addTearDown(frame.dispose);
       final native = _FixtureProbeCodec(frame);
-      final codec = ImageUtils.releaseStaticProbeCodecAfterFrame(native);
+      final codec = ImageUtils.releaseProbeCodecAfterFirstFrame(native);
       await expectLater(codec.getNextFrame(), throwsStateError);
       expect(native.disposals, 0);
       final result = await codec.getNextFrame();
@@ -161,12 +175,69 @@ void main() {
       codec.dispose();
       expect(native.disposals, 1);
       final animated = _FixtureProbeCodec(frame, frameCount: 2);
-      expect(
-        ImageUtils.releaseStaticProbeCodecAfterFrame(animated),
-        same(animated),
+      final bounded = ImageUtils.releaseProbeCodecAfterFirstFrame(animated);
+      const animatedBaseline = bool.fromEnvironment(
+        'ARTWORK_MEASURE_0080_BASELINE',
       );
+      if (animatedBaseline) {
+        expect(bounded, same(animated));
+      } else {
+        expect(bounded.frameCount, 1);
+      }
+      bounded.dispose();
+      expect(animated.disposals, 1);
     },
   );
+
+  testWidgets('animated orientation markers use exactly their first frame', (
+    tester,
+  ) async {
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+    const url = 'https://unused.invalid/animated-orientation-marker.gif';
+    await tester.runAsync(() async {
+      final normal = await ui.instantiateImageCodec(animatedGif);
+      expect(normal.frameCount, 4, reason: 'original files remain animated');
+      normal.dispose();
+    });
+
+    Future<bool> probe() async {
+      bool? orientation;
+      await tester.runAsync(() async {
+        unawaited(
+          ImageUtils.isImagePortrait(url).then((value) {
+            orientation = value;
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 12));
+      });
+      for (var i = 0; i < 300 && orientation == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+        await tester.pump(const Duration(milliseconds: 17));
+      }
+      expect(orientation, isNotNull);
+      return orientation!;
+    }
+
+    debugPrint('ARTWORK_0080_ANIM_BEGIN');
+    expect(await probe(), isFalse);
+    expect(await probe(), isFalse);
+    // Let any second animated-frame callback finish before reading counters.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 45)),
+    );
+    await tester.pump(const Duration(milliseconds: 17));
+    debugPrint('ARTWORK_0080_ANIM_END');
+    expect(requests[url], 1);
+    expect(imageCache.currentSize, 1);
+    expect(tester.takeException(), isNull);
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+  });
 
   for (final (url, warm) in [(_coldUrl, false), (_warmUrl, true)]) {
     test(

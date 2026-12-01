@@ -190,7 +190,18 @@ class _MangaPageImageState extends State<MangaPageImage> {
     listener = ImageStreamListener((info, _) {
       final Size size;
       try {
-        size = Size(info.image.width.toDouble(), info.image.height.toDouble());
+        final width = info.image.width.toDouble();
+        final height = info.image.height.toDouble();
+        final previous = _imageSize;
+        // An animated codec usually keeps the same canvas for every frame.
+        // Keep listening for a replacement codec, but only allocate changed
+        // dimensions. The incoming image handle is still disposed every time.
+        size =
+            previous != null &&
+                previous.width == width &&
+                previous.height == height
+            ? previous
+            : Size(width, height);
       } finally {
         // Only dimensions are needed, not this cloned frame handle.
         info.dispose();

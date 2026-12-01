@@ -2,7 +2,59 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/details/presentation/details_episode_artwork.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+final class _ArtworkUrlProbe extends Episode {
+  _ArtworkUrlProbe(int n, this.onRead, {String? poster})
+    : super(name: 'Episode $n', url: 'ep://$n', posterUrl: poster);
+  final void Function() onRead;
+
+  @override
+  String get url {
+    onRead();
+    return super.url;
+  }
+}
+
 void main() {
+  test('provider metadata without any still never walks the catalog', () {
+    var catalogReads = 0;
+    var metadataReads = 0;
+    final current = [
+      for (var i = 0; i < 1600; i++)
+        _ArtworkUrlProbe(i, () => catalogReads++, poster: 'original-$i'),
+    ];
+    final metadata = [
+      for (var i = 0; i < 1600; i++)
+        _ArtworkUrlProbe(
+          i,
+          () => metadataReads++,
+          poster: i.isEven ? '  ' : null,
+        ),
+    ];
+    expect(mergeDetailsEpisodeArtwork(current, metadata), isNull);
+    print(
+      'DETAILS0232 metadata reads=$metadataReads, catalog reads=$catalogReads',
+    );
+    const stock = bool.fromEnvironment('AW_CYCLE0232_STOCK');
+    expect(metadataReads, stock ? 3200 : 1600);
+    expect(catalogReads, stock ? 1600 : 0);
+
+    final variants = <Episode>[current.first, current[1], current[1]];
+    final mixed = [
+      for (var n = 0; n < 36; n++)
+        Episode(name: 'No matching still', url: 'ep://other-$n'),
+      Episode(name: 'Older still', url: 'ep://0', posterUrl: 'old'),
+      Episode(name: 'Blank latest', url: 'ep://0'),
+      Episode(name: 'Current still', url: 'ep://1', posterUrl: ' new '),
+      Episode(name: 'Empty key', url: '', posterUrl: 'ignore'),
+    ];
+    final merged = mergeDetailsEpisodeArtwork(variants, mixed)!;
+    expect(merged.first, same(variants.first));
+    expect(merged[1].posterUrl, 'new');
+    expect(merged[2].posterUrl, 'new');
+    expect(merged[1].name, variants[1].name);
+    expect(merged[2].name, variants[2].name);
+  });
+
   test(
     'only copies the rows changed by canonical provider episode artwork',
     () {

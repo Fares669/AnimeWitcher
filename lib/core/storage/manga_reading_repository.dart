@@ -113,9 +113,25 @@ class MangaReadingRepository {
     return '$_lastKeyPrefix${_hash(chapterId)}';
   }
 
-  MangaReadingProgress? _local(String mangaId, String chapterId) {
+  // Chapter rows revisit a short viewport. Keep only a few successfully
+  // decoded local values, never the storage keys or an account decision.
+  static const _recentLocalLimit = 24;
+  static const _recentLocalMaxRawLength = 2048;
+  final _recentLocal = <String, MangaReadingProgress>{};
+
+  MangaReadingProgress? _local(
+    String mangaId,
+    String chapterId, {
+    bool reuseDecoded = false,
+  }) {
     final raw = _storage.getString(_key(mangaId, chapterId));
-    if (raw == null || raw.trim().isEmpty) return null;
+    if (raw == null) return null;
+    final cacheable = reuseDecoded && raw.length <= _recentLocalMaxRawLength;
+    if (cacheable) {
+      final cached = _recentLocal[raw];
+      if (cached != null) return cached;
+    }
+    if (raw.trim().isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
@@ -123,6 +139,12 @@ class MangaReadingRepository {
         Map<String, Object?>.from(decoded),
       );
       if (progress.mangaId.isEmpty || progress.chapterId.isEmpty) return null;
+      if (cacheable) {
+        if (_recentLocal.length >= _recentLocalLimit) {
+          _recentLocal.remove(_recentLocal.keys.first);
+        }
+        _recentLocal[raw] = progress;
+      }
       return progress;
     } catch (_) {
       return null;
@@ -136,7 +158,7 @@ class MangaReadingRepository {
       (_local(mangaId, chapterId)?.isRead ?? false);
 
   MangaReadingProgress? get(String mangaId, String chapterId) {
-    final local = _local(mangaId, chapterId);
+    final local = _local(mangaId, chapterId, reuseDecoded: true);
     final cloudRead = _isCloudRead?.call(mangaId, chapterId) ?? false;
     if (!cloudRead) return local;
 

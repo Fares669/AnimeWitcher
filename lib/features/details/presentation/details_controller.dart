@@ -1078,8 +1078,26 @@ class DetailsController extends _$DetailsController {
     await loadEpisodesOnDemand();
     if (!ref.mounted) return;
     final episodes = state.episodes.value;
-    final target = episodes?.firstWhereOrNull((episode) => episode.url == url);
-    if (target != null) state = state.copyWith(targetEpisode: target);
+    if (episodes == null) return;
+    final target = _linkedEpisodeFor(episodes, url);
+    if (target != null && !identical(target, state.targetEpisode)) {
+      state = state.copyWith(targetEpisode: target);
+    }
+  }
+
+  Episode? _linkedEpisodeFor(List<Episode> rows, String url) {
+    // When playback is looking at the same strictly ordered published
+    // snapshot, both paths mean "the first row with this exact URL".
+    final canReuse = identical(rows, _canonicalPlaybackRows);
+    final previous = _linkedPlayback;
+    if (canReuse && previous != null && previous.url == url) {
+      return previous.episode;
+    }
+    final target = rows.firstWhereOrNull((episode) => episode.url == url);
+    if (canReuse && _linkedEpisodeUrl == url) {
+      _linkedPlayback = (url: url, episode: target);
+    }
+    return target;
   }
 
   Future<void> loadEpisodesOnDemand({bool forceReload = false}) async {
@@ -1126,17 +1144,7 @@ class DetailsController extends _$DetailsController {
     var linkedUrl = _linkedEpisodeUrl;
     if (linkedUrl != null &&
         identical(orderedEpisodes, _canonicalPlaybackRows)) {
-      final url = linkedUrl;
-      final previous = _linkedPlayback;
-      if (previous == null || previous.url != url) {
-        _linkedPlayback = (
-          url: url,
-          episode: orderedEpisodes.firstWhereOrNull(
-            (episode) => episode.url == url,
-          ),
-        );
-      }
-      final found = _linkedPlayback?.episode;
+      final found = _linkedEpisodeFor(orderedEpisodes, linkedUrl);
       if (found != null) return found;
       // The deep link is absent from this stable snapshot, but the normal
       // watched-state choice must still be recalculated on each revision.

@@ -1016,15 +1016,21 @@ final class PackageBackgroundDownloaderGateway
     final records = await _mangaChildCandidates(parentTaskId);
     final ids = mangaChildTaskIdsForParentV2(records, parentTaskId);
     if (ids.isEmpty) return;
-    // Paused recovery rows are not active native writers.
-    // ignore: invalid_use_of_visible_for_testing_member
-    final pausedIds = (await _downloader.database.storage.retrieveAllPausedTasks())
-        .map((task) => task.taskId).toSet();
-    final nativeIds = (await _downloader.allTasks(allGroups: true))
-        .map((task) => task.taskId).where((id) => !pausedIds.contains(id)).toSet();
-    // Inspect every matching record, including duplicate IDs under legacy
-    // filenames, without a linear search through all of the chapter's IDs.
+    // Inspect every selected record, including legacy duplicate rows, but
+    // track liveness only for this chapter's IDs in the transient sets.
     final childIds = ids.toSet();
+    // ignore: invalid_use_of_visible_for_testing_member
+    final pausedTasks = await _downloader.database.storage.retrieveAllPausedTasks();
+    final pausedIds = {
+      for (final task in pausedTasks)
+        if (childIds.contains(task.taskId)) task.taskId,
+    };
+    final nativeTasks = await _downloader.allTasks(allGroups: true);
+    final nativeIds = {
+      for (final task in nativeTasks)
+        if (childIds.contains(task.taskId) && !pausedIds.contains(task.taskId))
+          task.taskId,
+    };
     for (final record in records.where((r) => childIds.contains(r.taskId))) {
       final transfer = _downloader.transfers.forId(record.taskId);
       final status = transfer?.status ?? record.status;
@@ -2145,17 +2151,14 @@ Future<DownloadTransportHandle?> reusableMangaPageHandleV2({
   return existing;
 }
 
-/// Maps one AnimeWitcher parent transfer spec to exactly one package task.
-///
-/// A request greater than one maps to one [ParallelDownloadTask] descriptor.
-/// The production gateway may execute that descriptor through durable immutable
-/// ranges on iOS while preserving the same parent task identity.
+final _mangaPageNotificationSuffix = RegExp(r'_p\d{4,}$');
+
+/// Maps one manga page to an ordinary package-owned download task.
 Future<DownloadTask> packageMangaPageTaskForV2(
   MangaChapterPageTaskV2 page, {
   required bool userInitiated,
   bool showRunningNotification = true,
 }) {
-  final parentId = page.taskId.replaceFirst(RegExp(r'_p\d{4,}$'), '');
   return packageTaskForV2(
     DownloadTaskSpecV2(
       taskId: page.taskId,
@@ -2174,7 +2177,8 @@ Future<DownloadTask> packageMangaPageTaskForV2(
               'Downloading manga chapter',
               'Pages are downloading',
             ),
-            groupNotificationId: 'manga_$parentId',
+            groupNotificationId:
+                'manga_${page.taskId.replaceFirst(_mangaPageNotificationSuffix, '')}',
           )
         : null,
     // Manga page children are implementation details, never user notifications.

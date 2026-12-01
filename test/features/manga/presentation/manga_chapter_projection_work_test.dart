@@ -71,8 +71,9 @@ class _Sort extends EpisodeSortAscendingNotifier {
 
 Future<_Progress> _mount(
   WidgetTester tester,
-  List<MangaChapter> chapters,
-) async {
+  List<MangaChapter> chapters, {
+  ValueChanged<MangaChapter>? onDownload,
+}) async {
   final storage = MemoryStorageService();
   final container = ProviderContainer(
     overrides: [
@@ -89,7 +90,9 @@ Future<_Progress> _mount(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
-        home: Scaffold(body: MangaChapterList(chapters: chapters)),
+        home: Scaffold(
+          body: MangaChapterList(chapters: chapters, onDownload: onDownload),
+        ),
       ),
     ),
   );
@@ -110,6 +113,83 @@ Future<void> _downloaded(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Manga row actions do not hash chapters for foreign progress', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1150);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final chapters = _CountedChapterList(50);
+    final first = chapters.first;
+    final last = chapters.last;
+    final launched = <MangaChapter>[];
+    final progress = await _mount(tester, chapters, onDownload: launched.add);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(MangaChapterList)),
+    );
+    final sort = scope.read(episodeSortAscendingProvider.notifier);
+    var hashes = 0;
+    final previous = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0229_CHAPTER_ACTION_HASH') hashes++;
+    };
+    addTearDown(() => debugPrint = previous);
+    final foreign = {
+      'video-1': _status(TaskStatus.running),
+      first.url: _status(TaskStatus.running),
+      last.url: _status(TaskStatus.running),
+    };
+    progress.publish(foreign);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('جارٍ تنزيل الفصل'), findsOneWidget);
+    final cold = hashes;
+    hashes = 0;
+    for (var tick = 1; tick <= 8; tick++) {
+      sort.setAscending(tick.isEven);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('جارٍ تنزيل الفصل'), findsOneWidget);
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0229_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0229_STOCK');
+      previous(
+        'DETAILS0229 logical hashes cold=$cold, eight sort flips=$hashes',
+      );
+      if (stock) {
+        expect(cold, greaterThan(8));
+        expect(hashes, greaterThan(64));
+      } else {
+        expect(cold, 0);
+        expect(hashes, 0);
+      }
+    }
+    final canonical = logicalDownloadIdForMangaChapter(
+      mangaId: first.mangaId,
+      chapterId: first.id,
+    ).value;
+    progress.publish({...foreign, canonical: _status(TaskStatus.paused)});
+    await tester.pumpAndSettle();
+    final own = _row(1);
+    expect(
+      find.descendant(
+        of: own,
+        matching: find.byTooltip('التنزيل متوقف مؤقتًا'),
+      ),
+      findsOneWidget,
+    );
+    progress.publish(foreign);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: own, matching: find.byTooltip('جارٍ تنزيل الفصل')),
+      findsOneWidget,
+    );
+    progress.publish(const {});
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: own, matching: find.byTooltip('تنزيل الفصل')),
+    );
+    expect(launched.single, same(first));
+  });
+
   testWidgets('Manga downloaded filter reuses membership across sort flips', (
     tester,
   ) async {

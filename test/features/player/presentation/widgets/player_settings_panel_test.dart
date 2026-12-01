@@ -468,10 +468,19 @@ class _CountedChoiceSource extends StreamResult {
     required String url,
     required this.rawSource,
     required String quality,
-  }) : super(url: url, source: rawSource, quality: quality);
+  }) : rawQuality = quality,
+       super(url: url, source: rawSource, quality: quality);
 
   final String rawSource;
+  final String rawQuality;
   int reads = 0;
+  int qualityReads = 0;
+
+  @override
+  String get quality {
+    qualityReads++;
+    return rawQuality;
+  }
 
   @override
   String get source {
@@ -481,19 +490,22 @@ class _CountedChoiceSource extends StreamResult {
 }
 
 class _RouteController extends PlayerController {
+  _RouteController({this.initial = active});
+
   static const active = StreamResult(
     url: 'https://offline.test/play',
     source: 'PD (عربي مترجم)',
     quality: '1080p',
   );
+  final StreamResult initial;
   final choices = Completer<List<StreamResult>>();
   final switched = <StreamResult>[];
   int reads = 0;
 
   @override
-  PlayerState build() => const PlayerState(
-    currentStream: active,
-    uiPhase: PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
+  PlayerState build() => PlayerState(
+    currentStream: initial,
+    uiPhase: const PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
   );
 
   @override
@@ -519,55 +531,62 @@ class _RouteMedia extends mk.PlatformPlayer {
   }
 }
 
-void _addPlayerRouteTest() {
-  testWidgets('Arabic production player gear delegates the original source', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final messenger = tester.binding.defaultBinaryMessenger;
-    for (final channel in const [
-      MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
-      MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
-    ]) {
-      messenger.setMockMethodCallHandler(channel, (_) async => null);
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    }
-    final media = mk.Player(platformPlayer: _RouteMedia());
-    addTearDown(media.dispose);
-    final controller = _RouteController();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          playerControllerProvider.overrideWith(() => controller),
-          playerSettingsProvider.overrideWith(_RouteSettings.new),
-        ],
-        child: MaterialApp(
-          theme: ThemeData.dark(),
-          locale: const Locale('ar'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(
-            body: PlayerLtr(
-              child: AnimeWitcherPlayerControls(
-                player: media,
-                platformService: PlayerPlatformService(nativePip: false),
-                title: 'اختبار المشغّل',
-                onBackPointer: () {},
-              ),
+Future<void> _openPlayerQuality(
+  WidgetTester tester,
+  _RouteController controller,
+) async {
+  await tester.binding.setSurfaceSize(const Size(1280, 800));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final messenger = tester.binding.defaultBinaryMessenger;
+  for (final channel in const [
+    MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+    MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+  ]) {
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  }
+  final media = mk.Player(platformPlayer: _RouteMedia());
+  addTearDown(media.dispose);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        playerControllerProvider.overrideWith(() => controller),
+        playerSettingsProvider.overrideWith(_RouteSettings.new),
+      ],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: PlayerLtr(
+            child: AnimeWitcherPlayerControls(
+              player: media,
+              platformService: PlayerPlatformService(nativePip: false),
+              title: 'اختبار المشغّل',
+              onBackPointer: () {},
             ),
           ),
         ),
       ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tapAt(const Offset(250, 350));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
-    await tester.pumpAndSettle();
-    expect(find.byType(PlayerSettingsPanel), findsOneWidget);
-    await tester.tap(find.text('1080p · PD'));
-    await tester.pump();
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tapAt(const Offset(250, 350));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
+  await tester.pumpAndSettle();
+  expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+  await tester.tap(find.text('1080p · PD'));
+  await tester.pump();
+}
+
+void _addPlayerRouteTest() {
+  testWidgets('Arabic production player gear delegates the original source', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
     expect(controller.reads, 1);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     final alternate = _CountedChoiceSource(
@@ -607,5 +626,55 @@ void _addPlayerRouteTest() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(sourceReads, 2);
+  });
+
+  testWidgets('quality rows share the active source match inputs', (
+    tester,
+  ) async {
+    final active = _CountedChoiceSource(
+      url: 'https://offline.test/active',
+      rawSource: 'PD (عربي مدبلج)',
+      quality: '1080p',
+    );
+    final controller = _RouteController(initial: active);
+    await _openPlayerQuality(tester, controller);
+    const target = StreamResult(
+      url: 'https://offline.test/1080',
+      source: ' PD (عربي مدبلج) ',
+      quality: ' 1080 P ',
+    );
+    active
+      ..reads = 0
+      ..qualityReads = 0;
+    controller.choices.complete([
+      target,
+      for (final quality in [1440, 960, 900, 840, 720, 660, 600, 540, 480])
+        StreamResult(
+          url: 'https://offline.test/$quality',
+          source: 'PD (عربي مدبلج)',
+          quality: '${quality}p',
+        ),
+      const StreamResult(
+        url: 'https://offline.test/sub',
+        source: 'SF (عربي مترجم)',
+        quality: '2160p',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    final count = (active.reads, active.qualityReads);
+    debugPrint('PLAYBACK0911_ACTIVE_CHOICE_READS ${count.$1}/${count.$2}');
+    // Without a matching 1080p entry the default would be the subtitle tab,
+    // which is ordered first. The exact whitespace/digit match must prevail.
+    expect(find.text('SF'), findsNothing);
+    expect(find.text('PD'), findsWidgets);
+    expect(find.text('1080p'), findsOneWidget);
+    final targetButton = find.text('PD').at(1); // 1440p then 1080p.
+    await tester.tap(targetButton);
+    await tester.pumpAndSettle();
+    expect(controller.switched, [same(target)]);
+    expect(controller.reads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+    expect(count, (1, 1));
   });
 }

@@ -14,6 +14,8 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_teardown.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
@@ -204,6 +206,40 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
       });
 }
 
+class _ShaderProbeNative extends _ReadinessNative {
+  final reads = <String>[];
+  final shaderWrites = <String>[];
+  bool shadersAccepted = true;
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async {
+    if (property == 'glsl-shaders') shaderWrites.add(value);
+    await super.setProperty(
+      property,
+      value,
+      waitForInitialization: waitForInitialization,
+    );
+  }
+
+  @override
+  Future<String> getProperty(
+    String property, {
+    bool waitForInitialization = true,
+  }) async {
+    reads.add(property);
+    return switch (property) {
+      'current-vo' => 'gpu',
+      'gpu-dumb-mode' => 'no',
+      'glsl-shaders' => shadersAccepted ? (properties[property] ?? '') : '',
+      _ => '',
+    };
+  }
+}
+
 class _Streams extends Fake implements media.PlayerStream {
   _Streams(this.position, this.duration, this.error, this.buffering);
   @override
@@ -312,6 +348,14 @@ class _Extensions extends ExtensionManager {
 class _Settings extends PlayerSettingsNotifier {
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
+
+  void useShaderFixture(String directory) {
+    state = AsyncData(state.requireValue.copyWith(
+      anime4kEnabled: true,
+      anime4kMode: Anime4kMode.a,
+      anime4kShaderDirectory: directory,
+    ));
+  }
 
   @override
   Future<void> setPrefetchNextEpisode(bool val) async {
@@ -910,6 +954,58 @@ void main() {
     debugPrint('PLAYBACK0866_FETCHING_PHASE_PUBLISHES $publishes');
     expect(publishes, 1);
     expect(player.opened, isEmpty);
+  });
+
+  test('clearing an inactive shader pipeline skips acceptance reads', () async {
+    final native = _ShaderProbeNative()..renderer.complete();
+    player.native = native;
+    const url = 'https://video.test/local-fixture.mp4';
+    await controller.init(
+      player: player,
+      item: _item([], type: MultimediaContentType.movie),
+      videoUrl: url,
+      selectedSource: const StreamResult(url: url, source: 'offline'),
+    );
+    await flush();
+    native.reads.clear();
+    native.shaderWrites.clear();
+    for (var i = 0; i < 12; i++) {
+      await controller.applyAnime4kShaders();
+    }
+    final clearReads = native.reads.length;
+    expect(native.shaderWrites, List.filled(12, ''));
+    debugPrint('PLAYBACK0910_EMPTY_SHADER_READS $clearReads');
+
+    final shaderFolder = await testDirectory.createTemp('shader-apply-');
+    for (final name in [
+      'Anime4K_Clamp_Highlights.glsl',
+      'Anime4K_Restore_CNN_M.glsl',
+      'Anime4K_Upscale_CNN_x2_M.glsl',
+      'Anime4K_Upscale_CNN_x2_S.glsl',
+    ]) {
+      File('${shaderFolder.path}/$name')
+          .writeAsStringSync('// deterministic shim, not executed');
+    }
+    final fixture = await const Anime4kShaderLibrary().pipeline(
+      mode: Anime4kMode.a,
+      quality: Anime4kQuality.m,
+      directory: shaderFolder.path,
+    );
+    expect(fixture.files, hasLength(4));
+    (container.read(playerSettingsProvider.notifier) as _Settings)
+        .useShaderFixture(shaderFolder.path);
+    native.reads.clear();
+    native.shaderWrites.clear();
+    await controller.applyAnime4kShaders();
+    expect(native.shaderWrites, [fixture.value]);
+    expect(native.reads, ['current-vo', 'glsl-shaders', 'gpu-dumb-mode']);
+
+    native.shadersAccepted = false;
+    native.reads.clear();
+    await controller.applyAnime4kShaders();
+    expect(native.reads, ['current-vo', 'glsl-shaders']);
+    expect(player.opened, [url]);
+    expect(clearReads, 0);
   });
 
   for (final live in [false, true]) {

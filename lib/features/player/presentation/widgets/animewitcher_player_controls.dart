@@ -584,10 +584,8 @@ class AnimeWitcherPlayerControlsState
         _platformService.updateOrientation(w.toInt(), h.toInt());
       }
     } else {
-      _platformService.updateOrientation(
-        widget.player.state.width,
-        widget.player.state.height,
-      );
+      final video = widget.player.state;
+      _platformService.updateOrientation(video.width, video.height);
     }
     _syncPipSession();
   }
@@ -603,8 +601,9 @@ class AnimeWitcherPlayerControlsState
           return (size.width.round(), size.height.round());
         }
       }
-      final width = widget.player.state.width;
-      final height = widget.player.state.height;
+      final video = widget.player.state;
+      final width = video.width;
+      final height = video.height;
       if (width != null && height != null && width > 0 && height > 0) {
         return (width, height);
       }
@@ -1281,30 +1280,36 @@ class AnimeWitcherPlayerControlsState
     } catch (_) {
       sources = const <StreamResult>[];
     }
+    late final currentSource = current?.source.trim();
+    late final currentQuality = _qualityDigits(current?.quality);
     return [
       for (final group in groupStreamSourcesByQuality(sources))
         for (final source in group.sources)
-          _qualityChoice(controller, current, source, group.qualityLabel),
+          _qualityChoice(
+            controller,
+            source,
+            group.qualityLabel,
+            selected:
+                currentSource != null &&
+                currentSource == source.source.trim() &&
+                currentQuality == _qualityDigits(source.quality),
+          ),
     ];
   }
 
   PlayerPanelChoice _qualityChoice(
     PlayerController controller,
-    StreamResult? current,
     StreamResult source,
-    String qualityLabel,
-  ) {
+    String qualityLabel, {
+    required bool selected,
+  }) {
     final metadata = streamSourceAudioMetadata(source);
     return PlayerPanelChoice(
       label: metadata.serverName.isEmpty ? '—' : metadata.serverName,
       sectionLabel: qualityLabel,
       language: metadata.language,
       audioType: metadata.audioType,
-      selected:
-          current != null &&
-          current.source.trim() == source.source.trim() &&
-          _qualityDigits(current.quality) ==
-              _qualityDigits(source.quality),
+      selected: selected,
       onTap: () async {
         final ok = await controller.switchToSource(source);
         if (!ok && mounted) {
@@ -2150,9 +2155,9 @@ class AnimeWitcherPlayerControlsState
       ),
     );
 
-    // Right-side optional player controls. PiP sits immediately left of
-    // rotate so it lands in the circled slot next to the seek bar.
-    final actions = <Widget>[
+    // The compact row below serves touch and desktop. Build this full
+    // right-side action list only when the TV row actually needs it.
+    late final actions = <Widget>[
       for (final action in chromeActions)
         switch (action) {
           PlayerChromeAction.playbackSpeed => PlayerIconButton(

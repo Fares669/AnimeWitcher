@@ -268,6 +268,45 @@ void main() {
     }
   });
 
+  test('native active ID memo does not hide changes or skip plan release', () async {
+    final persisted = <List<Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'persistNativeQueue') return true;
+          final args = call.arguments as Map;
+          persisted.add(List<Object?>.of(args['transferringTaskIds'] as List));
+          return {'acceptedVersion': args['snapshotVersion'], 'nativePromotionAvailable': true};
+        });
+    var builds = 0, releases = 0;
+    final observer = IosDownloadContinuedProcessingObserverV2(
+      service: DownloadContinuedProcessingService(onSystemCancel: (_) async {}, forceAvailableForTesting: true),
+      nativeBackgroundPlans: () { builds++; return const []; },
+      releaseNativeBackgroundOffers: () => releases++,
+    );
+    final first = _terminalProgressRecord();
+    final second = first.copyWith(logicalId: const DownloadLogicalId('second'), taskId: 'second');
+    final replacement = first.copyWith(taskId: 'first-replacement', generation: 2);
+    Future<void> run(LogicalDownloadRecordV2 row) => observer.observe(row, DownloadTransportSnapshot(
+      taskId: row.taskId, status: DownloadTransportStatus.running, progress: .5,
+    ));
+    try {
+      await run(first);
+      await run(first);
+      await run(second);
+      await run(replacement);
+      await run(replacement);
+      expect(persisted, [
+        [first.taskId],
+        [first.taskId, second.taskId],
+        [replacement.taskId, second.taskId],
+      ]);
+      expect(builds, 5);
+      expect(releases, 5);
+    } finally {
+      await observer.dispose();
+    }
+  });
+
   test('withdrawal invalidates an identical cached native plan after rejected pause', () async {
     final checkpoints = <Map<Object?, Object?>>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

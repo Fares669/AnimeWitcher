@@ -17,9 +17,11 @@ Future<Uint8List> readAnimeWitcherAccountImage(PlatformFile selection) async {
   final knownLength = selection.lengthSync();
   if (knownLength != null && knownLength > _maxBytes) throw _tooLarge;
   final Uint8List raw;
-  if (knownLength == null || knownLength <= 0) {
-    // Content-provider length can be unknown. Stop receiving as soon as the
-    // input crosses the cap rather than allocating the entire stream.
+  if (knownLength == null ||
+      knownLength <= 0 ||
+      selection.uri.scheme == 'content') {
+    // A provider can return an unknown or outdated length. Stop at the cap
+    // without materializing its full stream, even if metadata was positive.
     final buffer = BytesBuilder(copy: false);
     await for (final bytes in selection.readAsByteStream()) {
       if (bytes.length > _maxBytes - buffer.length) throw _tooLarge;

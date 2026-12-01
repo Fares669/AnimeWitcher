@@ -31,6 +31,7 @@ class MangaHomeScreen extends ConsumerStatefulWidget {
 
 class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   List<MangaLatestChapter> _latest = const <MangaLatestChapter>[];
+  SliverToBoxAdapter? _latestRail;
   List<MultimediaItem> _popular = const <MultimediaItem>[];
   bool _loading = false;
   bool _failed = false;
@@ -99,7 +100,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
             : null;
         if (!isCurrent()) return;
         final items = prefetched ?? await loadMangaHomeLatest(provider);
-        if (isCurrent()) setState(() => _latest = items);
+        if (isCurrent()) {
+          setState(() {
+            _latest = items;
+            _latestRail = null;
+          });
+        }
       } catch (_) {}
     }
 
@@ -230,7 +236,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
               ),
             ),
             if (_latest.isNotEmpty)
-              SliverToBoxAdapter(
+              _latestRail ??= SliverToBoxAdapter(
                 child: LatestMangaChaptersSection(
                   title: 'فصول جديدة',
                   items: _latest,

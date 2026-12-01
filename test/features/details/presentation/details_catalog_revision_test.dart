@@ -533,8 +533,11 @@ void main() {
       'C24_DETAILS_EXTRA related=${relatedProbe.count} '
       'similar=${similarProbe.count} frames=$similarFrame,$before,$after',
     );
-    expect(relatedProbe.count, updates * 72);
-    expect(similarProbe.count, updates * 96);
+    // The title-specific snapshots are unchanged by trailer metadata.
+    // These updates preserve the first projected rows without rescanning
+    // either raw source; replacing Related below still invalidates both.
+    expect(relatedProbe.count, 0);
+    expect(similarProbe.count, 0);
 
     // A Related replacement must still immediately affect Similar exclusion.
     detail.publishRelated([original, ...related.sublist(4)]);

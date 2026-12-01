@@ -3,6 +3,65 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'different sidebar panes update just the old and new selected rows',
+    (tester) async {
+      tester.view.physicalSize = const Size(1260, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final seen = <int>[];
+      final labels = [for (var row = 0; row < 12; row++) 'Destination $row'];
+      final groups = [
+        for (var group = 0; group < 2; group++)
+          MoreDestinationGroup(
+            heading: 'Group $group',
+            items: [
+              for (var row = group * 6; row < (group + 1) * 6; row++)
+                MoreDestination(
+                  icon: Icons.settings,
+                  label: labels[row],
+                  builder: (_) {
+                    seen.add(row);
+                    return Text('Panel content $row');
+                  },
+                ),
+            ],
+          ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MoreSidebarShell(
+              groups: groups,
+              header: const Text('Account'),
+            ),
+          ),
+        ),
+      );
+      List<Text> snapshot() => [
+        for (final label in labels) tester.widget<Text>(find.text(label)),
+      ];
+      var previous = snapshot();
+      var replacements = 0;
+      for (final destination in [3, 7, 0]) {
+        await tester.tap(find.text(labels[destination]).hitTestable());
+        await tester.pumpAndSettle();
+        final current = snapshot();
+        for (var index = 0; index < current.length; index++) {
+          if (!identical(previous[index], current[index])) replacements++;
+        }
+        expect(find.text('Panel content $destination'), findsOneWidget);
+        previous = current;
+      }
+      debugPrint(
+        'NAV0755 terminal_switches=3 row_replacements=$replacements pane_builds=${seen.length}',
+      );
+      expect(seen, [0, 3, 7, 0]);
+      expect(replacements, 6);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('the selected sidebar pane does not rebuild on reselection', (
     tester,
   ) async {

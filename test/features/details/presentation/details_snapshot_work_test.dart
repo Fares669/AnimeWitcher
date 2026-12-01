@@ -463,6 +463,43 @@ void main() {
     expect(watch.updates.last, orderedEquals(partial));
   });
   test(
+    'explicit repeated Details links reuse the resolved episode row',
+    () async {
+      final container = _container(_Downloads(), _Watch(), _Files());
+      final reads = _Reads();
+      final episodes = [
+        for (var i = 1; i <= 1600; i++) _SelectionEpisode(i, reads),
+      ];
+      final item = _title(episodes);
+      final controller = detailsControllerProvider(item.url);
+      addTearDown(container.listen(controller, (_, _) {}).close);
+      final notifier = container.read(controller.notifier);
+      await notifier.loadDetails(item);
+
+      await notifier.loadLinkedEpisode('episode://1600');
+      expect(container.read(controller).targetEpisode, same(episodes.last));
+      reads.count = 0;
+      final before = container.read(controller);
+      for (var index = 0; index < 8; index++) {
+        await notifier.loadLinkedEpisode('episode://1600');
+        expect(container.read(controller).targetEpisode, same(episodes.last));
+      }
+      debugPrint('DETAILS0230 explicit repeated link URL reads=${reads.count}');
+      const stock = bool.fromEnvironment('AW_CYCLE0230_STOCK');
+      expect(reads.count, stock ? 12800 : 0);
+      if (!stock) expect(container.read(controller), same(before));
+
+      await notifier.loadLinkedEpisode('episode://1300');
+      expect(container.read(controller).targetEpisode, same(episodes[1299]));
+      await notifier.loadLinkedEpisode('episode://not-on-this-page');
+      for (var index = 0; index < 3; index++) {
+        await notifier.loadLinkedEpisode('episode://not-on-this-page');
+      }
+      expect(container.read(controller).targetEpisode, same(episodes[1299]));
+    },
+  );
+
+  test(
     'Details deep link is resolved once on a stable canonical catalog',
     () async {
       final watch = _Watch();

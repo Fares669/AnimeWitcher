@@ -99,6 +99,18 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     });
   }
 
+  bool _sameNewsPayload(NewsItem? previous, NewsItem current) =>
+      identical(previous, current) ||
+      (previous != null &&
+          previous.runtimeType == NewsItem &&
+          current.runtimeType == NewsItem &&
+          previous.title == current.title &&
+          previous.imageUrl == current.imageUrl &&
+          previous.newsUrl == current.newsUrl &&
+          previous.animeId == current.animeId &&
+          previous.docRef == current.docRef &&
+          previous.publishedAt == current.publishedAt);
+
   Future<void> _loadPreview() async {
     final token = _request = Object();
     final load = widget.loadPage;
@@ -118,14 +130,20 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
         );
       }
       if (!mounted || !identical(_request, token)) return;
+      var visibleChanged = false;
       for (final article in page.items) {
+        final previous = articles[article.id];
+        if (!visibleChanged && !_sameNewsPayload(previous, article)) {
+          visibleChanged = true;
+        }
+        // View All receives the latest article objects and cursor, even when
+        // repeated equivalent records did not force the visible rail to build.
         articles[article.id] = article;
       }
       final canContinue = page.hasMore && page.nextOffset > offset;
       // This loop only continues while View All is still hidden. Empty
-      // continuation pages can advance the cursor without publishing an
-      // unchanged rail, including when a final empty page ends lookahead.
-      if (_preview == null || page.items.isNotEmpty) {
+      // pages or equivalent copies can advance the cursor without republishing.
+      if (_preview == null || visibleChanged) {
         setState(() {
           _preview = ProviderNewsPage(
             items: articles.values.toList(growable: false),

@@ -431,6 +431,8 @@ final class IosDownloadContinuedProcessingObserverV2
   bool _deferSystemRequestUntilForeground = false;
   bool _disposed = false;
   String? _nativeQueueSignature;
+  ({List<String> ids, String signature}) _activeNativeIds =
+      (ids: const [], signature: '');
   String? _lastEpisodeDisplayPath;
   String? _lastEpisodeDisplayName;
 
@@ -521,15 +523,21 @@ final class IosDownloadContinuedProcessingObserverV2
         _outstanding.remove(logicalId);
     }
 
-    final presentableActive = _outstanding.values
-        .where(_isPackageOwnedActive)
-        .toList(growable: false);
+    final presentableActive = <_ContinuedEntryV2>[];
+    var hasActiveManga = false;
+    var episodeSpeed = 0.0;
+    for (final active in _outstanding.values) {
+      if (!_isPackageOwnedActive(active)) continue;
+      presentableActive.add(active);
+      if (active.record.mediaKind == DownloadMediaKind.mangaChapter) {
+        hasActiveManga = true;
+      } else {
+        episodeSpeed += _speedBytesPerSecond(active.snapshot);
+      }
+    }
     // One total for the whole session: the strip and the iOS task show the
     // bandwidth all active downloads are pulling together, never a
     // per-download speed.
-    final hasActiveManga = presentableActive.any(
-      (active) => active.record.mediaKind == DownloadMediaKind.mangaChapter,
-    );
     if (hasActiveManga) {
       _mangaSpeedTimer ??= Timer.periodic(
         const Duration(seconds: 1),
@@ -541,14 +549,7 @@ final class IosDownloadContinuedProcessingObserverV2
       _lastMangaSpeedBytesPerSecond = 0;
     }
     final totalSpeedBytesPerSecond =
-        (hasActiveManga ? _lastMangaSpeedBytesPerSecond : 0.0) +
-        presentableActive
-            .where((active) =>
-                active.record.mediaKind != DownloadMediaKind.mangaChapter)
-            .fold<double>(
-              0,
-              (sum, active) => sum + _speedBytesPerSecond(active.snapshot),
-            );
+        (hasActiveManga ? _lastMangaSpeedBytesPerSecond : 0.0) + episodeSpeed;
 
     if (snapshot.status == DownloadTransportStatus.complete &&
         (_sessionActive || _sessionMembers.contains(logicalId))) {
@@ -702,12 +703,11 @@ final class IosDownloadContinuedProcessingObserverV2
         plans = planProvider();
       }
 
-      final activeTaskIds = <String>[
-        for (final active in activeEntries) active.snapshot.taskId,
-      ];
+      final (:ids, signature: activeIdSignature) =
+          _activeNativeQueueIds(activeEntries);
       final signature = activeEntries.isEmpty
           ? 'clear:${current.snapshot.taskId}:${paused ? 'paused' : 'idle'}'
-          : 'active:${_nativePlanSignature(plans)}:${activeTaskIds.join(',')}:control${DownloadContinuedProcessingService.nativeQueueControlGeneration}';
+          : 'active:${_nativePlanSignature(plans)}:$activeIdSignature:control${DownloadContinuedProcessingService.nativeQueueControlGeneration}';
       final pageSignature = current.record.mediaKind == DownloadMediaKind.mangaChapter
           ? '$signature:${current.snapshot.taskId}:${current.snapshot.completedPages}:${current.snapshot.totalPages}'
           : signature;
@@ -727,6 +727,9 @@ final class IosDownloadContinuedProcessingObserverV2
       final transferredBytes =
           snapshot.transferredBytes ??
           (record.mediaKind != DownloadMediaKind.mangaChapter && totalBytes > 0 ? (totalBytes * snapshot.progress).round() : 0);
+      // A caller-supplied service may keep or edit its payload. The memo's
+      // list stays owned here, and only actual publishes need a copy.
+      final activeTaskIds = List<String>.of(ids);
       final accepted = await _service.persistNativeQueue(
         maxConcurrent: maxConcurrent,
         waiters: const <Map<String, Object>>[],
@@ -774,6 +777,22 @@ final class IosDownloadContinuedProcessingObserverV2
       // background promotion, preventing duplicate writers.
       _releaseNativeBackgroundOffers?.call();
     }
+  }
+
+  ({List<String> ids, String signature}) _activeNativeQueueIds(
+    List<_ContinuedEntryV2> entries,
+  ) {
+    final cached = _activeNativeIds;
+    if (cached.ids.length == entries.length) {
+      var index = 0;
+      while (index < entries.length &&
+          cached.ids[index] == entries[index].snapshot.taskId) {
+        index++;
+      }
+      if (index == entries.length) return cached;
+    }
+    final ids = <String>[for (final entry in entries) entry.snapshot.taskId];
+    return _activeNativeIds = (ids: ids, signature: ids.join(','));
   }
 
   String _nativePlanSignature(List<Map<String, Object>> plans) {
@@ -908,6 +927,7 @@ final class IosDownloadContinuedProcessingObserverV2
     _deferSystemRequestUntilForeground = false;
     _sessionActive = false;
     _nativeQueueSignature = null;
+    _activeNativeIds = (ids: const [], signature: '');
     _lastEpisodeDisplayPath = null;
     _lastEpisodeDisplayName = null;
     _sessionMembers.clear();

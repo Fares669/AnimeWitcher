@@ -169,6 +169,72 @@ void main() {
     return source;
   }
 
+  testWidgets('Manga Home retains latest rail while popular results reload', (
+    tester,
+  ) async {
+    final source = await pumpPage(tester);
+    await tester.pumpAndSettle();
+    final rail = find.byType(LatestMangaChaptersSection);
+    final before = tester.widget<LatestMangaChaptersSection>(rail);
+    expect(before.items.single.manga.title, 'Fresh Chapter Manga');
+    expect((source.latestCalls, source.popularCalls), (1, 1));
+
+    source.pendingPopular = Completer<ProviderMediaPage>();
+    source.pendingLatest = Completer<MangaLatestChapterPage>();
+    final refresh = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    unawaited(refresh.show());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect((source.latestCalls, source.popularCalls), (2, 2));
+
+    final busy = tester.widget<LatestMangaChaptersSection>(rail);
+    source.pendingPopular!.complete(
+      ProviderMediaPage(
+        items: [_manga('Replaced most read manga')],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Replaced most read manga'), findsWidgets);
+    final settledPopular = tester.widget<LatestMangaChaptersSection>(rail);
+    final replacements =
+        (identical(before, busy) ? 0 : 1) +
+        (identical(busy, settledPopular) ? 0 : 1);
+    debugPrint(
+      'NAV0757 popular_refresh_latest_replacements=$replacements latest_calls=${source.latestCalls} popular_calls=${source.popularCalls}',
+    );
+    expect(replacements, 0);
+    expect(settledPopular.items.single.manga.title, 'Fresh Chapter Manga');
+
+    source.pendingLatest!.complete(
+      MangaLatestChapterPage(
+        items: [
+          MangaLatestChapter(
+            manga: _manga('Replaced latest manga'),
+            chapter: const MangaChapter(
+              id: 'c2',
+              mangaId: 'm2',
+              url: '',
+              name: 'الفصل 2',
+            ),
+          ),
+        ],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final current = tester.widget<LatestMangaChaptersSection>(rail);
+    expect(current, isNot(same(settledPopular)));
+    expect(current.items.single.manga.title, 'Replaced latest manga');
+    expect(find.text('Replaced latest manga'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Manga opening an in-flight warmup resolves its registry once', (
     tester,
   ) async {

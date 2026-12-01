@@ -40,8 +40,8 @@ class ImageUtils {
   /// Orientation only needs the first decoded frame. Keep that valid frame
   /// in ImageCache, but not the native decoder and its encoded source.
   @visibleForTesting
-  static ui.Codec releaseStaticProbeCodecAfterFrame(ui.Codec codec) =>
-      codec.frameCount == 1 ? _StaticOrientationCodec(codec) : codec;
+  static ui.Codec releaseProbeCodecAfterFirstFrame(ui.Codec codec) =>
+      _OrientationFirstFrameCodec(codec);
 
   static Future<bool> _probeOrientation(String url) {
     final completer = Completer<bool>();
@@ -111,7 +111,7 @@ class _PosterOrientationProbe extends ImageProvider<_PosterOrientationProbe> {
         getTargetSize: (width, height) =>
             ui.TargetImageSize(width: width > height ? 2 : 1, height: 1),
       );
-      return ImageUtils.releaseStaticProbeCodecAfterFrame(codec);
+      return ImageUtils.releaseProbeCodecAfterFirstFrame(codec);
     });
     stream.addEphemeralErrorListener(
       (_, _) => scheduleMicrotask(() => imageCache.evict(key)),
@@ -127,10 +127,11 @@ class _PosterOrientationProbe extends ImageProvider<_PosterOrientationProbe> {
   int get hashCode => Object.hash(_PosterOrientationProbe, source);
 }
 
-/// The pinned image stream never requests a second frame once a static image
-/// is published. If its first decode fails, retain normal error/retry behavior.
-class _StaticOrientationCodec implements ui.Codec {
-  _StaticOrientationCodec(this._delegate);
+/// Only private orientation markers use this codec, never displayed artwork.
+/// All frames share one canvas size; don't retain an animated source or decode
+/// more frames after a usable marker is cached. Keep normal first-frame errors.
+class _OrientationFirstFrameCodec implements ui.Codec {
+  _OrientationFirstFrameCodec(this._delegate);
 
   ui.Codec? _delegate;
 

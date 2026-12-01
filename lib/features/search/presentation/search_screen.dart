@@ -159,7 +159,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // Search results and their overlay only depend on the text.
     if (!mounted || text == _fieldText.value) return;
     _fieldText.value = text;
-    setState(() {});
   }
 
   void _requestSearchFocus() {
@@ -720,18 +719,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _searchBody({
     bool withFilterChips = false,
     required double topInset,
-  }) => Consumer(
-    builder: (context, bodyRef, _) => _buildBody(
-      context,
-      bodyRef,
-      withFilterChips: withFilterChips,
-      topInset: topInset,
-    ),
+  }) => ValueListenableBuilder<String>(
+    valueListenable: _fieldText,
+    builder: (context, fieldText, _) {
+      final trimmedInput = fieldText.trim();
+      return Consumer(
+        builder: (context, bodyRef, _) => _buildBody(
+          context,
+          bodyRef,
+          trimmedInput: trimmedInput,
+          withFilterChips: withFilterChips,
+          topInset: topInset,
+        ),
+      );
+    },
   );
 
   Widget _buildBody(
     BuildContext context,
     WidgetRef bodyRef, {
+    required String trimmedInput,
     bool withFilterChips = false,
     double topInset = 0,
     bool behindPanel = false,
@@ -788,14 +795,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (!showSuggestions &&
         !behindPanel &&
         domain != SearchDomain.characters &&
-        _controller.text.trim().isNotEmpty &&
+        trimmedInput.isNotEmpty &&
         (phone
-            ? bodyRef.watch(searchQueryProvider).trim() !=
-                  _controller.text.trim()
+            ? bodyRef.watch(searchQueryProvider).trim() != trimmedInput
             : bodyRef.watch(searchQueryProvider).isEmpty)) {
       final base = _buildBody(
         context,
         bodyRef,
+        trimmedInput: trimmedInput,
         withFilterChips: withFilterChips,
         topInset: topInset,
         behindPanel: true,
@@ -839,6 +846,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           _buildBody(
             context,
             bodyRef,
+            trimmedInput: trimmedInput,
             withFilterChips: withFilterChips,
             topInset: topInset,
             behindPanel: true,
@@ -896,7 +904,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         return belowHeader(_buildSearchError(context));
       }
       if (state.characters.isEmpty) {
-        return belowHeader(_buildEmptyState(context, bodyRef));
+        return belowHeader(_buildEmptyState(context, bodyRef, trimmedInput));
       }
 
       return _buildResultsScroll([
@@ -911,7 +919,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     if (domain == SearchDomain.all) {
-      return _buildAllBody(context, bodyRef, state, topInset: topInset);
+      return _buildAllBody(
+        context,
+        bodyRef,
+        state,
+        trimmedInput: trimmedInput,
+        topInset: topInset,
+      );
     }
 
     final hasResults = state.results.any((entry) => entry.results.isNotEmpty);
@@ -922,7 +936,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return belowHeader(_buildSearchError(context));
     }
     if (!hasResults) {
-      return belowHeader(_buildEmptyState(context, bodyRef));
+      return belowHeader(_buildEmptyState(context, bodyRef, trimmedInput));
     }
 
     return _buildResultsScroll([
@@ -985,6 +999,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     BuildContext context,
     WidgetRef bodyRef,
     SearchAggregateState state, {
+    required String trimmedInput,
     required double topInset,
   }) {
     final hasAny =
@@ -1005,7 +1020,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (!hasAny && state.errorMessage != null) {
       return clearOfHeader(_buildSearchError(context));
     }
-    if (!hasAny) return clearOfHeader(_buildEmptyState(context, bodyRef));
+    if (!hasAny)
+      return clearOfHeader(_buildEmptyState(context, bodyRef, trimmedInput));
 
     final limit = _allSectionLimit(context);
     // The results are laid out left to right, the way posters read; the
@@ -1197,11 +1213,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildEmptyState(BuildContext context, WidgetRef bodyRef) {
+  Widget _buildEmptyState(
+    BuildContext context,
+    WidgetRef bodyRef,
+    String trimmedInput,
+  ) {
     final query = bodyRef.watch(searchQueryProvider);
-    final isInputEmpty = _controller.text.trim().isEmpty;
-
-    if (query.isEmpty || isInputEmpty) {
+    if (query.isEmpty || trimmedInput.isEmpty) {
       return _buildSearchInvitation(context);
     }
     return Center(

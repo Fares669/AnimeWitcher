@@ -133,6 +133,7 @@ class _RankingPageState extends State<_RankingPage>
   final List<MultimediaItem> _items = <MultimediaItem>[];
   Set<String>? _appendKeys;
   late final ValueNotifier<bool> _tabTickerEnabled;
+  int _loadGeneration = 0;
   int _nextOffset = 0;
   bool _hasMore = true;
   bool _initialLoading = true;
@@ -230,20 +231,22 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   Future<void> _loadInitial() async {
-    if (mounted) {
-      setState(() {
-        _initialLoading = true;
-        _initialError = null;
-        _loadMoreError = null;
-      });
-    }
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
+    setState(() {
+      _initialLoading = true;
+      // A fresh first page supersedes any append already in flight.
+      _loadingMore = false;
+      _initialError = null;
+      _loadMoreError = null;
+    });
     try {
       final page = await widget.loadPage(
         widget.ranking,
         offset: 0,
         limit: _pageSize,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _replaceItems(page.items);
         _nextOffset = page.nextOffset;
@@ -252,7 +255,7 @@ class _RankingPageState extends State<_RankingPage>
       });
       _maybeFillViewport();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _initialLoading = false;
         _initialError = error;
@@ -262,6 +265,7 @@ class _RankingPageState extends State<_RankingPage>
 
   Future<void> _loadMore() async {
     if (_initialLoading || _loadingMore || !_hasMore) return;
+    final generation = _loadGeneration;
     final requestedOffset = _nextOffset;
     setState(() {
       _loadingMore = true;
@@ -273,7 +277,7 @@ class _RankingPageState extends State<_RankingPage>
         offset: requestedOffset,
         limit: _pageSize,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       final nextOffset = page.nextOffset > requestedOffset
           ? page.nextOffset
           : requestedOffset + _pageSize;
@@ -286,7 +290,7 @@ class _RankingPageState extends State<_RankingPage>
       });
       _maybeFillViewport();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loadingMore = false;
         _loadMoreError = error;

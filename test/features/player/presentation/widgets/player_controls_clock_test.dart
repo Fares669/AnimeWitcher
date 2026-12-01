@@ -18,6 +18,7 @@ import 'package:animewitcher/features/player/presentation/widgets/skip_segment_o
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/l10n/generated/app_localizations_ar.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrintSynchronously;
@@ -122,6 +123,8 @@ class _Controller extends PlayerController {
       nextEpisodeRuntime: 1400 + number,
     );
   }
+
+  void publishTitle(String title) => state = state.copyWith(playerTitle: title);
 
   void publishSubtitleInventory(List<SubtitleFile> subtitles) {
     state = state.copyWith(externalSubtitles: subtitles);
@@ -239,6 +242,57 @@ class _FixtureMediaKit extends mk.PlatformPlayer {
   }
 }
 
+class _ReadCountMediaKit extends _FixtureMediaKit {
+  int? _reads;
+
+  int get reads => _reads ?? 0;
+  set reads(int value) => _reads = value;
+
+  @override
+  mk.PlayerState get state {
+    _reads = reads + 1;
+    return super.state;
+  }
+
+  @override
+  set state(mk.PlayerState value) => super.state = value;
+
+  // Native metadata callbacks consume the stored pair, not the event scalar.
+  void reportDimensions(int width, int height, {required bool widthEvent}) {
+    super.state = super.state.copyWith(width: width, height: height);
+    if (widthEvent) {
+      widthController.add(width);
+    } else {
+      heightController.add(height);
+    }
+  }
+}
+
+class _CountChromeTranslations extends AppLocalizationsAr {
+  int fullscreenReads = 0;
+
+  @override
+  String get fullscreen {
+    fullscreenReads++;
+    return super.fullscreen;
+  }
+}
+
+class _ChromeTranslationsDelegate extends LocalizationsDelegate<AppLocalizations> {
+  const _ChromeTranslationsDelegate(this.translations);
+  final AppLocalizations translations;
+
+  @override
+  bool isSupported(Locale locale) => locale.languageCode == 'ar';
+
+  @override
+  Future<AppLocalizations> load(Locale locale) async => translations;
+
+  @override
+  bool shouldReload(covariant _ChromeTranslationsDelegate old) =>
+      !identical(old.translations, translations);
+}
+
 class _CountedSegments extends ListBase<SkipSegment> {
   _CountedSegments(this.rows);
   final List<SkipSegment> rows;
@@ -343,6 +397,7 @@ Future<void> _mount(
   FocusNode? rootFocus,
   bool tv = false,
   PlayerPlatformService? platformService,
+  LocalizationsDelegate<AppLocalizations>? translations,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
@@ -371,7 +426,10 @@ Future<void> _mount(
       ],
       child: MaterialApp(
         theme: ThemeData(splashFactory: InkRipple.splashFactory),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: [
+          ?translations,
+          ...AppLocalizations.localizationsDelegates,
+        ],
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: rootFocus == null
@@ -575,6 +633,77 @@ void main() {
       await tester.pump();
       expect(find.text('-1:37 / 2:00'), findsOneWidget);
       expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('MediaKit dimensions share one state snapshot per event', (
+    tester,
+  ) async {
+    final source = _ReadCountMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final orientation = _OrientationRecorder();
+    try {
+      await _mount(tester, player, _Controller(), platformService: orientation);
+      orientation.sizes.clear();
+      source.reads = 0;
+      for (var index = 0; index < 20; index++) {
+        source.reportDimensions(
+          1600 + index,
+          900 + index,
+          widthEvent: index.isEven,
+        );
+        await tester.idle();
+        await tester.pump();
+      }
+      final reads = source.reads;
+      debugPrintSynchronously('PLAYBACK0912_MEDIAKIT_SIZE_READS $reads');
+      expect(orientation.sizes, [
+        for (var index = 0; index < 20; index++) (1600 + index, 900 + index),
+      ]);
+      source.reportDimensions(720, 1280, widthEvent: true);
+      await tester.idle();
+      await tester.pump();
+      expect(orientation.sizes.last, (720, 1280));
+      expect(reads, 20);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('compact chrome does not construct hidden TV action buttons', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller();
+    final strings = _CountChromeTranslations();
+    try {
+      await _mount(
+        tester,
+        player,
+        controller,
+        translations: _ChromeTranslationsDelegate(strings),
+      );
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      expect(AppLocalizations.of(tester.element(controls)), same(strings));
+      expect(find.byTooltip(strings.fullscreen), findsOneWidget);
+      strings.fullscreenReads = 0;
+      for (var i = 0; i < 20; i++) {
+        controller.publishTitle('Action row preview $i');
+        await tester.pump();
+      }
+      final reads = strings.fullscreenReads;
+      debugPrintSynchronously('PLAYBACK0913_FULLSCREEN_LABEL_CALLS $reads');
+      expect(find.text('Action row preview 19'), findsOneWidget);
+      expect(find.byTooltip(strings.fullscreen), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('playerSettingsButton')), findsOneWidget);
+      expect(reads, 20);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
@@ -1521,6 +1650,74 @@ void main() {
       );
       const stock = bool.fromEnvironment('C25_STOCK');
       expect(counts, stock ? [16, 16] : [0, 0]);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('paused metadata reuses its exact trailing show deadline', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller(
+      multimediaItem: MultimediaItem(
+        title: 'Paused synopsis fixture',
+        url: 'local:pause',
+        posterUrl: '',
+      ),
+    );
+    final scrim = find.byType(PlayerMetadataScrim);
+    final title = find.descendant(
+      of: scrim,
+      matching: find.text('Paused synopsis fixture'),
+    );
+    try {
+      await _mount(tester, player, controller);
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      expect(title, findsNothing);
+      final state = tester.state<PlayerMetadataScrimState>(scrim);
+      final allocations = <Duration>[];
+      await runZoned(
+        () async {
+          for (var i = 0; i < 20; i++) {
+            await tester.pump(const Duration(milliseconds: 10));
+            state.resetSchedule();
+          }
+          await tester.pump(const Duration(milliseconds: 7999));
+          expect(title, findsNothing);
+          await tester.pump(const Duration(milliseconds: 1));
+          await tester.pumpAndSettle();
+          expect(title, findsOneWidget);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            if (delay == const Duration(seconds: 8) ||
+                delay == const Duration(milliseconds: 200)) {
+              allocations.add(delay);
+            }
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+      // The initial real pause happened outside the recording zone, so
+      // count only the repeated resets. Candidate rearm may belong to the
+      // original timer's zone, not the zone issuing resetSchedule.
+      final fullDelay = allocations.where((d) => d.inSeconds == 8).length;
+      debugPrintSynchronously('PLAYBACK0914_SCRIM_FULL_TIMERS $fullDelay');
+      source.setPlaying(true);
+      await tester.idle();
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 9));
+      expect(fullDelay, 0);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();

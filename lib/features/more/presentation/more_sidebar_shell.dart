@@ -112,6 +112,36 @@ class MoreSidebarShell extends StatefulWidget {
 class _MoreSidebarShellState extends State<MoreSidebarShell> {
   late int _group = widget.initialGroup;
   late int _item = widget.initialItem;
+  final _sidebarRows = <(int, int), _SidebarRow>{};
+
+  @override
+  void didUpdateWidget(covariant MoreSidebarShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.groups, widget.groups)) _sidebarRows.clear();
+  }
+
+  _SidebarRow _row(int group, int item) {
+    final key = (group, item);
+    final destination = widget.groups[group].items[item];
+    final selected = _group == group && _item == item;
+    final current = _sidebarRows[key];
+    if (current != null &&
+        identical(current.destination, destination) &&
+        current.selected == selected) {
+      return current;
+    }
+    return _sidebarRows[key] = _SidebarRow(
+      destination: destination,
+      selected: selected,
+      onTap: () {
+        if (_group == group && _item == item) return;
+        setState(() {
+          _group = group;
+          _item = item;
+        });
+      },
+    );
+  }
 
   MoreDestination? get _selected {
     if (_group >= widget.groups.length) return null;
@@ -148,17 +178,7 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
                   ),
                 ),
                 for (var i = 0; i < widget.groups[g].items.length; i++)
-                  _SidebarRow(
-                    destination: widget.groups[g].items[i],
-                    selected: g == _group && i == _item,
-                    onTap: () {
-                      if (_group == g && _item == i) return;
-                      setState(() {
-                        _group = g;
-                        _item = i;
-                      });
-                    },
-                  ),
+                  _row(g, i),
               ],
             ],
           ),

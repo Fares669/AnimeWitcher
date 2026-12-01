@@ -74,6 +74,79 @@ class _FixtureCatalog extends AnimeWitcherNativeProvider {
 }
 
 void main() {
+  testWidgets('equivalent nonempty lookahead news keeps the rail stable', (
+    tester,
+  ) async {
+    final requests = [
+      for (var i = 0; i <= 10; i++) Completer<ProviderNewsPage>(),
+    ];
+    final offsets = <int>[];
+    await tester.pumpWidget(
+      _app(
+        DetailsAnimeNewsSection(
+          animeId: 'dup',
+          animeTitle: 'عنوان الاختبار',
+          loadPage: (offset) {
+            offsets.add(offset);
+            return requests[offset ~/ 10].future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    requests.first.complete(_page('dup', count: 10, more: true));
+    await tester.pumpAndSettle();
+    final section = find.byType(NewsSection);
+    expect(tester.widget<NewsSection>(section).items.first.title, 'dup-0');
+    expect(find.text('عرض الكل'), findsNothing);
+    var rebuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is NewsSection) rebuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    List<NewsItem> lastDuplicates = const [];
+    for (var i = 1; i <= 8; i++) {
+      lastDuplicates = _page('dup', count: 2, more: true).items;
+      requests[i].complete(
+        ProviderNewsPage(
+          items: lastDuplicates,
+          nextOffset: (i + 1) * 10,
+          hasMore: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('عرض الكل'), findsNothing);
+    }
+    debugPrint('DETAILS0231 equivalent nonempty news rebuilds=$rebuilds');
+    const stock = bool.fromEnvironment('AW_CYCLE0231_STOCK');
+    expect(rebuilds, stock ? 8 : 0);
+
+    const edited = NewsItem(
+      id: 'dup-0',
+      title: 'Revised story title',
+      imageUrl: '',
+      newsUrl: 'https://example.test/dup-0',
+      animeId: 'dup',
+    );
+    requests[9].complete(
+      const ProviderNewsPage(items: [edited], nextOffset: 100, hasMore: true),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<NewsSection>(section).items.first, same(edited));
+    expect(find.text('عرض الكل'), findsNothing);
+    requests[10].complete(_page('dup', offset: 100));
+    await tester.pumpAndSettle();
+    expect(offsets, [for (var i = 0; i <= 10; i++) i * 10]);
+    await tester.tap(find.text('عرض الكل'));
+    await tester.pumpAndSettle();
+    final list = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+    expect(list.initialItems, hasLength(11));
+    expect(list.initialItems.first, same(edited));
+    expect(list.initialItems[1], same(lastDuplicates[1]));
+    expect(list.initialNextOffset, 110);
+    expect(list.initialHasMore, isFalse);
+  });
+
   testWidgets(
     'visible news rail does not rebuild for empty continuation pages',
     (tester) async {
