@@ -215,6 +215,21 @@ void main() {
     expect(backend.values, isEmpty);
   });
 
+  test('refresh ranking keeps first equal-quality playable source', () async {
+    final provider = _FakeProvider(sources: const [
+      StreamResult(url: '/wrong-source', source: 'Server B', quality: '1080p'),
+      StreamResult(url: '/wrong-quality', source: 'Server A', quality: '720p'),
+      StreamResult(url: '/unresolved', source: 'Server A', requiresResolution: true),
+      StreamResult(url: '/first', source: '  SERVER a  ', quality: ' 1080P '),
+      StreamResult(url: '/next', source: 'server a', quality: '1080p'),
+    ]);
+    final refresher = DownloadUrlRefresher(providerForId: (_) => provider);
+    final result = await refresher.refresh(saved, currentUrl: '/expired');
+    expect(result?.url, '/first');
+    expect(result?.source, '  SERVER a  ');
+    expect(provider.lastResolvedUrl, isNull);
+  });
+
   test('refreshUrl directly mints a fresh signed CDN URL', () async {
     final provider = _FakeProvider(
       resolved: const [

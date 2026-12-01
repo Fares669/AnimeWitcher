@@ -36,6 +36,61 @@ final class _SelectedImage extends PlatformFile {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+final class _GeneratedImage extends PlatformFile {
+  static const size = 8 * 1024 * 1024;
+  int deliveredBytes = 0;
+
+  @override
+  Uri get uri => Uri.file('/test/large-profile.png');
+
+  @override
+  int lengthSync() => size;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = Uint8List(size);
+    deliveredBytes += bytes.length;
+    return bytes;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _StreamingSelection extends PlatformFile {
+  _StreamingSelection() {
+    controller = StreamController<Uint8List>(
+      onListen: () => started = true,
+      onCancel: () => stopped = true,
+    );
+  }
+
+  static const chunkBytes = 1024 * 1024;
+  late final StreamController<Uint8List> controller;
+  bool started = false;
+  bool stopped = false;
+  int deliveredBytes = 0;
+
+  @override
+  Uri get uri => Uri.parse('content://fixture/large-profile.png');
+
+  @override
+  int lengthSync() => 9 * chunkBytes;
+
+  @override
+  Stream<Uint8List> readAsByteStream() => controller.stream;
+
+  void deliverChunk() {
+    if (stopped) return;
+    final chunk = Uint8List(chunkBytes);
+    deliveredBytes += chunk.length;
+    controller.add(chunk);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _ImagePicker extends FilePickerPlatform {
   PlatformFile? result;
   Completer<PlatformFile?>? pending;
@@ -135,6 +190,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a late native choice after editor disposal does not read it', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0086_BASELINE');
+    final pending = Completer<PlatformFile?>();
+    picker.pending = pending;
+    await showProfile(tester);
+    await tester.tap(find.byTooltip('تغيير صورة الحساب'));
+    await tester.pump();
+    expect(picker.calls, 1);
+    final editor = tester.element(find.byType(AnimeWitcherProfileEditScreen));
+    await tester.pumpWidget(const SizedBox());
+    expect(editor.mounted, isFalse);
+    final selection = _GeneratedImage();
+    pending.complete(selection);
+    await tester.pumpAndSettle();
+    debugPrint('ARTWORK_0086_IMAGE_BYTES ${selection.deliveredBytes}');
+    expect(selection.deliveredBytes, baseline ? _GeneratedImage.size : 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('disposed editor cancels an already started provider stream', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0087_BASELINE');
+    final selection = _StreamingSelection();
+    picker.result = selection;
+    await showProfile(tester);
+    await tester.tap(find.byTooltip('تغيير صورة الحساب'));
+    await tester.pump();
+    expect(selection.started, isTrue);
+    selection.deliverChunk();
+    await tester.pump();
+    expect(selection.deliveredBytes, _StreamingSelection.chunkBytes);
+    expect(selection.stopped, isFalse);
+
+    final editor = tester.element(find.byType(AnimeWitcherProfileEditScreen));
+    await tester.pumpWidget(const SizedBox());
+    expect(editor.mounted, isFalse);
+    expect(selection.stopped, !baseline);
+    for (var i = 0; i < 8; i++) {
+      selection.deliverChunk();
+      await tester.pump();
+    }
+    unawaited(selection.controller.close());
+    await tester.pumpAndSettle();
+    debugPrint('ARTWORK_0087_IMAGE_BYTES ${selection.deliveredBytes}');
+    expect(
+      selection.deliveredBytes,
+      (baseline ? 9 : 1) * _StreamingSelection.chunkBytes,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('selected profile image is read using the stable picker API', (
     tester,
   ) async {
@@ -149,6 +258,9 @@ void main() {
       tester.element(find.byType(AnimeWitcherProfileEditScreen)),
     );
     final notifications = container.read(notificationServiceProvider);
+    for (var frame = 0; frame < 5 && notifications.toasts.isEmpty; frame++) {
+      await tester.pump();
+    }
     expect(notifications.toasts.single.message, 'اختر صورة صالحة.');
     notifications.clearToasts();
     await tester.pumpAndSettle();

@@ -794,25 +794,36 @@ final class IosDownloadContinuedProcessingObserverV2
   }
 
   String _nativePlanSignature(List<Map<String, Object>> plans) {
-    final parents = <String>[];
-    for (final plan in plans) {
-      final parentId = plan['parentTaskId']?.toString() ?? '';
-      final maxConcurrent = plan['maxConcurrent']?.toString() ?? '';
-      final children = <String>[];
-      final rawWaiters = plan['waiters'];
-      if (rawWaiters is List) {
-        for (final raw in rawWaiters) {
-          if (raw is! Map) continue;
-          final taskId = raw['taskId']?.toString() ?? '';
-          final generation = raw['generation']?.toString() ?? '';
-          if (taskId.isNotEmpty) children.add('$taskId:g$generation');
-        }
-      }
-      children.sort();
-      parents.add('$parentId:w$maxConcurrent:${children.join(',')}');
-    }
+    if (plans.isEmpty) return '';
+    if (plans.length == 1) return _singleNativePlanSignature(plans.single);
+    final parents = [for (final plan in plans) _singleNativePlanSignature(plan)];
     parents.sort();
     return parents.join('|');
+  }
+
+  String _singleNativePlanSignature(Map<String, Object> plan) {
+    final parentId = plan['parentTaskId']?.toString() ?? '';
+    final maxConcurrent = plan['maxConcurrent']?.toString() ?? '';
+    String? firstChild;
+    List<String>? children;
+    final rawWaiters = plan['waiters'];
+    if (rawWaiters is List) {
+      for (final raw in rawWaiters) {
+        if (raw is! Map) continue;
+        final taskId = raw['taskId']?.toString() ?? '';
+        final generation = raw['generation']?.toString() ?? '';
+        if (taskId.isEmpty) continue;
+        final child = '$taskId:g$generation';
+        if (firstChild == null) {
+          firstChild = child;
+        } else {
+          (children ??= [firstChild]).add(child);
+        }
+      }
+    }
+    children?.sort();
+    final childSignature = children?.join(',') ?? firstChild ?? '';
+    return '$parentId:w$maxConcurrent:$childSignature';
   }
 
   bool _isPackageOwnedActive(_ContinuedEntryV2 entry) {

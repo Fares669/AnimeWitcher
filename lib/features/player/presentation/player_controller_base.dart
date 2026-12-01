@@ -2802,16 +2802,9 @@ class PlayerController extends Notifier<PlayerState> {
 
       if (lastUrl == null) {
         final continueList = ref.read(continueWatchingProvider);
-        final previousState = continueList.firstWhere(
-          (h) => h.item.url == _item.url,
-          orElse: () => HistoryItem(
-            item: _item,
-            position: 0,
-            duration: 0,
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-        lastUrl = previousState.lastStreamUrl;
+        lastUrl = continueList
+            .firstWhereOrNull((h) => h.item.url == _item.url)
+            ?.lastStreamUrl;
       }
 
       if (lastUrl != null) {

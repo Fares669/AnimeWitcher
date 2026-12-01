@@ -307,6 +307,61 @@ void main() {
     }
   });
 
+  test('native plan signature preserves singleton and ordered queue ACKs', () async {
+    final persistedWaiters = <List<Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'persistNativeQueue') return true;
+          final args = call.arguments as Map;
+          final plans = args['multipartPlans'] as List;
+          final waiters = plans.isEmpty ? const [] : (plans.single as Map)['waiters'] as List;
+          persistedWaiters.add(waiters.map((entry) => (entry as Map)['taskId']).toList());
+          return {
+            'acceptedVersion': args['snapshotVersion'],
+            'nativePromotionAvailable': true,
+          };
+        });
+    final record = _terminalProgressRecord();
+    var offers = <String>[];
+    var builds = 0;
+    var releases = 0;
+    final observer = IosDownloadContinuedProcessingObserverV2(
+      forceAvailableForTesting: true,
+      nativeBackgroundPlans: () {
+        builds++;
+        return offers.isEmpty
+            ? []
+            : [
+                {
+                  'parentTaskId': record.taskId,
+                  'maxConcurrent': 2,
+                  'waiters': [
+                    for (final id in offers) {'taskId': id, 'generation': 1},
+                  ],
+                },
+              ];
+      },
+      releaseNativeBackgroundOffers: () => releases++,
+    );
+    try {
+      for (final next in [
+        <String>[], ['a'], ['a'], ['b', 'a'], ['a', 'b'], ['a'], <String>[],
+      ]) {
+        offers = next;
+        await observer.observe(record, DownloadTransportSnapshot(
+          taskId: record.taskId,
+          status: DownloadTransportStatus.running,
+          progress: .4,
+        ));
+      }
+      expect(persistedWaiters, [[], ['a'], ['b', 'a'], ['a'], []]);
+      expect(builds, 7);
+      expect(releases, 7);
+    } finally {
+      await observer.dispose();
+    }
+  });
+
   test('withdrawal invalidates an identical cached native plan after rejected pause', () async {
     final checkpoints = <Map<Object?, Object?>>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

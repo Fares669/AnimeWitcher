@@ -1748,23 +1748,51 @@ class StorageService {
     return (episode?['position'] as int?) ?? 0;
   }
 
-  int getEpisodePosition(
+  Map<dynamic, dynamic>? _episodePlaybackEntry(
     String epUrl, {
     String? mainUrl,
     int? season,
     int? episode,
   }) {
-    final ep = _playbackEntry('EP_${_getKey(epUrl)}');
-    if (ep != null) return (ep['position'] as int?) ?? 0;
+    final exact = _playbackEntry('EP_${_getKey(epUrl)}');
+    if (exact != null) return exact;
     if (mainUrl != null && season != null && episode != null) {
       final main = _playbackEntry(_getKey(mainUrl));
-      if (main != null &&
-          main['season'] == season &&
-          main['episode'] == episode) {
-        return (main['position'] as int?) ?? 0;
+      if (main != null && main['season'] == season && main['episode'] == episode) {
+        return main;
       }
     }
-    return 0;
+    return null;
+  }
+
+  int getEpisodePosition(
+    String epUrl, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => (_episodePlaybackEntry(
+    epUrl,
+    mainUrl: mainUrl,
+    season: season,
+    episode: episode,
+  )?['position'] as int?) ?? 0;
+
+  ({int position, int duration}) getEpisodeTimeline(
+    String epUrl, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    final entry = _episodePlaybackEntry(
+      epUrl,
+      mainUrl: mainUrl,
+      season: season,
+      episode: episode,
+    );
+    return (
+      position: (entry?['position'] as int?) ?? 0,
+      duration: (entry?['duration'] as int?) ?? 0,
+    );
   }
 
   int getDuration(String url) {
@@ -1779,19 +1807,12 @@ class StorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) {
-    final ep = _playbackEntry('EP_${_getKey(epUrl)}');
-    if (ep != null) return (ep['duration'] as int?) ?? 0;
-    if (mainUrl != null && season != null && episode != null) {
-      final main = _playbackEntry(_getKey(mainUrl));
-      if (main != null &&
-          main['season'] == season &&
-          main['episode'] == episode) {
-        return (main['duration'] as int?) ?? 0;
-      }
-    }
-    return 0;
-  }
+  }) => (_episodePlaybackEntry(
+    epUrl,
+    mainUrl: mainUrl,
+    season: season,
+    episode: episode,
+  )?['duration'] as int?) ?? 0;
 
   String? getLastStreamUrl(String url) {
     return _playbackEntry(_getKey(url))?['lastStreamUrl'] as String?;

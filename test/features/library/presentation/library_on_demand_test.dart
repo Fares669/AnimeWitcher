@@ -18,12 +18,14 @@ import '../../../support/memory_storage_service.dart';
 
 class _Storage extends MemoryStorageService {
   final values = <String, String>{};
+  final writes = <(String, String?)>[];
 
   @override
   String? getString(String key) => values[key];
 
   @override
   Future<void> setString(String key, String? value) async {
+    writes.add((key, value));
     if (value == null) {
       values.remove(key);
     } else {
@@ -81,7 +83,113 @@ class _History extends WatchHistory {
   }
 }
 
+Future<(_Storage, _History)> _openArabicPhoneLibrary(
+  WidgetTester tester, {
+  bool manga = false,
+}) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final storage = _Storage();
+  if (manga) storage.values['library_media_kind'] = 'manga';
+  final native = _NativeAccount(storage);
+  final history = _History();
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(native),
+        deviceProfileProvider.overrideWith(
+          (ref) async => const DeviceProfile(),
+        ),
+        watchHistoryProvider.overrideWith(() => history),
+      ],
+      child: const MaterialApp(
+        locale: Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: LibraryScreen(),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (storage, history);
+}
+
+Future<void> _openFilters(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey<String>('library-filter')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('Manga-only Library defers anime history until an Anime visit', (
+    tester,
+  ) async {
+    final (storage, history) = await _openArabicPhoneLibrary(
+      tester,
+      manga: true,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('library-list-tab-recent')),
+      findsNothing,
+    );
+    final beforeAnime = history.requests;
+    await _openFilters(tester);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('library-section-anime')),
+    );
+    await tester.pumpAndSettle();
+    expect(storage.values['library_media_kind'], 'anime');
+    expect(history.requests, 1);
+    expect(
+      find.byKey(const ValueKey<String>('library-list-tab-recent')),
+      findsOneWidget,
+    );
+    for (final section in ['manga', 'anime']) {
+      await tester.tap(
+        find.byKey(ValueKey<String>('library-section-$section')),
+      );
+      await tester.pumpAndSettle();
+    }
+    debugPrint(
+      'NAV0771 manga_history_syncs=$beforeAnime after_repeated_visits=${history.requests}',
+    );
+    const stock = bool.fromEnvironment('NAV_BATCH21_STOCK');
+    expect(beforeAnime, stock ? 1 : 0);
+    expect(history.requests, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tapping current Library sort does not rewrite it', (
+    tester,
+  ) async {
+    final (storage, _) = await _openArabicPhoneLibrary(tester);
+    await _openFilters(tester);
+    final latest = find.widgetWithText(ChoiceChip, 'آخر إضافة');
+    final name = find.widgetWithText(ChoiceChip, 'الاسم');
+    expect(tester.widget<ChoiceChip>(latest).selected, isTrue);
+    int sortWrites() => storage.writes
+        .where((write) => write.$1 == 'library_shelves_sort')
+        .length;
+    final initial = sortWrites();
+    for (var tap = 0; tap < 6; tap++) {
+      await tester.tap(latest);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(latest).selected, isTrue);
+    }
+    final repeatedWrites = sortWrites() - initial;
+    await tester.tap(name);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(name).selected, isTrue);
+    expect(tester.widget<ChoiceChip>(latest).selected, isFalse);
+    expect(sortWrites() - initial - repeatedWrites, 1);
+    expect(storage.values['library_shelves_sort'], 'name');
+    debugPrint('NAV0772 selected_sort_taps=6 redundant_writes=$repeatedWrites');
+    const stock = bool.fromEnvironment('NAV_BATCH21_STOCK');
+    expect(repeatedWrites, stock ? 6 : 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('opening the Witcher library loads only the visible shelf', (
     tester,
   ) async {

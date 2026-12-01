@@ -323,13 +323,15 @@ List<String> durableChildTaskIdsForParentV2(
 ) {
   final ids = <String>[
     for (final record in records)
-      if (record.task.group == kPersistentDownloadChunkGroup &&
-          downloadInternalParentTaskId(record.task) == parentTaskId)
-        record.taskId,
+      if (_isDurableChildForParent(record, parentTaskId)) record.taskId,
   ];
   ids.sort();
   return ids;
 }
+
+bool _isDurableChildForParent(TaskRecord record, String parentTaskId) =>
+    record.task.group == kPersistentDownloadChunkGroup &&
+    downloadInternalParentTaskId(record.task) == parentTaskId;
 
 ({DownloadLogicalId logicalId, int generation, int? pageIndex})?
 _mangaParentIdentity(String taskId) {
@@ -989,7 +991,9 @@ final class PackageBackgroundDownloaderGateway
         _pendingDurableStarts.keys.any((id) => id.startsWith('$parentTaskId.part.'));
     if (!durable) {
       final records = await _durableTrackingRecords(parentTaskId);
-      durable = durableChildTaskIdsForParentV2(records, parentTaskId).isNotEmpty;
+      // Only ownership presence matters here. Cleanup still uses the full
+      // sorted list after the native writer fence has been established.
+      durable = records.any((record) => _isDurableChildForParent(record, parentTaskId));
     }
     // Already-cleaned ordinary tracking must stay locally idempotent; its
     // logical completed artifact remains independently verified by the manager.
@@ -2769,14 +2773,40 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
     if (!_disposed) _controller.add(current);
   }
 
+  bool _canControlChild(DownloadTransportHandle child, {required bool pausing}) {
+    if (child is _PackageDownloadTransportHandle &&
+        child.transfer.exception == null) {
+      final transfer = child.transfer;
+      final progress = transfer.progress;
+      // Regular package samples need only the current native status. Keep the
+      // full read for non-package handles and unusual/invalid samples.
+      if (progress == null || (progress >= 0 && progress <= 1)) {
+        final status = transfer.status;
+        final projected = _packageProjectedStatus(
+          status, transfer.holdReason,
+          progress ?? (status == TaskStatus.complete ? 1.0 : 0.0),
+        );
+        return switch (projected) {
+          DownloadTransportStatus.complete ||
+          DownloadTransportStatus.failed ||
+          DownloadTransportStatus.canceled ||
+          DownloadTransportStatus.missing => false,
+          DownloadTransportStatus.paused => !pausing,
+          _ => true,
+        };
+      }
+    }
+    return !child.current.isFinal &&
+        child.current.status != DownloadTransportStatus.missing &&
+        (!pausing || child.current.status != DownloadTransportStatus.paused);
+  }
+
   @override
   Future<bool> pause() async {
     if (_disposed) return false;
     final results = await Future.wait<bool>([
       for (final child in children)
-        if (!child.current.isFinal &&
-            child.current.status != DownloadTransportStatus.missing &&
-            child.current.status != DownloadTransportStatus.paused) child.pause(),
+        if (_canControlChild(child, pausing: true)) child.pause(),
     ]);
     _publish();
     return results.every((accepted) => accepted);
@@ -2790,8 +2820,7 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
     if (_disposed) return false;
     final results = await Future.wait<bool>([
       for (final child in children)
-        if (!child.current.isFinal &&
-            child.current.status != DownloadTransportStatus.missing) child.cancel(),
+        if (_canControlChild(child, pausing: false)) child.cancel(),
     ]);
     final accepted = results.every((result) => result);
     if (accepted) _cancelRequested = true;

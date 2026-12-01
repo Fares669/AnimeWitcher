@@ -203,8 +203,15 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
     final isLast = _index >= steps.length - 1;
     final wide = MediaQuery.sizeOf(context).width >= 820;
     final themeStyle = ref.watch(appThemeStyleProvider);
-    final account = ref.watch(animeWitcherAccountControllerProvider);
-    final profile = account.asData?.value.profile;
+    // Sources and account refreshes should not rebuild the first three
+    // previews. The account snapshot is only rendered on the last step.
+    final profile = step == _Step.account
+        ? ref.watch(
+            animeWitcherAccountControllerProvider.select(
+              (account) => account.asData?.value.profile,
+            ),
+          )
+        : null;
 
     final options = _StepPanel(
       stepNumber: _index + 1,

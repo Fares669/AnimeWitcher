@@ -34,8 +34,10 @@ void main() {
     const events = MethodChannel('VideoViewPlugin/29');
     const source = 'local-clock-fixture';
     final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(native, (call) async {
       if (call.method == 'create') return {'id': 29};
+      calls.add(call);
       return null;
     });
     messenger.setMockMethodCallHandler(events, (_) async => null);
@@ -80,11 +82,28 @@ void main() {
       expect(controller.position.value, 0);
       await post({'event': 'position', 'value': 8300});
       expect(controller.position.value, 8300);
+      controller.mediaInfo.reads = 0;
+      for (var i = 0; i < 15; i++) {
+        expect(controller.seekTo(24000), isTrue);
+      }
+      final seekReads = controller.mediaInfo.reads;
+      debugPrint('PLAYBACK0927_NATIVE_SEEK_INFO_READS $seekReads');
+      await tester.pump();
+      expect(
+        calls.where((call) => call.method == 'seekTo').map((call) => call.arguments),
+        List.filled(15, {'id': 29, 'position': 20000, 'fast': false}),
+      );
+      expect(controller.seekTo(-2, fast: true), isTrue);
+      await tester.pump();
+      expect(calls.last.arguments, {'id': 29, 'position': 0, 'fast': true});
+      await post({'event': 'position', 'value': 100, 'duration': 0});
+      expect(controller.seekTo(50), isFalse);
       controller.close();
       await tester.pump();
       await post({'event': 'position', 'value': 7700});
       expect(controller.position.value, 0);
       expect(reads, 20);
+      expect(seekReads, 15);
     } finally {
       controller.dispose();
       await tester.pump();

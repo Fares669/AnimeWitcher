@@ -151,6 +151,19 @@ class _Files extends DownloadedFiles {
 class _History extends Fake implements HistoryRepository {
   int positions = 0;
   int durations = 0;
+  int timelines = 0;
+  int get total => positions + durations + timelines;
+
+  @override
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    timelines++;
+    return (position: episode == 1 ? 25 : 0, duration: 100);
+  }
 
   @override
   int getEpisodePosition(
@@ -289,10 +302,11 @@ void main() {
     );
     expect(progress, findsNWidgets(4));
     debugPrint(
-      'PLAYBACK0846_WATCHED_HISTORY_READS ${history.positions + history.durations}',
+      'PLAYBACK0846_WATCHED_HISTORY_READS ${history.total}',
     );
-    expect(history.positions + history.durations, 0);
+    expect(history.total, 0);
 
+    final beforeRows = watched.reads;
     watched.allWatched = false;
     container.read(episodeWatchRevisionProvider.notifier).bump();
     await tester.pumpAndSettle();
@@ -303,9 +317,12 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(history.positions, greaterThan(0));
-    expect(history.durations, greaterThan(0));
+    final reads = history.total;
+    final rows = watched.reads - beforeRows;
+    debugPrint('PLAYBACK0925_DRAWER_TIMELINE_READS $reads rows=$rows');
     await tester.pumpWidget(const SizedBox.shrink());
+    expect(rows, greaterThan(0));
+    expect(reads, rows);
   });
 
   testWidgets('same-dub episode change reuses sorted drawer rows', (
@@ -679,10 +696,9 @@ void main() {
             downloads.starts,
             files.checks,
             watched.reads,
-            history.positions,
-            history.durations,
+            history.total,
           ),
-          (0, 0, 0, 0, 0, 0),
+          (0, 0, 0, 0, 0),
         );
 
         // A tap over the closed drawer still reaches the player chrome.
@@ -726,8 +742,7 @@ void main() {
         expect(find.text('Story 1-2'), findsOneWidget);
         expect(find.text('Story 3-400'), findsNothing);
         expect(watched.reads - beforeOpen, inInclusiveRange(1, 80));
-        expect(history.positions, watched.reads);
-        expect(history.durations, watched.reads);
+        expect(history.total, watched.reads);
         expect(
           FocusManager.instance.primaryFocus?.debugLabel,
           anchorInViewport

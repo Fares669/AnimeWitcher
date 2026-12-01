@@ -47,39 +47,40 @@ import 'widgets/manga_information_section.dart';
 import 'widgets/manga_reference_section.dart';
 
 // A video row never owns a manga chapter, even when its URLs happen to
-// overlap. Keep the complete manga subsequence for the batch/alias index;
-// video progress must not rebuild the chapter list or its reading rows.
-final class _ChapterDownloadSnapshot {
-  const _ChapterDownloadSnapshot(this.rows);
+// overlap. Project the complete ordered Manga subsequence for the alias
+// index, without copying it on every unrelated episode progress update.
+final class _ChapterDownloadProjection {
+  List<DownloadItem> _rows = const [];
 
-  factory _ChapterDownloadSnapshot.from(List<DownloadItem>? downloads) {
-    List<DownloadItem>? rows;
-    for (final item in downloads ?? const <DownloadItem>[]) {
-      if (item.mediaKind == DownloadMediaKind.mangaChapter) {
-        (rows ??= <DownloadItem>[]).add(item);
+  List<DownloadItem> resolve(AsyncValue<List<DownloadItem>> state) {
+    final before = _rows;
+    List<DownloadItem>? changed;
+    var index = 0;
+    for (final item in state.value ?? const <DownloadItem>[]) {
+      if (item.mediaKind != DownloadMediaKind.mangaChapter) continue;
+      if (changed == null &&
+          (index >= before.length || !identical(before[index], item))) {
+        changed = before.sublist(0, index);
       }
+      changed?.add(item);
+      index++;
     }
-    return rows == null
-        ? const _ChapterDownloadSnapshot(<DownloadItem>[])
-        : _ChapterDownloadSnapshot(rows);
+    if (changed != null) return _rows = changed;
+    if (index == before.length) return before;
+    return _rows = index == 0 ? const [] : before.sublist(0, index);
   }
-
-  final List<DownloadItem> rows;
-
-  @override
-  bool operator ==(Object other) {
-    if (other is! _ChapterDownloadSnapshot || rows.length != other.rows.length) {
-      return false;
-    }
-    for (var i = 0; i < rows.length; i++) {
-      if (!identical(rows[i], other.rows[i])) return false;
-    }
-    return true;
-  }
-
-  @override
-  int get hashCode => Object.hashAll(rows.map(identityHashCode));
 }
+
+// Release the retained prefix when no mounted chapter list needs it.
+final _chapterDownloadProjectionProvider = Provider.autoDispose(
+  (_) => _ChapterDownloadProjection(),
+);
+final _chapterDownloadsProvider = Provider.autoDispose<List<DownloadItem>>((
+  ref,
+) {
+  final projection = ref.watch(_chapterDownloadProjectionProvider);
+  return ref.watch(downloadsProvider.select(projection.resolve));
+});
 
 /// Keep the same reading-order plan while the published catalog is current.
 final _mangaDetailsResumeOrderProvider = Provider.autoDispose
@@ -101,8 +102,8 @@ final _mangaDetailsResumeTargetProvider = Provider.autoDispose
 
       ref.watch(mangaReadingRevisionProvider);
       final repository = ref.watch(mangaReadingRepositoryProvider);
-      return order.resolve(
-        (chapter) => repository.get(chapter.mangaId, chapter.id),
+      return order.resolveState(
+        (chapter) => repository.resumeState(chapter.mangaId, chapter.id),
       );
     });
 
@@ -830,11 +831,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                   onSelectionBarChanged: (bar) {
                     if (mounted) _chapterSelectionBar.value = bar;
                   },
-                  downloads: chapterRef.watch(
-                    downloadsProvider.select(
-                      (state) => _ChapterDownloadSnapshot.from(state.value),
-                    ),
-                  ).rows,
+                  downloads: chapterRef.watch(_chapterDownloadsProvider),
                   onDeleteDownload: (download) => unawaited(
                     confirmAndRemoveDownload(context, ref, download),
                   ),

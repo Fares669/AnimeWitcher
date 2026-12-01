@@ -554,21 +554,13 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
       final isWatched = episodeIsWatchedFor(episodeWatchRepo, widget.item, ep);
       var progress = 1.0;
       if (!isWatched) {
-        final pos = historyPositionForItem(
-          historyRepo,
-          widget.item,
-          episodeUrl: ep.url,
+        final (:position, :duration) = historyRepo.getEpisodeTimeline(
+          ep.url,
+          mainUrl: widget.item.url,
           season: ep.season,
           episode: ep.episode,
         );
-        final dur = historyDurationForItem(
-          historyRepo,
-          widget.item,
-          episodeUrl: ep.url,
-          season: ep.season,
-          episode: ep.episode,
-        );
-        progress = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+        progress = duration > 0 ? (position / duration).clamp(0.0, 1.0) : 0.0;
       }
       return _EpisodeRow(
         parentItem: widget.item,

@@ -7,6 +7,6 @@ Map<String, String> mangaImageRequestHeaders(Map<String, String> source) {
   final hasUserAgent = source.keys.any(
     (key) => key.toLowerCase() == 'user-agent',
   );
-  if (hasUserAgent) return Map<String, String>.from(source);
+  if (hasUserAgent) return Map<String, String>.of(source);
   return <String, String>{...source, 'User-Agent': mangaImageUserAgent};
 }

@@ -201,6 +201,12 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   void _appendItems(List<MultimediaItem> incoming, {required bool hasMore}) {
+    if (incoming.isEmpty) {
+      // An exhausted (or short filtered) page adds no keys. Keep an existing
+      // reusable index for a nonterminal page, but never build one just for it.
+      if (!hasMore) _appendKeys = null;
+      return;
+    }
     final saved = _appendKeys;
     _appendKeys = null;
     final existing = saved ?? <String>{};

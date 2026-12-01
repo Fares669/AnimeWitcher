@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -31,6 +32,7 @@ import 'package:animewitcher/features/manga/reader/manga_reader_cover_provider.d
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -179,10 +181,13 @@ final class _MangaDetailsReadingStorage extends StorageService {
   final Map<String, Object?> playerSettings = <String, Object?>{};
 
   int readingLookups = 0;
+  Set<String> watchedProgressKeys = const {};
+  int watchedProgressLookups = 0;
 
   @override
   String? getString(String key) {
     if (key.startsWith('manga_progress:')) readingLookups++;
+    if (watchedProgressKeys.contains(key)) watchedProgressLookups++;
     return values[key];
   }
 
@@ -722,20 +727,37 @@ void main() {
             .position
             .pixels;
 
-        counter.statuses = 0;
-        counter.aliasReads = 0;
-        for (var tick = 0; tick < ticks; tick++) {
-          feed.publishRows([
-            ...standingRows,
-            _TrackedChapterDownload(
-              counter: counter,
-              taskId: 'tick-$tick',
-              kind: DownloadMediaKind.videoEpisode,
-              status: TaskStatus.running,
-              url: 'episode://unrelated',
-            ),
-          ]);
-          await tester.pump(const Duration(milliseconds: 90));
+        var copiedReferences = 0;
+        final originalDebugPrint = debugPrint;
+        debugPrint = (message, {wrapWidth}) {
+          const prefix = 'DETAILS0244_PROJECTED=';
+          if (message != null && message.startsWith(prefix)) {
+            copiedReferences += int.parse(message.substring(prefix.length));
+          }
+        };
+        try {
+          counter.statuses = 0;
+          counter.aliasReads = 0;
+          for (var tick = 0; tick < ticks; tick++) {
+            feed.publishRows([
+              ...standingRows,
+              _TrackedChapterDownload(
+                counter: counter,
+                taskId: 'tick-$tick',
+                kind: DownloadMediaKind.videoEpisode,
+                status: TaskStatus.running,
+                url: 'episode://unrelated',
+              ),
+            ]);
+            await tester.pump(const Duration(milliseconds: 90));
+          }
+        } finally {
+          debugPrint = originalDebugPrint;
+        }
+        if (const bool.fromEnvironment('AW_CYCLE0244_INSTRUMENTED')) {
+          const stock = bool.fromEnvironment('AW_CYCLE0244_STOCK');
+          debugPrint('DETAILS0244 video ticks copied references=$copiedReferences');
+          expect(copiedReferences, stock ? ticks * 195 : 0);
         }
         // These transport ticks change only the unrelated video row. The
         // installed Manga aliases should not have to be read or parsed again.
@@ -1091,6 +1113,89 @@ void main() {
     expect(initial, [first]);
     expect(scope.read(details).chapters.requireValue, [replacement]);
     expect(source.chaptersCalls, 2);
+  });
+
+  testWidgets('Manga resume skips loading cloud-completed local progress', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final source = _MangaProvider(chapterCount: 1600);
+    final storage = _MangaDetailsReadingStorage();
+    final account = _MembershipAccount(storage);
+    final opened = <String>[];
+    const completed = 1200;
+    for (var i = 1; i <= completed; i++) {
+      account._cloudRead.add('$i');
+    }
+    final prefix = md5.convert(utf8.encode('m1'));
+    storage.watchedProgressKeys = {
+      for (final id in account._cloudRead)
+        'manga_progress:$prefix:${md5.convert(utf8.encode(id))}',
+    };
+
+    await tester.pumpWidget(
+      _app(
+        source,
+        readingStorage: storage,
+        account: account,
+        onOpenChapter: (chapter) => opened.add(chapter.id),
+      ),
+    );
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final readPill = find.byKey(const ValueKey('manga-read-pill'));
+    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(readPill), alignment: .25);
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.text('اقرأ · الفصل 1201'), findsOneWidget);
+    final routeScope = ProviderScope.containerOf(tester.element(readPill));
+    final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
+
+    const revisions = 8;
+    storage.watchedProgressLookups = 0;
+    for (var i = 0; i < revisions; i++) {
+      revision.bump();
+      await tester.pump();
+      expect(find.text('اقرأ · الفصل 1201'), findsOneWidget);
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0243_STOCK');
+    debugPrint(
+      'DETAILS0243 cloud-completed local reads='
+      '${storage.watchedProgressLookups}',
+    );
+    // Mounted chapter rows still legitimately inspect their own progress.
+    // They add only a viewport's worth of reads, not another catalog scan.
+    final resumeReads = stock ? completed * revisions : 0;
+    expect(
+      storage.watchedProgressLookups - resumeReads,
+      inInclusiveRange(0, 30 * revisions),
+    );
+
+    await tester.tap(readPill.hitTestable());
+    await tester.pump();
+    expect(opened, ['1201']);
+    expect(source.chaptersCalls, 1);
+
+    account._signedIn = false;
+    routeScope.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pump();
+    expect(find.text('ابدأ القراءة'), findsOneWidget);
+    await routeScope
+        .read(mangaReadingRepositoryProvider)
+        .save(
+          const MangaReadingProgress(
+            mangaId: 'm1',
+            chapterId: '1',
+            pageIndex: 2,
+            pageCount: 12,
+            updatedAt: 1,
+          ),
+        );
+    await tester.pump();
+    expect(find.text('تابع · الفصل 1'), findsOneWidget);
   });
 
   testWidgets('Manga Details keeps reading work scoped to reading changes', (

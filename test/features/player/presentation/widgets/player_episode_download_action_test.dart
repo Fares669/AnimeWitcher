@@ -141,6 +141,14 @@ class _Details extends DetailsController {
 
 class _History extends Fake implements HistoryRepository {
   @override
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => (position: 0, duration: 0);
+
+  @override
   int positionForItem(
     MultimediaItem item, {
     String? episodeUrl,

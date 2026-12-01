@@ -143,6 +143,37 @@ void main() {
     });
   }
 
+  test('date OWS accepts only outer ASCII spaces and tabs', () {
+    final raw = '${' ' * 34}\t$modified\t \t';
+    expect(
+      downloadIfRangeValidator({
+        'Last-Modified': raw,
+        'Date': '\t$strongDate ',
+      }),
+      raw,
+    );
+    for (final separator in ['\u00a0', '\u2009', '\r', '\n', '\x00']) {
+      expect(
+        downloadIfRangeValidator({
+          'Last-Modified': '$separator$modified',
+          'Date': strongDate,
+        }),
+        isNull,
+      );
+      expect(
+        downloadIfRangeValidator({
+          'Last-Modified': modified,
+          'Date': '$strongDate$separator',
+        }),
+        isNull,
+      );
+    }
+    expect(
+      downloadIfRangeValidator({'Last-Modified': ' \t \t', 'Date': strongDate}),
+      isNull,
+    );
+  });
+
   test('duplicate date fields cannot qualify a date validator', () {
     expect(
       downloadIfRangeValidator({

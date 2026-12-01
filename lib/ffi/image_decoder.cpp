@@ -39,26 +39,31 @@ static int classify_pixel(unsigned char r, unsigned char g, unsigned char b, uns
     return 3;                                          // Other
 }
 
-static void find_margins_rgba(const unsigned char* pixels, int w, int h, int* out_left, int* out_top, int* out_right, int* out_bottom) {
-    // Sample 8 points: 4 corners + 4 edge midpoints (more robust than corners alone)
-    int sample_indices[8] = {
-        0,                               // top-left corner
-        (w - 1) * 4,                     // top-right corner
-        (h - 1) * w * 4,                 // bottom-left corner
-        ((h - 1) * w + (w - 1)) * 4,    // bottom-right corner
-        (w / 2) * 4,                     // top edge midpoint
-        ((h - 1) * w + w / 2) * 4,      // bottom edge midpoint
-        (h / 2) * w * 4,                 // left edge midpoint
-        (h / 2 * w + (w - 1)) * 4,      // right edge midpoint
+struct MarginPixel {
+    unsigned char red, green, blue, alpha;
+};
+
+// Only the exported decoder entry points need C linkage.
+#ifdef __cplusplus
+}
+#endif
+
+template <typename PixelAt>
+static void find_margins(PixelAt&& pixel_at, int w, int h,
+                         int* out_left, int* out_top, int* out_right, int* out_bottom) {
+    // Sample 8 points: corners and edge midpoints.
+    const int points[8][2] = {
+        {0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1},
+        {w / 2, 0}, {w / 2, h - 1}, {0, h / 2}, {w - 1, h / 2},
     };
 
-    int counts[4] = { 0, 0, 0, 0 };
-    for (int i = 0; i < 8; i++) {
-        int idx = sample_indices[i];
-        counts[classify_pixel(pixels[idx], pixels[idx+1], pixels[idx+2], pixels[idx+3])]++;
+    int counts[4] = {0, 0, 0, 0};
+    for (const auto& xy : points) {
+        const auto color = pixel_at(xy[0], xy[1]);
+        counts[classify_pixel(color.red, color.green, color.blue, color.alpha)]++;
     }
 
-    // Need majority (>= 5 out of 8) to confidently determine background type
+    // Need majority (>= 5 out of 8) to confidently determine background type.
     int bg_type = 3;
     if (counts[0] >= 5) bg_type = 0;
     else if (counts[1] >= 5) bg_type = 1;
@@ -73,12 +78,8 @@ static void find_margins_rgba(const unsigned char* pixels, int w, int h, int* ou
     }
 
     auto is_bg = [&](int x, int y) {
-        int idx = (y * w + x) * 4;
-        unsigned char r = pixels[idx];
-        unsigned char g = pixels[idx + 1];
-        unsigned char b = pixels[idx + 2];
-        unsigned char a = pixels[idx + 3];
-
+        const auto color = pixel_at(x, y);
+        const auto r = color.red, g = color.green, b = color.blue, a = color.alpha;
         if (bg_type == 0) return a < 40;
         if (bg_type == 1) return (r > 235 && g > 235 && b > 235 && a > 100);
         if (bg_type == 2) return (r < 30 && g < 30 && b < 30 && a > 100);
@@ -140,6 +141,18 @@ static void find_margins_rgba(const unsigned char* pixels, int w, int h, int* ou
         *out_right = right;
         *out_bottom = bottom;
     }
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+static void find_margins_rgba(const unsigned char* pixels, int w, int h,
+                              int* left, int* top, int* right, int* bottom) {
+    find_margins([&](int x, int y) {
+        const auto* p = pixels + ((size_t)y * w + x) * 4;
+        return MarginPixel{p[0], p[1], p[2], p[3]};
+    }, w, h, left, top, right, bottom);
 }
 
 // ============================================================================
@@ -1772,33 +1785,54 @@ static void perform_linux_autocrop(ImageDecoderContext* ctx) {
         // this synchronous, read-only scan.
         find_margins_rgba(pixels.bytes, w, h, &left, &top, &right, &bottom);
     } else {
-        unsigned char* temp = indexable
-            ? (unsigned char*)malloc((size_t)thumb_w * thumb_h * 4) : NULL;
-        if (!temp) {
-            ctx->crop_left = 0; ctx->crop_top = 0;
-            ctx->crop_width = w; ctx->crop_height = h;
-            return;
+        size_t columns[256];
+        for (int dx = 0; dx < thumb_w; dx++) {
+            columns[dx] = (size_t)((long long)dx * w / thumb_w) * pixels.channels;
         }
 
-        // Every thumbnail row samples the same source columns. Derive
-        // their exact byte offsets once rather than divide per pixel.
-        size_t source_columns[256];
-        for (int dx = 0; dx < thumb_w; dx++) {
-            source_columns[dx] = (size_t)((long long)dx * w / thumb_w) * pixels.channels;
-        }
-        for (int dy = 0; dy < thumb_h; dy++) {
-            int sy = (int)((long long)dy * h / thumb_h);
-            const auto* row = pixels.bytes + (size_t)sy * pixels.row_stride;
-            for (int dx = 0; dx < thumb_w; dx++) {
-                const unsigned char* src = row + source_columns[dx];
-                unsigned char* dst = temp + ((size_t)dy * thumb_w + dx) * 4;
-                dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-                dst[3] = pixels.channels == 4 ? src[3] : 255;
+        // A virtual thumbnail stores only source row/column offsets, not
+        // width * height RGBA pixels. Each sample still uses the original
+        // nearest-neighbour coordinate and byte/alpha convention.
+        // On very long strips, reverse column scans are measurably faster
+        // in a compact sampled buffer than across widely separated rows.
+        if (indexable && thumb_h <= 1536) {
+            auto* rows = (size_t*)malloc((size_t)thumb_h * sizeof(size_t));
+            if (rows) {
+                for (int dy = 0; dy < thumb_h; dy++) {
+                    rows[dy] = (size_t)((long long)dy * h / thumb_h) * pixels.row_stride;
+                }
+                if (pixels.channels == 4) {
+                    find_margins([&](int x, int y) {
+                        const auto* p = pixels.bytes + rows[y] + columns[x];
+                        return MarginPixel{p[0], p[1], p[2], p[3]};
+                    }, thumb_w, thumb_h, &left, &top, &right, &bottom);
+                } else {
+                    find_margins([&](int x, int y) {
+                        const auto* p = pixels.bytes + rows[y] + columns[x];
+                        return MarginPixel{p[0], p[1], p[2], 255};
+                    }, thumb_w, thumb_h, &left, &top, &right, &bottom);
+                }
+                free(rows);
+            }
+        } else if (indexable) {
+            auto* temp = (unsigned char*)malloc((size_t)thumb_w * thumb_h * 4);
+            if (temp) {
+                for (int dy = 0; dy < thumb_h; dy++) {
+                    const auto* row = pixels.bytes +
+                        (size_t)((long long)dy * h / thumb_h) * pixels.row_stride;
+                    for (int dx = 0; dx < thumb_w; dx++) {
+                        const auto* src = row + columns[dx];
+                        auto* dst = temp + ((size_t)dy * thumb_w + dx) * 4;
+                        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+                        dst[3] = pixels.channels == 4 ? src[3] : 255;
+                    }
+                }
+                find_margins_rgba(temp, thumb_w, thumb_h, &left, &top, &right, &bottom);
+                free(temp);
             }
         }
-
-        find_margins_rgba(temp, thumb_w, thumb_h, &left, &top, &right, &bottom);
-        free(temp);
+        // If scratch allocation fails, the full thumbnail bounds above
+        // project to the same full source, just as on the original path.
     }
 
     ctx->crop_left   = (int)((long long)left * w / thumb_w);

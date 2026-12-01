@@ -1,7 +1,6 @@
 import 'dart:io';
 
 final _strongETag = RegExp(r'^[ \t]*"[\x21\x23-\x7e\x80-\xff]*"[ \t]*$');
-final _httpWhitespace = RegExp(r'^[ \t]+|[ \t]+$');
 
 /// Returns an unchanged response validator eligible for If-Range, or null.
 ///
@@ -44,9 +43,20 @@ String? downloadIfRangeValidator(Map<String, String>? headers) {
 
 DateTime? _parseValidatorDate(String? raw) {
   if (raw == null) return null;
-  final value = raw.replaceAll(_httpWhitespace, '');
+  var first = 0;
+  var end = raw.length;
+  // HTTP optional whitespace is ASCII space or HTAB, not Unicode trim().
+  while (first < end && _isHttpOptionalSpace(raw.codeUnitAt(first))) {
+    first++;
+  }
+  while (end > first && _isHttpOptionalSpace(raw.codeUnitAt(end - 1))) {
+    end--;
+  }
   // Senders must use IMF-fixdate; do not rewrite obsolete dates for If-Range.
-  if (value.length != 29 || value[3] != ',') return null;
+  if (end - first != 29 || raw.codeUnitAt(first + 3) != 0x2c) return null;
+  final value = first == 0 && end == raw.length
+      ? raw
+      : raw.substring(first, end);
   try {
     final parsed = HttpDate.parse(value);
     // HttpDate.parse otherwise accepts overflowing fields and wrong weekdays.
@@ -57,6 +67,8 @@ DateTime? _parseValidatorDate(String? raw) {
     return null;
   }
 }
+
+bool _isHttpOptionalSpace(int unit) => unit == 0x20 || unit == 0x09;
 
 final _wideOwnedDownloadRange = RegExp(r'^bytes=(\d+)-(\d+)$');
 

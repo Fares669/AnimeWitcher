@@ -39,7 +39,10 @@ MangaResumeTarget? mangaResumeTarget(
     chapters,
     reverseMixedNumbering: false,
   );
-  return _resumeFromReadingOrder(ordered, progressOf);
+  return _resumeFromReadingOrder(
+    ordered,
+    (chapter) => _state(progressOf(chapter)),
+  );
 }
 
 /// Reading order for one published manga chapter catalog, independent of
@@ -55,23 +58,34 @@ final class MangaResumeChapterPlan {
 
   MangaResumeTarget? resolve(
     MangaReadingProgress? Function(MangaChapter chapter) progressOf,
+  ) => resolveState((chapter) => _state(progressOf(chapter)));
+
+  MangaResumeTarget? resolveState(
+    ({bool isRead, bool partRead}) Function(MangaChapter chapter) stateOf,
   ) {
     final ordered = _ordered();
-    return ordered.isEmpty
-        ? null
-        : _resumeFromReadingOrder(ordered, progressOf);
+    return ordered.isEmpty ? null : _resumeFromReadingOrder(ordered, stateOf);
   }
 }
 
+({bool isRead, bool partRead}) _state(MangaReadingProgress? value) => (
+  isRead: value?.isRead ?? false,
+  partRead:
+      value != null &&
+      !value.isRead &&
+      value.pagesRead > 0 &&
+      value.pagesRead < value.pageCount,
+);
+
 MangaResumeTarget _resumeFromReadingOrder(
   Iterable<MangaChapter> ordered,
-  MangaReadingProgress? Function(MangaChapter chapter) progressOf,
+  ({bool isRead, bool partRead}) Function(MangaChapter chapter) stateOf,
 ) {
   var someFinished = false;
   MangaChapter? firstUnfinished;
   for (final chapter in ordered) {
-    final progress = progressOf(chapter);
-    if (progress?.isRead == true) {
+    final state = stateOf(chapter);
+    if (state.isRead) {
       if (firstUnfinished != null) {
         return MangaResumeTarget(firstUnfinished, MangaResumeKind.next);
       }
@@ -83,9 +97,7 @@ MangaResumeTarget _resumeFromReadingOrder(
       // to distinguish Start from Next, not for a different chapter.
       continue;
     }
-    if (progress != null &&
-        progress.pagesRead > 0 &&
-        progress.pagesRead < progress.pageCount) {
+    if (state.partRead) {
       return MangaResumeTarget(chapter, MangaResumeKind.resume);
     }
     if (someFinished) {

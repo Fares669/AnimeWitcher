@@ -1,3 +1,5 @@
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
@@ -57,7 +59,96 @@ class _TaskbarStorage extends MemoryStorageService {
       player[key] = value;
 }
 
+class _SetupAccount extends AnimeWitcherAccountController {
+  int starts = 0;
+
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async {
+    starts++;
+    return const AnimeWitcherAccountSnapshot();
+  }
+
+  void publish(AnimeWitcherProfile? profile, [int sync = 0]) {
+    state = AsyncData(
+      AnimeWitcherAccountSnapshot(
+        profile: profile,
+        lastSyncAt: DateTime.fromMillisecondsSinceEpoch(sync),
+      ),
+    );
+  }
+}
+
 void main() {
+  testWidgets('onboarding subscribes only when the account preview is shown', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final account = _SetupAccount();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          animeWitcherAccountControllerProvider.overrideWith(() => account),
+        ],
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          supportedLocales: [Locale('ar')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: FirstRunSetupScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const stock = bool.fromEnvironment('NAV_BATCH21_STOCK');
+    final beforeDemand = account.starts;
+    final setup = find.byType(FirstRunSetupScreen);
+    final container = ProviderScope.containerOf(tester.element(setup));
+    // Simulate account restoration elsewhere in the running shell. The setup
+    // should take its current snapshot when the user reaches that step.
+    container.read(animeWitcherAccountControllerProvider);
+    await tester.pumpAndSettle();
+    const viewer = AnimeWitcherProfile(
+      documentId: 'viewer',
+      uid: 'uid',
+      signInMethod: AnimeWitcherSignInMethod.email,
+      userName: 'متابع',
+    );
+    final preview = find.byType(LivePreviewFrame);
+    var replacements = 0;
+    for (var index = 1; index <= 6; index++) {
+      final before = tester.widget<LivePreviewFrame>(preview);
+      account.publish(index.isEven ? viewer : null, index);
+      await tester.pumpAndSettle();
+      if (!identical(tester.widget<LivePreviewFrame>(preview), before)) {
+        replacements++;
+      }
+    }
+    debugPrint(
+      'NAV0769 account_starts_before_demand=$beforeDemand preview_replacements=$replacements',
+    );
+    expect(beforeDemand, stock ? 1 : 0);
+    expect(replacements, stock ? 6 : 0);
+    while (find.text('ابدأ المشاهدة').evaluate().isEmpty) {
+      await tester.tap(find.text('التالي'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.byIcon(Icons.verified_user_rounded), findsWidgets);
+    final beforeSync = tester.widget<LivePreviewFrame>(preview);
+    account.publish(viewer, 7);
+    await tester.pumpAndSettle();
+    expect(
+      identical(tester.widget<LivePreviewFrame>(preview), beforeSync),
+      !stock,
+    );
+    account.publish(null, 8);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.verified_user_rounded), findsNothing);
+    expect(account.starts, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   Future<void> pumpAt(
     WidgetTester tester,
     Size size, {

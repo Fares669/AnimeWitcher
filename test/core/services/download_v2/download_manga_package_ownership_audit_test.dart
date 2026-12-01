@@ -246,6 +246,28 @@ void main() {
     expect(reattached!.current.status, DownloadTransportStatus.paused);
   });
 
+  test('recovered manga controls keep parked and terminal eligibility exact', () async {
+    final f = await _Fixture.create(intent: DownloadUserIntent.paused);
+    addTearDown(f.dispose);
+    final running = await f.addPage(1, TaskStatus.running);
+    final parked = await f.addPage(2, TaskStatus.paused);
+    await f.addPage(3, TaskStatus.complete);
+    await f.addPage(4, TaskStatus.failed);
+    await f.addPage(5, TaskStatus.notFound);
+    await f.addPage(6, TaskStatus.canceled);
+    final parent = (await f.gateway.attachMangaChapterOwnershipV2(
+      f.parentId,
+      configuredConnections: 4,
+    ))!;
+    expect(parent.recoveryOnly, isTrue);
+    expect(await parent.pause(), isTrue);
+    expect(f.downloader.pausedIds, [running.taskId]);
+    expect(parent.current.status, DownloadTransportStatus.paused);
+    expect(await parent.cancel(), isTrue);
+    expect(f.downloader.canceledIds, [running.taskId, parked.taskId]);
+    expect(parent.current.status, DownloadTransportStatus.canceled);
+  });
+
   test('normal manga parent disposal does not cancel its running native children', () async {
     final f = await _Fixture.create();
     addTearDown(f.dispose);

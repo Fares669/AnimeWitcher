@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -19,6 +18,7 @@ import '../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../shared/widgets/app_back_button.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import 'manga_reader_controller.dart';
+import 'manga_reader_stream_page_view.dart';
 import '../../library/presentation/downloads_provider.dart';
 import 'manga_reader_keyboard_handler.dart';
 import 'manga_reader_image_actions.dart';
@@ -102,6 +102,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   List<int> _streamSegmentEnds = const <int>[];
   List<MangaPage>? _streamPageProjection;
   ({String mangaName, Map<int, Widget> dividers})? _streamDividerProjection;
+  ({
+    MangaChapter chapter,
+    MangaChapter? next,
+    MangaReaderMode? mode,
+    String mangaName,
+    Widget page,
+  })?
+  _trailingProjection;
   MangaChapter? _streamNextProjection;
   bool _streamNextResolved = false;
   bool _streamReady = false;
@@ -297,20 +305,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (segments.isEmpty || _streamSegmentEnds.last == 0) {
       return const <MangaPage>[];
     }
-    // Allocate the immutable view's backing list exactly once. Each
-    // already-immutable segment can copy its contiguous references in bulk.
-    final firstPage = segments
-        .firstWhere((segment) => segment.pages.isNotEmpty)
-        .pages
-        .first;
-    final flat = List<MangaPage>.filled(_streamSegmentEnds.last, firstPage);
-    var offset = 0;
-    for (final segment in segments) {
-      final end = offset + segment.pages.length;
-      flat.setRange(offset, end, segment.pages);
-      offset = end;
-    }
-    return UnmodifiableListView<MangaPage>(flat);
+    return mangaReaderStreamPageView([
+      for (final segment in segments) segment.pages,
+    ], _streamSegmentEnds);
   }
 
   /// The flattened page index reading should start from: the controller's
@@ -369,15 +366,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   bool get _streamCanAppend => _streamNextChapter != null;
 
-  Widget _streamTrailingPage() {
-    final next = _streamNextChapter;
-    return MangaReaderChapterDivider(
-      currentChapter: _streamSegments.last.chapter,
-      nextChapter: next,
-      mangaName: widget.manga.title,
-      onContinue: next != null ? _appendNextStreamSegment : null,
-    );
-  }
+  Widget _streamTrailingPage() =>
+      _trailingPage(_streamSegments.last.chapter, _streamNextChapter, null);
 
   /// The next chapter joins the stream below the last one: its pages are
   /// resolved and appended, the scroll never moves and nothing is
@@ -1161,27 +1151,58 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     return _controller.chapters[index + 1];
   }
 
-  Widget _chapterTransitionPage() {
-    // The scrolling readers flow into the next chapter: a slim divider
-    // between chapters, and the readers advance on their own when it
-    // arrives — no page to stop at and tap. Paged modes keep the full
-    // transition page, where a page turn is the gesture.
-    if (_controller.mode == MangaReaderMode.verticalContinuous ||
-        _controller.mode == MangaReaderMode.webtoon) {
-      return MangaReaderChapterDivider(
-        currentChapter: _controller.currentChapter,
-        nextChapter: _nextChapter,
-        mangaName: widget.manga.title,
-        onContinue: _controller.canNext ? _openNextChapter : null,
+  Widget _chapterTransitionPage() =>
+      _trailingPage(_controller.currentChapter, _nextChapter, _controller.mode);
+
+  Widget _trailingPage(
+    MangaChapter chapter,
+    MangaChapter? next,
+    MangaReaderMode? mode,
+  ) {
+    final mangaName = widget.manga.title;
+    final cached = _trailingProjection;
+    if (cached != null &&
+        identical(cached.chapter, chapter) &&
+        identical(cached.next, next) &&
+        cached.mode == mode &&
+        cached.mangaName == mangaName) {
+      return cached.page;
+    }
+
+    // Only the chapter/seam or mode changes the tail. Reading progress and
+    // reader settings can rebuild the screen without replacing this widget.
+    final continueReading = next == null
+        ? null
+        : mode == null
+        ? _appendNextStreamSegment
+        : _openNextChapter;
+    final Widget page;
+    if (mode == null ||
+        mode == MangaReaderMode.verticalContinuous ||
+        mode == MangaReaderMode.webtoon) {
+      page = MangaReaderChapterDivider(
+        currentChapter: chapter,
+        nextChapter: next,
+        mangaName: mangaName,
+        onContinue: continueReading,
+      );
+    } else {
+      page = MangaReaderChapterTransitionPage(
+        currentChapter: chapter,
+        nextChapter: next,
+        mangaName: mangaName,
+        readerMode: mode,
+        onContinue: continueReading,
       );
     }
-    return MangaReaderChapterTransitionPage(
-      currentChapter: _controller.currentChapter,
-      nextChapter: _nextChapter,
-      mangaName: widget.manga.title,
-      readerMode: _controller.mode,
-      onContinue: _controller.canNext ? _openNextChapter : null,
+    _trailingProjection = (
+      chapter: chapter,
+      next: next,
+      mode: mode,
+      mangaName: mangaName,
+      page: page,
     );
+    return page;
   }
 
   Widget _readerBody(BuildContext context, MangaReaderSettings settings) {

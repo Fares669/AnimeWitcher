@@ -186,7 +186,57 @@ class _CountedRankingRows extends ListBase<MultimediaItem> {
       throw UnsupportedError('read-only provider rows');
 }
 
+final class _CountedRankingItem extends MultimediaItem {
+  _CountedRankingItem(int index)
+    : super(
+        title: 'bounded ranking $index',
+        url: 'bounded/$index',
+        posterUrl: '',
+      );
+
+  int reads = 0;
+
+  @override
+  String get url {
+    reads++;
+    return super.url;
+  }
+}
+
 void main() {
+  testWidgets('an empty final ranking page does not rescan visible identities', (
+    tester,
+  ) async {
+    final provider = _RankingProvider();
+    await _mount(tester, const Size(390, 844), provider);
+    final rows = [
+      for (var index = 0; index < 24; index++) _CountedRankingItem(index),
+    ];
+    _finish(provider.requests.single, rows, more: true);
+    await _frames(tester);
+    final scroll = _position(tester);
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await _frames(tester, 2);
+    expect(provider.requests.map((request) => request.offset), [0, 24]);
+    for (final row in rows) {
+      row.reads = 0;
+    }
+    _finish(provider.requests.last, const [], more: false);
+    await tester.idle();
+    final reads = rows.fold<int>(0, (total, row) => total + row.reads);
+    await _frames(tester);
+    expect(_delegate(tester).estimatedChildCount, rows.length);
+    expect(_title(tester, 0), rows.first.title);
+    expect(_title(tester, 23), rows.last.title);
+    expect(provider.requests, hasLength(2));
+    debugPrint(
+      'NAV0773 terminal_ranking_key_reads=$reads rows=${rows.length} requests=${provider.requests.length}',
+    );
+    const stock = bool.fromEnvironment('NAV_BATCH21_STOCK');
+    expect(reads, stock ? 24 : 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('pulling ranking page zero retires the earlier append', (
     tester,
   ) async {

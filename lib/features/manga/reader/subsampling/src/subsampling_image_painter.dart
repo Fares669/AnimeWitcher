@@ -20,6 +20,7 @@ class SubsamplingImageRenderWidget extends LeafRenderObjectWidget {
   final BlendMode? colorBlendMode;
   final FilterQuality filterQuality;
   final Size preferredSize;
+  final bool clipToViewport;
 
   const SubsamplingImageRenderWidget({
     super.key,
@@ -35,6 +36,7 @@ class SubsamplingImageRenderWidget extends LeafRenderObjectWidget {
     this.colorBlendMode,
     required this.filterQuality,
     required this.preferredSize,
+    this.clipToViewport = false,
   });
 
   @override
@@ -51,6 +53,7 @@ class SubsamplingImageRenderWidget extends LeafRenderObjectWidget {
       colorBlendMode: colorBlendMode,
       filterQuality: filterQuality,
       preferredSize: preferredSize,
+      clipToViewport: clipToViewport,
     );
   }
 
@@ -70,7 +73,8 @@ class SubsamplingImageRenderWidget extends LeafRenderObjectWidget {
       ..color = color
       ..colorBlendMode = colorBlendMode
       ..filterQuality = filterQuality
-      ..preferredSize = preferredSize;
+      ..preferredSize = preferredSize
+      ..clipToViewport = clipToViewport;
   }
 }
 
@@ -89,7 +93,8 @@ class RenderSubsamplingImage extends RenderBox {
     this._colorBlendMode,
     required this._filterQuality,
     required this._preferredSize,
-  }) {
+    bool clipToViewport = false,
+  }) : _clipToViewport = clipToViewport {
     _paint.filterQuality = _filterQuality;
     _syncColorFilter();
   }
@@ -184,6 +189,13 @@ class RenderSubsamplingImage extends RenderBox {
     markNeedsLayout();
   }
 
+  bool _clipToViewport;
+  set clipToViewport(bool value) {
+    if (_clipToViewport == value) return;
+    _clipToViewport = value;
+    markNeedsPaint();
+  }
+
   final Paint _paint = Paint()..isAntiAlias = true;
 
   void _syncColorFilter() {
@@ -235,14 +247,28 @@ class RenderSubsamplingImage extends RenderBox {
 
     // The base grid always draws first. At most one detail level can be
     // visible on top, so avoid walking unpaintable finer grids on every frame.
-    _paintTiles(canvas, _tilingEngine.baseTiles);
-    _paintTiles(canvas, _tilingEngine.detailTiles);
+    final base = _tilingEngine.baseTiles;
+    final detail = _tilingEngine.detailTiles;
+    ui.Rect? visible;
+    // The production view has a hard ClipRect. Ask for the conservative
+    // clip after applying the image transform, and allow for sampling/AA
+    // at its edges. Small grids still cost less to draw without a query.
+    if (_clipToViewport &&
+        base.length + detail.length >= 4 &&
+        _scale.isFinite &&
+        _scale > 0) {
+      final bounds = canvas.getLocalClipBounds();
+      if (bounds.isFinite) visible = bounds.inflate(2 + 2 / _scale);
+    }
+    _paintTiles(canvas, base, visible);
+    _paintTiles(canvas, detail, visible);
 
     canvas.restore();
   }
 
-  void _paintTiles(ui.Canvas canvas, List<Tile> tiles) {
+  void _paintTiles(ui.Canvas canvas, List<Tile> tiles, ui.Rect? visible) {
     for (final tile in tiles) {
+      if (visible != null && !visible.overlaps(tile.sRect)) continue;
       final pixels = tile.pixels;
       if (tile.visible && pixels != null) {
         canvas.drawImageRect(

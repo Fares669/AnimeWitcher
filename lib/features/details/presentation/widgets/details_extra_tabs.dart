@@ -38,6 +38,7 @@ class DetailsExtraTabs extends StatefulWidget {
   final AsyncValue<List<MultimediaItem>> related;
   final bool relatedHasMore;
   final bool similarHasMore;
+  /// Published cast snapshot; replace its list when the cast changes.
   final AsyncValue<List<Actor>> cast;
   final ValueChanged<int> onTabBecameVisible;
   final void Function(MultimediaItem item) onAnimeTap;
@@ -59,6 +60,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   late final TabController _tabController;
   final Set<int> _visited = <int>{};
   ScrollPosition? _scrollPosition;
+  ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
 
   @override
   void initState() {
@@ -82,6 +84,14 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     _scrollPosition?.removeListener(_handleScroll);
     _scrollPosition = position;
     _scrollPosition?.addListener(_handleScroll);
+  }
+
+  @override
+  void didUpdateWidget(covariant DetailsExtraTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.cast.asData?.value, widget.cast.asData?.value)) {
+      _characterRoles = null;
+    }
   }
 
   @override
@@ -128,15 +138,27 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }) {
     final cast = widget.cast.asData?.value;
     if (cast == null || cast.isEmpty) return gridHeight;
-    final hasMain = cast.any(DetailsCharacterRails.isMainCast);
-    final hasSupporting = cast.any(
-      (actor) => !DetailsCharacterRails.isMainCast(actor),
-    );
-    if (!hasMain && !hasSupporting) return gridHeight;
+    // A sequence containing only one role may be long. Classify the
+    // published cast once, but measure the current layout inputs normally.
+    var roles = _characterRoles;
+    if (roles == null || !identical(roles.cast, cast)) {
+      var main = false;
+      var supporting = false;
+      for (final actor in cast) {
+        if (DetailsCharacterRails.isMainCast(actor)) {
+          main = true;
+        } else {
+          supporting = true;
+        }
+        if (main && supporting) break;
+      }
+      roles = (cast: cast, main: main, supporting: supporting);
+      _characterRoles = roles;
+    }
     return detailsCharacterRailsHeight(
       context,
-      hasMain: hasMain,
-      hasSupporting: hasSupporting,
+      hasMain: roles.main,
+      hasSupporting: roles.supporting,
       maxWidth: maxWidth,
     );
   }

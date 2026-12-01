@@ -73,6 +73,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final TextEditingController _search = TextEditingController();
   String _selectedListKey = LibraryCategory.watching.storageKey;
   String _query = '';
+  bool _startedHistorySync = false;
 
   Timer? _typing;
   static const Duration _typingPause = Duration(milliseconds: 500);
@@ -97,7 +98,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     _selectedListKey = library.category.storageKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
-      unawaited(_syncHistory());
+      _syncHistoryIfNeeded();
       final state = ref.read(libraryProvider);
       unawaited(
         ref
@@ -108,6 +109,12 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             ),
       );
     });
+  }
+
+  void _syncHistoryIfNeeded() {
+    if (_startedHistorySync || _section != LibraryPhoneSection.anime) return;
+    _startedHistorySync = true;
+    unawaited(_syncHistory());
   }
 
   Future<void> _syncHistory() async {
@@ -342,6 +349,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
           ? 'characters'
           : ref.read(libraryProvider).category.storageKey;
     });
+    _syncHistoryIfNeeded();
     if (kind != null) {
       unawaited(ref.read(libraryProvider.notifier).selectMediaKind(kind));
     }
@@ -640,7 +648,9 @@ class LibraryFilterPanel extends ConsumerWidget {
           label: Text(label),
           selected: value == current,
           showCheckmark: false,
-          onSelected: (_) => on(value),
+          onSelected: (selected) {
+            if (selected) on(value);
+          },
         );
 
         return SingleChildScrollView(

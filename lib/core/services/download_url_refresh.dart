@@ -376,15 +376,21 @@ StreamResult? _bestStreamMatch(
   if (streams.isEmpty) return null;
   final wantedSource = descriptor.source.trim().toLowerCase();
   final wantedQuality = descriptor.quality?.trim().toLowerCase();
+  final hasWantedQuality = wantedQuality != null && wantedQuality.isNotEmpty;
 
   StreamResult? best;
   var bestScore = -1;
   for (final stream in streams) {
     if (stream.source.trim().toLowerCase() != wantedSource) continue;
-    var score = 0;
-    if (stream.source.trim().toLowerCase() == wantedSource) score += 4;
+    // The concrete provider result has an immutable source field. Keep the
+    // old field evaluation for a custom StreamResult subtype.
+    var score =
+        stream.runtimeType == StreamResult ||
+            stream.source.trim().toLowerCase() == wantedSource
+        ? 4
+        : 0;
     final quality = stream.quality?.trim().toLowerCase();
-    if (wantedQuality != null && wantedQuality.isNotEmpty) {
+    if (hasWantedQuality) {
       if (quality == wantedQuality) {
         score += 3;
       } else if (!(stream.requiresResolution &&

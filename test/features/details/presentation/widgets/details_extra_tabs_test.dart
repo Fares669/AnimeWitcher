@@ -225,6 +225,125 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('mounted character cards stay stable across parent updates', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final cast = _mainActors(14);
+    final replacement = [
+      _actor(id: 'replacement', name: 'Remounted actor', role: 'شخصية رئيسية'),
+      ...cast.skip(1),
+    ];
+    final update = ValueNotifier<int>(0);
+    addTearDown(update.dispose);
+    final taps = <(int, Actor)>[];
+    await tester.pumpWidget(_app(ValueListenableBuilder<int>(
+      valueListenable: update,
+      builder: (_, value, _) => ListView(children: [
+        DetailsCharacterRails(
+          cast: value == 9 ? replacement : cast,
+          onCharacterTap: (actor) => taps.add((value, actor)),
+        ),
+      ]),
+    )));
+    await _settleCharacterRails(tester);
+    final first = find.byKey(const ValueKey('details-character-Main-0'));
+    expect(first, findsOneWidget);
+    final firstWidget = tester.widget(first);
+    var builds = 0;
+    final originalDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0245_CHARACTER_CARD') builds++;
+    };
+    try {
+      for (var index = 1; index <= 8; index++) {
+        update.value = index;
+        await tester.pump();
+      }
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0245_STOCK');
+    if (const bool.fromEnvironment('AW_CYCLE0245_INSTRUMENTED')) {
+      debugPrint('DETAILS0245 warm mounted card builds=$builds');
+      expect(builds, stock ? greaterThanOrEqualTo(8) : 0);
+    }
+    expect(tester.widget(first), stock ? isNot(same(firstWidget)) : same(firstWidget));
+    await tester.tap(first);
+    expect(taps.single.$1, 8);
+    expect(taps.single.$2, same(cast.first));
+
+    update.value = 9;
+    await tester.pumpAndSettle();
+    expect(tester.widget(first), isNot(same(firstWidget)));
+    expect(find.text('Remounted actor'), findsWidgets);
+    await tester.tap(first);
+    expect(taps.last.$1, 9);
+    expect(taps.last.$2, same(replacement.first));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('character tab reuses role presence for the published cast', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var roleReads = 0;
+    const castSize = 240;
+    final cast = <Actor>[
+      for (var index = 0; index < castSize; index++)
+        _CountedActor(index, 'شخصية مساعدة', () => roleReads++),
+    ];
+    final revised = <Actor>[
+      _actor(id: 'main', name: 'New main actor', role: 'شخصية رئيسية'),
+      ...cast.skip(1),
+    ];
+    final update = ValueNotifier<int>(0);
+    addTearDown(update.dispose);
+    await tester.pumpWidget(_app(ValueListenableBuilder<int>(
+      valueListenable: update,
+      builder: (_, value, _) => ListView(children: [
+        DetailsExtraTabs(
+          similar: const AsyncData(<MultimediaItem>[]),
+          related: const AsyncData(<MultimediaItem>[]),
+          relatedHasMore: false,
+          cast: AsyncData(value == 9 ? revised : cast),
+          onTabBecameVisible: (_) {},
+          onAnimeTap: (_) {},
+          onCharacterTap: (_) {},
+        ),
+      ]),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    await tester.pumpAndSettle();
+    final body = find.byKey(const ValueKey('details-extra-tab-view'));
+    final main = find.byKey(const ValueKey('details-character-rail-Main'));
+    final supporting =
+        find.byKey(const ValueKey('details-character-rail-Supporting'));
+    final originalHeight = tester.getSize(body).height;
+    expect(main, findsNothing);
+    expect(supporting, findsOneWidget);
+    roleReads = 0;
+    for (var index = 1; index <= 8; index++) {
+      update.value = index;
+      await tester.pump();
+      expect(tester.getSize(body).height, originalHeight);
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0246_STOCK');
+    debugPrint('DETAILS0246 steady layout role reads=$roleReads');
+    expect(roleReads, stock ? 8 * (castSize + 1) : 0);
+
+    update.value = 9;
+    await tester.pumpAndSettle();
+    expect(main, findsOneWidget);
+    expect(supporting, findsOneWidget);
+    expect(tester.getSize(body).height, greaterThan(originalHeight));
+    expect(find.text('New main actor'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('character rails avoid redundant role reads on initial layout', (
     tester,
   ) async {

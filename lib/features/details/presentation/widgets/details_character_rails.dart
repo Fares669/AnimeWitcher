@@ -195,6 +195,8 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   late final ScrollController _controller;
   var _acceptScroll = false;
   Timer? _unlockTimer;
+  List<Widget?>? _cardConfigs;
+
 
   @override
   void initState() {
@@ -209,6 +211,10 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   @override
   void didUpdateWidget(covariant _CharacterRoleRail oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.characters, widget.characters) ||
+        oldWidget.role != widget.role) {
+      _cardConfigs = null;
+    }
     if (oldWidget.fetchedCount != widget.fetchedCount ||
         oldWidget.role != widget.role) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _pinToRtlStart());
@@ -296,27 +302,44 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
                     ),
                   );
                 }
-                return SizedBox(
-                  width: cardWidth,
-                  height: rowHeight,
-                  child: CharacterPosterCard(
-                    key: ValueKey('details-character-${widget.role}-$index'),
-                    character: AnimeWitcherCharacterHit(
-                      id: widget.characters[index].id?.trim() ?? '',
-                      name: widget.characters[index].name,
-                      imageUrl: widget.characters[index].image,
-                      likes: widget.characters[index].likes,
-                    ),
-                    onTap: (widget.characters[index].id?.trim() ?? '').isEmpty
-                        ? () {}
-                        : () => widget.onCharacterTap(widget.characters[index]),
-                  ),
-                );
+                return _cardAt(index);
               },
             ),
           ),
         ),
       ],
     );
+  }
+
+  Widget _cardAt(int index) {
+    final actor = widget.characters[index];
+    // Plain Actor fields are final. A custom subtype can still supply
+    // changing getters, so it must rebuild rather than reuse a card.
+    final cache = actor.runtimeType == Actor
+        ? _cardConfigs ??= List<Widget?>.filled(
+            widget.characters.length,
+            null,
+            growable: false,
+          )
+        : null;
+    final cached = cache?[index];
+    if (cached != null) return cached;
+    final id = actor.id?.trim() ?? '';
+    final card = SizedBox(
+      width: detailsCharacterRailCardWidth,
+      height: detailsCharacterRailRowHeight,
+      child: CharacterPosterCard(
+        key: ValueKey('details-character-${widget.role}-$index'),
+        character: AnimeWitcherCharacterHit(
+          id: id,
+          name: actor.name,
+          imageUrl: actor.image,
+          likes: actor.likes,
+        ),
+        onTap: id.isEmpty ? () {} : () => widget.onCharacterTap(actor),
+      ),
+    );
+    if (cache != null) cache[index] = card;
+    return card;
   }
 }

@@ -355,7 +355,9 @@ class VideoControllerImplementation extends VideoController {
       if (_id == null) {
         _position = position;
         return true;
-      } else if (mediaInfo.value == null) {
+      }
+      final info = mediaInfo.value;
+      if (info == null) {
         if (loading.value && position > 30) {
           _methodChannel.invokeMethod('seekTo', {
             'id': _id,
@@ -364,20 +366,23 @@ class VideoControllerImplementation extends VideoController {
           });
           return true;
         }
-      } else if (mediaInfo.value!.duration > 0) {
-        if (position < 0) {
-          position = 0;
-        } else if (position > mediaInfo.value!.duration) {
-          position = mediaInfo.value!.duration;
+      } else {
+        final duration = info.duration;
+        if (duration > 0) {
+          if (position < 0) {
+            position = 0;
+          } else if (position > duration) {
+            position = duration;
+          }
+          _methodChannel.invokeMethod('seekTo', {
+            'id': _id,
+            'position': position,
+            'fast': fast,
+          });
+          loading.value = true;
+          _seeking = true;
+          return true;
         }
-        _methodChannel.invokeMethod('seekTo', {
-          'id': _id,
-          'position': position,
-          'fast': fast,
-        });
-        loading.value = true;
-        _seeking = true;
-        return true;
       }
     }
     return false;

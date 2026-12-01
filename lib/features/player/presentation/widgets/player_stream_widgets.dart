@@ -1202,9 +1202,25 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     return visualIntervals;
   }
 
-  String _formatDuration(double ms) {
-    if (ms.isNaN || ms.isInfinite) return '0:00';
-    return formatPlayerDuration(Duration(milliseconds: ms.toInt()));
+  ({int second, Text child})? _tooltipLabel;
+
+  Text _tooltipTime(double ms) {
+    final second = ms.isFinite ? ms.toInt() ~/ 1000 : 0;
+    final previous = _tooltipLabel;
+    if (previous != null && previous.second == second) return previous.child;
+
+    final child = Text(
+      formatPlayerDuration(Duration(seconds: second)),
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+        fontFeatures: [FontFeature.tabularFigures()],
+        height: 1.0,
+      ),
+    );
+    _tooltipLabel = (second: second, child: child);
+    return child;
   }
 
   @override
@@ -1521,21 +1537,10 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                                     ),
                                   ],
                                 ),
-                                child: Text(
-                                  _formatDuration(
-                                    _getValueFromOffset(
-                                      tooltipPositionX,
-                                      trackWidth,
-                                    ),
-                                  ),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.0,
-                                    fontWeight: FontWeight.w700,
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ], // Tabular/monospace figures
-                                    height: 1.0,
+                                child: _tooltipTime(
+                                  _getValueFromOffset(
+                                    tooltipPositionX,
+                                    trackWidth,
                                   ),
                                 ),
                               ),

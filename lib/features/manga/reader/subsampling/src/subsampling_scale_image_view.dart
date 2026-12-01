@@ -1830,6 +1830,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
             colorBlendMode: widget.colorBlendMode,
             filterQuality: widget.filterQuality,
             preferredSize: _viewSize,
+            clipToViewport: true,
           ),
         );
         // The manga reader owns gestures on both the paged and strip

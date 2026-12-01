@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -10,8 +11,35 @@ const _tooLarge = AnimeWitcherAccountException(
   'Choose an image smaller than 20 MB.',
 );
 
+const _selectionClosed = AnimeWitcherAccountException(
+  'image-selection-closed',
+  'The image selection is no longer open.',
+);
+
+/// Stops a provider's active byte stream after its profile editor is closed.
+final class AccountImageReadCancellation {
+  bool _cancelled = false;
+  Future<void> Function()? _stop;
+
+  void cancel() {
+    _cancelled = true;
+    final stop = _stop;
+    _stop = null;
+    if (stop != null)
+      unawaited(Future<void>.sync(stop).catchError((Object _) {}));
+  }
+
+  void _check() {
+    if (_cancelled) throw _selectionClosed;
+  }
+}
+
 /// Read the encoded selection for the profile cropper, preserving its limit.
-Future<Uint8List> readAnimeWitcherAccountImage(PlatformFile selection) async {
+Future<Uint8List> readAnimeWitcherAccountImage(
+  PlatformFile selection, {
+  AccountImageReadCancellation? cancellation,
+}) async {
+  cancellation?._check();
   // Native pickers normally already know the size; reject before reading
   // an oversized file. Keep the actual byte check for unreliable metadata.
   final knownLength = selection.lengthSync();
@@ -23,9 +51,21 @@ Future<Uint8List> readAnimeWitcherAccountImage(PlatformFile selection) async {
     // A provider can return an unknown or outdated length. Stop at the cap
     // without materializing its full stream, even if metadata was positive.
     final buffer = BytesBuilder(copy: false);
-    await for (final bytes in selection.readAsByteStream()) {
-      if (bytes.length > _maxBytes - buffer.length) throw _tooLarge;
-      buffer.add(bytes);
+    final chunks = StreamIterator(selection.readAsByteStream());
+    cancellation?._stop = chunks.cancel;
+    var drained = false;
+    try {
+      while (await chunks.moveNext()) {
+        cancellation?._check();
+        final bytes = chunks.current;
+        if (bytes.length > _maxBytes - buffer.length) throw _tooLarge;
+        buffer.add(bytes);
+      }
+      drained = true;
+      cancellation?._check();
+    } finally {
+      cancellation?._stop = null;
+      if (!drained) await chunks.cancel();
     }
     raw = buffer.takeBytes();
   } else {

@@ -66,6 +66,21 @@ void main() {
   });
 
   group('download connection governor', () {
+    test('cold host lookup still enforces a transfer-local cap', () {
+      final governor = DownloadConnectionGovernor();
+      const url = 'https://CDN.example.com:8443/media?q=local-fixture';
+      const other = 'https://cdn.example.com:8443/sibling';
+      expect(governor.learnedHostCeilingFor(url), isNull);
+      governor.learnTransferCeiling(url, 3);
+      expect(governor.connectionCeilingFor(url, requested: 10), 3);
+      expect(governor.connectionCeilingFor(other, requested: 10), 10);
+      expect(governor.learnedHostCeilingFor(url), isNull);
+      governor.seedHostCeilings({'https://cdn.example.com:8443': 5});
+      expect(governor.learnedHostCeilingFor(other), 5);
+      expect(governor.connectionCeilingFor(other, requested: 10), 5);
+      expect(governor.connectionCeilingFor(url, requested: 10), 3);
+    });
+
     test('host pressure is shared while transient pressure stays URL-local', () {
       final governor = DownloadConnectionGovernor();
       const first = 'https://cdn.example.com/a.mp4';

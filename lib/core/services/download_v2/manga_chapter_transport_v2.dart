@@ -264,7 +264,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   int _generation = 0;
   // Completed and attached prefixes need no fresh scan when a slot opens.
   int _nextUnscheduledPage = 0;
-  DateTime? _lastProgressEmitAt;
+  int? _lastProgressEmitAtMicros;
   Timer? _progressEmitTimer;
   bool _progressNeedsChildScan = false;
 
@@ -673,7 +673,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   }) {
     if (status == DownloadTransportStatus.running ||
         status == DownloadTransportStatus.paused) {
-      _lastProgressEmitAt = DateTime.now();
+      _lastProgressEmitAtMicros = DateTime.now().microsecondsSinceEpoch;
       // An immediate emission supersedes any coalesced trailing update.
       _progressEmitTimer?.cancel();
       _progressEmitTimer = null;
@@ -685,7 +685,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   /// surface a new speed about once a second (the median gap between
   /// episode snapshots in device logs is ~1.1 s); manga chapters match
   /// that cadence instead of crawling with every page callback.
-  static const Duration _progressCoalesceWindow = Duration(seconds: 1);
+  static const int _progressCoalesceMicros = Duration.microsecondsPerSecond;
 
   /// Publish material transitions immediately and keep one trailing sample
   /// for byte/ETA changes. When all attached children were already running,
@@ -693,10 +693,11 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   /// Avoid reading every child (the package adapter allocates a snapshot on
   /// each current read) only in that settled, unpaused steady state.
   void _emitProgressAggregate() {
-    final now = DateTime.now();
-    final last = _lastProgressEmitAt;
-    final elapsed = last == null ? null : now.difference(last);
-    final windowElapsed = elapsed == null || elapsed >= _progressCoalesceWindow;
+    final now = DateTime.now().microsecondsSinceEpoch;
+    final last = _lastProgressEmitAtMicros;
+    // Keep existing wall-clock cadence; only create a Duration for a new timer.
+    final elapsed = last == null ? null : now - last;
+    final windowElapsed = elapsed == null || elapsed >= _progressCoalesceMicros;
     final stableRunningSample =
         !_progressNeedsChildScan &&
         !_paused &&
@@ -710,14 +711,14 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       if (windowElapsed || _isMaterialProgressChange(next)) {
         _progressEmitTimer?.cancel();
         _progressEmitTimer = null;
-        _lastProgressEmitAt = now;
+        _lastProgressEmitAtMicros = now;
         _emit(next);
         return;
       }
     }
 
     _progressEmitTimer ??= Timer(
-      _progressCoalesceWindow - elapsed,
+      Duration(microseconds: _progressCoalesceMicros - elapsed),
       () {
         _progressEmitTimer = null;
         if (_disposed || _current.isFinal) return;

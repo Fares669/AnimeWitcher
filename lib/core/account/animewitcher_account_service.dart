@@ -1852,11 +1852,7 @@ class AnimeWitcherAccountService {
       ),
     );
     if (!isCurrent()) return;
-    recentDocs.sort((a, b) {
-      final aDate = _dateValue(a.fields['date'])?.millisecondsSinceEpoch ?? 0;
-      final bDate = _dateValue(b.fields['date'])?.millisecondsSinceEpoch ?? 0;
-      return bDate.compareTo(aDate);
-    });
+    final ordered = _sortRecentHistoryDocuments(recentDocs);
 
     final localByAnime = <String, Map<String, dynamic>>{};
     for (final raw in _storage.getWatchHistory()) {
@@ -1877,14 +1873,10 @@ class AnimeWitcherAccountService {
       known.clear();
     }
 
-    for (final recent in recentDocs) {
+    for (final (recent, timestamp) in ordered) {
       if (!isCurrent()) return;
       final animeId = _optionalString(recent.fields['anime_id']) ?? recent.id;
       if (animeId.isEmpty) continue;
-      final watchedAt =
-          _dateValue(recent.fields['date']) ??
-          DateTime.fromMillisecondsSinceEpoch(0);
-      final timestamp = watchedAt.millisecondsSinceEpoch;
       final local = localByAnime[animeId];
       if (local != null) {
         final url = _optionalString(local['url']);
@@ -5353,6 +5345,19 @@ DateTime? _latestDate(DateTime? first, DateTime? second) {
   if (first == null) return second;
   if (second == null) return first;
   return first.isAfter(second) ? first : second;
+}
+
+List<(FirestoreDocument, int)> _sortRecentHistoryDocuments(
+  List<FirestoreDocument> documents,
+) {
+  // The sort and import both use the same date. Decode or convert each
+  // document once, not again per comparison and then once more at import.
+  final ordered = [
+    for (final document in documents)
+      (document, _dateValue(document.fields['date'])?.millisecondsSinceEpoch ?? 0),
+  ];
+  ordered.sort((a, b) => b.$2.compareTo(a.$2));
+  return ordered;
 }
 
 DateTime? _dateValue(dynamic raw) {

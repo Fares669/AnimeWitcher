@@ -692,24 +692,21 @@ final class DownloadArtworkObserverV2
       retained = true;
       for (final kind in DownloadArtworkKindV2.values) {
         if (!alive()) return;
+        final isEpisode = kind == DownloadArtworkKindV2.episode;
         final saved = await _store._ensure(
           logicalId: job.record.logicalId.value,
           kind: kind,
           epoch: job.epoch,
           alive: alive,
-          url: kind == DownloadArtworkKindV2.episode
-              ? source.episodeUrl
-              : source.posterUrl,
-          fallbackUrls: kind == DownloadArtworkKindV2.episode
-              ? [source.bannerUrl, source.posterUrl]
-              : const [],
+          url: isEpisode ? source.episodeUrl : source.posterUrl,
+          fallbackUrls: isEpisode ? [source.bannerUrl, source.posterUrl] : const [],
           legacyTaskId: source.legacyTaskId,
         );
-        final candidates = kind == DownloadArtworkKindV2.episode
-            ? [source.episodeUrl, source.bannerUrl, source.posterUrl]
-            : [source.posterUrl];
         if (saved == null &&
-            candidates.any((url) => AppImageFallbacks.optional(url) != null)) {
+            ((isEpisode &&
+                    (AppImageFallbacks.optional(source.episodeUrl) != null ||
+                        AppImageFallbacks.optional(source.bannerUrl) != null)) ||
+                AppImageFallbacks.optional(source.posterUrl) != null)) {
           retained = false;
         }
       }

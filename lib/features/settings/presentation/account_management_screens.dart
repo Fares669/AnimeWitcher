@@ -36,6 +36,7 @@ class _AnimeWitcherProfileEditScreenState
   Uint8List? _coverBytes;
   bool _saving = false;
   bool _preparingImage = false;
+  AccountImageReadCancellation? _readingImage;
 
   @override
   void initState() {
@@ -50,6 +51,7 @@ class _AnimeWitcherProfileEditScreenState
 
   @override
   void dispose() {
+    _readingImage?.cancel();
     _nameController.dispose();
     _bioController.dispose();
     _countryController.dispose();
@@ -333,8 +335,14 @@ class _AnimeWitcherProfileEditScreenState
     setState(() => _preparingImage = true);
     try {
       final selection = await FilePicker.pickFile(type: FileType.image);
-      if (selection == null) return;
-      final raw = await readAnimeWitcherAccountImage(selection);
+      if (selection == null || !mounted) return;
+      final reader = AccountImageReadCancellation();
+      _readingImage = reader;
+      final raw = await readAnimeWitcherAccountImage(
+        selection,
+        cancellation: reader,
+      );
+      _readingImage = null;
       if (!mounted) return;
       final prepared = await showAnimeWitcherAccountImageCropper(
         context,
@@ -371,6 +379,7 @@ class _AnimeWitcherProfileEditScreenState
         );
       }
     } finally {
+      _readingImage = null;
       if (mounted) setState(() => _preparingImage = false);
     }
   }

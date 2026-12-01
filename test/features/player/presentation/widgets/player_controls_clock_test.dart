@@ -1157,6 +1157,52 @@ void main() {
     }
   });
 
+  testWidgets('moving within a seek tooltip second keeps its text', (
+    tester,
+  ) async {
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    try {
+      await _mount(tester, player, _Controller());
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      final track = tester.getRect(_seekTrack);
+      final start = Offset(track.left + track.width * .30, track.center.dy);
+      await pointer.addPointer(location: start);
+      await pointer.moveTo(start + const Offset(.1, 0));
+      await tester.pump();
+      final label = find.descendant(of: _seekBar, matching: find.text('0:05'));
+      expect(label, findsOneWidget);
+      var previous = tester.widget<Text>(label);
+      var replacements = 0;
+      double? firstX;
+      for (var i = 1; i <= 20; i++) {
+        await pointer.moveTo(start + Offset(i * .15, 0));
+        await tester.pump();
+        final update = tester.widget<Text>(label);
+        firstX ??= tester.getCenter(label).dx;
+        if (!identical(previous, update)) replacements++;
+        previous = update;
+      }
+      debugPrintSynchronously('PLAYBACK0929_TOOLTIP_LABEL_REPLACEMENTS $replacements');
+      expect(tester.getCenter(label).dx, greaterThan(firstX!));
+      await pointer.moveTo(
+        Offset(track.left + track.width * .75, track.center.dy),
+      );
+      await tester.pump();
+      expect(label, findsNothing);
+      expect(find.descendant(of: _seekBar, matching: find.text('0:13')), findsOneWidget);
+      await pointer.removePointer();
+      await tester.pump();
+      expect(find.descendant(of: _seekBar, matching: find.text('0:13')), findsNothing);
+      expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('same-x mouse hover does not rebuild the scrubber', (
     tester,
   ) async {

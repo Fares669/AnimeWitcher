@@ -463,6 +463,10 @@ class _SkipCache extends Fake implements SkipSegmentCache {
 class _HistoryRepository extends Fake implements HistoryRepository {
   int position = 0;
   final removedContinueItems = <String>[];
+  String? savedStreamUrl;
+
+  @override
+  String? getLastStreamUrl(String url) => savedStreamUrl;
 
   @override
   List<HistoryItem> getContinueWatching() => const [];
@@ -533,6 +537,7 @@ typedef _ProgressRow = ({
 
 class _CheckpointProbe {
   bool hold = false;
+  List<HistoryItem> initial = const [];
   final requests = <_ProgressRow>[];
   final finished = <_ProgressRow>[];
   final waits = <Completer<void>>[];
@@ -557,7 +562,7 @@ class _ContinueWatching extends ContinueWatchingNotifier {
   _ContinueWatching(this.probe);
   final _CheckpointProbe probe;
   @override
-  List<HistoryItem> build() => const [];
+  List<HistoryItem> build() => probe.initial;
   @override
   Future<void> saveProgress(
     MultimediaItem item,
@@ -963,6 +968,44 @@ void main() {
       controller.disposeController(player: player);
     }
   });
+
+  for (final bookmark in ['unrelated', 'matching', 'series override']) {
+    test('offline playback picks the same saved source ($bookmark)', () async {
+      final folder = await testDirectory.createTemp('startup-source-');
+      final paths = [
+        for (var i = 0; i < 2; i++)
+          (File('${folder.path}/video-$i.mp4')..writeAsBytesSync([
+            0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109,
+            0, 0, 0, 0, 105, 115, 111, 109, 109, 112, 52, 50,
+          ])).path,
+      ];
+      final row = _episode(1);
+      final show = _item([row]);
+      checkpointProbe.initial = [
+        HistoryItem(
+          item: bookmark == 'unrelated' ? _item([], url: 'unrelated') : show,
+          position: 0,
+          duration: 0,
+          lastStreamUrl: paths[1],
+          timestamp: 0,
+        ),
+      ];
+      if (bookmark == 'series override') history.savedStreamUrl = paths[0];
+      await controller.init(
+        player: player,
+        item: show,
+        videoUrl: row.url,
+        episode: row,
+        sourceResolution: Future.value([
+          for (var i = 0; i < paths.length; i++)
+            StreamResult(url: paths[i], source: 'Local ${i + 1}'),
+        ]),
+      );
+      expect(player.opened, [paths[bookmark == 'matching' ? 1 : 0]]);
+      controller.disposeController(player: player);
+      await flush();
+    });
+  }
 
   test('source discovery publishes fetching phase once while provider waits', () async {
     final pending = Completer<List<StreamResult>>();

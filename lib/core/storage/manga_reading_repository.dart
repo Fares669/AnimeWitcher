@@ -163,6 +163,22 @@ class MangaReadingRepository {
       (_isCloudRead?.call(mangaId, chapterId) ?? false) ||
       (_local(mangaId, chapterId)?.isRead ?? false);
 
+  /// The Details button only needs to know whether a chapter is done or
+  /// part-read. A current cloud completion needs no local lookup or merge.
+  ({bool isRead, bool partRead}) resumeState(String mangaId, String chapterId) {
+    if (_isCloudRead?.call(mangaId, chapterId) ?? false) {
+      return const (isRead: true, partRead: false);
+    }
+    final local = _local(mangaId, chapterId, reuseDecoded: true);
+    if (local == null) return const (isRead: false, partRead: false);
+    if (local.isRead) return const (isRead: true, partRead: false);
+    final pagesRead = local.pagesRead;
+    return (
+      isRead: false,
+      partRead: pagesRead > 0 && pagesRead < local.pageCount,
+    );
+  }
+
   MangaReadingProgress? get(String mangaId, String chapterId) {
     final local = _local(mangaId, chapterId, reuseDecoded: true);
     final cloudRead = _isCloudRead?.call(mangaId, chapterId) ?? false;

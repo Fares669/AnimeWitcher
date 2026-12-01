@@ -417,6 +417,18 @@ class HistoryRepository {
     );
   }
 
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => _storageService.getEpisodeTimeline(
+    url,
+    mainUrl: mainUrl,
+    season: season,
+    episode: episode,
+  );
+
   String? getLastStreamUrl(String url) {
     return _storageService.getLastStreamUrl(url);
   }

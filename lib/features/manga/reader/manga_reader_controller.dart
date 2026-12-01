@@ -49,6 +49,10 @@ class MangaReaderController extends ChangeNotifier {
   localChapterDirectoryFor;
   final MangaReaderPageCache _pageCache;
 
+  // The concrete disk cache returns List.unmodifiable. Embedding callers
+  // may inject a subclass whose results do not have immutable membership.
+  bool get _frozenCachePages => _pageCache.runtimeType == MangaReaderPageCache;
+
   MangaChapter _chapter;
   MangaReaderMode _mode;
   List<MangaPage> _pages = const <MangaPage>[];
@@ -209,7 +213,9 @@ class MangaReaderController extends ChangeNotifier {
       );
       if (_disposed) return const <MangaPage>[];
       if (cached != null && cached.isNotEmpty) {
-        return List<MangaPage>.unmodifiable(cached);
+        return _frozenCachePages
+            ? cached
+            : List<MangaPage>.unmodifiable(cached);
       }
       final remote = await _fetchRemotePages(chapter);
       if (_disposed) return const <MangaPage>[];
@@ -252,8 +258,14 @@ class MangaReaderController extends ChangeNotifier {
     if (!sameChapter) unawaited(_preloadAdjacentChapters());
   }
 
-  void _rememberPreloadedChapter(String id, List<MangaPage> pages) {
-    _preloadedChapterPages[id] = List<MangaPage>.unmodifiable(pages);
+  void _rememberPreloadedChapter(
+    String id,
+    List<MangaPage> pages, {
+    required bool frozen,
+  }) {
+    _preloadedChapterPages[id] = frozen
+        ? pages
+        : List<MangaPage>.unmodifiable(pages);
     // Keep room for recent neighbours without accumulating every chapter
     // encountered in a long read. Older speculative results still have
     // the same disk cache lifetime.
@@ -297,7 +309,11 @@ class MangaReaderController extends ChangeNotifier {
           if (_disposed) return;
           // Local pages must be validated again when actually navigating.
           if (pages.isNotEmpty && local.isEmpty) {
-            _rememberPreloadedChapter(id, pages);
+            _rememberPreloadedChapter(
+              id,
+              pages,
+              frozen: cached != null && _frozenCachePages,
+            );
             if (local.isEmpty && cached == null) {
               await _trackCacheOperation(
                 _pageCache.put(mangaId, chapter, pages),
