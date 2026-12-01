@@ -549,6 +549,82 @@ void main() {
     await served.future.timeout(const Duration(seconds: 5));
   });
 
+  test('default HTTP fallback replaces invalid staged bytes exactly', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final paths = <String>[];
+    server.listen((request) async {
+      final path = request.uri.path;
+      paths.add(path);
+      if (path == '/invalid') {
+        request.response.write('<html>${'x' * 256}</html>');
+      } else {
+        for (final byte in tinyMangaPng) {
+          request.response.add([byte]);
+        }
+      }
+      await request.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}';
+    final artwork = DownloadArtworkStoreV2(
+      supportDirectory: () async => root,
+      cachedFileForUrl: (_) async => null,
+    );
+    final saved = await artwork.ensure(
+      logicalId: 'default-fallback',
+      kind: DownloadArtworkKindV2.poster,
+      url: '$url/invalid',
+      fallbackUrls: ['$url/image'],
+    );
+    expect(paths, ['/invalid', '/image']);
+    expect(await saved!.readAsBytes(), tinyMangaPng);
+  });
+
+  test('deletion fences a default HTTP response that is still streaming', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final started = Completer<void>();
+    final proceed = Completer<void>();
+    final responseFinished = Completer<void>();
+    server.listen((request) async {
+      try {
+        request.response
+          ..bufferOutput = false
+          ..add(tinyMangaPng);
+        await request.response.flush();
+        started.complete();
+        await proceed.future;
+        request.response.add(tinyMangaPng);
+        await request.response.close();
+      } catch (_) {
+        // The obsolete request may be closed before its trailing bytes arrive.
+      } finally {
+        if (!started.isCompleted) started.complete();
+        responseFinished.complete();
+      }
+    });
+    final artwork = DownloadArtworkStoreV2(
+      supportDirectory: () async => root,
+      cachedFileForUrl: (_) async => null,
+    );
+    final capture = artwork.ensure(
+      logicalId: 'stream-deleted',
+      kind: DownloadArtworkKindV2.poster,
+      url: 'http://127.0.0.1:${server.port}/image',
+    );
+    try {
+      await started.future.timeout(const Duration(seconds: 5));
+      await artwork.delete('stream-deleted').timeout(const Duration(seconds: 5));
+    } finally {
+      proceed.complete();
+    }
+    expect(await capture.timeout(const Duration(seconds: 5)), isNull);
+    await responseFinished.future.timeout(const Duration(seconds: 5));
+    expect(await artwork.existing('stream-deleted', DownloadArtworkKindV2.poster), isNull);
+    final ownedFiles = await root.list(recursive: true).where((entity) => entity is File).toList();
+    expect(ownedFiles, isEmpty);
+  });
+
   test(
     'disposed observer cannot publish its late fetch after replacement',
     () async {

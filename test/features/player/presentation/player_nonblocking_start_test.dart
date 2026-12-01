@@ -21,6 +21,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as media;
 import 'package:video_view/video_view.dart' as vv;
 
+class _CountedNavigationController extends PlayerController {
+  int nextReads = 0;
+
+  @override
+  Episode? get nextEpisode {
+    nextReads++;
+    return super.nextEpisode;
+  }
+}
+
 class _ObservedVideoProperty<T> extends vv.VideoControllerProperty<T> {
   _ObservedVideoProperty(super.value);
   final registered = <VoidCallback>{};
@@ -462,7 +472,7 @@ void main() {
   });
 
   late ProviderContainer container;
-  late PlayerController controller;
+  late _CountedNavigationController controller;
   late _Catalog catalog;
   late _Player player;
   late _Account account;
@@ -487,6 +497,7 @@ void main() {
     player = _Player();
     account = _Account();
     history = _HistoryRepository();
+    controller = _CountedNavigationController();
     container = ProviderContainer(
       overrides: [
         extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
@@ -499,10 +510,11 @@ void main() {
         watchHistoryProvider.overrideWith(_History.new),
         continueWatchingProvider.overrideWith(_ContinueWatching.new),
         downloadedFilesProvider.overrideWith(_Files.new),
+        playerControllerProvider.overrideWith(() => controller),
       ],
     );
     await container.read(playerSettingsProvider.future);
-    controller = container.read(playerControllerProvider.notifier);
+    container.read(playerControllerProvider.notifier);
   });
   tearDown(() async {
     container.dispose();
@@ -722,7 +734,11 @@ void main() {
         expect(controller.currentEpisode?.name, first.name);
 
         if (next) {
+          final before = controller.nextReads;
           await controller.playNextEpisode();
+          final reads = controller.nextReads - before;
+          debugPrint('PLAYBACK0859_NEXT_EPISODE_LOOKUPS $reads');
+          expect(reads, 1);
         } else {
           await controller.loadEpisode(second);
         }

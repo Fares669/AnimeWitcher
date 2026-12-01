@@ -16,6 +16,7 @@ class MangaMinSubsamplingImage extends StatelessWidget {
     required this.minimumScaleType,
     required this.rotation,
     this.sourceRect,
+    this.retainDecodedTiles = true,
     required this.onImageLoaded,
     required this.onLoadSettled,
     required this.onRetry,
@@ -28,6 +29,7 @@ class MangaMinSubsamplingImage extends StatelessWidget {
   final ScaleType minimumScaleType;
   final int rotation;
   final Rect? sourceRect;
+  final bool retainDecodedTiles;
   final void Function(int width, int height) onImageLoaded;
   final VoidCallback onLoadSettled;
   final VoidCallback onRetry;
@@ -57,6 +59,7 @@ class MangaMinSubsamplingImage extends StatelessWidget {
       minimumScaleType: minimumScaleType,
       rotation: rotation,
       srcRect: sourceRect,
+      retainDecodedTiles: retainDecodedTiles,
       // Mangayomi's continuous reader owns zoom/pan for the whole strip.
       // Keep the image renderer out of the gesture arena.
       panEnabled: false,

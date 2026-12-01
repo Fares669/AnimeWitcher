@@ -15,28 +15,38 @@ const List<String> kDownloadTempSuffixes = [
 String _normalizedAbsoluteDownloadPath(String value) =>
     p.normalize(p.absolute(value));
 
-String _downloadPathComparisonKey(String value) {
-  final normalized = _normalizedAbsoluteDownloadPath(value);
-  return Platform.isWindows ? normalized.toLowerCase() : normalized;
-}
+String _normalizedDownloadPathKey(String absolute) =>
+    Platform.isWindows ? absolute.toLowerCase() : absolute;
+
+String _downloadPathComparisonKey(String value) =>
+    _normalizedDownloadPathKey(_normalizedAbsoluteDownloadPath(value));
 
 bool _downloadPathsEqual(String a, String b) =>
     _downloadPathComparisonKey(a) == _downloadPathComparisonKey(b);
 
-bool _downloadPathIsWithin(String root, String candidate) {
-  final normalizedRoot = _downloadPathComparisonKey(root);
-  final normalizedCandidate = _downloadPathComparisonKey(candidate);
-  return normalizedCandidate == normalizedRoot ||
-      p.isWithin(normalizedRoot, normalizedCandidate);
-}
+bool _normalizedDownloadPathIsWithin(String root, String candidate) =>
+    candidate == root || p.isWithin(root, candidate);
+
+bool _downloadPathIsWithin(String root, String candidate) =>
+    _normalizedDownloadPathIsWithin(
+      _downloadPathComparisonKey(root),
+      _downloadPathComparisonKey(candidate),
+    );
 
 bool pathIsInsideConfiguredAppDownloads(
   String path,
   Iterable<String> appDownloadRoots,
 ) {
+  String? candidate;
   for (final root in appDownloadRoots) {
     if (root.trim().isEmpty) continue;
-    if (_downloadPathIsWithin(root, path)) return true;
+    candidate ??= _downloadPathComparisonKey(path);
+    if (_normalizedDownloadPathIsWithin(
+      _downloadPathComparisonKey(root),
+      candidate,
+    )) {
+      return true;
+    }
   }
   return false;
 }
@@ -45,10 +55,16 @@ String? _configuredAppDownloadsRootForPath(
   String path,
   Iterable<String> appDownloadRoots,
 ) {
+  String? candidate;
   for (final root in appDownloadRoots) {
     if (root.trim().isEmpty) continue;
-    if (_downloadPathIsWithin(root, path)) {
-      return _normalizedAbsoluteDownloadPath(root);
+    final absoluteRoot = _normalizedAbsoluteDownloadPath(root);
+    candidate ??= _downloadPathComparisonKey(path);
+    if (_normalizedDownloadPathIsWithin(
+      _normalizedDownloadPathKey(absoluteRoot),
+      candidate,
+    )) {
+      return absoluteRoot;
     }
   }
   return null;

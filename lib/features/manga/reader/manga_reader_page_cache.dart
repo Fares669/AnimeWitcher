@@ -44,39 +44,10 @@ class MangaReaderPageCache {
     try {
       final file = await _file(mangaId, chapter);
       if (!await file.exists()) return null;
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map) return null;
-      final savedAt = decoded['timestamp'];
-      if (savedAt is! int ||
-          DateTime.now().millisecondsSinceEpoch - savedAt >
-              const Duration(minutes: 5).inMilliseconds) {
-        return null;
-      }
-      final rawPages = decoded['pages'];
-      if (rawPages is! List || rawPages.isEmpty) return null;
-
-      final pages = <MangaPage>[];
-      for (final raw in rawPages) {
-        if (raw is! Map) continue;
-        final imageUrl = raw['imageUrl']?.toString().trim() ?? '';
-        if (imageUrl.isEmpty) continue;
-        final headersRaw = raw['headers'];
-        final headers = <String, String>{
-          if (headersRaw is Map)
-            for (final entry in headersRaw.entries)
-              entry.key.toString(): entry.value.toString(),
-        };
-        pages.add(
-          MangaPage(
-            index: raw['index'] is num
-                ? (raw['index'] as num).toInt()
-                : pages.length,
-            imageUrl: imageUrl,
-            headers: headers,
-          ),
-        );
-      }
-      return pages.isEmpty ? null : List<MangaPage>.unmodifiable(pages);
+      final json = await file.readAsString();
+      return json.length < 256 * 1024
+          ? _decodeCachedPages(json)
+          : await _decodeLargeCachedPages(json);
     } catch (_) {
       return null;
     }
@@ -283,3 +254,44 @@ Map<String, Object?> _encodeMangaPage(Object? value) {
     if (page.headers.isNotEmpty) 'headers': page.headers,
   };
 }
+
+List<MangaPage>? _decodeCachedPages(String json) {
+  final decoded = jsonDecode(json);
+  if (decoded is! Map) return null;
+  final savedAt = decoded['timestamp'];
+  if (savedAt is! int ||
+      DateTime.now().millisecondsSinceEpoch - savedAt >
+          const Duration(minutes: 5).inMilliseconds) {
+    return null;
+  }
+  final rawPages = decoded['pages'];
+  if (rawPages is! List || rawPages.isEmpty) return null;
+
+  final pages = <MangaPage>[];
+  for (final raw in rawPages) {
+    if (raw is! Map) continue;
+    final imageUrl = raw['imageUrl']?.toString().trim() ?? '';
+    if (imageUrl.isEmpty) continue;
+    final headersRaw = raw['headers'];
+    final headers = headersRaw is Map && headersRaw.isNotEmpty
+        ? <String, String>{
+            for (final entry in headersRaw.entries)
+              entry.key.toString(): entry.value.toString(),
+          }
+        : const <String, String>{};
+    pages.add(
+      MangaPage(
+        index: raw['index'] is num
+            ? (raw['index'] as num).toInt()
+            : pages.length,
+        imageUrl: imageUrl,
+        headers: headers,
+      ),
+    );
+  }
+  return pages.isEmpty ? null : List<MangaPage>.unmodifiable(pages);
+}
+
+// Capture only the immutable input, not the cache's in-flight futures.
+Future<List<MangaPage>?> _decodeLargeCachedPages(String json) =>
+    runLocalFileIo(() => _decodeCachedPages(json));

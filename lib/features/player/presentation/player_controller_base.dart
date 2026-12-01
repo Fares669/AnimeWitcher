@@ -61,6 +61,7 @@ import '../data/anime4k_performance.dart';
 import '../data/anime4k_video_dimensions_probe.dart';
 import '../data/hls_master_rewriter.dart';
 import '../data/playback_live_url.dart';
+import '../data/mpv_playback_headers.dart';
 import '../data/playback_subtitle_format.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
@@ -424,7 +425,7 @@ class PlayerController extends Notifier<PlayerState> {
   StreamSubscription<dynamic>? _rateSub;
   StreamSubscription<dynamic>? _logSub;
   StreamSubscription<dynamic>? _trackSub;
-  StreamSubscription<dynamic>? _autoSubtitleSub;
+  VoidCallback? _autoSubtitleOnTrack;
   Timer? _autoSubtitleTimer;
   int _autoSubtitleGeneration = 0;
 
@@ -676,6 +677,16 @@ class PlayerController extends Notifier<PlayerState> {
         if (entry.index == index) entry.copyWith(status: status) else entry,
     ];
     state = state.copyWith(sourceAttempts: updated);
+  }
+
+  SourceAttemptEntry? _sourceAttemptAt(int index) {
+    final entries = state.sourceAttempts;
+    if (index >= 0 && index < entries.length) {
+      final entry = entries[index];
+      // Source attempts are created in stream order.
+      if (entry.index == index) return entry;
+    }
+    return entries.firstWhereOrNull((entry) => entry.index == index);
   }
 
   void _confirmPlaybackStarted() {
@@ -2013,10 +2024,15 @@ class PlayerController extends Notifier<PlayerState> {
     // error fires (mpv resets state.track.audio to "no" before the error
     // event propagates, making state.track.audio unreliable at error time).
     _trackSub?.cancel();
-    _trackSub = _player.stream.track.listen((track) {
+    final trackPlayer = _player;
+    _trackSub = trackPlayer.stream.track.listen((track) {
       final id = track.audio.id;
       if (id != 'no' && id != 'auto') {
         _lastKnownAudioTrackId = id;
+      }
+      final subtitleReady = _autoSubtitleOnTrack;
+      if (subtitleReady != null && identical(trackPlayer, _player)) {
+        subtitleReady();
       }
     });
 
@@ -2816,21 +2832,6 @@ class PlayerController extends Notifier<PlayerState> {
     return canonical.isNotEmpty ? canonical : _videoUrl;
   }
 
-  List<SubtitleFile> _effectiveExternalSubtitles(
-    List<SubtitleFile>? streamSubtitles,
-  ) {
-    final merged = <SubtitleFile>[];
-    final seenUrls = <String>{};
-
-    for (final sub in streamSubtitles ?? const <SubtitleFile>[]) {
-      if (seenUrls.add(sub.url)) {
-        merged.add(sub);
-      }
-    }
-
-    return merged;
-  }
-
   List<SubtitleTrackConfig> _buildSubtitleConfigs(
     List<SubtitleFile> subtitles,
   ) {
@@ -3471,8 +3472,7 @@ class PlayerController extends Notifier<PlayerState> {
     ++_autoSubtitleGeneration;
     _autoSubtitleTimer?.cancel();
     _autoSubtitleTimer = null;
-    unawaited(_autoSubtitleSub?.cancel());
-    _autoSubtitleSub = null;
+    _autoSubtitleOnTrack = null;
   }
 
   void _scheduleAutoSubtitleSelection() {
@@ -3490,8 +3490,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (!isActive()) return;
       _autoSubtitleTimer?.cancel();
       _autoSubtitleTimer = null;
-      unawaited(_autoSubtitleSub?.cancel());
-      _autoSubtitleSub = null;
+      _autoSubtitleOnTrack = null;
       unawaited(_autoSelectFirstSubtitleIfNeeded(player, isActive: isActive));
     }
 
@@ -3499,7 +3498,8 @@ class PlayerController extends Notifier<PlayerState> {
       _autoSubtitleTimer = Timer(const Duration(milliseconds: 800), select);
       return;
     }
-    _autoSubtitleSub = player.stream.track.listen((_) => select());
+    // Reuse the playback route's existing track listener.
+    _autoSubtitleOnTrack = select;
     _autoSubtitleTimer = Timer(const Duration(seconds: 2), select);
   }
 
@@ -3604,7 +3604,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
 
     final stream = state.streams[index];
-    final subtitles = _effectiveExternalSubtitles(stream.subtitles);
+    final subtitles = deduplicateExternalSubtitles(stream.subtitles);
     _markSourceAttempt(
       index,
       manualSelection
@@ -3767,7 +3767,7 @@ class PlayerController extends Notifier<PlayerState> {
       final playUrl = await _resolveStreamUrl(stream);
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (playUrl == null) throw Exception("Failed to resolve stream URL");
-      final subtitles = _effectiveExternalSubtitles(stream.subtitles);
+      final subtitles = deduplicateExternalSubtitles(stream.subtitles);
 
       final resolvedIsLive = _detectResolvedLiveState(playUrl);
       final useVideoView = _canUseVideoViewForStream(
@@ -3849,20 +3849,14 @@ class PlayerController extends Notifier<PlayerState> {
 
     // Find the next index that isn't already failed
     int nextIndex = state.currentStreamIndex + 1;
+    SourceAttemptEntry? nextAttempt;
     while (nextIndex < state.streams.length) {
-      final attempt = state.sourceAttempts.firstWhereOrNull(
-        (e) => e.index == nextIndex,
-      );
-      if (attempt == null || attempt.status != SourceAttemptStatus.failed) {
-        break;
-      }
+      nextAttempt = _sourceAttemptAt(nextIndex);
+      if (nextAttempt?.status != SourceAttemptStatus.failed) break;
       nextIndex++;
     }
 
     if (nextIndex < state.streams.length) {
-      final nextAttempt = state.sourceAttempts.firstWhereOrNull(
-        (e) => e.index == nextIndex,
-      );
       // If nextIndex already passed the health check in a prior batch (status=trying),
       // reuse it directly — no need to re-check.
       final alreadyHealthChecked =
@@ -4041,17 +4035,16 @@ class PlayerController extends Notifier<PlayerState> {
     final behaviour =
         ref.read(playerSettingsProvider).asData?.value.fillerBehaviour ??
         FillerBehaviour.note;
-    final skipsFiller = behaviour == FillerBehaviour.skip;
+    final adjacent = this.nextEpisode;
+    if (adjacent == null) return;
     final nextEpisode =
-        (skipsFiller && (this.nextEpisode?.isFiller ?? false)
-            ? nextStoryEpisodeOrNull
-            : null) ??
-        this.nextEpisode;
-    if (nextEpisode == null) return;
+        behaviour == FillerBehaviour.skip && adjacent.isFiller
+        ? nextStoryEpisodeOrNull ?? adjacent
+        : adjacent;
 
     // A source chosen for the episode we were about to play does not apply
     // to the one filler-skipping landed on.
-    if (nextEpisode.url != this.nextEpisode?.url) selectedSource = null;
+    if (nextEpisode.url != adjacent.url) selectedSource = null;
 
     // Smart Next Episode: downloaded files bypass network source selection.
     final localFile = await ref
@@ -4643,23 +4636,13 @@ class PlayerController extends Notifier<PlayerState> {
 
       final lowerHeaders = headers.map((k, v) => MapEntry(k.toLowerCase(), v));
 
-      // Propagate ALL provided headers to MPV (Critical for cookies/auth)
+      // Propagate ALL provided headers to MPV (Critical for cookies/auth).
       if (lowerHeaders.isNotEmpty) {
-        final List<String> headerFields = [];
-        lowerHeaders.forEach((key, value) {
-          // FFmpeg/libavformat "headers" option standard is CRLF terminated strings.
-          // Comma-separated list is also accepted by MPV but CRLF is more robust.
-          headerFields.add('$key: $value');
-        });
-
-        if (headerFields.isNotEmpty) {
-          // Join with \r\n and ensure it ends with \r\n
-          final fields = '${headerFields.join('\r\n')}\r\n';
-          if (kDebugMode) {
-            _debugPrint('Player: Setting http-header-fields: $fields');
-          }
-          await native.setProperty('http-header-fields', fields);
+        final fields = encodeMpvPlaybackHeaders(lowerHeaders);
+        if (kDebugMode) {
+          _debugPrint('Player: Setting http-header-fields: $fields');
         }
+        await native.setProperty('http-header-fields', fields);
       }
 
       // Also set dedicated properties for better compatibility

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../network/poster_cache.dart';
+import '../../utils/download_artwork_http.dart';
 import '../../utils/image_fallbacks.dart';
 import '../../utils/local_file_io.dart';
 import 'download_continued_processing_v2.dart';
@@ -30,7 +30,7 @@ final class DownloadArtworkStoreV2 {
     Future<void> Function(File temporary, String targetPath)? publishFile,
   }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
        _cachedFileForUrl = cachedFileForUrl ?? _cachedFile,
-       _fetchBytes = fetchBytes ?? _fetchImage,
+       _fetchBytes = fetchBytes,
        _publishFile =
            publishFile ??
            ((file, path) async {
@@ -41,7 +41,7 @@ final class DownloadArtworkStoreV2 {
   static const Duration _fetchTimeout = Duration(seconds: 20);
   final Future<Directory> Function() _supportDirectory;
   final Future<File?> Function(String) _cachedFileForUrl;
-  final Future<List<int>?> Function(Uri) _fetchBytes;
+  final Future<List<int>?> Function(Uri)? _fetchBytes;
   final Future<void> Function(File, String) _publishFile;
   final Map<String, int> _deletionEpochs = <String, int>{};
   final Map<String, _ArtworkWriteV2> _writes = <String, _ArtworkWriteV2>{};
@@ -305,7 +305,27 @@ final class DownloadArtworkStoreV2 {
             uri.host.isEmpty)
           continue;
         try {
-          final saved = await publishBytes(await _fetchLimited(uri, allowed));
+          final fetch = _fetchBytes;
+          final saved = fetch == null
+              ? await stageAndPublish((temporary) async {
+                  return await _fetchLimited(
+                        () => downloadArtworkResponseToStage(
+                          uri,
+                          temporary,
+                          maxBytes: _maxBytes,
+                          timeout: _fetchTimeout,
+                          allowed: allowed,
+                        ),
+                        allowed,
+                      ) ??
+                      false;
+                })
+              : await publishBytes(
+                  await _fetchLimited(
+                    () => fetch(uri).timeout(_fetchTimeout),
+                    allowed,
+                  ),
+                );
           if (saved != null) return saved;
         } catch (_) {
           // Missing or invalid artwork must not prevent the next fallback.
@@ -415,7 +435,10 @@ final class DownloadArtworkStoreV2 {
     });
   }
 
-  Future<List<int>?> _fetchLimited(Uri uri, bool Function() allowed) async {
+  Future<T?> _fetchLimited<T>(
+    Future<T?> Function() fetch,
+    bool Function() allowed,
+  ) async {
     if (_activeFetches >= 2) {
       final ready = Completer<void>();
       _fetchWaiters.add(ready);
@@ -425,7 +448,7 @@ final class DownloadArtworkStoreV2 {
     }
     try {
       if (!allowed()) return null;
-      return await _fetchBytes(uri).timeout(_fetchTimeout);
+      return await fetch();
     } finally {
       if (_fetchWaiters.isNotEmpty) {
         // Transfer this permit directly to the oldest waiter.
@@ -484,33 +507,7 @@ final class DownloadArtworkStoreV2 {
     }
   }
 
-  static Future<List<int>?> _collectBytes(Stream<List<int>> stream) async {
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in stream) {
-      if (bytes.length + chunk.length > _maxBytes) return null;
-      bytes.add(chunk);
-    }
-    return bytes.takeBytes();
-  }
 
-  static Future<List<int>?> _fetchImage(Uri uri) async {
-    final client = HttpClient()..connectionTimeout = _fetchTimeout;
-    try {
-      return await (() async {
-        final request = await client.getUrl(uri);
-        request.maxRedirects = 3;
-        final response = await request.close();
-        if (response.statusCode != HttpStatus.ok ||
-            response.contentLength > _maxBytes)
-          return null;
-        return _collectBytes(response);
-      })().timeout(_fetchTimeout);
-    } catch (_) {
-      return null;
-    } finally {
-      client.close(force: true);
-    }
-  }
 }
 
 final downloadArtworkStoreV2 = DownloadArtworkStoreV2();

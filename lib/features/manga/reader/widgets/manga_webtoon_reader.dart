@@ -67,6 +67,8 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   final _visiblePages = MangaReaderVisiblePages();
   bool _visibilityUpdateScheduled = false;
   late int _lastReported;
+  late int _tileRadius;
+  final _pageTileRetention = <int, ValueNotifier<bool>>{};
   late final int _sessionInitialPage;
   final _settledPages = MangaReaderSettledPages();
   late final ScrollController _controller =
@@ -77,6 +79,35 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   ({int pageCount, bool singleFirst, Map<int, Widget> dividers, int startPage})?
   _doublePageKey;
   ({List<_WebtoonItem> items, int start})? _doublePageProjection;
+
+  // Keep the viewport, both pages of a spread, and a margin larger than
+  // the preload window warm. Layout states still live for the chapter.
+  int get _configuredTileRadius =>
+      8 + widget.settings.pagePreloadAmount.clamp(1, 20);
+
+  bool _tilesWithinWindow(int page, int center, int radius) =>
+      (page - center).abs() <= radius;
+
+  void _moveTileWindow(int center, int radius) {
+    final oldCenter = _lastReported;
+    final oldRadius = _tileRadius;
+    _lastReported = center;
+    _tileRadius = radius;
+    for (
+      var page = oldCenter - oldRadius;
+      page <= oldCenter + oldRadius;
+      page++
+    ) {
+      if (!_tilesWithinWindow(page, center, radius)) {
+        _pageTileRetention[page]?.value = false;
+      }
+    }
+    for (var page = center - radius; page <= center + radius; page++) {
+      if (!_tilesWithinWindow(page, oldCenter, oldRadius)) {
+        _pageTileRetention[page]?.value = true;
+      }
+    }
+  }
 
   @override
   ScrollController get trailingScrollController => _controller;
@@ -176,6 +207,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         ? 0
         : widget.initialPage.clamp(0, widget.pages.length - 1).toInt();
     _lastReported = _startPage;
+    _tileRadius = _configuredTileRadius;
     _resetLoadBatches();
     checkTrailingProximitySoon();
   }
@@ -231,6 +263,9 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   @override
   void didUpdateWidget(covariant MangaWebtoonReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_configuredTileRadius != _tileRadius) {
+      _moveTileWindow(_lastReported, _configuredTileRadius);
+    }
     if (!widget.doublePage || widget.pages.isEmpty) {
       _doublePageKey = null;
       _doublePageProjection = null;
@@ -248,6 +283,9 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
     if (_ownsController) _controller.dispose();
+    for (final handle in _pageTileRetention.values) {
+      handle.dispose();
+    }
     super.dispose();
   }
 
@@ -261,7 +299,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       _visiblePages.advanceRound();
       final bestIndex = _visiblePages.mostVisiblePage;
       if (bestIndex == null || bestIndex == _lastReported) return;
-      _lastReported = bestIndex;
+      _moveTileWindow(bestIndex, _tileRadius);
       widget.onPageChanged(bestIndex);
     });
   }
@@ -276,13 +314,26 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         !batches.canLoad(index)) {
       return const MangaReaderPageLoadingPlaceholder();
     }
-    return MangaPageImage(
+    Widget image(bool retain) => MangaPageImage(
       page: page,
       settings: widget.settings,
+      retainDecodedTiles: retain,
       onLoadSettled: () {
         _settledPages.add(index);
         _loadBatches?.markSettled(index);
       },
+    );
+    // Only retire explicit offline files. A remote image can lose its
+    // transient cache file while its row remains mounted.
+    if (!page.imageUrl.startsWith('file:')) return image(true);
+    return ValueListenableBuilder<bool>(
+      valueListenable: _pageTileRetention.putIfAbsent(
+        index,
+        () => ValueNotifier(
+          _tilesWithinWindow(index, _lastReported, _tileRadius),
+        ),
+      ),
+      builder: (_, retain, _) => image(retain),
     );
   }
 
@@ -350,7 +401,11 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       if (offset < dividerRows.length && dividerRows[offset] == index) {
         return dividers[page]!;
       }
-      return _row(page, 'manga-webtoon-$page-$page', _pageContent(context, page));
+      return _row(
+        page,
+        'manga-webtoon-$page-$page',
+        _pageContent(context, page),
+      );
     }
 
     final viewport = MediaQuery.sizeOf(context);

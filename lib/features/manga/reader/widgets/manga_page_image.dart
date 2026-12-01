@@ -70,6 +70,7 @@ class MangaPageImage extends StatefulWidget {
     this.onImageSize,
     this.onLoadSettled,
     this.sourceRect,
+    this.retainDecodedTiles = true,
   });
 
   final MangaPage page;
@@ -79,6 +80,7 @@ class MangaPageImage extends StatefulWidget {
   final ValueChanged<Size>? onImageSize;
   final VoidCallback? onLoadSettled;
   final Rect? sourceRect;
+  final bool retainDecodedTiles;
 
   @override
   State<MangaPageImage> createState() => _MangaPageImageState();
@@ -302,6 +304,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
           minimumScaleType: ScaleType.fitWidth,
           rotation: quarterTurns * 90,
           sourceRect: widget.sourceRect,
+          retainDecodedTiles: localFile == null || widget.retainDecodedTiles,
           onImageLoaded: loaded,
           onLoadSettled: _notifyLoadSettled,
           onRetry: () {

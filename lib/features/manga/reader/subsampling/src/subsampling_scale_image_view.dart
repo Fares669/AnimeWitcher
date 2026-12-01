@@ -318,6 +318,7 @@ class SubsamplingScaleImageView extends StatefulWidget {
   final bool quickScaleEnabled;
   final bool showDebug;
   final bool isVisible;
+  final bool retainDecodedTiles;
 
   // ── Image processing ───────────────────────────────────────────────────────
 
@@ -400,6 +401,7 @@ class SubsamplingScaleImageView extends StatefulWidget {
     this.cropBorders = false,
     this.parentScale = 1.0,
     this.isVisible = true,
+    this.retainDecodedTiles = true,
     this.srcRect,
     this.fit,
     this.minimumScaleType = ScaleType.centerInside,
@@ -439,6 +441,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   bool _isInitialized = false;
   bool _rebuildScheduled = false;
   int _tilesRevision = 0;
+  int _tileRequestsGeneration = 0;
   int _sourceGeneration = 0;
   ui.Rect? _tileSourceRect;
   // Full dimensions in the decoder's cropped coordinate space.
@@ -562,6 +565,17 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     final parentScaleChanged = widget.parentScale != oldWidget.parentScale;
     if (parentScaleChanged && _isInitialized) {
       _refreshTiles(load: true);
+    }
+
+    if (widget.retainDecodedTiles != oldWidget.retainDecodedTiles &&
+        _loadState == LoadState.completed) {
+      if (!widget.retainDecodedTiles) {
+        _releaseDecodedTiles();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.retainDecodedTiles) _refreshTiles(load: true);
+        });
+      }
     }
 
     final visibilityChanged = widget.isVisible != oldWidget.isVisible;
@@ -1270,8 +1284,24 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
   // ── Tile loading ─────────────────────────────────────────────────────────────
 
+  void _releaseDecodedTiles() {
+    // Cancel/rescind outstanding results before clearing their Flutter
+    // image handles. The render size and source bounds stay mounted.
+    _tileRequestsGeneration++;
+    for (final grid in _tilingEngine.tileMap.values) {
+      for (final tile in grid) {
+        tile.dispose();
+      }
+    }
+    _tilesRevision++;
+  }
+
   void _refreshTiles({required bool load}) {
-    if (!_isInitialized || _resolvedFilePath == null) return;
+    if (!_isInitialized ||
+        _resolvedFilePath == null ||
+        (!widget.retainDecodedTiles && _loadState == LoadState.completed)) {
+      return;
+    }
 
     final baseSampleSize = _tilingEngine.fullImageSampleSize;
     // In the reader's single-resolution grid every tile is always visible.
@@ -1321,7 +1351,11 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     if (_resolvedFilePath == null) return;
     tile.loading = true;
     final engine = _tilingEngine;
-    bool currentGrid() => mounted && identical(_tilingEngine, engine);
+    final requestsGeneration = _tileRequestsGeneration;
+    bool currentGrid() =>
+        mounted &&
+        identical(_tilingEngine, engine) &&
+        _tileRequestsGeneration == requestsGeneration;
 
     // TilingEngine partitions the unrotated file/region. The painter rotates
     // those tiles as it draws; inverse-rotating again here can request pixels
@@ -1383,6 +1417,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         _notifyStateChanged();
         widget.onReady?.call();
         widget.onImageLoaded?.call(_sWidth, _sHeight);
+        // Even a cold row must finish its initial layout/admission. Only
+        // discard its decoded pixels after the dimensions were reported.
+        if (!widget.retainDecodedTiles) _releaseDecodedTiles();
       }
       _scheduleBatchRebuild();
     }());

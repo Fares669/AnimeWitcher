@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -261,8 +260,8 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
   }
 
   final byLogicalId = <String, int>{};
-  final byTracking = <String, int>{};
-  final byFile = <String, int>{};
+  final byTracking = <({String? scope, String value}), int>{};
+  final byFile = <({String? scope, String value}), int>{};
   // Legacy aliases may use the same provider across thousands of rows.
   // Compute each scope hash at most once in this projection.
   final providerScopes = <String?, String?>{};
@@ -279,8 +278,8 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
     return previousScope = scope;
   }
 
-  void unionKey(Map<String, int> map, String key, int i) {
-    if (key.isEmpty) return;
+  void unionKey<K extends Object>(Map<K, int> map, K? key, int i) {
+    if (key == null) return;
     final previous = map[key];
     if (previous != null) {
       union(i, previous);
@@ -295,12 +294,12 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
       unionKey(byLogicalId, logicalId, i);
       continue;
     }
-    String scoped(String value) {
-      if (value.isEmpty) return '';
+    ({String? scope, String value})? scoped(String value) {
+      if (value.isEmpty) return null;
       final scope = items[i].mediaKind == DownloadMediaKind.videoEpisode
           ? scopeFor(items[i].item.provider)
           : null;
-      return jsonEncode([scope, value]);
+      return (scope: scope, value: value);
     }
 
     unionKey(byTracking, scoped(items[i].trackingUrl.trim()), i);

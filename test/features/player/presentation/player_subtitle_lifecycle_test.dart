@@ -13,6 +13,7 @@ import 'package:media_kit/media_kit.dart' as media;
 
 class _Player extends Fake implements media.Player {
   final tracks = StreamController<media.Track>.broadcast(sync: true);
+  late final trackEvents = _CountedStream(tracks.stream);
   final positions = StreamController<Duration>.broadcast(sync: true);
   final selections = <media.SubtitleTrack>[];
   final audioSelections = <media.AudioTrack>[];
@@ -32,7 +33,7 @@ class _Player extends Fake implements media.Player {
   media.PlatformPlayer? get platform => null;
   @override
   media.PlayerStream get stream =>
-      _Streams(tracks.stream, positions.stream, errors.stream, rates.stream);
+      _Streams(trackEvents, positions.stream, errors.stream, rates.stream);
   @override
   Future<void> open(media.Playable playable, {bool play = true}) async {
     opens.add((playable as media.Media).uri);
@@ -91,6 +92,32 @@ class _Streams extends Fake implements media.PlayerStream {
   final Stream<String> error;
   @override
   Stream<media.PlayerLog> get log => const Stream.empty();
+}
+
+class _CountedStream<T> extends Stream<T> {
+  _CountedStream(this._stream);
+
+  final Stream<T> _stream;
+  int listens = 0;
+
+  @override
+  bool get isBroadcast => _stream.isBroadcast;
+
+  @override
+  StreamSubscription<T> listen(
+    void Function(T)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    listens++;
+    return _stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
 }
 
 class _CountedAudio extends ListBase<media.AudioTrack> {
@@ -278,6 +305,27 @@ void main() {
     debugPrint('C25_AUDIO_TRACKS reads=$reads selections=2/no/2');
     const stock = bool.fromEnvironment('C25_STOCK');
     expect(reads, stock ? [8, 11, 4] : [5, 5, 4]);
+  });
+
+  testWidgets('auto subtitles reuse the route track subscription', (
+    tester,
+  ) async {
+    final player = await start();
+    final initialListens = player.trackEvents.listens;
+    player.value = player.value.copyWith(position: Duration.zero);
+    final sameRoute = await controller.switchToSource(
+      const StreamResult(url: 'https://video.test/other.mp4', source: 'Mirror'),
+    );
+    expect(sameRoute, isTrue);
+    debugPrint(
+      'PLAYBACK0855_TRACK_LISTENS $initialListens/${player.trackEvents.listens}',
+    );
+    expect((initialListens, player.trackEvents.listens), (1, 1));
+    player.tracks.add(player.state.track);
+    await tester.pump();
+    expect(player.selections.map((track) => track.id), ['1']);
+    controller.disposeController(player: player);
+    expect(player.tracks.hasListener, isFalse);
   });
 
   testWidgets('subtitle fallback still selects for the active source', (

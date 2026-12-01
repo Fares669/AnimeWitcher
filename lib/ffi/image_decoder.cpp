@@ -772,6 +772,15 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
         ctx->crop_height = h;
     }
 
+    // A successful predecode needs only RGBA once optional crop analysis
+    // has finished and neither AImageDecoder borrows the compressed bytes.
+    // Keep the source buffer only when later tiles must use the fallback.
+    if (full_rgba) {
+        free(ctx->android_mem.file_bytes);
+        ctx->android_mem.file_bytes = NULL;
+        ctx->android_mem.file_size = 0;
+    }
+
     *out_width = ctx->crop_width;
     *out_height = ctx->crop_height;
     return ctx;
@@ -788,8 +797,6 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
     if (ctx->type == TYPE_BMP) {
         return decode_bmp_region(ctx->bmp_ctx, raw_left, raw_top, raw_right, raw_bottom, sample_size, out_rgba_buffer);
     }
-
-    if (!ctx->android_mem.file_bytes || !load_imagedecoder_symbols()) return false;
 
     int dest_width  = (raw_right  - raw_left) / sample_size;
     int dest_height = (raw_bottom - raw_top)  / sample_size;
@@ -816,6 +823,7 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
     }
 
     // Fallback: use AImageDecoder (if pre-decode failed)
+    if (!ctx->android_mem.file_bytes || !load_imagedecoder_symbols()) return false;
     AImageDecoder* decoder = ctx->android_mem.cached_decoder;
     bool owns_decoder = false;
     if (!decoder) {

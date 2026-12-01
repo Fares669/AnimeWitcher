@@ -16,6 +16,7 @@ import 'download_artwork_store_v2.dart';
 import 'download_integrity_verifier_v2.dart';
 import 'download_source_resolver_v2.dart';
 import 'download_v2_diagnostics.dart';
+import 'current_download_task_owners.dart';
 import 'download_v2_identity.dart';
 import 'download_v2_models.dart';
 import 'logical_download_store_v2.dart';
@@ -196,8 +197,7 @@ final class DownloadManagerV2 {
   final _commands = _KeyedCommandQueue<DownloadLogicalId>();
   final _destinationCommands = _KeyedCommandQueue<String>();
   final _admissionCommands = _KeyedCommandQueue<String>();
-  final Map<DownloadLogicalId, String> _currentTaskIds =
-      <DownloadLogicalId, String>{};
+  final _currentTaskIds = CurrentDownloadTaskOwners();
   final Map<DownloadLogicalId, int> _currentGenerations =
       <DownloadLogicalId, int>{};
   final Map<DownloadLogicalId, DownloadUserIntent> _currentIntents =
@@ -1757,13 +1757,7 @@ final class DownloadManagerV2 {
       return;
     }
 
-    DownloadLogicalId? logicalId;
-    for (final entry in _currentTaskIds.entries) {
-      if (entry.value == taskId) {
-        logicalId = entry.key;
-        break;
-      }
-    }
+    final logicalId = _currentTaskIds.ownerOf(taskId);
     if (logicalId == null ||
         _currentIntents[logicalId] != DownloadUserIntent.active) {
       return;
