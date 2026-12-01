@@ -175,7 +175,7 @@ void main() {
     expect(progressive.color, standard.color);
   });
 
-  testWidgets('accepts progressive blur calibration without stacking filters', (
+  testWidgets('accepts progressive blur calibration with bounded fallback bands', (
     tester,
   ) async {
     Object? widget;
@@ -207,7 +207,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(BackdropFilter).evaluate().length, lessThanOrEqualTo(1));
+    expect(find.byType(BackdropFilter).evaluate().length, lessThanOrEqualTo(4));
   });
 
   for (final (brightness, titleColor, tint) in [
@@ -274,7 +274,7 @@ void main() {
     );
   });
 
-  testWidgets('uses one fixed blur with a soft visual fade at the edge', (
+  testWidgets('fallback blur bands never overlap or reach the content edge', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(400, 800);
@@ -292,14 +292,20 @@ void main() {
     final backdrop = find.byType(AppProgressiveHeaderBackdrop);
     expect(backdrop, findsOneWidget);
 
-    expect(
-      find.descendant(
-        of: backdrop,
-        matching: find.byType(BackdropFilter),
-      ),
-      findsOneWidget,
+    final bands = find.descendant(
+      of: backdrop,
+      matching: find.byType(BackdropFilter),
     );
-
+    expect(bands, findsNWidgets(4));
+    final bounds = tester.getRect(backdrop);
+    final rects = [
+      for (var i = 0; i < 4; i++) tester.getRect(bands.at(i)),
+    ];
+    expect(rects.first.top, closeTo(bounds.top, 0.01));
+    for (var i = 1; i < rects.length; i++) {
+      expect(rects[i - 1].bottom, closeTo(rects[i].top, 0.01));
+    }
+    expect(rects.last.bottom, lessThan(bounds.bottom));
     expect(headerGradient(tester).colors.last.a, 0);
   });
 }
