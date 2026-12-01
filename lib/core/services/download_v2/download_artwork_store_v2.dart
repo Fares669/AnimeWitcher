@@ -724,6 +724,10 @@ final class DownloadArtworkObserverV2
   @override
   Future<void> dispose() async {
     _disposed = true;
+    // The final in-flight lookup can outlive this observer. It cannot consume
+    // or repopulate these indexes after disposal.
+    _seen.clear();
+    _retryAfter.clear();
     while (_queue.isNotEmpty) {
       _queue.removeFirst().finished.complete();
     }

@@ -708,6 +708,61 @@ void main() {
     expect(ownedFiles, isEmpty);
   });
 
+  test('disposed observer drains queued work without late metadata or fetches',
+      () async {
+    var network = 0;
+    var metadata = 0;
+    final held = Completer<DownloadArtworkSourceV2?>();
+    final allHeld = Completer<void>();
+    var running = 0;
+    final artwork = store(fetchBytes: (_) async {
+      network++;
+      return tinyMangaPng;
+    });
+    final observer = DownloadArtworkObserverV2(
+      store: artwork,
+      sourceFor: (record) async {
+        metadata++;
+        if (record.unitKey.startsWith('retry-')) return null;
+        if (record.unitKey.startsWith('pending-')) {
+          if (++running == 2) allHeld.complete();
+          return held.future;
+        }
+        return const DownloadArtworkSourceV2();
+      },
+    );
+    addTearDown(() {
+      if (!held.isCompleted) held.complete(null);
+    });
+    Future<void> observe(String id) {
+      final record = _record(id);
+      return observer.observe(record, _snapshot(record));
+    }
+
+    await Future.wait([
+      for (var index = 0; index < 120; index++) observe('completed-$index'),
+      for (var index = 0; index < 7; index++) observe('retry-$index'),
+    ]);
+    // Deduplication and retry cooling remain active before disposal.
+    await observe('completed-0');
+    await observe('retry-0');
+    expect(metadata, 127);
+
+    final captures = [
+      for (var index = 0; index < 5; index++) observe('pending-$index'),
+    ];
+    await allHeld.future.timeout(const Duration(seconds: 2));
+    expect(metadata, 129);
+    await observer.dispose();
+    await Future.wait(captures.skip(2)).timeout(const Duration(seconds: 2));
+    await observe('after-dispose');
+    held.complete(const DownloadArtworkSourceV2(
+        posterUrl: 'https://example.test/never-fetch'));
+    await Future.wait(captures).timeout(const Duration(seconds: 2));
+    expect(metadata, 129);
+    expect(network, 0);
+  });
+
   test(
     'disposed observer cannot publish its late fetch after replacement',
     () async {

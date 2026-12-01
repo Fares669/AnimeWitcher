@@ -14,6 +14,7 @@ import 'package:animewitcher/features/details/presentation/widgets/episode_card.
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -526,22 +527,22 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    downloads.publish(
-      DownloadItem(
-        task: DownloadTask(
-          taskId: 'generation-new',
-          url: 'https://example.test/video.mp4',
-          filename: 'video.mp4',
-        ),
-        item: item,
-        episode: episode,
-        trackingUrl: episode.url,
-        logicalId: 'current',
-        progress: .25,
-        status: TaskStatus.running,
-        timestamp: 0,
-      ),
-    );
+    DownloadItem row(double progress, {TaskStatus status = TaskStatus.running}) =>
+        DownloadItem(
+          task: DownloadTask(
+            taskId: 'generation-new',
+            url: 'https://example.test/video.mp4',
+            filename: 'video.mp4',
+          ),
+          item: item,
+          episode: episode,
+          trackingUrl: episode.url,
+          logicalId: 'current',
+          progress: progress,
+          status: status,
+          timestamp: 0,
+        );
+    downloads.publish(row(.25));
     await tester.pumpAndSettle();
     expect(find.text('25%'), findsOneWidget);
 
@@ -558,9 +559,20 @@ void main() {
     expect(builds, 0);
     expect(find.text('25%'), findsOneWidget);
 
+    const baseline = bool.fromEnvironment('DETAILS_MEASURE_0248_BASELINE');
+    const byteTicks = [.32, .40, .49, .56, .64, .75];
+    for (final value in byteTicks) {
+      // The transport can replace the active Downloads row itself, not just
+      // the independent logical progress map.
+      downloads.publish(row(value));
+      await tester.pump();
+      expect(find.text('${(value * 100).toInt()}%'), findsOneWidget);
+    }
+    expect(builds, baseline ? byteTicks.length : 0);
+
     progress.publish(key: 'current', taskId: 'generation-new', progress: .42);
     await tester.pump();
-    expect(builds, 1);
+    expect(builds, baseline ? byteTicks.length + 1 : 0);
     expect(find.text('42%'), findsOneWidget);
     progress.publish(
       key: 'current',
@@ -569,9 +581,17 @@ void main() {
       status: TaskStatus.paused,
     );
     await tester.pump();
-    expect(builds, 2);
+    expect(builds, baseline ? byteTicks.length + 2 : 0);
+    debugPrintSynchronously('DETAILS0248 BODY_BUILDS $builds');
     expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
     expect(find.text('42%'), findsNothing);
+    downloads.publish(row(1, status: TaskStatus.complete));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.pause_rounded), findsNothing);
+    downloads.publish(row(0, status: TaskStatus.canceled));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.save_alt_rounded), findsOneWidget);
     expect(tester.takeException(), isNull);
     debugOnRebuildDirtyWidget = null;
   });

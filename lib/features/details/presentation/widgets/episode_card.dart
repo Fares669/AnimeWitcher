@@ -196,11 +196,12 @@ class EpisodeCard extends HookConsumerWidget {
       )),
     );
     final downloadIndex = episodeDownloadsForDetailsProvider(scope);
-    final (:completed, :active) = ref.watch(
-      downloadIndex.select((index) => index.forEpisode(episodeTrackingUrl)),
+    final (:completedDownload, :isDownloading) = ref.watch(
+      downloadIndex.select((index) {
+        final (:completed, :active) = index.forEpisode(episodeTrackingUrl);
+        return (completedDownload: completed, isDownloading: active != null);
+      }),
     );
-    final isDownloading = active != null;
-    final completedDownload = completed;
 
     final detailsProvider = detailsControllerProvider(
       detailsControllerKey(parentItem),
@@ -214,32 +215,6 @@ class EpisodeCard extends HookConsumerWidget {
         ),
       ),
     );
-
-    final logicalId = active?.logicalId?.trim();
-    final hasLogicalId = logicalId != null && logicalId.isNotEmpty;
-    final downloadIdentity = hasLogicalId ? logicalId : episode.url;
-    var hasOwnedProgressIdentity = hasLogicalId;
-    var downloadProgress = active?.progress ?? 0.0;
-    TaskStatus? downloadProgressStatus;
-    if (active != null) {
-      if (hasLogicalId) {
-        final (progress, status) = ref.watch(
-          downloadProgressProvider.select((items) {
-            final item = items[logicalId];
-            if (item == null || item.taskId != active.id) return (null, null);
-            return (item.progress, item.status);
-          }),
-        );
-        downloadProgress = progress ?? downloadProgress;
-        downloadProgressStatus = status;
-      } else {
-        hasOwnedProgressIdentity = ref.watch(
-          downloadProgressProvider.select(
-            (items) => items[episode.url]?.taskId == active.id,
-          ),
-        );
-      }
-    }
 
     final fileKey = useMemoized(
       () => downloadedFileKeyInScope(episode.url, providerScope: scope.$1),
@@ -284,6 +259,59 @@ class EpisodeCard extends HookConsumerWidget {
           : theme.colorScheme.onSurface,
     );
 
+    void showActiveDownload() {
+      // The card body does not watch progress, so a Menu key or chip tap
+      // must resolve the currently owned task when it is pressed.
+      final active = ref
+          .read(downloadIndex)
+          .forEpisode(episodeTrackingUrl)
+          .active;
+      if (active == null) return;
+      final logicalId = active.logicalId?.trim();
+      final hasLogicalId = logicalId != null && logicalId.isNotEmpty;
+      if (!hasLogicalId &&
+          ref.read(downloadProgressProvider)[episode.url]?.taskId !=
+              active.id) {
+        return;
+      }
+      DownloadProgressDialog.show(
+        context,
+        _downloadDialogTitle(parentItem, episode),
+        hasLogicalId ? logicalId : episode.url,
+      );
+    }
+
+    Widget activeDownloadAction() => Consumer(
+      builder: (context, actionRef, _) {
+        final active = actionRef.watch(
+          downloadIndex.select((index) {
+            final item = index.forEpisode(episodeTrackingUrl).active;
+            if (item == null) return null;
+            return (item.id, item.logicalId?.trim(), item.progress);
+          }),
+        );
+        if (active == null) return const SizedBox.shrink();
+        final (taskId, logicalId, fallback) = active;
+        final (value, status) = logicalId != null && logicalId.isNotEmpty
+            ? actionRef.watch(
+                downloadProgressProvider.select((items) {
+                  final current = items[logicalId];
+                  if (current == null || current.taskId != taskId) {
+                    return (null, null);
+                  }
+                  return (current.progress, current.status);
+                }),
+              )
+            : (null, null);
+        return _buildDownloadProgressChip(
+          context,
+          value ?? fallback,
+          status,
+          showActiveDownload,
+        );
+      },
+    );
+
     void triggerDownload() {
       if (completedDownload != null && !isDownloading) {
         unawaited(_deleteCompletedDownload(context, ref, completedDownload));
@@ -295,13 +323,7 @@ class EpisodeCard extends HookConsumerWidget {
           episode: episode,
         );
       } else if (isDownloading) {
-        if (hasOwnedProgressIdentity) {
-          DownloadProgressDialog.show(
-            context,
-            _downloadDialogTitle(parentItem, episode),
-            downloadIdentity,
-          );
-        }
+        showActiveDownload();
       } else {
         ref
             .read(downloadLauncherProvider)
@@ -540,11 +562,7 @@ class EpisodeCard extends HookConsumerWidget {
                         ref,
                         completedDownload,
                         downloadedFile,
-                        isDownloading,
-                        downloadProgress,
-                        downloadProgressStatus,
-                        downloadIdentity,
-                        hasOwnedProgressIdentity,
+                        isDownloading ? activeDownloadAction() : null,
                         downloadFocusNode,
                         bodyFocusNode,
                       ),
@@ -581,25 +599,13 @@ class EpisodeCard extends HookConsumerWidget {
     WidgetRef ref,
     DownloadItem? completedDownload,
     File? downloadedFile,
-    bool isDownloading,
-    double downloadProgress,
-    TaskStatus? downloadProgressStatus,
-    String downloadIdentity,
-    bool hasOwnedProgressIdentity,
+    Widget? activeAction,
     FocusNode focusNode,
     FocusNode bodyFocusNode,
   ) {
-    final rawDownload = _buildRawActionButton(
-      context,
-      ref,
-      completedDownload,
-      downloadedFile,
-      isDownloading,
-      downloadProgress,
-      downloadProgressStatus,
-      downloadIdentity,
-      hasOwnedProgressIdentity,
-    );
+    final rawDownload =
+        activeAction ??
+        _buildRawActionButton(context, ref, completedDownload, downloadedFile);
     final Widget? downloadAction;
     // No download permission must not also hide the independent comments.
     if (rawDownload == null) {
@@ -694,13 +700,8 @@ class EpisodeCard extends HookConsumerWidget {
     WidgetRef ref,
     DownloadItem? completedDownload,
     File? downloadedFile,
-    bool isDownloading,
-    double downloadProgress,
-    TaskStatus? downloadProgressStatus,
-    String downloadIdentity,
-    bool hasOwnedProgressIdentity,
   ) {
-    if (completedDownload != null && !isDownloading) {
+    if (completedDownload != null) {
       return EpisodeActionChip(
         tooltip: appText(
           context,
@@ -713,7 +714,7 @@ class EpisodeCard extends HookConsumerWidget {
           _deleteCompletedDownload(context, ref, completedDownload),
         ),
       );
-    } else if (downloadedFile != null && !isDownloading) {
+    } else if (downloadedFile != null) {
       return EpisodeActionChip(
         tooltip: appText(
           context,
@@ -738,47 +739,6 @@ class EpisodeCard extends HookConsumerWidget {
           );
         },
       );
-    } else if (isDownloading) {
-      return EpisodeActionChip(
-        tooltip: appText(
-          context,
-          english: 'Downloading',
-          arabic: 'جارٍ التنزيل',
-        ),
-        onPressed: () {
-          if (!hasOwnedProgressIdentity) return;
-          DownloadProgressDialog.show(
-            context,
-            _downloadDialogTitle(parentItem, episode),
-            downloadIdentity,
-          );
-        },
-        child: Padding(
-          padding: const EdgeInsets.all(4.0),
-          child: downloadProgressStatus == TaskStatus.paused
-              ? Icon(
-                  Icons.pause_rounded,
-                  size: 16,
-                  color: Theme.of(context).colorScheme.primary,
-                )
-              : Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    CircularProgressIndicator(
-                      value: downloadProgress > 0 ? downloadProgress : null,
-                      strokeWidth: 2,
-                    ),
-                    Text(
-                      "${(downloadProgress * 100).toInt()}%", // Display the percentage
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-      );
     } else {
       return EpisodeActionChip(
         tooltip: appText(
@@ -799,6 +759,43 @@ class EpisodeCard extends HookConsumerWidget {
         },
       );
     }
+  }
+
+  Widget _buildDownloadProgressChip(
+    BuildContext context,
+    double downloadProgress,
+    TaskStatus? downloadProgressStatus,
+    VoidCallback onPressed,
+  ) {
+    return EpisodeActionChip(
+      tooltip: appText(context, english: 'Downloading', arabic: 'جارٍ التنزيل'),
+      onPressed: onPressed,
+      child: Padding(
+        padding: const EdgeInsets.all(4.0),
+        child: downloadProgressStatus == TaskStatus.paused
+            ? Icon(
+                Icons.pause_rounded,
+                size: 16,
+                color: Theme.of(context).colorScheme.primary,
+              )
+            : Stack(
+                alignment: Alignment.center,
+                children: [
+                  CircularProgressIndicator(
+                    value: downloadProgress > 0 ? downloadProgress : null,
+                    strokeWidth: 2,
+                  ),
+                  Text(
+                    "${(downloadProgress * 100).toInt()}%", // Display the percentage
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
   }
 
   Widget _buildThumbnail(
