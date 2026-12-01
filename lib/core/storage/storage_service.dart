@@ -59,18 +59,32 @@ typedef RecentHistoryUpdate = ({
 
 class StorageService {
   StorageService({DownloadPersistenceWorker? downloadPersistenceWorker})
-    : _downloadPersistenceWorker = downloadPersistenceWorker == null
-          ? null
-          : Future.value(downloadPersistenceWorker);
+    : _providedDownloadWorker = downloadPersistenceWorker;
 
+  final DownloadPersistenceWorker? _providedDownloadWorker;
   Future<DownloadPersistenceWorker>? _downloadPersistenceWorker;
+
+  Future<DownloadPersistenceWorker> _prepareDownloadMetadataWorker() async {
+    try {
+      final worker =
+          _providedDownloadWorker ??
+          await DownloadPersistenceWorker.application();
+      await worker.run('hive.safeOpen', [kDownloadMetadataBox]);
+      return worker;
+    } catch (_) {
+      _downloadPersistenceWorker = null;
+      rethrow;
+    }
+  }
 
   Future<dynamic> _downloadMetadata(
     String operation,
     List<Object?> arguments,
   ) async {
+    // Downloads own this legacy metadata sidecar; foreground library/history
+    // startup must not wait for its worker, disk open or corruption recovery.
     final worker = await (_downloadPersistenceWorker ??=
-        DownloadPersistenceWorker.application());
+        _prepareDownloadMetadataWorker());
     return worker.run(operation, <Object?>[kDownloadMetadataBox, ...arguments]);
   }
 
@@ -94,7 +108,6 @@ class StorageService {
     _openedLibraryBox = await _safeOpenBox(kLibraryBox);
     _settingsBox = await _safeOpenBox(kSettingsBox);
     _extensionsBox = await _safeOpenBox(kExtensionsBox);
-    await _downloadMetadata('hive.safeOpen', []);
     await initHistory();
     _continueWatchingBox = await _safeOpenBox(kContinueWatchingBox);
     await _migrateContinueWatchingStorage();

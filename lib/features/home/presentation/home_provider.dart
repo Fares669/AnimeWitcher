@@ -13,6 +13,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/extensions/base_provider.dart';
 
+import '../../settings/presentation/general_settings_provider.dart';
 import './home_state.dart';
 
 part 'home_provider.g.dart';
@@ -28,6 +29,9 @@ class HomeData extends _$HomeData {
   (AnimeWitcherNativeProvider, AnimeWitcherProvider?, bool)? _nativeDemand;
 
   AnimeWitcherProvider? _readMangaProvider() {
+    // A separate Manga tab has its own load and warm-up. Home never paints
+    // these rows in that layout, so don't fetch or hold its redundant copy.
+    if (ref.read(mangaHasOwnTabProvider)) return null;
     final mangaProviders = ref
         .read(extensionManagerProvider)
         .where(
@@ -83,6 +87,19 @@ class HomeData extends _$HomeData {
         return;
       }
       unawaited(fetch());
+    });
+
+    ref.listen<bool>(mangaHasOwnTabProvider, (previous, ownTab) {
+      if (previous == ownTab) return;
+      if (ownTab) {
+        final current = state;
+        if (current is HomeSuccess && current.latestManga.isNotEmpty) {
+          state = HomeSuccess(current.data, news: current.news);
+        }
+      } else if (ref.read(activeProviderProvider) != null) {
+        // Settings can reveal the rail without leaving the loaded Home page.
+        unawaited(fetch(keepCurrent: true));
+      }
     });
 
     final activeProvider = ref.read(activeProviderProvider);
@@ -210,7 +227,10 @@ class HomeData extends _$HomeData {
     // Manga may arrive before or after the anime home request.
     unawaited(
       manga.then((page) {
-        if (!ref.mounted || page == null || generation != _fetchGeneration) {
+        if (!ref.mounted ||
+            page == null ||
+            generation != _fetchGeneration ||
+            ref.read(mangaHasOwnTabProvider)) {
           return;
         }
         mangaPage = page;
@@ -232,10 +252,11 @@ class HomeData extends _$HomeData {
       state = HomeSuccess(
         items,
         news: previous?.news ?? const <NewsItem>[],
-        latestManga:
-            mangaPage?.items ??
-            previous?.latestManga ??
-            const <MangaLatestChapter>[],
+        latestManga: ref.read(mangaHasOwnTabProvider)
+            ? const <MangaLatestChapter>[]
+            : mangaPage?.items ??
+                  previous?.latestManga ??
+                  const <MangaLatestChapter>[],
       );
     } catch (e) {
       if (!ref.mounted || generation != _fetchGeneration) return;

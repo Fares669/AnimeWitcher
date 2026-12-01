@@ -12,30 +12,60 @@ part 'artwork_fallback_service.g.dart';
 
 typedef _MangaArt = ({String? cover, String? banner});
 
-/// An entry remains joinable after a batch leaves the queue. Keep the
-/// provider alive only while an answer is in flight, not for cached hits.
+/// A service generation needs only one provider keep-alive link while any
+/// artwork result is in flight, even if a large fallback batch is pending.
+final class _ArtworkLease {
+  _ArtworkLease(this._retain);
+
+  final void Function() Function()? _retain;
+  int _pending = 0;
+  void Function()? _release;
+
+  void start() {
+    if (_pending == 0) _release = _retain?.call();
+    _pending++;
+  }
+
+  void finish() {
+    if (--_pending != 0) return;
+    final release = _release;
+    _release = null;
+    release?.call();
+  }
+
+  void dispose() {
+    // Riverpod already discarded links when it disposed this generation.
+    _release = null;
+    _pending = 0;
+  }
+}
+
+/// An entry remains joinable after a batch leaves the queue.
 final class _ArtworkFlights<K, V> {
-  final _active = <K, ({Completer<V> completer, void Function()? release})>{};
+  _ArtworkFlights(this.lease);
 
-  Future<V>? pending(K key) => _active[key]?.completer.future;
+  final _ArtworkLease lease;
+  final _active = <K, Completer<V>>{};
 
-  Completer<V> start(K key, void Function() Function()? retain) {
+  Future<V>? pending(K key) => _active[key]?.future;
+
+  Completer<V> start(K key) {
+    lease.start();
     final completer = Completer<V>();
-    _active[key] = (completer: completer, release: retain?.call());
+    _active[key] = completer;
     return completer;
   }
 
   void complete(K key, V value) {
     final request = _active.remove(key);
     if (request == null) return;
-    request.completer.complete(value);
-    request.release?.call();
+    request.complete(value);
+    lease.finish();
   }
 
   void dispose(V empty) {
-    // Riverpod clears this generation's keep-alive links itself.
     for (final request in _active.values) {
-      request.completer.complete(empty);
+      request.complete(empty);
     }
     _active.clear();
   }
@@ -56,11 +86,15 @@ class ArtworkFallbackService {
   ArtworkFallbackService(Dio dio, StorageService storage)
     : this._owned(dio, storage, null);
 
-  ArtworkFallbackService._owned(this._dio, this._storage, this._retainLookup) {
+  ArtworkFallbackService._owned(
+    this._dio,
+    this._storage,
+    void Function() Function()? retainLookup,
+  ) : _lease = _ArtworkLease(retainLookup) {
     _restore();
   }
 
-  final void Function() Function()? _retainLookup;
+  final _ArtworkLease _lease;
 
   /// A screen paints its cards over several frames, so lookups are collected
   /// briefly and sent together rather than one request per card. AniList
@@ -191,11 +225,11 @@ class ArtworkFallbackService {
   // --------------------------------------------------------------- batching
 
   final _pendingIds = <int>{};
-  final _idFlights = _ArtworkFlights<int, String?>();
+  late final _idFlights = _ArtworkFlights<int, String?>(_lease);
   bool _disposed = false;
-  final _bannerFlights = _ArtworkFlights<int, String?>();
-  final _titleFlights = _ArtworkFlights<String, String?>();
-  final _mangaFlights = _ArtworkFlights<String, _MangaArt>();
+  late final _bannerFlights = _ArtworkFlights<int, String?>(_lease);
+  late final _titleFlights = _ArtworkFlights<String, String?>(_lease);
+  late final _mangaFlights = _ArtworkFlights<String, _MangaArt>(_lease);
   final _pendingBanners = <int>{};
   final _pendingTitleText = <String, String>{};
   Timer? _flushTimer;
@@ -210,7 +244,7 @@ class ArtworkFallbackService {
     final pending = _idFlights.pending(malId);
     if (pending != null) return pending;
 
-    final completer = _idFlights.start(malId, _retainLookup);
+    final completer = _idFlights.start(malId);
     _pendingIds.add(malId);
     _scheduleFlush();
     return completer.future;
@@ -226,6 +260,7 @@ class ArtworkFallbackService {
     _flushTimer = null;
     _mangaFlushTimer?.cancel();
     _mangaFlushTimer = null;
+    _lease.dispose();
     _idFlights.dispose(null);
     _bannerFlights.dispose(null);
     _titleFlights.dispose(null);
@@ -248,7 +283,7 @@ class ArtworkFallbackService {
     final pending = _bannerFlights.pending(malId);
     if (pending != null) return pending;
 
-    final completer = _bannerFlights.start(malId, _retainLookup);
+    final completer = _bannerFlights.start(malId);
     _pendingBanners.add(malId);
     _scheduleFlush();
     return completer.future;
@@ -266,7 +301,7 @@ class ArtworkFallbackService {
     final pending = _titleFlights.pending(key);
     if (pending != null) return pending;
 
-    final completer = _titleFlights.start(key, _retainLookup);
+    final completer = _titleFlights.start(key);
     _pendingTitleText[key] = title.trim();
     _scheduleFlush();
     return completer.future;
@@ -467,7 +502,7 @@ class ArtworkFallbackService {
     final pending = _mangaFlights.pending(key);
     if (pending != null) return pending;
 
-    final completer = _mangaFlights.start(key, _retainLookup);
+    final completer = _mangaFlights.start(key);
     _pendingMangaQuery[key] = (malId: malId, title: title.trim());
     _mangaFlushTimer ??= Timer(_batchWindow, _flushManga);
     return completer.future;

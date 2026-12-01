@@ -17,6 +17,9 @@ enum _ResultKind { all, series, movies, animation, manga, characters }
 /// then each kind as a short list — series and films, and when every category
 /// is searched, animation, manga and characters too — with tabs counting each
 /// kind. Enter, or "all results", still runs the full search.
+///
+/// Pass new result lists whenever their contents change. Loading-only updates
+/// can then reuse the current bounded preview without scanning titles again.
 class SearchInstantResults extends StatefulWidget {
   const SearchInstantResults({
     super.key,
@@ -89,69 +92,113 @@ class SearchInstantResults extends StatefulWidget {
   State<SearchInstantResults> createState() => _SearchInstantResultsState();
 }
 
+typedef _PreviewRows = (String, String, List<MultimediaItem>);
+
+class _SearchInstantProjection {
+  _SearchInstantProjection({
+    required this.kind,
+    required this.items,
+    required this.animation,
+    required this.manga,
+  }) {
+    final series = <MultimediaItem>[];
+    final movies = <MultimediaItem>[];
+    for (final item in items) {
+      (SearchInstantResults.isMovie(item) ? movies : series).add(item);
+    }
+    seriesCount = series.length;
+    movieCount = movies.length;
+
+    // The best match comes from the kind shown, anime first.
+    final List<MultimediaItem> pool = switch (kind) {
+      _ResultKind.all =>
+        items.isNotEmpty
+            ? items
+            : animation.isNotEmpty
+            ? animation
+            : manga,
+      _ResultKind.series => series,
+      _ResultKind.movies => movies,
+      _ResultKind.animation => animation,
+      _ResultKind.manga => manga,
+      _ResultKind.characters => const <MultimediaItem>[],
+    };
+    top = pool.isEmpty ? null : pool.first;
+    final topMatch = top;
+    related = kind != _ResultKind.all || topMatch == null
+        ? const <MultimediaItem>[]
+        : SearchInstantResults.sameSeries(
+            topMatch,
+            items.followedBy(animation),
+          );
+
+    final groups = kind == _ResultKind.all
+        ? [
+            ('Series', 'مسلسلات', series),
+            ('Movies', 'أفلام', movies),
+            ('Animation', 'انميشن', animation),
+            ('Manga', 'مانجا', manga),
+          ]
+        : [('More', 'المزيد', pool)];
+
+    for (final (english, arabic, items) in groups) {
+      // Build at most the visible rows, after excluding duplicate top URLs.
+      final rows = items
+          .where((item) => item.url != topMatch?.url)
+          .take(6)
+          .toList(growable: false);
+      if (rows.isNotEmpty) sections.add((english, arabic, rows));
+    }
+  }
+
+  final _ResultKind kind;
+  final List<MultimediaItem> items;
+  final List<MultimediaItem> animation;
+  final List<MultimediaItem> manga;
+  late final int seriesCount;
+  late final int movieCount;
+  late final MultimediaItem? top;
+  late final List<MultimediaItem> related;
+  final sections = <_PreviewRows>[];
+
+  bool matches(SearchInstantResults widget, _ResultKind selected) =>
+      selected == kind &&
+      identical(items, widget.items) &&
+      identical(animation, widget.animation) &&
+      identical(manga, widget.manga);
+}
+
 class _SearchInstantResultsState extends State<SearchInstantResults> {
   _ResultKind _kind = _ResultKind.all;
+  _SearchInstantProjection? _projection;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final series = <MultimediaItem>[];
-    final movies = <MultimediaItem>[];
-    for (final item in widget.items) {
-      (SearchInstantResults.isMovie(item) ? movies : series).add(item);
+    var projection = _projection;
+    if (projection == null || !projection.matches(widget, _kind)) {
+      _projection = projection = _SearchInstantProjection(
+        kind: _kind,
+        items: widget.items,
+        animation: widget.animation,
+        manga: widget.manga,
+      );
     }
     final total =
         widget.items.length +
         widget.animation.length +
         widget.manga.length +
         widget.characters.length;
-
-    // The best match comes from the kind shown, anime first.
-    final List<MultimediaItem> pool = switch (_kind) {
-      _ResultKind.all =>
-        widget.items.isNotEmpty
-            ? widget.items
-            : widget.animation.isNotEmpty
-            ? widget.animation
-            : widget.manga,
-      _ResultKind.series => series,
-      _ResultKind.movies => movies,
-      _ResultKind.animation => widget.animation,
-      _ResultKind.manga => widget.manga,
-      _ResultKind.characters => const <MultimediaItem>[],
-    };
-    final top = pool.isEmpty ? null : pool.first;
-    final related = top == null
-        ? const <MultimediaItem>[]
-        : SearchInstantResults.sameSeries(
-            top,
-            widget.items.followedBy(widget.animation),
-          );
-
-    final groups = _kind == _ResultKind.all
-        ? [
-            ('Series', 'مسلسلات', series),
-            ('Movies', 'أفلام', movies),
-            ('Animation', 'انميشن', widget.animation),
-            ('Manga', 'مانجا', widget.manga),
-          ]
-        : [('More', 'المزيد', pool)];
-    final sections = <Widget>[];
-    for (final (english, arabic, items) in groups) {
-      // Build at most the visible rows, after excluding duplicate top URLs.
-      final rows = items
-          .where((item) => item.url != top?.url)
-          .take(6)
-          .toList(growable: false);
-      if (rows.isEmpty) continue;
-      sections.add(
+    final top = projection.top;
+    final related = projection.related;
+    final sections = <Widget>[
+      for (final (english, arabic, rows) in projection.sections)
         _Section(
           title: appText(context, english: english, arabic: arabic),
           items: rows,
           onOpen: widget.onOpen,
         ),
-      );
-    }
+    ];
     final showCharacters =
         widget.characters.isNotEmpty &&
         (_kind == _ResultKind.all || _kind == _ResultKind.characters);
@@ -228,13 +275,13 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                             _ResultKind.series,
                             'Series',
                             'مسلسلات',
-                            series.length,
+                            projection.seriesCount,
                           ),
                           tab(
                             _ResultKind.movies,
                             'Movies',
                             'أفلام',
-                            movies.length,
+                            projection.movieCount,
                           ),
                           tab(
                             _ResultKind.animation,

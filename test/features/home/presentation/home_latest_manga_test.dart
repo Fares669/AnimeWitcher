@@ -6,6 +6,7 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -147,7 +148,66 @@ MangaLatestChapterPage _mangaPage(String title) => MangaLatestChapterPage(
   hasMore: false,
 );
 
+class _SeparateMangaTab extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void setVisible(bool visible) => state = visible;
+}
+
+final _separateMangaTabProvider = NotifierProvider<_SeparateMangaTab, bool>(
+  _SeparateMangaTab.new,
+);
+
 void main() {
+  test(
+    'Home only loads the latest Manga rail when its own tab is hidden',
+    () async {
+      final provider = _SlowMangaProvider();
+      final container = ProviderContainer(
+        overrides: [
+          activeProviderProvider.overrideWithValue(provider),
+          extensionManagerProvider.overrideWith(
+            () => _Manager(provider, provider),
+          ),
+          mangaHasOwnTabProvider.overrideWith(
+            (ref) => ref.watch(_separateMangaTabProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final home = container.read(homeDataProvider.notifier);
+      await _flush();
+      for (var index = 0; index < 3; index++) {
+        await home.fetch(keepCurrent: true);
+      }
+      expect(provider.mangaCalls, 0);
+      expect(
+        (container.read(homeDataProvider) as HomeSuccess).latestManga,
+        isEmpty,
+      );
+
+      final tab = container.read(_separateMangaTabProvider.notifier);
+      tab.setVisible(false);
+      await _flush();
+      expect(provider.mangaCalls, 1);
+      provider.manga.complete(_mangaPage('Latest manga'));
+      await _flush();
+      expect(
+        (container.read(homeDataProvider) as HomeSuccess).latestManga,
+        isNotEmpty,
+      );
+
+      tab.setVisible(true);
+      await _flush();
+      expect(
+        (container.read(homeDataProvider) as HomeSuccess).latestManga,
+        isEmpty,
+      );
+      expect(provider.mangaCalls, 1);
+    },
+  );
+
   test(
     'manga arriving before anime home is included in its final state',
     () async {

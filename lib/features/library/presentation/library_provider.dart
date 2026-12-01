@@ -60,6 +60,9 @@ class Library extends _$Library {
 
   final _pages = <String, _LibraryShelfCursorState>{};
   final _pageIdentityIndex = LibraryPageIdentityIndex<MultimediaItem>();
+  _LibraryShelfCursorState? _visiblePage;
+  int _visibleCount = 0;
+  List<MultimediaItem> _visibleSnapshot = const [];
   final _confirmedCounts = <String, Map<LibraryCategory, int>>{};
   final _countRequests = <String, Future<void>>{};
   final _inFlightCountDeltas = <String, Map<LibraryCategory, int>>{};
@@ -240,6 +243,25 @@ class Library extends _$Library {
     });
   }
 
+  List<MultimediaItem> _remoteSnapshot(_LibraryShelfCursorState page) {
+    final count = page.visibleLimit.clamp(0, page.items.length);
+    if (!identical(_visiblePage, page) || _visibleCount != count) {
+      // Retain one shelf across state changes such as loading and counts.
+      // Old state must not observe in-place mutations of the page.
+      _visiblePage = page;
+      _visibleCount = count;
+      _visibleSnapshot = List.unmodifiable(page.items.take(count));
+    }
+    return _visibleSnapshot;
+  }
+
+  void _invalidateVisibleSnapshot(_LibraryShelfCursorState page) {
+    if (identical(_visiblePage, page)) {
+      _visiblePage = null;
+      _visibleSnapshot = const [];
+    }
+  }
+
   List<MultimediaItem> _visibleItems(
     LibraryMediaKind kind,
     LibraryCategory category,
@@ -267,7 +289,7 @@ class Library extends _$Library {
         return const <MultimediaItem>[];
       }
       page.cachedLocalCount = page.items.length;
-      return page.items.take(page.visibleLimit).toList(growable: false);
+      return _remoteSnapshot(page);
     }
     final local = ref
         .read(libraryRepositoryProvider)
@@ -280,7 +302,7 @@ class Library extends _$Library {
     // After a successful page, Firestore ordering is authoritative. Older
     // local caches can contain more cards than the requested server page.
     return page.receivedRemotePage
-        ? page.items.take(page.visibleLimit).toList(growable: false)
+        ? _remoteSnapshot(page)
         : local.items;
   }
 
@@ -600,6 +622,7 @@ class Library extends _$Library {
         return;
       }
 
+      _invalidateVisibleSnapshot(page);
       _pageIdentityIndex.invalidate(page.items);
       if (page.receivedRemotePage &&
           page.visibleLimit > pageSize &&
@@ -726,6 +749,8 @@ class Library extends _$Library {
           page.mutationVersion != mutationVersion) {
         return;
       }
+      // Appending never changes the already visible prefix, and a changed
+      // visible length is detected when the snapshot is next read.
       _pageIdentityIndex.append(
         page.items,
         result.items,
@@ -912,6 +937,7 @@ class Library extends _$Library {
     final page = _page(kind, category);
     final id = _mediaIdentity(item.url);
     final hadItem = page.items.any((row) => _mediaIdentity(row.url) == id);
+    _invalidateVisibleSnapshot(page);
     _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
@@ -931,6 +957,7 @@ class Library extends _$Library {
   ) {
     final page = _page(kind, category);
     final id = _mediaIdentity(url);
+    _invalidateVisibleSnapshot(page);
     _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
@@ -945,7 +972,10 @@ class Library extends _$Library {
     final page = _page(kind, category);
     final id = _mediaIdentity(item.url);
     final index = page.items.indexWhere((row) => _mediaIdentity(row.url) == id);
-    if (index >= 0) page.items[index] = item;
+    if (index >= 0) {
+      _invalidateVisibleSnapshot(page);
+      page.items[index] = item;
+    }
   }
 
   Future<void> addItem(

@@ -296,12 +296,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!mounted || _failedUrl != url) return;
-    unawaited(
-      CachedNetworkImage.evictFromCache(
-        url,
-        cacheManager: posterCacheManager,
-      ).catchError((Object _) => false),
-    );
+    unawaited(evictPosterForRetry(url).catchError((Object _) => false));
     setState(() {
       _failedUrl = null;
       _retry++;

@@ -18,7 +18,6 @@ import '../history_provider.dart';
 import '../library_lists.dart';
 import '../library_media_kind.dart';
 import '../library_provider.dart';
-import '../library_state.dart';
 import 'bookmarks_tab.dart';
 
 String _t(BuildContext context, String en, String ar) => ar;
@@ -38,6 +37,10 @@ LibraryMediaKind? _sectionKind(LibraryPhoneSection section) =>
       LibraryPhoneSection.manga => LibraryMediaKind.manga,
       LibraryPhoneSection.characters => null,
     };
+
+final _animeHistoryCount = watchHistoryProvider.select(
+  (history) => libraryRecentEntries(history, LibraryMediaKind.anime).length,
+);
 
 typedef _LibraryListTab = ({
   String key,
@@ -211,18 +214,17 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   List<_LibraryListTab> _listTabs(
-    LibraryMediaKind kind,
-    List<HistoryItem> history, {
+    LibraryMediaKind kind, {
     required bool witanimeAnime,
+    required int recentCount,
   }) {
     final tabs = <_LibraryListTab>[];
     if (libraryKindHasRecent(kind) && _prefs.showsRecent()) {
-      final count = libraryRecentEntries(history, kind).length;
-      if (!_prefs.hideEmpty || count > 0) {
+      if (!_prefs.hideEmpty || recentCount > 0) {
         tabs.add((
           key: LibraryShelfPrefs.recentKey,
           label: libraryRecentLabel(context),
-          count: count,
+          count: recentCount,
           category: null,
         ));
       }
@@ -334,26 +336,29 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     final witanimeActive =
         ref.watch(activeProviderProvider) is WitanimeProvider;
     final dataRevision = ref.watch(accountDataRevisionProvider);
-    final history = ref.watch(watchHistoryProvider);
+    final searching = _query.trim().isNotEmpty;
+    final isAnime = _section == LibraryPhoneSection.anime;
+    // The badge needs only a count. Full progress/history updates belong to
+    // the recent pane itself unless the library is searching its rows.
+    final recentCount = isAnime ? ref.watch(_animeHistoryCount) : 0;
+    final history = isAnime && searching
+        ? ref.watch(watchHistoryProvider)
+        : const <HistoryItem>[];
     final colors = Theme.of(context).colorScheme;
 
     return ListenableBuilder(
       listenable: _prefs,
       builder: (context, _) {
-        // A search query changes only the view, not the underlying library.
-        // Invalidate local shelf caches on actual data/account/page changes,
-        // not on harmless loading-state rebuilds.
+        // Each published Library state has its own identity. Reuse it as
+        // the shelf token instead of rescanning every URL on a local rebuild.
+        final notifier = ref.read(libraryProvider.notifier);
         final listsFor = (
-          library.category,
-          library.mediaKind,
+          library,
           witanimeActive,
           _prefs.sort,
           dataRevision,
-          ref.read(libraryProvider.notifier).countRevision,
-          ref.read(libraryProvider.notifier).pageRevision,
-          library is LibrarySuccess
-              ? Object.hashAll(library.items.map((item) => item.url))
-              : 0,
+          notifier.countRevision,
+          notifier.pageRevision,
         );
         if (listsFor != _listsFor) {
           _lists.clear();
@@ -362,7 +367,6 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
           _listsFor = listsFor;
         }
 
-        final searching = _query.trim().isNotEmpty;
         final kind = _sectionKind(_section);
         if (!searching || kind == null) _forgetSearchResults();
         final witanimeAnime = witanimeActive && kind == LibraryMediaKind.anime;
@@ -375,7 +379,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                   category: null,
                 ),
               ]
-            : _listTabs(kind!, history, witanimeAnime: witanimeAnime);
+            : _listTabs(
+                kind!,
+                witanimeAnime: witanimeAnime,
+                recentCount: recentCount,
+              );
         final selected = _effectiveTab(tabs);
         final selectedIndex = selected == null
             ? 0

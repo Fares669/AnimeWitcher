@@ -463,21 +463,59 @@ final class _DownloadProjectionOrder {
   }
 }
 
+typedef _DownloadMetadataEntry = MapEntry<String, Map<String, dynamic>>;
+
+/// Groups only the captured metadata belonging to this removal batch.
+final class _DownloadRemovalMetadata {
+  _DownloadRemovalMetadata(this._snapshot, this._logicalIds);
+
+  final Map<String, Map<String, dynamic>> _snapshot;
+  final Set<String> _logicalIds;
+  Map<String, List<_DownloadMetadataEntry>>? _byLogicalId;
+
+  String? _logicalIdOf(_DownloadMetadataEntry entry) =>
+      (entry.value['logicalId'] as String?)?.trim();
+
+  Iterable<_DownloadMetadataEntry> entriesFor(String logicalId) {
+    if (_logicalIds.length <= 1) {
+      // A single deletion needs only one scan; avoid building an index.
+      return _snapshot.entries.where((entry) => _logicalIdOf(entry) == logicalId);
+    }
+    final index = _byLogicalId ??= _buildIndex();
+    return index[logicalId] ?? const <_DownloadMetadataEntry>[];
+  }
+
+  Map<String, List<_DownloadMetadataEntry>> _buildIndex() {
+    final index = <String, List<_DownloadMetadataEntry>>{};
+    for (final entry in _snapshot.entries) {
+      final logical = _logicalIdOf(entry);
+      if (logical != null && _logicalIds.contains(logical)) {
+        index.putIfAbsent(logical, () => []).add(entry);
+      }
+    }
+    return index;
+  }
+}
+
+typedef _DownloadRemovalKey = (String, String?, int);
+
+_DownloadRemovalKey _removalKey(DownloadItem row) =>
+    (row.id, row.logicalId, row.timestamp);
+
 @Riverpod(keepAlive: true)
 class DownloadsNotifier extends _$DownloadsNotifier {
   static const Duration _durableRefreshInterval = Duration(seconds: 30);
 
-  final _pendingRemovalBatches = <Object, List<DownloadItem>>{};
+  final _pendingRemovalBatches = <Object, Set<_DownloadRemovalKey>>{};
 
-  bool _isRemovalPending(DownloadItem item) =>
-      _pendingRemovalBatches.values.any(
-        (batch) => batch.any(
-          (pending) =>
-              pending.id == item.id &&
-              pending.logicalId == item.logicalId &&
-              pending.timestamp == item.timestamp,
-        ),
-      );
+  bool _isRemovalPending(DownloadItem item) {
+    if (_pendingRemovalBatches.isEmpty) return false;
+    final key = _removalKey(item);
+    // Keep distinct batches, so settling one cannot reveal a row still owned
+    // by a different removal. A newer incarnation with the same task ID must
+    // remain visible.
+    return _pendingRemovalBatches.values.any((batch) => batch.contains(key));
+  }
 
   final Set<String> _artworkScheduledIds = <String>{};
   List<LogicalDownloadRecordV2> _records = const <LogicalDownloadRecordV2>[];
@@ -759,7 +797,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     }
 
     final operation = Object();
-    _pendingRemovalBatches[operation] = toRemove.values.toList();
+    _pendingRemovalBatches[operation] = toRemove.values.map(_removalKey).toSet();
     state = AsyncData(
       current.where((item) => !_isRemovalPending(item)).toList(),
     );
@@ -775,7 +813,14 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         );
       // Snapshot metadata once, then register every logical stop before awaiting
       // any deletion. A freed slot must never promote another batch member.
-      final metadata = await storage.getAllDownloadMetadata();
+      final metadata = _DownloadRemovalMetadata(
+        await storage.getAllDownloadMetadata(),
+        {
+          for (final item in orderedItems)
+            if (item.logicalId?.trim() case final String id when id.isNotEmpty)
+              id,
+        },
+      );
       await Future.wait(
         orderedItems.map((item) async {
           final logical = item.logicalId?.trim();
@@ -800,13 +845,11 @@ class DownloadsNotifier extends _$DownloadsNotifier {
               DownloadLogicalId(logical),
               expectedTaskId: item.id,
             );
-            for (final entry in metadata.entries) {
-              if ((entry.value['logicalId'] as String?)?.trim() == logical) {
-                await storage.removeDownloadMetadataIfUnchanged(
-                  entry.key,
-                  entry.value,
-                );
-              }
+            for (final entry in metadata.entriesFor(logical)) {
+              await storage.removeDownloadMetadataIfUnchanged(
+                entry.key,
+                entry.value,
+              );
             }
           } else {
             final path = item.destinationPath.trim();

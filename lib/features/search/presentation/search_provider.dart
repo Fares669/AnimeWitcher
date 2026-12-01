@@ -11,6 +11,7 @@ import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import 'search_domain.dart';
+import 'search_page_index.dart';
 
 part 'search_provider.g.dart';
 
@@ -184,62 +185,6 @@ final searchClearRequestProvider =
       SearchClearRequestNotifier.new,
     );
 
-// A published list remains an independent snapshot. The identity index only
-// belongs to the latest list and is discarded on reload or at the last page.
-class _SearchPageIndex<T> {
-  List<T>? _rows;
-  Set<String>? _keys;
-
-  void reset() {
-    _rows = null;
-    _keys = null;
-  }
-
-  List<T> append(
-    List<T> current,
-    List<T> incoming,
-    String Function(T) keyOf, {
-    required bool hasMore,
-  }) {
-    final saved = identical(_rows, current) ? _keys : null;
-    late final List<T> merged;
-    late final Set<String> keys;
-    if (saved == null) {
-      // The initial page is rendered as received. On the first append, keep
-      // its first occurrence of each key, exactly like later pages.
-      keys = <String>{};
-      merged = <T>[];
-      void collect(List<T> items) {
-        for (final item in items) {
-          if (keys.add(keyOf(item))) merged.add(item);
-        }
-      }
-
-      collect(current);
-      collect(incoming);
-    } else {
-      final additions = <T>[];
-      final addedKeys = <String>{};
-      for (final item in incoming) {
-        final key = keyOf(item);
-        if (!saved.contains(key) && addedKeys.add(key)) additions.add(item);
-      }
-      // Keep the old list intact for readers holding a previous state.
-      merged = additions.isEmpty ? current : <T>[...current, ...additions];
-      keys = saved;
-      if (hasMore) keys.addAll(addedKeys);
-    }
-
-    if (hasMore) {
-      _rows = merged;
-      _keys = keys;
-    } else {
-      reset();
-    }
-    return merged;
-  }
-}
-
 String _mediaPageKey(MultimediaItem item) {
   final url = item.url.trim();
   return url.isNotEmpty
@@ -255,8 +200,8 @@ String _characterPageKey(Actor item) {
 }
 
 class PagedSearchNotifier extends Notifier<SearchAggregateState> {
-  final _mediaIndex = _SearchPageIndex<MultimediaItem>();
-  final _characterIndex = _SearchPageIndex<Actor>();
+  final _mediaIndex = SearchPageIndex<MultimediaItem>();
+  final _characterIndex = SearchPageIndex<Actor>();
   int _generation = 0;
   String _query = '';
   SearchDomain _domain = SearchDomain.anime;

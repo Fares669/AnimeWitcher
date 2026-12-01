@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_instant_results.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -30,7 +32,63 @@ Widget _app(Widget child) => ProviderScope(
   ),
 );
 
+class _ReadCountedItems extends ListBase<MultimediaItem> {
+  _ReadCountedItems(this._items);
+
+  final List<MultimediaItem> _items;
+  int reads = 0;
+
+  @override
+  int get length => _items.length;
+
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return _items[index];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only');
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only');
+}
+
 void main() {
+  testWidgets('a loading-only overlay update reuses the visible projection', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final items = _ReadCountedItems(
+      List.generate(30, (index) => _item('Series $index')),
+    );
+    Widget overlay(List<MultimediaItem> results, {required bool loading}) =>
+        _app(
+          SearchInstantResults(
+            items: results,
+            loading: loading,
+            onOpen: (_) {},
+            onSeeAll: () {},
+          ),
+        );
+
+    await tester.pumpWidget(overlay(items, loading: false));
+    final initialReads = items.reads;
+    expect(initialReads, greaterThanOrEqualTo(30));
+
+    await tester.pumpWidget(overlay(items, loading: true));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(items.reads, initialReads);
+
+    final replacement = _ReadCountedItems([_item('A different show')]);
+    await tester.pumpWidget(overlay(replacement, loading: false));
+    expect(replacement.reads, greaterThan(0));
+    expect(find.text('A different show'), findsOneWidget);
+  });
+
   final items = <MultimediaItem>[
     _item('Naruto', year: 2002, score: 8.4, description: 'A young ninja.'),
     _item('Naruto: Shippuuden', year: 2007, score: 8.5),

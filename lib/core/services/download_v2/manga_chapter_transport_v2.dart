@@ -247,6 +247,8 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   bool _canceling = false;
   bool _scheduling = false;
   int _generation = 0;
+  // Completed and attached prefixes need no fresh scan when a slot opens.
+  int _nextUnscheduledPage = 0;
   DateTime? _lastProgressEmitAt;
   Timer? _progressEmitTimer;
   bool _progressNeedsChildScan = false;
@@ -332,7 +334,8 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   }
 
   int? _firstMissingIndex() {
-    for (var index = 0; index < spec.pages.length; index++) {
+    while (_nextUnscheduledPage < spec.pages.length) {
+      final index = _nextUnscheduledPage++;
       if (_manifest.completedIndexes.contains(index) ||
           _pageHandles.containsKey(index) ||
           _startingIndexes.contains(index)) {
@@ -341,6 +344,10 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       return index;
     }
     return null;
+  }
+
+  void _rewindUnscheduledPage(int index) {
+    if (index < _nextUnscheduledPage) _nextUnscheduledPage = index;
   }
 
   Future<void> _startPage(int index, int generation) async {
@@ -393,6 +400,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
     } catch (error) {
       _startingIndexes.remove(index);
       _startingPages.remove(index);
+      _rewindUnscheduledPage(index);
       if (!_canceled && generation == _generation && !_current.isFinal) {
         await _fail(
           category: DownloadFailureCategory.transport,
@@ -522,6 +530,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
     if (snapshot.status == DownloadTransportStatus.canceled) {
       await _pageSubscriptions.remove(index)?.cancel();
       _pageHandles.remove(index);
+      _rewindUnscheduledPage(index);
       _emitAggregate(
         _paused && _allPagesPaused()
             ? DownloadTransportStatus.paused

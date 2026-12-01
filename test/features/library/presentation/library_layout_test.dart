@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
@@ -8,6 +10,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
 import 'package:animewitcher/features/library/presentation/widgets/bookmarks_tab.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
@@ -99,6 +102,47 @@ final class _History extends WatchHistory {
   void replace(List<HistoryItem> rows) => state = List.unmodifiable(rows);
 }
 
+class _CountedSnapshot extends ListBase<MultimediaItem> {
+  _CountedSnapshot(this.rows);
+
+  final List<MultimediaItem> rows;
+  int reads = 0;
+
+  @override
+  int get length => rows.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only snapshot');
+
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only snapshot');
+}
+
+class _ProjectionLibrary extends Library {
+  _ProjectionLibrary(this.snapshot);
+  final _CountedSnapshot snapshot;
+
+  @override
+  LibraryState build() => LibrarySuccess(
+    snapshot,
+    LibraryCategory.watching,
+    LibraryMediaKind.anime,
+  );
+
+  @override
+  List<MultimediaItem> itemsForCategory(
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => category == LibraryCategory.watching ? snapshot.rows : const [];
+}
+
 Future<_LibraryStorage> _pump(
   WidgetTester tester, {
   required Size size,
@@ -108,6 +152,7 @@ Future<_LibraryStorage> _pump(
   bool? showPageMenuButtons,
   int extraAnime = 0,
   Map<String, List<MultimediaItem>> extraLists = const {},
+  Library Function()? libraryOverride,
 }) async {
   final storage =
       _LibraryStorage({
@@ -138,6 +183,8 @@ Future<_LibraryStorage> _pump(
         storageServiceProvider.overrideWithValue(storage),
         animeWitcherAccountServiceProvider.overrideWithValue(account),
         watchHistoryProvider.overrideWith(() => _History(history)),
+        if (libraryOverride != null)
+          libraryProvider.overrideWith(libraryOverride),
       ],
       child: MaterialApp(
         locale: const Locale('ar'),
@@ -159,6 +206,104 @@ Future<_LibraryStorage> _pump(
 }
 
 void main() {
+  testWidgets('phone shelf rebuilds do not scan the published item URLs', (
+    tester,
+  ) async {
+    final snapshot = _CountedSnapshot([
+      for (var i = 0; i < 30; i++) _item('Fixture $i'),
+    ]);
+    await _pump(
+      tester,
+      size: const Size(400, 860),
+      kind: 'anime',
+      libraryOverride: () => _ProjectionLibrary(snapshot),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(LibraryPhoneShelves)),
+    );
+    final history = container.read(watchHistoryProvider.notifier) as _History;
+    history.replace([
+      HistoryItem(
+        item: _item('recent'),
+        timestamp: 1,
+        position: 0,
+        duration: 0,
+      ),
+    ]);
+    await tester.pump();
+    expect(find.text('Fixture 0'), findsWidgets);
+    expect(snapshot.reads, 0);
+  });
+
+  for (final kind in ['anime', 'manga']) {
+    testWidgets('$kind shelf only rebuilds for watch history it needs', (
+      tester,
+    ) async {
+      await _pump(tester, size: const Size(400, 860), kind: kind);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      final previous = debugOnRebuildDirtyWidget;
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        if (element.widget is LibraryPhoneShelves) rebuilds++;
+        previous?.call(element, builtOnce);
+      };
+      try {
+        history.replace([
+          HistoryItem(
+            item: _item('recent'),
+            timestamp: 1,
+            position: 0,
+            duration: 0,
+          ),
+        ]);
+        await tester.pump();
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(rebuilds, kind == 'anime' ? greaterThan(0) : 0);
+    });
+  }
+
+  testWidgets('unchanged history badge count does not rebuild phone shelves', (
+    tester,
+  ) async {
+    final movie = _item('recent');
+    HistoryItem progress(int position) => HistoryItem(
+      item: movie,
+      timestamp: 1,
+      position: position,
+      duration: 100,
+    );
+    await _pump(
+      tester,
+      size: const Size(400, 860),
+      kind: 'anime',
+      history: [progress(1)],
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(LibraryPhoneShelves)),
+    );
+    final history = container.read(watchHistoryProvider.notifier) as _History;
+    final previous = debugOnRebuildDirtyWidget;
+    var rebuilds = 0;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is LibraryPhoneShelves) rebuilds++;
+      previous?.call(element, builtOnce);
+    };
+    try {
+      for (var position = 2; position <= 6; position++) {
+        history.replace([progress(position)]);
+        await tester.pump();
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(rebuilds, 0);
+  });
+
   testWidgets('native library keeps its existing history refresh', (
     tester,
   ) async {

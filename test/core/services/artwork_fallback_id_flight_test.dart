@@ -246,6 +246,54 @@ void main() {
   }
 
   test(
+    'mixed artwork keeps one provider generation until the last reply',
+    () async {
+      const id = 196027621;
+      final backend = _DioTransport();
+      final observer = _Observer();
+      final scope = _container(backend, observer);
+      addTearDown(backend.close);
+      addTearDown(scope.dispose);
+
+      final service = _service(scope);
+      final cover = service.posterFor(id);
+      final anime = await backend.nth(0);
+      anime.assertQuery([id]);
+      final page = service.mangaArtwork(malId: id);
+      final manga = await backend.nth(1);
+      expect((manga.options.data as Map)['query'], contains('type: MANGA'));
+
+      anime.answerIds({id: _cover});
+      expect(await cover.timeout(_wait), _cover);
+      await scope.pump();
+      expect(observer.unmounts, 0);
+      expect(_service(scope), same(service));
+
+      manga.handler.resolve(
+        Response<Map<String, dynamic>>(
+          requestOptions: manga.options,
+          statusCode: 200,
+          data: {
+            'data': {
+              'm0': {
+                'media': [
+                  {
+                    'bannerImage': _different,
+                    'coverImage': {'extraLarge': _cover},
+                  },
+                ],
+              },
+            },
+          },
+        ),
+      );
+      expect(await page.timeout(_wait), (cover: _cover, banner: _different));
+      await scope.pump();
+      expect(observer.unmounts, 1);
+    },
+  );
+
+  test(
     'a banner-only query never requests a missing unasked-for cover',
     () async {
       const id = 196028745;

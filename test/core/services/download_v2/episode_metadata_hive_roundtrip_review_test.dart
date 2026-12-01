@@ -12,17 +12,21 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
   final String root;
+  int documentsRequests = 0;
   @override
   Future<String?> getApplicationSupportPath() async => root;
   @override
-  Future<String?> getApplicationDocumentsPath() async => root;
+  Future<String?> getApplicationDocumentsPath() async {
+    documentsRequests++;
+    return root;
+  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'storage startup recovers unreadable download metadata in its worker',
+    'first metadata access recovers unreadable download metadata in its worker',
     () async {
       final directory = Directory.systemTemp.createTempSync(
         'aw-metadata-recovery-',
@@ -53,6 +57,7 @@ void main() {
         expect(metadataFile.readAsBytesSync(), originalBytes);
         final storage = StorageService(downloadPersistenceWorker: worker);
         await storage.init();
+        expect(metadataFile.readAsBytesSync(), originalBytes);
         expect(await storage.getAllDownloadMetadata(), isEmpty);
         final item = MultimediaItem(
           title: 'Recovered',
@@ -70,6 +75,34 @@ void main() {
         Hive.resetAdapters();
         PathProviderPlatform.instance = paths;
         directory.deleteSync(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'foreground storage startup does not start the download worker',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('aw-startup-');
+      final previous = PathProviderPlatform.instance;
+      final paths = _Paths(directory.path);
+      PathProviderPlatform.instance = paths;
+      try {
+        final storage = StorageService();
+        await storage.init();
+        final metadata = File(
+          '${directory.path}/${StorageService.kDownloadMetadataBox}.hive',
+        );
+        expect(paths.documentsRequests, 0);
+        expect(metadata.existsSync(), isFalse);
+
+        expect(await storage.getAllDownloadMetadata(), isEmpty);
+        expect(paths.documentsRequests, 1);
+        expect(metadata.existsSync(), isTrue);
+      } finally {
+        await (await DownloadPersistenceWorker.application()).close();
+        await Hive.close();
+        PathProviderPlatform.instance = previous;
+        await directory.delete(recursive: true);
       }
     },
   );

@@ -269,6 +269,49 @@ MultimediaItem _manga(String id) => MultimediaItem(
 );
 
 void main() {
+  test(
+    'Native visible snapshot survives read-only updates, not page edits',
+    () async {
+      final storage = _InMemoryLibraryStorage();
+      final account = _FakeNativeAccount(storage);
+      const category = LibraryCategory.planToWatch;
+      const kind = LibraryMediaKind.anime;
+      final original = _anime('snapshot');
+      account.remoteAnime[category] = [original];
+
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+        ],
+      );
+      addTearDown(container.dispose);
+      final library = container.read(libraryProvider.notifier);
+      await library.refreshVisibleFromServer(
+        category: category,
+        mediaKind: kind,
+      );
+      final first = library.itemsForCategory(kind, category);
+      expect(first, [original]);
+
+      for (var index = 0; index < 20; index++) {
+        library.refresh(category: category, mediaKind: kind);
+        expect(library.itemsForCategory(kind, category), same(first));
+      }
+
+      final renamed = _anime('snapshot', title: 'Updated');
+      account.remoteAnime[category] = [renamed];
+      await library.refreshVisibleFromServer(
+        category: category,
+        mediaKind: kind,
+      );
+      final second = library.itemsForCategory(kind, category);
+      expect(second, [renamed]);
+      expect(first, [original]);
+      expect(() => second[0] = original, throwsUnsupportedError);
+    },
+  );
+
   test('Native: moving anime updates both shelves, counts, and cached counts immediately', () async {
     final storage = _InMemoryLibraryStorage();
     final account = _FakeNativeAccount(storage);

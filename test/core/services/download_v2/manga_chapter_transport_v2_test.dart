@@ -963,6 +963,48 @@ void main() {
     );
   });
 
+  test('canceled early page reopens the earliest available slot', () async {
+    final temp = await Directory.systemTemp.createTemp('aw_manga_rewind_');
+    addTearDown(() => temp.delete(recursive: true));
+    final starter = _FakePageStarter();
+    final transport = MangaChapterTransportV2(startPage: starter.start);
+    final handle = await transport.start(
+      MangaChapterTransportSpecV2(
+        taskId: 'chapter-rewind',
+        mangaId: 'm1',
+        chapterId: 'rewind',
+        destinationDirectory: temp.path,
+        pages: List.generate(
+          4,
+          (index) => MangaPage(
+            index: index,
+            imageUrl: 'https://cdn.test/$index.webp',
+          ),
+        ),
+        maxConcurrentPages: 2,
+        retries: 2,
+      ),
+    );
+    addTearDown(handle.dispose);
+    await starter.waitUntilStarted(1);
+    expect(starter.startedPageIndexes, [0, 1]);
+    final firstOwner = starter.handles[0]!;
+
+    await starter.complete(1);
+    await starter.waitUntilStarted(2);
+    expect(starter.startedPageIndexes, [0, 1, 2]);
+    await firstOwner.cancel();
+    await Future.doWhile(() async {
+      if (!identical(starter.handles[0], firstOwner)) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      return true;
+    }).timeout(const Duration(seconds: 2));
+
+    expect(starter.startedPageIndexes, [0, 1, 2, 0]);
+    expect(starter.maxActive, 2);
+    await handle.cancel();
+  });
+
   test('manga transport resumes from first missing manifest page', () async {
     final temp = await Directory.systemTemp.createTemp('aw_manga_resume_');
     addTearDown(() => temp.delete(recursive: true));
