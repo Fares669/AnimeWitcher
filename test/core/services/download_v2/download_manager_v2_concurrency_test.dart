@@ -67,6 +67,82 @@ void main() {
     expect(parkedAccessChecks, 0);
   });
 
+  test('background admission ignores completed active rows before entitlement', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-v2-no-admit-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = InMemoryLogicalDownloadStoreV2();
+    final gateway = _ConcurrencyGateway();
+    var completedChecks = 0;
+    var waitingChecks = 0;
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: _Resolver(),
+      maxConcurrentDownloads: () => 1,
+      sourceAllowed: (descriptor) {
+        if (descriptor['auditCompleted'] == true) completedChecks++;
+        if (descriptor['auditWaiter'] == true) waitingChecks++;
+        return true;
+      },
+    );
+    addTearDown(manager.dispose);
+    final owner = _request(
+      episode: 'owner',
+      chunks: 1,
+      destinationPath: '${directory.path}/owner.mp4',
+    );
+    await manager.start(owner);
+    await manager.reconcileAdmission();
+
+    Future<LogicalDownloadRecordV2> put(
+      String name, {
+      required bool done,
+    }) async {
+      final request = _request(episode: name, chunks: 1);
+      final record = LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: request.logicalId,
+        mediaId: request.mediaId,
+        unitKey: request.unitKey,
+        variantKey: request.variantKey,
+        generation: 1,
+        taskId: taskIdForGeneration(request.logicalId, 1),
+        destinationPath: '${directory.path}/$name.mp4',
+        sourceDescriptor: {
+          ...request.sourceDescriptor,
+          if (done) 'auditCompleted': true else 'auditWaiter': true,
+        },
+        intent: DownloadUserIntent.active,
+        awaitingAdmission: !done,
+        completedAtMillis: done ? 1 : null,
+        updatedAtMillis: 100,
+      );
+      await store.put(record);
+      return record;
+    }
+
+    for (var index = 0; index < 150; index++) {
+      await put('completed-$index', done: true);
+    }
+    final waiter = await put('waiter', done: false);
+    await manager.stageQueuedDownloadsForBackground();
+
+    const baseline = bool.fromEnvironment('DOWNLOAD_MEASURE_0448_BASELINE');
+    print(
+      'DOWNLOAD0448 completed_checks=$completedChecks waiting_checks=$waitingChecks',
+    );
+    if (baseline) {
+      expect(completedChecks, greaterThanOrEqualTo(150));
+    } else {
+      expect(completedChecks, 0);
+    }
+    expect(waitingChecks, greaterThan(0));
+    expect((await store.get(waiter.logicalId))?.awaitingAdmission, isTrue);
+    expect(gateway.startedSpecs.map((spec) => spec.taskId), [
+      taskIdForGeneration(owner.logicalId, 1),
+    ]);
+  });
+
   test(
     'deep persisted queue preserves fresh head, legacy ties and blocked rows',
     () async {

@@ -2234,8 +2234,8 @@ final class DownloadManagerV2 {
 
   bool _waitsForAdmission(LogicalDownloadRecordV2 record) =>
       record.intent == DownloadUserIntent.active &&
-      canAccessSourceDescriptor(record.sourceDescriptor) &&
       record.awaitingAdmission &&
+      canAccessSourceDescriptor(record.sourceDescriptor) &&
       !_pendingStopControls.containsKey(record.logicalId);
 
   /// FIFO by enqueue stamp, never by last-write time. Logical id breaks
