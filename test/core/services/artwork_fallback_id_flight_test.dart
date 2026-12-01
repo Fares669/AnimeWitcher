@@ -246,6 +246,90 @@ void main() {
   }
 
   test(
+    'an AniList hit resolves while an unrelated fallback is pending',
+    () async {
+      const fast = 196027629;
+      const slow = 196027630;
+      final backend = _DioTransport();
+      final observer = _Observer();
+      final scope = _container(backend, observer);
+      addTearDown(backend.close);
+      addTearDown(scope.dispose);
+
+      final service = _service(scope);
+      var completed = false;
+      final first = service.posterFor(fast).then((value) {
+        completed = true;
+        return value;
+      });
+      final second = service.posterFor(slow);
+      final primary = await backend.nth(0);
+      primary.assertQuery([fast, slow]);
+      primary.answerIds({fast: _cover});
+      final fallback = await backend.nth(1);
+      await _drainCompletion();
+      final completedBeforeFallback = completed;
+      expect(observer.unmounts, 0);
+      expect(service.posterFor(slow), same(second));
+      fallback.noAniZipArt(slow);
+
+      expect(await first.timeout(_wait), _cover);
+      expect(await second.timeout(_wait), isNull);
+      expect(completedBeforeFallback, isTrue);
+      expect(backend.requests, hasLength(2));
+      await scope.pump();
+      expect(observer.unmounts, 1);
+    },
+  );
+
+  test('one successful fallback does not wait for a different title', () async {
+    const fast = 196027631;
+    const slow = 196027632;
+    final backend = _DioTransport();
+    final observer = _Observer();
+    final scope = _container(backend, observer);
+    addTearDown(backend.close);
+    addTearDown(scope.dispose);
+
+    final service = _service(scope);
+    var completed = false;
+    final first = service.posterFor(fast).then((value) {
+      completed = true;
+      return value;
+    });
+    final second = service.posterFor(slow);
+    final primary = await backend.nth(0);
+    primary.assertQuery([fast, slow]);
+    primary.answerIds({});
+    final fallback1 = await backend.nth(1);
+    final fallback2 = await backend.nth(2);
+    expect(fallback1.options.queryParameters['mal_id'], fast);
+    fallback1.handler.resolve(
+      Response<Map<String, dynamic>>(
+        requestOptions: fallback1.options,
+        statusCode: 200,
+        data: {
+          'images': [
+            {'coverType': 'poster', 'url': _cover},
+          ],
+        },
+      ),
+    );
+    await _drainCompletion();
+    final completedBeforeSecondFallback = completed;
+    expect(observer.unmounts, 0);
+    expect(service.posterFor(slow), same(second));
+    fallback2.noAniZipArt(slow);
+
+    expect(await first.timeout(_wait), _cover);
+    expect(await second.timeout(_wait), isNull);
+    expect(completedBeforeSecondFallback, isTrue);
+    expect(backend.requests, hasLength(3));
+    await scope.pump();
+    expect(observer.unmounts, 1);
+  });
+
+  test(
     'mixed artwork keeps one provider generation until the last reply',
     () async {
       const id = 196027621;

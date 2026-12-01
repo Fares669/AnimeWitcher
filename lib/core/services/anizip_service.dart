@@ -101,8 +101,7 @@ class AniZipService {
       return _normalizeToSeasonOne(sourceEpisodes);
     }
 
-    var changed = false;
-    final enriched = sourceEpisodes.map((source) {
+    return _updateEpisodes(sourceEpisodes, (source) {
       final match = payload!.episodeFor(source.episode);
       final image = match?.image?.trim();
       final nextPoster = image != null && image.isNotEmpty
@@ -112,26 +111,33 @@ class AniZipService {
       if (source.season == 1 && nextPoster == source.posterUrl) {
         return source;
       }
-      changed = true;
       // AniZip may only refresh artwork / season. Never rewrite AnimeWitcher
       // identity fields such as serverName, isFinal, or the creative title.
-      return source.copyWith(
-        season: 1,
-        posterUrl: nextPoster,
-      );
-    }).toList(growable: false);
-
-    return changed ? enriched : sourceEpisodes;
+      return source.copyWith(season: 1, posterUrl: nextPoster);
+    });
   }
 
-  List<Episode> _normalizeToSeasonOne(List<Episode> episodes) {
-    var changed = false;
-    final result = episodes.map((source) {
-      if (source.season == 1) return source;
-      changed = true;
-      return source.copyWith(season: 1);
-    }).toList(growable: false);
-    return changed ? result : episodes;
+  List<Episode> _normalizeToSeasonOne(List<Episode> episodes) =>
+      _updateEpisodes(
+        episodes,
+        (source) => source.season == 1 ? source : source.copyWith(season: 1),
+      );
+
+  List<Episode> _updateEpisodes(
+    List<Episode> episodes,
+    Episode Function(Episode) update,
+  ) {
+    List<Episode>? changed;
+    for (var index = 0; index < episodes.length; index++) {
+      final source = episodes[index];
+      final next = update(source);
+      if (!identical(next, source)) {
+        // Preserve the original list when metadata is already current.
+        changed ??= List<Episode>.of(episodes, growable: false);
+        changed[index] = next;
+      }
+    }
+    return changed ?? episodes;
   }
 
   Future<_AniZipPayload?> _fetchMappings(
@@ -173,10 +179,11 @@ class AniZipService {
 
       final rawEpisodes = data['episodes'];
       final byKey = <int, _AniZipEpisode>{};
-      final byEpisode = <int, List<_AniZipEpisode>>{};
-      final byAbsolute = <int, List<_AniZipEpisode>>{};
+      final byEpisode = <int, _AniZipEpisode>{};
+      final byAbsolute = <int, _AniZipEpisode>{};
 
-      void addEpisode(Map<String, dynamic> map, {int? mapKey}) {
+      void addEpisode(Map raw, {int? mapKey}) {
+        final map = _episodeJson(raw);
         final episode = _AniZipEpisode.fromJson(map);
         final keyNum =
             mapKey ?? int.tryParse('${map['episode'] ?? ''}'.trim());
@@ -184,27 +191,23 @@ class AniZipService {
           byKey.putIfAbsent(keyNum, () => episode);
         }
         if (episode.episodeNumber > 0) {
-          byEpisode.putIfAbsent(episode.episodeNumber, () => []).add(episode);
+          byEpisode.putIfAbsent(episode.episodeNumber, () => episode);
         }
         if (episode.absoluteEpisodeNumber > 0) {
-          byAbsolute
-              .putIfAbsent(episode.absoluteEpisodeNumber, () => [])
-              .add(episode);
+          byAbsolute.putIfAbsent(episode.absoluteEpisodeNumber, () => episode);
         }
       }
 
       if (rawEpisodes is Map) {
         for (final entry in rawEpisodes.entries) {
-          if (entry.value is! Map) continue;
-          addEpisode(
-            Map<String, dynamic>.from(entry.value as Map),
-            mapKey: int.tryParse('${entry.key}'.trim()),
-          );
+          final raw = entry.value;
+          if (raw is! Map) continue;
+          addEpisode(raw, mapKey: int.tryParse('${entry.key}'.trim()));
         }
       } else if (rawEpisodes is List) {
         for (final value in rawEpisodes) {
           if (value is! Map) continue;
-          addEpisode(Map<String, dynamic>.from(value));
+          addEpisode(value);
         }
       }
 
@@ -239,6 +242,11 @@ class AniZipService {
   }
 }
 
+// Incoming JSON already has string keys; only normalize differently
+// typed maps at the parsing boundary.
+Map<String, dynamic> _episodeJson(Map raw) =>
+    raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+
 AniZipMapping? aniZipMappingFromJson(Map<String, dynamic> data) {
   final episodes = data['episodes'];
   final candidates = <Map<String, dynamic>>[];
@@ -253,12 +261,12 @@ AniZipMapping? aniZipMappingFromJson(Map<String, dynamic> data) {
         .toList()
       ..sort((a, b) => a.key!.compareTo(b.key!));
     for (final entry in ordered) {
-      candidates.add(Map<String, dynamic>.from(entry.value as Map));
+      candidates.add(_episodeJson(entry.value as Map));
     }
   } else if (episodes is List) {
     for (final value in episodes) {
       if (value is Map) {
-        candidates.add(Map<String, dynamic>.from(value));
+        candidates.add(_episodeJson(value));
       }
     }
   }
@@ -286,8 +294,8 @@ AniZipMapping? aniZipMappingFromJson(Map<String, dynamic> data) {
 
 class _AniZipPayload {
   final Map<int, _AniZipEpisode> byKey;
-  final Map<int, List<_AniZipEpisode>> byEpisode;
-  final Map<int, List<_AniZipEpisode>> byAbsolute;
+  final Map<int, _AniZipEpisode> byEpisode;
+  final Map<int, _AniZipEpisode> byAbsolute;
 
   const _AniZipPayload({
     required this.byKey,
@@ -302,11 +310,7 @@ class _AniZipPayload {
     if (number <= 0) return null;
     final direct = byKey[number];
     if (direct != null) return direct;
-    final ep = byEpisode[number];
-    if (ep != null && ep.isNotEmpty) return ep.first;
-    final abs = byAbsolute[number];
-    if (abs != null && abs.isNotEmpty) return abs.first;
-    return null;
+    return byEpisode[number] ?? byAbsolute[number];
   }
 }
 

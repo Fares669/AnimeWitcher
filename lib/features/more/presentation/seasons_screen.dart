@@ -18,7 +18,7 @@ import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../../shared/widgets/shimmer_placeholder.dart';
-import '../../../core/router/app_router.dart';
+import 'more_catalog_card.dart';
 
 class SeasonsScreen extends ConsumerStatefulWidget {
   const SeasonsScreen({super.key});
@@ -671,16 +671,11 @@ class _SeasonGridState extends State<_SeasonGrid> {
                       return const RepaintBoundary(child: AnimePosterShimmer());
                     }
                     final item = _pager.items[index];
-                    return MultimediaCard.fromItem(
-                      key: ValueKey('season-$_season-${item.url}'),
+                    return MoreCatalogCard(
+                      key: ValueKey(multimediaItemPageKey(item)),
+                      scope: 'season-$_season',
                       item: item,
-                      heroTag: heroTagWithId(
-                        'season-$_season',
-                        item,
-                        index,
-                        dashed: true,
-                      ),
-                      onTap: () => item.openDetails(context),
+                      index: index,
                     );
                   },
                   // MultimediaCard is already a repaint boundary.

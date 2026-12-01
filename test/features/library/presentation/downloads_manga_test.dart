@@ -71,13 +71,88 @@ void main() {
       timestamp: 1,
     );
 
-    final resolved = completedMangaChapterDownload(
-      <DownloadItem>[completed],
-      chapter,
-    );
+    final resolved = completedMangaChapterDownload(<DownloadItem>[
+      completed,
+    ], chapter);
 
     expect(resolved, same(completed));
     expect(resolved?.destinationPath, completed.destinationPath);
   });
 
+  test('chapter lookup skips unusable rows and preserves fallback order', () {
+    const chapter = MangaChapter(
+      id: ' 5 ',
+      mangaId: ' m1 ',
+      url: ' chapter://5 ',
+      name: '5',
+      number: 5,
+    );
+    final logicalId = logicalDownloadIdForMangaChapter(
+      mangaId: 'm1',
+      chapterId: '5',
+    ).value;
+    final manga = MultimediaItem(
+      title: 'Manga',
+      url: 'manga://m1',
+      posterUrl: '',
+      contentType: MultimediaContentType.manga,
+    );
+    DownloadItem row(
+      String id,
+      TaskStatus status, {
+      DownloadMediaKind kind = DownloadMediaKind.mangaChapter,
+      String? logical,
+      String? tracked,
+    }) => DownloadItem(
+      task: DownloadTask(
+        taskId: id,
+        url: 'https://example.test/$id',
+        filename: id,
+      ),
+      status: status,
+      progress: 0,
+      item: manga,
+      mediaKind: kind,
+      trackingUrl: tracked,
+      logicalId: logical,
+      timestamp: 1,
+    );
+
+    final video = row(
+      'video',
+      TaskStatus.complete,
+      kind: DownloadMediaKind.videoEpisode,
+      logical: logicalId,
+    );
+    final failed = row('failed', TaskStatus.failed, logical: logicalId);
+    final running = row('running', TaskStatus.running, logical: logicalId);
+    final oldAlias = row('alias', TaskStatus.complete, tracked: 'chapter://5');
+    final complete = row('complete', TaskStatus.complete, logical: logicalId);
+    expect(
+      mangaChapterDownloadAlreadyPresent([video, failed], chapter),
+      isFalse,
+    );
+    expect(
+      mangaChapterDownloadAlreadyPresent([video, failed, running], chapter),
+      isTrue,
+    );
+    expect(
+      completedMangaChapterDownload([video, failed, running], chapter),
+      isNull,
+    );
+    expect(
+      completedMangaChapterDownload([
+        video,
+        failed,
+        running,
+        oldAlias,
+        complete,
+      ], chapter),
+      same(oldAlias),
+    );
+    expect(
+      completedMangaChapterDownload([complete, oldAlias], chapter),
+      same(complete),
+    );
+  });
 }

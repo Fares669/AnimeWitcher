@@ -602,8 +602,8 @@ class PlayerPlayPauseButton extends StatelessWidget {
     return Consumer(
       builder: (context, ref, _) {
         final isBuffering =
-            ref.watch(playerControllerProvider.select((s) => s.isBuffering)) &&
-            showBufferingSpinner;
+            showBufferingSpinner &&
+            ref.watch(playerControllerProvider.select((s) => s.isBuffering));
         final useExoPlayer = ref.watch(
           playerControllerProvider.select((s) => s.useExoPlayer),
         );

@@ -83,6 +83,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final Map<(LibraryMediaKind, LibraryCategory), int?> _tabCounts = {};
   final PageStorageBucket _scrollBucket = PageStorageBucket();
   Object? _listsFor;
+  LibrarySort? _listsSort;
   _LibrarySearchResults? _searchResults;
 
   @override
@@ -161,9 +162,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       }
     }
     if (libraryKindHasRecent(kind) && _prefs.showsRecent()) {
-      for (final entry in sortLibraryHistory(
-        libraryRecentEntries(history, kind).toList()
-          ..sort((a, b) => b.timestamp.compareTo(a.timestamp)),
+      for (final entry in sortLibrarySearchHistory(
+        libraryRecentEntries(history, kind),
         _prefs.sort,
       )) {
         if (seen.add(entry.item.url)) yield entry.item;
@@ -355,16 +355,18 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         final listsFor = (
           library,
           witanimeActive,
-          _prefs.sort,
           dataRevision,
           notifier.countRevision,
           notifier.pageRevision,
         );
-        if (listsFor != _listsFor) {
+        final dataChanged = listsFor != _listsFor;
+        if (dataChanged) _tabCounts.clear();
+        // Sort affects row order, not membership or the stored badge counts.
+        if (dataChanged || _prefs.sort != _listsSort) {
           _lists.clear();
-          _tabCounts.clear();
           _forgetSearchResults();
           _listsFor = listsFor;
+          _listsSort = _prefs.sort;
         }
 
         final kind = _sectionKind(_section);

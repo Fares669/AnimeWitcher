@@ -114,6 +114,28 @@ List<HistoryItem> sortLibraryHistory(
   };
 }
 
+/// Search groups the latest-watched entries before applying the shelf sort.
+List<HistoryItem> sortLibrarySearchHistory(
+  Iterable<HistoryItem> entries,
+  LibrarySort sort,
+) {
+  final rows = entries.toList();
+  var strictlyLatestFirst = true;
+  for (var index = 1; index < rows.length; index++) {
+    // List.sort need not preserve equal keys. Keep the existing sort path
+    // when timestamps are tied so search order stays unchanged in that case.
+    if (rows[index - 1].timestamp <= rows[index].timestamp) {
+      strictlyLatestFirst = false;
+      break;
+    }
+  }
+  if (strictlyLatestFirst && sort == LibrarySort.added) return rows;
+  if (!strictlyLatestFirst) {
+    rows.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+  }
+  return sortLibraryHistory(rows, sort);
+}
+
 /// Search all shelf titles with the same case-insensitive query words.
 List<MultimediaItem> filterLibraryTitles(
   Iterable<MultimediaItem> items,

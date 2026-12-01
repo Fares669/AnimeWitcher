@@ -378,58 +378,74 @@ class ArtworkFallbackService {
 
     if (_disposed) return;
 
-    // A title that needs both kinds of artwork should only fetch each
-    // fallback endpoint once. Pass only the missing kinds so a lone request
-    // does not fetch or parse unasked-for artwork.
-    final missing = <({int id, bool cover, bool banner})>[];
+    // Send ready artwork immediately. A different card's fallback must not
+    // delay an AniList hit, nor should a missing banner hold back its cover.
     for (final id in ids) {
-      final cover = waiting.contains(id) && !found.containsKey(id);
-      final banner = bannerWaiting.contains(id) && !banners.containsKey(id);
-      if (cover || banner) missing.add((id: id, cover: cover, banner: banner));
-    }
-    if (missing.isNotEmpty) {
-      final extra = await Future.wait(
-        missing.map(
-          (need) => _aniZipArtwork(
-            need.id,
-            needCover: need.cover,
-            needBanner: need.banner,
-          ).catchError((Object _) => (cover: null, banner: null)),
-        ),
-      );
-      for (var i = 0; i < missing.length; i++) {
-        final id = missing[i].id;
-        final (cover: cover, banner: banner) = extra[i];
-        if (cover != null && cover.isNotEmpty) found[id] = cover;
-        if (banner != null && banner.isNotEmpty) banners[id] = banner;
-      }
-    }
+      final needsCover = waiting.contains(id);
+      final cover = needsCover ? found[id] : null;
+      if (cover != null) _completeIdPoster(id, cover, answered: true);
+      final needsBanner = bannerWaiting.contains(id);
+      final banner = needsBanner ? banners[id] : null;
+      if (banner != null) _completeIdBanner(id, banner, answered: true);
 
-    if (_disposed) return;
-    if (kDebugMode) {
-      debugPrint('[Artwork] ids: ${ids.length} asked, ${found.length} found');
-    }
-    for (final id in ids) {
-      final url = found[id];
-      if (waiting.contains(id)) {
-        // A transport failure is not a "no artwork" answer.
-        if (url != null || answered) {
-          _remember(id, url);
-          _markDirty(url);
-        }
-        _idFlights.complete(id, url);
-      }
-      if (bannerWaiting.contains(id)) {
-        final banner = banners[id];
-        if (banner != null || answered) {
-          // The persisted map stores posters only; a banner hit does not
-          // change what the next debounced write would encode.
-          _rememberBanner(id, banner);
-        }
-        _bannerFlights.complete(id, banner);
+      final missingCover = needsCover && cover == null;
+      final missingBanner = needsBanner && banner == null;
+      if (missingCover || missingBanner) {
+        // Fall back once per ID so its two assets can share the source,
+        // but do not make results wait for fallback work on other IDs.
+        unawaited(
+          _completeIdFallback(
+            id,
+            needCover: missingCover,
+            needBanner: missingBanner,
+            answered: answered,
+          ),
+        );
       }
     }
     _schedulePersist();
+  }
+
+  Future<void> _completeIdFallback(
+    int id, {
+    required bool needCover,
+    required bool needBanner,
+    required bool answered,
+  }) async {
+    ({String? cover, String? banner}) art;
+    try {
+      art = await _aniZipArtwork(
+        id,
+        needCover: needCover,
+        needBanner: needBanner,
+      );
+    } catch (e) {
+      if (kDebugMode) debugPrint('[Artwork] Unexpected fallback failure: $e');
+      art = (cover: null, banner: null);
+    }
+    if (_disposed) return;
+    if (needCover) {
+      _completeIdPoster(id, art.cover, answered: answered);
+      _schedulePersist();
+    }
+    if (needBanner) _completeIdBanner(id, art.banner, answered: answered);
+  }
+
+  void _completeIdPoster(int id, String? url, {required bool answered}) {
+    // A transport failure is not a "no artwork" answer.
+    if (url != null || answered) {
+      _remember(id, url);
+      _markDirty(url);
+    }
+    _idFlights.complete(id, url);
+  }
+
+  void _completeIdBanner(int id, String? url, {required bool answered}) {
+    if (url != null || answered) {
+      // The persisted map stores posters only; banners stay in memory.
+      _rememberBanner(id, url);
+    }
+    _bannerFlights.complete(id, url);
   }
 
   Future<void> _runTitleBatch(

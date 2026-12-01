@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -23,6 +24,41 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
+
+class _DrawerCatalogue extends ListBase<Episode> {
+  _DrawerCatalogue(this.source);
+  final List<Episode> source;
+  int reads = 0;
+
+  @override
+  int get length => source.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Episode snapshot');
+
+  @override
+  Episode operator [](int index) {
+    reads++;
+    return source[index];
+  }
+
+  @override
+  void operator []=(int index, Episode value) =>
+      throw UnsupportedError('Episode snapshot');
+}
+
+class _DrawerShow extends MultimediaItem {
+  _DrawerShow(this.episodes)
+    : super(
+        title: 'Local drawer fixture',
+        url: 'local-drawer-fixture',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+
+  @override
+  final List<Episode> episodes;
+}
 
 class _FixtureBackend extends mk.PlatformPlayer {
   _FixtureBackend() : super(configuration: const mk.PlayerConfiguration()) {
@@ -204,6 +240,92 @@ class _NavigationPlayer extends _Player {
 }
 
 void main() {
+  testWidgets('watch revisions do not project the full episode drawer again', (
+    tester,
+  ) async {
+    final episodes = <Episode>[
+      for (var i = 1; i <= 1200; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local-drawer:$i',
+          season: 1,
+          episode: i,
+        ),
+    ];
+    final catalogue = _DrawerCatalogue(episodes);
+    final show = _DrawerShow(catalogue);
+    final watched = _Watched();
+    final container = ProviderContainer(
+      overrides: [
+        playerControllerProvider.overrideWith(
+          () => _Player(show, episodes.first),
+        ),
+        detailsControllerProvider(detailsControllerKey(show))
+            .overrideWith(_Details.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        historyRepositoryProvider.overrideWithValue(_History()),
+        episodeWatchRepositoryProvider.overrideWithValue(watched),
+      ],
+    );
+    addTearDown(container.dispose);
+    final currentCatalogue = ValueNotifier<List<Episode>>(catalogue);
+    addTearDown(currentCatalogue.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: ValueListenableBuilder<List<Episode>>(
+              valueListenable: currentCatalogue,
+              builder: (context, episodes, _) => PlayerEpisodesPanel(
+                item: _DrawerShow(episodes),
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 1'), findsOneWidget);
+    expect(catalogue.reads, greaterThan(0));
+    catalogue.reads = 0;
+    for (var i = 0; i < 10; i++) {
+      watched.firstWatched = i.isEven;
+      container.read(episodeWatchRevisionProvider.notifier).bump();
+      await tester.pump();
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is LinearProgressIndicator && w.value == 1,
+        ),
+        watched.firstWatched ? findsOneWidget : findsNothing,
+      );
+    }
+    debugPrint(
+      'METRIC playback_episode_drawer_catalogue_reads=${catalogue.reads}',
+    );
+    expect(catalogue.reads, 0);
+
+    final replacement = _DrawerCatalogue([
+      Episode(
+        name: 'Refreshed episode',
+        url: episodes.first.url,
+        season: 1,
+        episode: 1,
+      ),
+      ...episodes.skip(1),
+    ]);
+    currentCatalogue.value = replacement;
+    await tester.pump();
+    expect(replacement.reads, greaterThan(0));
+    expect(find.text('Refreshed episode'), findsOneWidget);
+    expect(find.text('Local episode 1'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('player chrome refreshes neighbors and its filler prompt', (
     tester,
   ) async {

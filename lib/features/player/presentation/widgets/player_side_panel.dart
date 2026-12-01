@@ -380,6 +380,68 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
 class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   final FocusNode _anchorNode = FocusNode(debugLabel: 'episodes_panel_anchor');
 
+  ({
+    List<Episode> catalogue,
+    String? currentUrl,
+    bool isSeries,
+    bool ascending,
+    List<Object> rows,
+    int anchorIndex,
+  })?
+  _rowLayout;
+
+  ({List<Object> rows, int anchorIndex}) _episodeRowLayout({
+    required List<Episode> catalogue,
+    required String? currentUrl,
+    required bool isSeries,
+    required bool ascending,
+  }) {
+    // Watch/history updates may rebuild mounted cards without changing the
+    // catalogue, its ordering or the current episode used as the focus anchor.
+    final previous = _rowLayout;
+    if (previous != null &&
+        identical(previous.catalogue, catalogue) &&
+        previous.currentUrl == currentUrl &&
+        previous.isSeries == isSeries &&
+        previous.ascending == ascending) {
+      return (rows: previous.rows, anchorIndex: previous.anchorIndex);
+    }
+
+    final currentEpisode = catalogue.firstWhereOrNull(
+      (e) => e.url == currentUrl,
+    );
+    Iterable<Episode> visible = catalogue;
+    if (isSeries &&
+        currentEpisode != null &&
+        currentEpisode.dubStatus != DubStatus.none) {
+      visible = catalogue.where((e) => e.dubStatus == currentEpisode.dubStatus);
+    }
+    final episodes = episodesInDisplayOrder(visible, ascending: ascending);
+    final bySeason = episodes.groupListsBy((episode) => episode.season);
+    final seasons = bySeason.keys.toList()..sort();
+    final multiSeason = seasons.length > 1;
+
+    // Project only row descriptors, not widgets or watch history. The sliver
+    // still creates cards lazily and reads live history for mounted rows.
+    final rows = <Object>[];
+    for (final season in seasons) {
+      if (multiSeason) rows.add(season);
+      rows.addAll(bySeason[season]!);
+    }
+    final anchorIndex = rows.indexWhere(
+      (row) => row is Episode && row.url == currentUrl,
+    );
+    _rowLayout = (
+      catalogue: catalogue,
+      currentUrl: currentUrl,
+      isSeries: isSeries,
+      ascending: ascending,
+      rows: rows,
+      anchorIndex: anchorIndex,
+    );
+    return (rows: rows, anchorIndex: anchorIndex);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -427,22 +489,12 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     final currentUrl =
         ref.watch(playerControllerProvider.select((s) => s.activeEpisodeUrl)) ??
         ref.read(playerControllerProvider.notifier).currentEpisodeUrl;
-    var episodes = widget.item.episodes ?? const <Episode>[];
-    final currentEpisode = episodes.firstWhereOrNull(
-      (e) => e.url == currentUrl,
-    );
-    final isSeries =
-        widget.item.contentType == MultimediaContentType.series ||
-        widget.item.contentType == MultimediaContentType.anime;
-    if (isSeries &&
-        currentEpisode != null &&
-        currentEpisode.dubStatus != DubStatus.none) {
-      episodes = episodes
-          .where((e) => e.dubStatus == currentEpisode.dubStatus)
-          .toList();
-    }
-    episodes = episodesInDisplayOrder(
-      episodes,
+    final (:rows, :anchorIndex) = _episodeRowLayout(
+      catalogue: widget.item.episodes ?? const <Episode>[],
+      currentUrl: currentUrl,
+      isSeries:
+          widget.item.contentType == MultimediaContentType.series ||
+          widget.item.contentType == MultimediaContentType.anime,
       ascending: ref.watch(
         detailsControllerProvider(detailsControllerKey(widget.item))
             .select((state) => state.isAscending),
@@ -452,22 +504,6 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     ref.watch(episodeWatchRevisionProvider);
     ref.watch(accountDataRevisionProvider);
     final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
-
-    final bySeason = episodes.groupListsBy((episode) => episode.season);
-    final seasons = bySeason.keys.toList()..sort();
-    final multiSeason = seasons.length > 1;
-
-    // Keep only the row descriptors here. Creating every card eagerly
-    // projected watch history for the full catalogue at every revision,
-    // even when only its first few rows could be laid out by the scroll view.
-    final rows = <Object>[];
-    for (final season in seasons) {
-      if (multiSeason) rows.add(season);
-      rows.addAll(bySeason[season]!);
-    }
-    final anchorIndex = rows.indexWhere(
-      (row) => row is Episode && row.url == currentUrl,
-    );
 
     Widget buildRow(BuildContext _, int index) {
       final row = rows[index];
@@ -563,7 +599,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
           ),
           const Divider(color: HotstarPlayerStyle.divider, height: 1),
           Expanded(
-            child: episodes.isEmpty
+            child: rows.isEmpty
                 ? _EmptyHint(text: l10n.noEpisodesFound)
                 : _OptionList(itemCount: rows.length, itemBuilder: buildRow),
           ),

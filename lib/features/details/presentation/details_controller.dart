@@ -7,7 +7,6 @@ import 'package:collection/collection.dart';
 import 'package:background_downloader/background_downloader.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/utils/episode_label.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_config.dart';
 import '../../../core/storage/library_category.dart';
@@ -26,6 +25,7 @@ import '../../../core/services/anizip_service.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import 'downloaded_file_provider.dart';
 import 'details_item_merge.dart';
+import 'details_play_order.dart';
 import '../../../core/network/next_airing_timeout.dart';
 import '../../../core/utils/app_utils.dart';
 
@@ -1191,18 +1191,12 @@ class DetailsController extends _$DetailsController {
 
     final episodeWatchRepo = ref.read(episodeWatchRepositoryProvider);
 
-    // Choose the play target from a canonical ascending copy, independently
-    // from the user's visible sort order or the last history position.
-    final orderedEpisodes = List<Episode>.from(normalizedEpisodes)
-      ..sort((left, right) {
-        final seasonCompare = left.season.compareTo(right.season);
-        if (seasonCompare != 0) return seasonCompare;
-
-        final episodeCompare = left.episode.compareTo(right.episode);
-        if (episodeCompare != 0) return episodeCompare;
-
-        return episodeSelectionKey(left).compareTo(episodeSelectionKey(right));
-      });
+    // Playback uses canonical ascending order, independently of the visible
+    // sort order or the last history position.
+    final orderedEpisodes = detailsPlaybackOrder(
+      normalizedEpisodes,
+      episodeSelectionKey,
+    );
 
     // Prefer the smallest unwatched episode. If everything is watched, keep
     // the play button on the highest watched episode instead of jumping back.
@@ -1217,25 +1211,9 @@ class DetailsController extends _$DetailsController {
     );
     targetEpisode ??= orderedEpisodes.first;
 
-    DubStatus selectedDubStatus = state.selectedDubStatus;
-    if (isInitial) {
-      final isStandaloneCatalog = isStandaloneEpisodeCatalog([
-        for (final episode in normalizedEpisodes)
-          (serverName: episode.serverName, name: episode.name),
-      ]);
-      final hasSub = normalizedEpisodes.any(
-        (e) => e.dubStatus == DubStatus.subbed,
-      );
-      final hasDub = normalizedEpisodes.any(
-        (e) => e.dubStatus == DubStatus.dubbed,
-      );
-      // Keep مترجم/مدبلج movie-style catalogs unfiltered so both rows show.
-      if (hasSub && hasDub && !isStandaloneCatalog) {
-        selectedDubStatus = DubStatus.subbed;
-      } else {
-        selectedDubStatus = DubStatus.none;
-      }
-    }
+    final selectedDubStatus = isInitial
+        ? detailsInitialDubStatus(normalizedEpisodes)
+        : state.selectedDubStatus;
 
     state = state.copyWith(
       isMovie: false,

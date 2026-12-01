@@ -14,8 +14,7 @@ import '../../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_page.dart';
-import '../../../shared/widgets/multimedia_card.dart';
-import '../../../core/router/app_router.dart';
+import 'more_catalog_card.dart';
 
 class ComingSoonScreen extends ConsumerStatefulWidget {
   const ComingSoonScreen({super.key});
@@ -145,11 +144,11 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
         itemsHaveRepaintBoundaries: true,
         itemBuilder: (context, index) {
           final item = _pager.items[index];
-          return MultimediaCard.fromItem(
-            key: ValueKey('coming-${item.url}'),
+          return MoreCatalogCard(
+            key: ValueKey(multimediaItemPageKey(item)),
+            scope: 'coming',
             item: item,
-            heroTag: heroTagWithId('coming', item, index, dashed: true),
-            onTap: () => item.openDetails(context),
+            index: index,
           );
         },
       ),

@@ -59,6 +59,13 @@ final class _LibraryStorage extends MemoryStorageService {
 
   int reads = 0;
   int dateLookups = 0;
+  int countReads = 0;
+
+  @override
+  Map<String, ({int anime, int manga})> getLocalLibraryCounts() {
+    countReads++;
+    return super.getLocalLibraryCounts();
+  }
 
   @override
   List<MultimediaItem> getLibraryItems({String? category}) => _read(category);
@@ -1050,11 +1057,14 @@ void main() {
     await tester.pump();
     expect(shown('anime'), [once, freshSecond, freshHistory]);
 
+    final priorCountReads = storage.countReads;
+    expect(priorCountReads, greaterThan(0));
     await openFilters();
     await tester.tap(find.widgetWithText(ChoiceChip, 'السنة'));
     await tester.pumpAndSettle();
     await closeFilters();
     expect(shown('anime'), [freshSecond, once, freshHistory]);
+    expect(storage.countReads, priorCountReads);
     expect(storage.strings['library_shelves_sort'], 'year');
 
     await openFilters();

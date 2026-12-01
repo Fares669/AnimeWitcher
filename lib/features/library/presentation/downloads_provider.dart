@@ -69,6 +69,7 @@ class DownloadItem {
 }
 
 bool sameDownloadProvider(MultimediaItem a, MultimediaItem b) =>
+    a.provider == b.provider ||
     downloadProviderScopeV2(a.provider) == downloadProviderScopeV2(b.provider);
 
 bool downloadsPointAtSameTarget(DownloadItem a, DownloadItem b) {
@@ -108,9 +109,11 @@ DownloadItem? completedMangaChapterDownload(
   List<DownloadItem> downloads,
   MangaChapter chapter,
 ) {
+  late final query = _MangaChapterDownloadQuery(chapter);
   for (final item in downloads) {
     if (item.status == TaskStatus.complete &&
-        _downloadMatchesMangaChapter(item, chapter)) {
+        item.mediaKind == DownloadMediaKind.mangaChapter &&
+        query.matches(item)) {
       return item;
     }
   }
@@ -121,15 +124,16 @@ bool mangaChapterDownloadAlreadyPresent(
   List<DownloadItem> downloads,
   MangaChapter chapter,
 ) {
+  late final query = _MangaChapterDownloadQuery(chapter);
   for (final item in downloads) {
-    if (!_downloadMatchesMangaChapter(item, chapter)) continue;
+    if (item.mediaKind != DownloadMediaKind.mangaChapter) continue;
     switch (item.status) {
       case TaskStatus.running:
       case TaskStatus.enqueued:
       case TaskStatus.waitingToRetry:
       case TaskStatus.paused:
       case TaskStatus.complete:
-        return true;
+        if (query.matches(item)) return true;
       case TaskStatus.failed:
       case TaskStatus.notFound:
       case TaskStatus.canceled:
@@ -139,27 +143,37 @@ bool mangaChapterDownloadAlreadyPresent(
   return false;
 }
 
-bool _downloadMatchesMangaChapter(DownloadItem item, MangaChapter chapter) {
-  if (item.mediaKind != DownloadMediaKind.mangaChapter) return false;
-  final mangaId = chapter.mangaId.trim();
-  final chapterId = chapter.id.trim();
-  final logicalId = mangaId.isNotEmpty && chapterId.isNotEmpty
+final class _MangaChapterDownloadQuery {
+  _MangaChapterDownloadQuery(MangaChapter chapter)
+    : mangaId = chapter.mangaId.trim(),
+      chapterId = chapter.id.trim(),
+      chapterUrl = chapter.url.trim();
+
+  final String mangaId;
+  final String chapterId;
+  final String chapterUrl;
+
+  // SHA-256 describes the requested chapter, not each candidate row.
+  late final logicalId = mangaId.isNotEmpty && chapterId.isNotEmpty
       ? logicalDownloadIdForMangaChapter(
           mangaId: mangaId,
           chapterId: chapterId,
         ).value
       : null;
-  final chapterUrl = chapter.url.trim();
-  if (logicalId != null && item.logicalId?.trim() == logicalId) return true;
-  final downloadedChapter = item.chapter;
-  if (downloadedChapter != null &&
-      downloadedChapter.mangaId.trim() == mangaId &&
-      downloadedChapter.id.trim() == chapterId) {
-    return true;
+
+  bool matches(DownloadItem item) {
+    final id = logicalId;
+    if (id != null && item.logicalId?.trim() == id) return true;
+    final downloadedChapter = item.chapter;
+    if (downloadedChapter != null &&
+        downloadedChapter.mangaId.trim() == mangaId &&
+        downloadedChapter.id.trim() == chapterId) {
+      return true;
+    }
+    return chapterUrl.isNotEmpty &&
+        (item.trackingUrl.trim() == chapterUrl ||
+            downloadedChapter?.url.trim() == chapterUrl);
   }
-  return chapterUrl.isNotEmpty &&
-      (item.trackingUrl.trim() == chapterUrl ||
-          downloadedChapter?.url.trim() == chapterUrl);
 }
 
 DownloadItem? completedEpisodeDownload(
@@ -167,20 +181,18 @@ DownloadItem? completedEpisodeDownload(
   MultimediaItem parentItem,
   Episode episode,
 ) {
-  final parentUrl = parentItem.url.trim();
   final episodeUrl = episode.url.trim();
+  if (episodeUrl.isEmpty) return null;
+  final parentUrl = parentItem.url.trim();
   for (final item in downloads) {
     if (item.status != TaskStatus.complete ||
-        item.mediaKind != DownloadMediaKind.videoEpisode) {
+        item.mediaKind != DownloadMediaKind.videoEpisode ||
+        (parentUrl.isNotEmpty && item.item.url.trim() != parentUrl)) {
       continue;
     }
-    if (!sameDownloadProvider(item.item, parentItem)) continue;
-    if (parentUrl.isNotEmpty && item.item.url.trim() != parentUrl) {
-      continue;
-    }
-    if (episodeUrl.isNotEmpty &&
-        (item.trackingUrl.trim() == episodeUrl ||
-            item.episode?.url.trim() == episodeUrl)) {
+    if ((item.trackingUrl.trim() == episodeUrl ||
+            item.episode?.url.trim() == episodeUrl) &&
+        sameDownloadProvider(item.item, parentItem)) {
       return item;
     }
   }
@@ -479,7 +491,9 @@ final class _DownloadRemovalMetadata {
   Iterable<_DownloadMetadataEntry> entriesFor(String logicalId) {
     if (_logicalIds.length <= 1) {
       // A single deletion needs only one scan; avoid building an index.
-      return _snapshot.entries.where((entry) => _logicalIdOf(entry) == logicalId);
+      return _snapshot.entries.where(
+        (entry) => _logicalIdOf(entry) == logicalId,
+      );
     }
     final index = _byLogicalId ??= _buildIndex();
     return index[logicalId] ?? const <_DownloadMetadataEntry>[];
@@ -797,7 +811,9 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     }
 
     final operation = Object();
-    _pendingRemovalBatches[operation] = toRemove.values.map(_removalKey).toSet();
+    _pendingRemovalBatches[operation] = toRemove.values
+        .map(_removalKey)
+        .toSet();
     state = AsyncData(
       current.where((item) => !_isRemovalPending(item)).toList(),
     );

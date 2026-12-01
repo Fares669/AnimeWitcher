@@ -17,6 +17,7 @@ import 'package:animewitcher/features/player/presentation/widgets/skip_segment_o
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -345,6 +346,70 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  testWidgets('only the transport that shows buffering rebuilds for it', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller();
+    const desktopKey = Key('desktop-transport');
+    const touchKey = Key('touch-transport');
+    Finder inside(Key key, Type type) =>
+        find.descendant(of: find.byKey(key), matching: find.byType(type));
+    final desktopButton = inside(desktopKey, CustomButton);
+    final touchSpinner = inside(touchKey, CircularProgressIndicator);
+
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [playerControllerProvider.overrideWith(() => controller)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Row(
+                children: [
+                  PlayerPlayPauseButton(
+                    key: desktopKey,
+                    player: player,
+                    showBufferingSpinner: false,
+                  ),
+                  PlayerPlayPauseButton(key: touchKey, player: player),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      Widget previous = tester.widget(desktopButton);
+      var desktopRebuilds = 0;
+      for (var index = 0; index < 20; index++) {
+        final buffering = index.isEven;
+        controller.phase(
+          PlaybackUiPhase(
+            kind: buffering
+                ? PlaybackUiPhaseKind.bufferingRuntime
+                : PlaybackUiPhaseKind.idle,
+          ),
+        );
+        await tester.pump();
+        expect(touchSpinner, buffering ? findsOneWidget : findsNothing);
+        expect(inside(desktopKey, CircularProgressIndicator), findsNothing);
+        final current = tester.widget(desktopButton);
+        if (!identical(current, previous)) desktopRebuilds++;
+        previous = current;
+      }
+      debugPrint('METRIC playback_desktop_buffer_rebuilds=$desktopRebuilds');
+      expect(desktopRebuilds, 0);
+
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      expect(tester.widget(desktopButton), isNot(same(previous)));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('settled hidden MediaKit clock does not schedule seek UI', (
     tester,
   ) async {
