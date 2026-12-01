@@ -11,7 +11,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:video_view/video_view.dart'
-    show VideoController, SubtitleTrackConfig, VideoControllerPlaybackState;
+    show VideoController, VideoControllerPlaybackState;
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/logger/app_logger.dart';
@@ -63,6 +63,7 @@ import '../data/playback_live_url.dart';
 import '../data/mpv_playback_headers.dart';
 import '../data/playback_headers.dart';
 import '../data/playback_stream_format.dart';
+import '../data/playback_native_subtitle_configs.dart';
 import '../data/playback_subtitle_format.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
@@ -500,6 +501,7 @@ class PlayerController extends Notifier<PlayerState> {
   bool _suppressNextEpisodeDetection = false;
   bool _isNextEpisodeOverlayForced = false;
   final _completedEpisodeLookup = CompletedEpisodeLookup();
+  final _externalSubtitleInventory = PlaybackExternalSubtitleInventory();
   bool _userDismissedOverlay = false;
   ({
     List<Episode>? episodes,
@@ -716,6 +718,7 @@ class PlayerController extends Notifier<PlayerState> {
     ref.onDispose(() {
       _liveUrlClassifier.clear();
       _completedEpisodeLookup.clear();
+      _externalSubtitleInventory.clear();
       _isDisposed = true;
       _clearVideoViewListeners();
       _skipDuration.cancel();
@@ -800,6 +803,7 @@ class PlayerController extends Notifier<PlayerState> {
   }) async {
     _liveUrlClassifier.clear();
     _completedEpisodeLookup.clear();
+    _externalSubtitleInventory.clear();
     _localPlaybackReady = localPlaybackReady;
     _cancelAutoSubtitleSelection();
     _isDisposed = false;
@@ -2834,20 +2838,6 @@ class PlayerController extends Notifier<PlayerState> {
     return canonical.isNotEmpty ? canonical : _videoUrl;
   }
 
-  List<SubtitleTrackConfig> _buildSubtitleConfigs(
-    List<SubtitleFile> subtitles,
-  ) {
-    return subtitles
-        .map(
-          (subtitle) => SubtitleTrackConfig(
-            uri: subtitle.url,
-            mimeType: externalSubtitleMimeType(subtitle.url),
-            language: subtitle.lang ?? 'und',
-          ),
-        )
-        .toList();
-  }
-
   Future<void> _checkLocalVideoPayload(String url) async {
     if (!AppUtils.isLocalFile(url)) return;
 
@@ -2963,7 +2953,7 @@ class PlayerController extends Notifier<PlayerState> {
         _videoViewController!.openWithSubtitles(
           finalUrl,
           headers: headers,
-          subtitles: _buildSubtitleConfigs(subs),
+          subtitles: buildNativeSubtitleConfigs(subs),
           drmKey: stream.drmKey,
           drmKid: stream.drmKid,
         );
@@ -3617,6 +3607,8 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
 
     final stream = state.streams[index];
+    // Ordinary source startup should not pay the cost of a repeat cache.
+    _externalSubtitleInventory.clear();
     final subtitles = deduplicateExternalSubtitles(stream.subtitles);
     _markSourceAttempt(
       index,
@@ -3780,7 +3772,7 @@ class PlayerController extends Notifier<PlayerState> {
       final playUrl = await _resolveStreamUrl(stream);
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (playUrl == null) throw Exception("Failed to resolve stream URL");
-      final subtitles = deduplicateExternalSubtitles(stream.subtitles);
+      final subtitles = _externalSubtitleInventory.project(stream.subtitles);
 
       final resolvedIsLive = _detectResolvedLiveState(playUrl);
       final useVideoView = _canUseVideoViewForStream(
@@ -4411,6 +4403,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (_isDisposed) return;
     _liveUrlClassifier.clear();
     _completedEpisodeLookup.clear();
+    _externalSubtitleInventory.clear();
     _isDisposed = true;
     _clearVideoViewListeners();
     _skipDuration.cancel();

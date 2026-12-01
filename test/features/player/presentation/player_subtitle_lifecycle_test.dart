@@ -23,6 +23,19 @@ class _ReadCountSubtitle extends SubtitleFile {
   }
 }
 
+class _CountedSubtitle extends SubtitleFile {
+  _CountedSubtitle(String url, String label, String? language)
+    : super(url: url, label: label, lang: language);
+
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
 class _Player extends Fake implements media.Player {
   final tracks = StreamController<media.Track>.broadcast(sync: true);
   late final trackEvents = _CountedStream(tracks.stream);
@@ -286,6 +299,57 @@ void main() {
     subscription.close();
     controller.disposeController(player: player);
     await tester.pump();
+  });
+
+
+  testWidgets('reopening a source reuses unchanged ordered subtitle inventory', (
+    tester,
+  ) async {
+    const url = 'https://video.test/original.mp4';
+    final rows = [
+      for (var i = 0; i < 24; i++)
+        _CountedSubtitle('https://caption.test/${i % 12}.vtt', 'Caption $i', i.isEven ? 'ar' : null),
+    ];
+    final player = await start(subtitles: rows);
+    final first = container.read(playerControllerProvider).externalSubtitles;
+    Future<void> reopen() async {
+      player.value = player.value.copyWith(position: Duration.zero);
+      expect(
+        await controller.switchToSource(
+          StreamResult(url: url, source: 'Selected', subtitles: rows),
+        ),
+        isTrue,
+      );
+    }
+
+    try {
+      expect(first, orderedEquals(rows.take(12)));
+      for (var i = 0; i < 8; i++) {
+        await reopen();
+        expect(container.read(playerControllerProvider).externalSubtitles, orderedEquals(rows.take(12)));
+      }
+      final reads = rows.fold(0, (total, subtitle) => total + subtitle.urlReads);
+      debugPrintSynchronously('PLAYBACK0900_SUBTITLE_URL_READS $reads');
+      final oldFirst = first.first;
+      final replaced = _CountedSubtitle('https://caption.test/0.vtt', 'Revised label', 'en');
+      rows[0] = replaced;
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles.first, same(replaced));
+      expect(first.first, same(oldFirst));
+      rows.setAll(0, rows.reversed.toList());
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles, orderedEquals(rows.take(12)));
+      final extra = _CountedSubtitle('https://caption.test/extra.srt', 'Extra', null);
+      rows.add(extra);
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles.last, same(extra));
+      rows.clear();
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles, isEmpty);
+      expect(reads, 48);
+    } finally {
+      controller.disposeController(player: player);
+    }
   });
 
   testWidgets('audio failover keeps rendition order and source', (

@@ -89,6 +89,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   Timer? _timer;
   bool _completed = false;
   bool _timerPaused = false;
+  ({String? poster, int? runtime, double width, Widget child})? _thumbnail;
   static const _countdownDuration = Duration(seconds: 15);
 
   @override
@@ -207,7 +208,6 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     final size = MediaQuery.sizeOf(context);
     final isCompact = size.shortestSide < 600;
     final cardWidth = isCompact ? 280.0 : (widget.isTv ? 440.0 : 360.0);
-    final thumbHeight = cardWidth * 9 / 16;
 
     final cardContent = ClipRRect(
       borderRadius: BorderRadius.circular(12),
@@ -223,7 +223,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildThumbnail(thumbHeight, cardWidth, isCompact),
+              _thumbnailForWidth(cardWidth),
               _buildInfo(isCompact),
             ],
           ),
@@ -300,10 +300,26 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     );
   }
 
-  Widget _buildThumbnail(double height, double cardWidth, bool isCompact) {
-    final imageUrl = widget.nextEpisodePosterUrl?.isNotEmpty == true
-        ? widget.nextEpisodePosterUrl!
-        : null;
+  Widget _thumbnailForWidth(double width) {
+    final poster = widget.nextEpisodePosterUrl;
+    final runtime = widget.nextEpisodeRuntime;
+    final previous = _thumbnail;
+    // The countdown may pause/resume and the card's text can change without
+    // replacing its image, decorations, and runtime badge.
+    if (previous != null &&
+        previous.poster == poster &&
+        previous.runtime == runtime &&
+        previous.width == width) {
+      return previous.child;
+    }
+    final child = _buildThumbnail(width, poster, runtime);
+    _thumbnail = (poster: poster, runtime: runtime, width: width, child: child);
+    return child;
+  }
+
+  Widget _buildThumbnail(double cardWidth, String? poster, int? runtime) {
+    final height = cardWidth * 9 / 16;
+    final imageUrl = poster?.isNotEmpty == true ? poster : null;
 
     return SizedBox(
       height: height,
@@ -361,8 +377,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
               ),
             ),
 
-            if (widget.nextEpisodeRuntime != null &&
-                widget.nextEpisodeRuntime! >= 60)
+            if (runtime != null && runtime >= 60)
               Positioned(
                 top: 6,
                 right: 6,
@@ -376,7 +391,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    _formatRuntime(widget.nextEpisodeRuntime),
+                    _formatRuntime(runtime),
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 11,

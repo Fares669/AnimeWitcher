@@ -25,3 +25,43 @@ List<SubtitleFile> deduplicateExternalSubtitles(List<SubtitleFile>? subtitles) {
   }
   return merged;
 }
+
+
+/// Keep one recently opened subtitle inventory. Provider lists can be
+/// growable, so verify their ordered entry identities before a cache hit.
+class PlaybackExternalSubtitleInventory {
+  List<SubtitleFile>? _input;
+  List<SubtitleFile> _snapshot = const [];
+  List<SubtitleFile> _projected = const [];
+
+  void clear() {
+    _input = null;
+    _snapshot = const [];
+    _projected = const [];
+  }
+
+  List<SubtitleFile> project(List<SubtitleFile>? input) {
+    if (input == null || input.length <= 1) {
+      clear();
+      return deduplicateExternalSubtitles(input);
+    }
+
+    if (identical(input, _input) && input.length == _snapshot.length) {
+      var agrees = true;
+      for (var index = 0; index < input.length; index++) {
+        if (!identical(input[index], _snapshot[index])) {
+          agrees = false;
+          break;
+        }
+      }
+      if (agrees) return _projected;
+    }
+
+    _input = input;
+    _snapshot = List<SubtitleFile>.of(input, growable: false);
+    _projected = List<SubtitleFile>.unmodifiable(
+      deduplicateExternalSubtitles(_snapshot),
+    );
+    return _projected;
+  }
+}

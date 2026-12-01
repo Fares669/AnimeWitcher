@@ -31,11 +31,11 @@ class Tile {
   Tile({required this.sRect, required this.sampleSize});
 
   /// Releases the graphical memory of the tile
-  void dispose() {
+  void dispose({bool cancelQueued = true}) {
     image?.dispose();
     image = null;
     if (loading) {
-      ffiImageDecoder.cancel(this);
+      if (cancelQueued) ffiImageDecoder.cancel(this);
       loading = false;
     }
   }
@@ -144,10 +144,25 @@ class TilingEngine {
 
   /// Disposes of all tiles
   void dispose() {
+    Tile? firstPending;
+    Set<Object>? pending;
     for (final grid in tileMap.values) {
       for (final tile in grid) {
-        tile.dispose();
+        if (tile.loading) {
+          final first = firstPending;
+          if (first == null) {
+            firstPending = tile;
+          } else {
+            (pending ??= <Object>{first}).add(tile);
+          }
+        }
+        tile.dispose(cancelQueued: false);
       }
+    }
+    if (pending != null) {
+      ffiImageDecoder.cancelRegionJobs(pending);
+    } else if (firstPending != null) {
+      ffiImageDecoder.cancel(firstPending);
     }
     tileMap.clear();
     _detailSampleSize = null;

@@ -114,6 +114,15 @@ class _Controller extends PlayerController {
     state = state.copyWith(currentStream: source, streams: [source]);
   }
 
+  void publishNextEpisode(bool visible, int number) {
+    state = state.copyWith(
+      showNextEpisodeOverlay: visible,
+      nextEpisodeTitle: 'Upcoming chapter $number',
+      nextEpisodeNumber: number,
+      nextEpisodeRuntime: 1400 + number,
+    );
+  }
+
   void publishSubtitleInventory(List<SubtitleFile> subtitles) {
     state = state.copyWith(externalSubtitles: subtitles);
   }
@@ -665,6 +674,45 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       keepAlive.close();
       container.dispose();
+    }
+  });
+
+
+  testWidgets('hidden next episode metadata does not rebuild player chrome', (
+    tester,
+  ) async {
+    final native = _FixtureMediaKit()..setPlaying(false);
+    final player = mk.Player(platformPlayer: native);
+    final controller = _Controller();
+    final oldBuildHook = debugOnRebuildDirtyWidget;
+    try {
+      await _mount(tester, player, controller);
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        oldBuildHook?.call(element, built);
+        if (element.widget is AnimeWitcherPlayerControls) rebuilds++;
+      };
+      for (var i = 1; i <= 20; i++) {
+        controller.publishNextEpisode(false, i);
+        await tester.pump();
+      }
+      debugPrintSynchronously('PLAYBACK0902_HIDDEN_NEXT_CHROME_REBUILDS $rebuilds');
+      final beforeReveal = rebuilds;
+      expect(find.text('Upcoming chapter 20'), findsNothing);
+      controller.publishNextEpisode(true, 20);
+      await tester.pumpAndSettle();
+      expect(find.text('Upcoming chapter 20'), findsOneWidget);
+      controller.publishNextEpisode(true, 21);
+      await tester.pumpAndSettle();
+      expect(find.text('Upcoming chapter 21'), findsOneWidget);
+      controller.publishNextEpisode(false, 21);
+      await tester.pump();
+      expect(find.text('Upcoming chapter 21'), findsNothing);
+      expect(beforeReveal, 0);
+    } finally {
+      debugOnRebuildDirtyWidget = oldBuildHook;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
     }
   });
 

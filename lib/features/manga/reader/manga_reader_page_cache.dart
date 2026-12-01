@@ -111,14 +111,18 @@ class MangaReaderPageCache {
           '${file.path}.$pid.${stamp.microsecondsSinceEpoch}.$id.tmp',
         );
         try {
-          await temp.writeAsBytes(
-            JsonUtf8Encoder(null, _encodeMangaPage).convert(<String, Object?>{
-              'timestamp': stamp.millisecondsSinceEpoch,
-              'chapterUrl': chapter.url,
-              'pages': pages,
-            }),
-            flush: true,
-          );
+          final encoded = _needsEncodingWorker(pages)
+              ? await _encodePagesOnWorker(
+                  stamp.millisecondsSinceEpoch,
+                  chapter.url,
+                  pages,
+                )
+              : _encodeCachePages(
+                  stamp.millisecondsSinceEpoch,
+                  chapter.url,
+                  pages,
+                );
+          await temp.writeAsBytes(encoded, flush: true);
           // The published name is never a partially written JSON file.
           await temp.rename(file.path);
         } catch (_) {
@@ -283,6 +287,34 @@ Future<void> _deleteCacheEntries(_CacheTrimPlan plan) => runLocalFileIo(() {
     }
   }
 });
+
+bool _needsEncodingWorker(List<MangaPage> pages) {
+  if (pages.length >= 512) return true;
+  var text = 0;
+  for (final page in pages) {
+    text += page.imageUrl.length;
+    for (final header in page.headers.entries) {
+      text += header.key.length + header.value.length;
+    }
+    if (text >= 256 * 1024) return true;
+  }
+  return false;
+}
+
+List<int> _encodeCachePages(int stamp, String url, List<MangaPage> pages) =>
+    JsonUtf8Encoder(null, _encodeMangaPage).convert(<String, Object?>{
+      'timestamp': stamp,
+      'chapterUrl': url,
+      'pages': pages,
+    });
+
+// Capture page data only. Atomic replacement and maintenance remain on
+// the reader's serialized per-file mutation path.
+Future<List<int>> _encodePagesOnWorker(
+  int stamp,
+  String url,
+  List<MangaPage> pages,
+) => runLocalFileIo(() => _encodeCachePages(stamp, url, pages));
 
 Map<String, Object?> _encodeMangaPage(Object? value) {
   final page = value as MangaPage;

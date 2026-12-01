@@ -10,9 +10,30 @@ import 'package:flutter/widgets.dart';
 /// bootstrap seeds it from storage and the settings notifier keeps it in sync.
 final ValueNotifier<bool> highQualityArtwork = ValueNotifier<bool>(true);
 
+bool _androidLowRam = false;
+
+/// Android reports this memory class through the existing device profile.
+void configureArtworkMemoryClass({required bool lowRamAndroid}) {
+  if (_androidLowRam == lowRamAndroid) return;
+  _androidLowRam = lowRamAndroid;
+  _sizeArtworkCache(highQualityArtwork.value);
+}
+
 /// Publishes the switch and sizes the image cache for it.
 void applyArtworkQuality(bool highQuality) {
   highQualityArtwork.value = highQuality;
+  _sizeArtworkCache(highQuality);
+}
+
+void _sizeArtworkCache(bool highQuality) {
+  if (_androidLowRam) {
+    // Limit only idle decoded retention on low-memory Android. Keep the
+    // selected artwork quality, live images and standard budget unchanged.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = highQuality ? 240 : 200
+      ..maximumSizeBytes = (highQuality ? 96 : 50) * 1024 * 1024;
+    return;
+  }
   // Full-size artwork needs room to stay cached; a small budget would only
   // evict and re-decode the same posters while scrolling. Standard artwork is
   // small enough for the lighter budget the app used before.

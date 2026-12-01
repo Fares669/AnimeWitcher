@@ -10,6 +10,7 @@ import 'package:animewitcher/features/player/presentation/widgets/next_episode_o
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -160,6 +161,73 @@ void _mockVolume(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('next card reuses art as the autoplay countdown pauses', (
+    tester,
+  ) async {
+    _wide(tester);
+    final display = ValueNotifier((playing: true, title: _nextTitle, runtime: 93));
+    addTearDown(display.dispose);
+    Widget thumbnailClip() {
+      Widget? result;
+      tester.element(find.byType(ThumbnailErrorPlaceholder))
+          .visitAncestorElements((element) {
+            if (element.widget is! ClipRRect) return true;
+            result = element.widget;
+            return false;
+          });
+      return result!;
+    }
+
+    var played = 0;
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<({bool playing, String title, int runtime})>(
+          valueListenable: display,
+          builder: (_, value, _) => Stack(
+            children: [
+              NextEpisodeOverlay(
+                nextEpisodeTitle: value.title,
+                nextEpisodeRuntime: value.runtime,
+                isPlaying: value.playing,
+                onPlayNext: () => played++,
+                onDismiss: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('1m'), findsOneWidget);
+    var previous = thumbnailClip();
+    var replacements = 0;
+    for (var i = 0; i < 12; i++) {
+      display.value = (playing: i.isOdd, title: _nextTitle, runtime: 93);
+      await tester.pump();
+      final current = thumbnailClip();
+      if (!identical(previous, current)) replacements++;
+      previous = current;
+    }
+    debugPrint('PLAYBACK0907_NEXT_THUMBNAIL_REPLACEMENTS $replacements');
+    display.value = (playing: false, title: 'Revised title', runtime: 93);
+    await tester.pump();
+    expect(find.text('Revised title'), findsOneWidget);
+    display.value = (playing: false, title: 'Revised title', runtime: 122);
+    await tester.pump();
+    expect(find.text('1m'), findsNothing);
+    expect(find.text('2m'), findsOneWidget);
+    expect(thumbnailClip(), isNot(same(previous)));
+    previous = thumbnailClip();
+
+    tester.view.physicalSize = const Size(540, 420);
+    await tester.pump();
+    expect(thumbnailClip(), isNot(same(previous)));
+    expect(find.text('2m'), findsOneWidget);
+    expect(played, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(replacements, 0);
+  });
+
   testWidgets('autoplay waits without scheduling idle frames and can pause', (
     tester,
   ) async {

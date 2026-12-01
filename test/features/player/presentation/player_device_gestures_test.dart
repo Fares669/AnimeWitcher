@@ -77,6 +77,33 @@ void main() {
     expect(write.arguments['brightness'], closeTo(0.35, 0.0001));
   });
 
+
+  test('same-level brightness echoes do not republish the release HUD', () async {
+    await startBrightness();
+    handler.handleDragEnd(DragEndDetails());
+    var publications = 0;
+    final watch = container.listen(playerGestureHandlerProvider, (_, _) {
+      publications++;
+    });
+    try {
+      for (var i = 0; i < 20; i++) {
+        handler.syncDeviceBrightness(0.25);
+      }
+      final same = publications;
+      debugPrintSynchronously('PLAYBACK0904_BRIGHTNESS_PUBLICATIONS $same');
+      expect(container.read(playerGestureHandlerProvider).osdValue, 0.25);
+      handler.syncDeviceBrightness(0.43);
+      expect(container.read(playerGestureHandlerProvider).osdValue, 0.43);
+      expect(container.read(playerGestureHandlerProvider).osdLabel, 'Brightness');
+      handler.syncDeviceBrightness(double.nan);
+      expect(publications, same + 1);
+      expect(calls.where((call) => call.method == 'setSystemScreenBrightness'), isEmpty);
+      expect(same, 0);
+    } finally {
+      watch.close();
+    }
+  });
+
   test('zero brightness is minimum, not an app-only auto override', () async {
     await startBrightness();
     drag(300);
@@ -279,6 +306,45 @@ void main() {
     expect(boosted.osdValue, 1.4);
     expect(normalReads, 0);
     expect(reads, 1);
+  });
+
+  test('identical hardware volume echoes still extend HUD visibility', () {
+    fakeAsync((clock) {
+      final updates = <PlayerGestureState>[];
+      final listener = container.listen(
+        playerGestureHandlerProvider,
+        (_, next) => updates.add(next),
+      );
+      try {
+        handler.syncDeviceVolume(0.45);
+        expect(updates.single.osdLabel, 'Volume 45%');
+        updates.clear();
+        for (var i = 0; i < 20; i++) {
+          clock.elapse(const Duration(milliseconds: 25));
+          handler.syncDeviceVolume(0.45);
+        }
+        final sameLevel = updates.length;
+        debugPrintSynchronously('PLAYBACK0905_VOLUME_PUBLICATIONS $sameLevel');
+        clock.elapse(const Duration(milliseconds: 999));
+        expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+        clock.elapse(const Duration(milliseconds: 1));
+        expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+        handler.syncDeviceVolume(0.45);
+        expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+        handler.syncDeviceVolume(0.65);
+        expect(updates.last.osdLabel, 'Volume 65%');
+        handler.showToast('Subtitles', Icons.subtitles);
+        handler.syncDeviceVolume(0.65);
+        expect(updates.last.osdLabel, 'Volume 65%');
+        expect(calls, isEmpty);
+        handler.detachDeviceControls();
+        clock.flushMicrotasks();
+        expect(clock.nonPeriodicTimerCount, 0);
+        expect(sameLevel, 0);
+      } finally {
+        listener.close();
+      }
+    });
   });
 
   test('hardware volume updates UI without writing device settings', () {

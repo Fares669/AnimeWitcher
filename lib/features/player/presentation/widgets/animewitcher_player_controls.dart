@@ -141,6 +141,29 @@ class AnimeWitcherPlayerControlsState
     return neighbors;
   }
 
+  ({Episode episode, String label})? _episodeHeading;
+
+  String? _episodeHeadingFor(Episode? episode) {
+    if (episode == null) {
+      _episodeHeading = null;
+      return null;
+    }
+    final previous = _episodeHeading;
+    // The same URL can receive new metadata. Only reuse the label for the
+    // same immutable episode, not another episode judged equal by URL.
+    if (previous != null && identical(previous.episode, episode)) {
+      return previous.label;
+    }
+    final label = formatPlayerEpisodeLabel(
+      episode: episode.episode,
+      title: episode.name,
+      isFinal: episode.isFinal,
+      serverName: episode.serverName,
+    );
+    _episodeHeading = (episode: episode, label: label);
+    return label;
+  }
+
   void togglePlayPause() => _togglePlay();
 
   late final _hideDeadline = PlaybackChromeDeadline(
@@ -195,6 +218,12 @@ class AnimeWitcherPlayerControlsState
   late final PlayerPlatformService _platformService;
   late final int _deviceControlSession;
   late final PlayerGestureHandler _deviceGestureHandler;
+  // This child subscribes to gesture changes itself. A clock, title, focus or
+  // chrome update does not require the OSD to rebuild with the same callbacks.
+  late final _osdOverlay = PlayerOSDVolumeOverlay(
+    getDuration: () => _duration,
+    formatDuration: _formatDuration,
+  );
   Offset? _tapPosition;
 
   /// Double taps are told apart by hand. A double-tap recognizer holds every
@@ -1255,35 +1284,43 @@ class AnimeWitcherPlayerControlsState
     return [
       for (final group in groupStreamSourcesByQuality(sources))
         for (final source in group.sources)
-          PlayerPanelChoice(
-            label: source.source.trim().isEmpty
-                ? '—'
-                : streamSourceDisplayName(source),
-            sectionLabel: group.qualityLabel,
-            language: streamSourceAudioMetadata(source).language,
-            audioType: streamSourceAudioMetadata(source).audioType,
-            selected:
-                current != null &&
-                current.source.trim() == source.source.trim() &&
-                _qualityDigits(current.quality) ==
-                    _qualityDigits(source.quality),
-            onTap: () async {
-              final ok = await controller.switchToSource(source);
-              if (!ok && mounted) {
-                ref
-                    .read(playerGestureHandlerProvider.notifier)
-                    .showToast(
-                      appText(
-                        context,
-                        english: 'This source could not be played',
-                        arabic: 'تعذر تشغيل هذا المصدر',
-                      ),
-                      LucideIcons200.circleAlert,
-                    );
-              }
-            },
-          ),
+          _qualityChoice(controller, current, source, group.qualityLabel),
     ];
+  }
+
+  PlayerPanelChoice _qualityChoice(
+    PlayerController controller,
+    StreamResult? current,
+    StreamResult source,
+    String qualityLabel,
+  ) {
+    final metadata = streamSourceAudioMetadata(source);
+    return PlayerPanelChoice(
+      label: metadata.serverName.isEmpty ? '—' : metadata.serverName,
+      sectionLabel: qualityLabel,
+      language: metadata.language,
+      audioType: metadata.audioType,
+      selected:
+          current != null &&
+          current.source.trim() == source.source.trim() &&
+          _qualityDigits(current.quality) ==
+              _qualityDigits(source.quality),
+      onTap: () async {
+        final ok = await controller.switchToSource(source);
+        if (!ok && mounted) {
+          ref
+              .read(playerGestureHandlerProvider.notifier)
+              .showToast(
+                appText(
+                  context,
+                  english: 'This source could not be played',
+                  arabic: 'تعذر تشغيل هذا المصدر',
+                ),
+                LucideIcons200.circleAlert,
+              );
+        }
+      },
+    );
   }
 
   bool _anime4kSupported() => anime4kAvailableOn(
@@ -1426,36 +1463,25 @@ class AnimeWitcherPlayerControlsState
     final currentStream = ref.watch(
       playerControllerProvider.select((s) => s.currentStream),
     );
-    final showNextEpOverlay = ref.watch(
-      playerControllerProvider.select((s) => s.showNextEpisodeOverlay),
+    final nextEpisode = ref.watch(
+      playerControllerProvider.select(
+        (s) => !s.showNextEpisodeOverlay
+            ? null
+            : (
+                title: s.nextEpisodeTitle,
+                posterUrl: s.nextEpisodePosterUrl,
+                rating: s.nextEpisodeRating,
+                number: s.nextEpisodeNumber,
+                season: s.nextEpisodeSeason,
+                runtime: s.nextEpisodeRuntime,
+                description: s.nextEpisodeDescription,
+                isFinal: s.nextEpisodeIsFinal,
+                serverName: s.nextEpisodeServerName,
+              ),
+      ),
     );
-    final nextEpTitle = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeTitle),
-    );
-    final nextEpPosterUrl = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodePosterUrl),
-    );
-    final nextEpRating = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeRating),
-    );
-    final nextEpNumber = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeNumber),
-    );
-    final nextEpSeason = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeSeason),
-    );
-    final nextEpRuntime = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeRuntime),
-    );
-    final nextEpDescription = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeDescription),
-    );
-    final nextEpIsFinal = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeIsFinal),
-    );
-    final nextEpServerName = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeServerName),
-    );
+    final showNextEpOverlay = nextEpisode != null;
+    final nextEpTitle = nextEpisode?.title;
     final showEpisodeList = ref.watch(
       playerControllerProvider.select((s) => s.showEpisodeList),
     );
@@ -1495,14 +1521,7 @@ class AnimeWitcherPlayerControlsState
         ? storyEpisode.serverName
         : 'الحلقة ${storyEpisode.episode}';
     final hasEpisodePicker = playerNotifier.hasEpisodePicker;
-    final episodeLabel = episode == null
-        ? null
-        : formatPlayerEpisodeLabel(
-            episode: episode.episode,
-            title: episode.name,
-            isFinal: episode.isFinal,
-            serverName: episode.serverName,
-          );
+    final episodeLabel = _episodeHeadingFor(episode);
     final skipSegments = ref.watch(
       playerControllerProvider.select((s) => s.skipSegments),
     );
@@ -1702,25 +1721,22 @@ class AnimeWitcherPlayerControlsState
                     : const SizedBox.shrink(),
 
                 // OSD and volume overlay â only this subtree rebuilds on handler changes
-                PlayerOSDVolumeOverlay(
-                  getDuration: () => _duration,
-                  formatDuration: _formatDuration,
-                ),
+                _osdOverlay,
 
                 // Next Episode Card (Persistent when triggered)
-                if (showNextEpOverlay && nextEpTitle != null)
+                if (nextEpisode != null && nextEpTitle != null)
                   NextEpisodeOverlay(
                     focusNode: _nextEpFocusNode,
                     animeTitle: playerNotifier.multimediaItem?.title,
                     nextEpisodeTitle: nextEpTitle,
-                    nextEpisodePosterUrl: nextEpPosterUrl,
-                    nextEpisodeRating: nextEpRating,
-                    nextEpisodeNumber: nextEpNumber,
-                    nextEpisodeSeason: nextEpSeason,
-                    nextEpisodeRuntime: nextEpRuntime,
-                    nextEpisodeDescription: nextEpDescription,
-                    nextEpisodeIsFinal: nextEpIsFinal,
-                    nextEpisodeServerName: nextEpServerName,
+                    nextEpisodePosterUrl: nextEpisode.posterUrl,
+                    nextEpisodeRating: nextEpisode.rating,
+                    nextEpisodeNumber: nextEpisode.number,
+                    nextEpisodeSeason: nextEpisode.season,
+                    nextEpisodeRuntime: nextEpisode.runtime,
+                    nextEpisodeDescription: nextEpisode.description,
+                    nextEpisodeIsFinal: nextEpisode.isFinal,
+                    nextEpisodeServerName: nextEpisode.serverName,
                     nextEpisodeIsFiller: showsFillerNote,
                     skipFillerLabel: showsFillerNote ? storyEpisodeLabel : null,
                     onSkipFiller: showsFillerNote && storyEpisodeLabel != null

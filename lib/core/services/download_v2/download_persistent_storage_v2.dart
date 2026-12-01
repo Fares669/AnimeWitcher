@@ -175,6 +175,19 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
   Future<ResumeData?> retrieveResumeData(String taskId) =>
       _retrieve(resumeDataPath, taskId, ResumeData.fromJson);
 
+  /// Decode the same local checkpoints used by these reads without sending
+  /// their complete package JSON or credential-bearing resume blob to the UI
+  /// isolate just to report diagnostic presence. This is not ownership proof.
+  Future<bool> hasResumeData(String taskId) =>
+      _hasDecodedCheckpoint(resumeDataPath, taskId);
+
+  Future<bool> hasPausedTask(String taskId) =>
+      _hasDecodedCheckpoint(pausedTasksPath, taskId);
+
+  Future<bool> _hasDecodedCheckpoint(String collection, String taskId) async =>
+      await _run('local.hasDecodedCheckpoint', [collection, _safeId(taskId)])
+          as bool;
+
   /// Reads the two package-owned rows together, without returning their
   /// parsed task, headers, or opaque resume payload to the main isolate.
   Future<bool> matchesNativePauseCheckpoint(String taskId, String metadata) async =>

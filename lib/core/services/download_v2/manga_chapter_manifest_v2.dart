@@ -238,9 +238,14 @@ bool isMangaPageImageHeaderV2(List<int> header) {
 
 bool _isManifestSha256(String value) {
   if (value.length != 64) return false;
-  for (var index = 0; index < value.length; index++) {
+  for (var index = 0; index < 64; index++) {
     final code = value.codeUnitAt(index);
-    if ((code < 48 || code > 57) && (code < 97 || code > 102)) return false;
+    // Each interval has a nonnegative mask only for members. At least one
+    // interval must contain this unit: ASCII '0'–'9' or lowercase 'a'–'f'.
+    final digits = (code - 48) | (57 - code);
+    final lowerHex = (code - 97) | (102 - code);
+    // Test the sign bit explicitly, including on Dart's web bitwise backend.
+    if ((digits & lowerHex & 0x80000000) != 0) return false;
   }
   return true;
 }

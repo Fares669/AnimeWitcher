@@ -260,6 +260,7 @@ class ArtworkFallbackService {
     _pendingBanners.clear();
     _pendingTitleText.clear();
     _pendingMangaQuery.clear();
+    _aniZipInFlight?.clear();
     _kitsuInFlight?.clear();
     _flushTimer?.cancel();
     _flushTimer = null;
@@ -557,27 +558,44 @@ class ArtworkFallbackService {
     }
   }
 
-  Future<void> _runMangaBatch(List<Object> keys, List<Object> queries) async {
+  // At most ten ID-only and ten title-only documents. Mixed alias layouts
+  // are less predictable and can keep the existing transient construction.
+  static final _uniformMangaDocuments = <int, String>{};
+
+  static String _mangaDocument(List<Object> queries) {
     final params = <String>[];
     final fields = <String>[];
-    final variables = <String, dynamic>{};
-    for (var i = 0; i < keys.length; i++) {
-      final query = queries[i];
-      final byId = query is int;
+    for (var i = 0; i < queries.length; i++) {
+      final byId = queries[i] is int;
       params.add(byId ? '\$m$i: Int' : '\$m$i: String');
       fields.add(
         'm$i: Page(perPage: 1) { media('
         '${byId ? 'idMal' : 'search'}: \$m$i, type: MANGA) { '
         'bannerImage coverImage { extraLarge large medium } } }',
       );
+    }
+    return 'query (${params.join(', ')}) { ${fields.join(' ')} }';
+  }
+
+  Future<void> _runMangaBatch(List<Object> keys, List<Object> queries) async {
+    final variables = <String, dynamic>{};
+    var byId = 0;
+    for (var i = 0; i < queries.length; i++) {
+      final query = queries[i];
+      if (query is int) byId++;
       variables['m$i'] = query;
     }
+    final count = queries.length;
+    final shape = byId == 0 ? -count : (byId == count ? count : null);
+    final document = shape == null
+        ? _mangaDocument(queries)
+        : (_uniformMangaDocuments[shape] ??= _mangaDocument(queries));
 
     Map<String, dynamic>? data;
     var answered = true;
     try {
       final response = await _post(<String, dynamic>{
-        'query': 'query (${params.join(', ')}) { ${fields.join(' ')} }',
+        'query': document,
         'variables': variables,
       });
       final raw = response?['data'];
@@ -727,17 +745,7 @@ class ArtworkFallbackService {
     required bool needBanner,
     required void Function(String)? onBannerReady,
   }) async {
-    final Map<String, dynamic>? data;
-    try {
-      final mapping = await _dio.get<Map<String, dynamic>>(
-        'https://api.ani.zip/mappings',
-        queryParameters: <String, dynamic>{'mal_id': malId},
-      );
-      data = mapping.data;
-    } catch (e) {
-      if (kDebugMode) debugPrint('[Artwork] AniZip lookup failed: $e');
-      return (cover: null, banner: null);
-    }
+    final data = await _aniZipMappings(malId);
     if (data == null || _disposed) return (cover: null, banner: null);
 
     // AniZip's TVDB backgrounds lead for banners; Kitsu leads for posters
@@ -785,6 +793,33 @@ class ArtworkFallbackService {
                 ])
               : null),
     );
+  }
+
+  Map<int, Future<Map<String, dynamic>?>>? _aniZipInFlight;
+
+  Future<Map<String, dynamic>?> _aniZipMappings(int malId) {
+    final active = _aniZipInFlight ??= {};
+    // Separate poster/backdrop batches can overlap for the same title.
+    // Share only the pending source metadata, not the projected answer.
+    return active.putIfAbsent(
+      malId,
+      () => _fetchAniZipMappings(malId).whenComplete(() {
+        active.remove(malId);
+      }),
+    );
+  }
+
+  Future<Map<String, dynamic>?> _fetchAniZipMappings(int malId) async {
+    try {
+      final mapping = await _dio.get<Map<String, dynamic>>(
+        'https://api.ani.zip/mappings',
+        queryParameters: <String, dynamic>{'mal_id': malId},
+      );
+      return mapping.data;
+    } catch (e) {
+      if (kDebugMode) debugPrint('[Artwork] AniZip lookup failed: $e');
+      return null;
+    }
   }
 
   /// Fanart wins over background, which wins over banner. Keep the first

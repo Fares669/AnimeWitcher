@@ -1483,18 +1483,21 @@ final class PackageBackgroundDownloaderGateway
       return true;
     }
 
-    // Read package-owned pause/resume state only for diagnostics. The package
-    // remains the sole authority that consumes resumeData.
+    // Read package-owned pause/resume state only for diagnostics. Keep the
+    // package as the sole authority that consumes resumeData, and keep the
+    // original ordering and deadline for each of the two diagnostic reads.
     // ignore: invalid_use_of_visible_for_testing_member
-    final resumeData = await _downloader.database.storage.retrieveResumeData(
-      task.taskId,
-    ).timeout(_nativeControlAckTimeoutV2);
-    // ignore: invalid_use_of_visible_for_testing_member
-    final pausedTask = await _downloader.database.storage.retrievePausedTask(
-      task.taskId,
-    ).timeout(_nativeControlAckTimeoutV2);
-    final resumeDataPresent = resumeData != null;
-    final packagePaused = pausedTask != null;
+    final storage = _downloader.database.storage;
+    final resumeDataPresent = storage is DownloadPersistentStorageV2
+        ? await storage.hasResumeData(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2)
+        : await storage.retrieveResumeData(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2) != null;
+    final packagePaused = storage is DownloadPersistentStorageV2
+        ? await storage.hasPausedTask(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2)
+        : await storage.retrievePausedTask(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2) != null;
     final (:parentTaskId, :sourceValidationRequired) =
         downloadInternalStartMetadata(task);
 

@@ -154,23 +154,30 @@ final class MangaChapterTransportV2 {
         isComplete: spec.pages.isEmpty,
       );
       await manifest.writeTo(directory);
-    }
-
-    final verified = <int>{};
-    for (final index in manifest.completedIndexes) {
-      if (index < 0 || index >= spec.pages.length) {
-        continue;
+      // A new manifest has no verified pages. Do not persist the same empty
+      // checkpoint twice before handing the first page to the transport.
+      // Keep the old result if the caller changed the page list mid-write.
+      if (manifest.isComplete != spec.pages.isEmpty) {
+        manifest = manifest.copyWith(isComplete: spec.pages.isEmpty);
+        await manifest.writeTo(directory);
       }
-      final file = File(
-        p.join(directory.path, _pageFileName(index, spec.pages[index])),
+    } else {
+      final verified = <int>{};
+      for (final index in manifest.completedIndexes) {
+        if (index < 0 || index >= spec.pages.length) {
+          continue;
+        }
+        final file = File(
+          p.join(directory.path, _pageFileName(index, spec.pages[index])),
+        );
+        if (await manifest.isPageValid(index, file)) verified.add(index);
+      }
+      manifest = manifest.copyWith(
+        completedIndexes: verified,
+        isComplete: verified.length == spec.pages.length,
       );
-      if (await manifest.isPageValid(index, file)) verified.add(index);
+      await manifest.writeTo(directory);
     }
-    manifest = manifest.copyWith(
-      completedIndexes: verified,
-      isComplete: verified.length == spec.pages.length,
-    );
-    await manifest.writeTo(directory);
 
     final handle = _MangaChapterTransportHandle(
       spec: spec,
@@ -361,15 +368,14 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   Future<void> _startPage(int index, int generation) async {
     try {
       final page = spec.pages[index];
+      final imageUrl = page.imageUrl;
+      final destinationPath = p.join(directory.path, _pageFileName(index, page));
       final pageTask = MangaChapterPageTaskV2(
         taskId: '${taskId}_p${(index + 1).toString().padLeft(4, '0')}',
         pageIndex: index,
-        url: page.imageUrl,
+        url: imageUrl,
         headers: mangaImageRequestHeaders(page.headers),
-        destinationPath: p.join(
-          directory.path,
-          _pageFileName(index, page),
-        ),
+        destinationPath: destinationPath,
         retries: spec.retries,
         expectedDigest: _manifest.pageDigests[index],
       );
@@ -383,9 +389,12 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       }
 
       _pageHandles[index] = handle;
-      _pageSubscriptions[index] = handle.snapshots.listen(
-        (snapshot) => _dispatchPageSnapshot(index, generation, snapshot),
-      );
+      void dispatch(DownloadTransportSnapshot snapshot) =>
+          _dispatchPageSnapshot(
+            index, generation, snapshot,
+            expectedImageUrl: imageUrl, destinationPath: destinationPath,
+          );
+      _pageSubscriptions[index] = handle.snapshots.listen(dispatch);
       _emitAggregate(
         _failing
             ? DownloadTransportStatus.held
@@ -401,7 +410,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
         unawaited(
           Future<void>.delayed(
             Duration.zero,
-            () => _dispatchPageSnapshot(index, generation, currentPage),
+            () => dispatch(currentPage),
           ),
         );
       }
@@ -421,8 +430,10 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   void _dispatchPageSnapshot(
     int index,
     int generation,
-    DownloadTransportSnapshot snapshot,
-  ) {
+    DownloadTransportSnapshot snapshot, {
+    String? expectedImageUrl,
+    String? destinationPath,
+  }) {
     if (_disposed || _canceled || generation != _generation) return;
     _recordPageBytes(index, snapshot);
     if (snapshot.status != DownloadTransportStatus.running) {
@@ -438,7 +449,12 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
     final previous = _pageCompletionTail;
     final next = previous
         .catchError((Object _, StackTrace __) {})
-        .then<void>((_) => _onPageSnapshot(index, generation, snapshot));
+        .then<void>(
+          (_) => _onPageSnapshot(
+            index, generation, snapshot,
+            expectedImageUrl: expectedImageUrl, destinationPath: destinationPath,
+          ),
+        );
     _pageCompletionTail = next.catchError((Object error, StackTrace _) {
       if (_disposed || _canceled || generation != _generation || _current.isFinal) return;
       unawaited(
@@ -453,8 +469,10 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   Future<void> _onPageSnapshot(
     int index,
     int generation,
-    DownloadTransportSnapshot snapshot,
-  ) async {
+    DownloadTransportSnapshot snapshot, {
+    String? expectedImageUrl,
+    String? destinationPath,
+  }) async {
     if (_disposed ||
         _canceled ||
         _canceling ||
@@ -469,9 +487,12 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
       // checkpointed, a duplicate must not rewrite the manifest.
       if (_manifest.completedIndexes.contains(index)) return;
 
-      final file = File(
-        p.join(directory.path, _pageFileName(index, spec.pages[index])),
-      );
+      final currentPage = spec.pages[index];
+      final plannedPath = destinationPath != null &&
+              currentPage.imageUrl == expectedImageUrl
+          ? destinationPath
+          : p.join(directory.path, _pageFileName(index, currentPage));
+      final file = File(plannedPath);
       final page = await inspectCompletedMangaPageV2(file, offloadLarge: true);
       if (_disposed || _canceled || _failing || generation != _generation || _current.isFinal) return;
       if (page.bytes == 0) {

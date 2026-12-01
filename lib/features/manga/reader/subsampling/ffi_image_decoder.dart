@@ -232,6 +232,21 @@ class FfiImageDecoder {
     });
   }
 
+  /// Cancel many retired tiles in one pass. Regions do not own any of
+  /// the shared per-reader dimension completers.
+  void cancelRegionJobs(Set<Object> tokens) {
+    if (tokens.isEmpty) return;
+    _queue.removeWhere((job) {
+      if (job.action == 'getDimensions' || !tokens.contains(job.cancelToken)) {
+        return false;
+      }
+      if (!job.completer.isCompleted) {
+        job.completer.complete(DecodeResult(error: 'Cancelled'));
+      }
+      return true;
+    });
+  }
+
   Future<void> start() {
     if (_isRunning) return Future.value();
     final pending = _startFuture;

@@ -207,7 +207,9 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
         state.activeDragMode == PlayerDragMode.vertical) {
       return;
     }
-    state = state.copyWith(osdValue: value.clamp(0.0, 1.0));
+    final clamped = value.clamp(0.0, 1.0);
+    if (clamped == state.osdValue) return;
+    state = state.copyWith(osdValue: clamped);
   }
 
   Future<void> _writeDeviceLevel(PlayerGesture gesture, double value) async {
@@ -525,12 +527,21 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   void _showVolumeOsd(double value) {
     final String label = "Volume ${(value * 100).toInt()}%";
 
-    state = state.copyWith(
-      showOSD: true,
-      osdIcon: _getIconForValue(PlayerGesture.volume, value),
-      osdValue: value,
-      osdLabel: label,
-    );
+    final icon = _getIconForValue(PlayerGesture.volume, value);
+    final current = state;
+    if (!current.showOSD ||
+        current.osdValue != value ||
+        current.osdIcon != icon ||
+        current.osdLabel != label) {
+      state = current.copyWith(
+        showOSD: true,
+        osdIcon: icon,
+        osdValue: value,
+        osdLabel: label,
+      );
+    }
+    // A repeated hardware event refreshes the deadline even if it did not
+    // change anything visible.
     _triggerOSDTimer();
   }
 

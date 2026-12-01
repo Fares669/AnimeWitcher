@@ -329,6 +329,17 @@ Future<dynamic> _dispatch(
             paused?.taskId == taskId &&
             resume?.task.metaData == metadata &&
             paused?.metaData == metadata;
+      case 'local.hasDecodedCheckpoint':
+        final decode = switch (collection) {
+          LocalStorePersistentStorage.resumeDataPath => ResumeData.fromJson,
+          LocalStorePersistentStorage.pausedTasksPath => Task.createFromJson,
+          _ => throw StateError('Checkpoint presence requires pause/resume data'),
+        };
+        final json = _readJson(_localFile(directory, collection, args[1] as String));
+        if (json == null) return false;
+        // A malformed checkpoint must still fail like individual retrieval.
+        decode(json);
+        return true;
       case 'local.countResumeData':
         if (collection != LocalStorePersistentStorage.resumeDataPath) {
           throw StateError('Resume data count requires the resume collection');

@@ -103,6 +103,13 @@ List<String> normalizeStreamPriority(
   Iterable<Object?>? raw,
   List<String> defaults,
 ) {
+  // These two defaults are immutable, already unique and ordered. With no
+  // saved value, no preference projection or copy is needed at startup.
+  if (raw == null &&
+      (identical(defaults, defaultStreamServerPriority) ||
+          identical(defaults, defaultStreamQualityPriority))) {
+    return defaults;
+  }
   final result = <String>[];
   final seen = <String>{};
   for (final value in raw ?? const <Object?>[]) {

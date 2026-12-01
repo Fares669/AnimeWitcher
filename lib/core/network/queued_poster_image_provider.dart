@@ -60,16 +60,17 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     if (maxWidth != null || maxHeight != null) {
       return super.loadImage(key, decode);
     }
-    final manager = _PosterResolutionCache(
-      cacheManager!,
-      reportProgress: reportProgress,
-    );
     // Keep the package's platform-specific web loader and its existing
     // Windows cache-file I/O lifecycle. Disk resize and legacy loadBuffer
     // retain their original routes as well.
+    final cache = cacheManager!;
     if (!kIsWeb && defaultTargetPlatform != TargetPlatform.windows) {
-      return _loadLocalFiles(key, manager, decode);
+      return _loadLocalFiles(key, cache, decode);
     }
+    final manager = _PosterResolutionCache(
+      cache,
+      reportProgress: reportProgress,
+    );
     return _provider(manager).loadImage(key, (buffer, {getTargetSize}) {
       final mayQueue = manager.mayQueue;
       final codec = decode(buffer, getTargetSize: getTargetSize);
@@ -79,19 +80,24 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 
   ImageStreamCompleter _loadLocalFiles(
     CachedNetworkImageProvider key,
-    _PosterResolutionCache manager,
+    BaseCacheManager manager,
     ImageDecoderCallback decode,
   ) {
     final chunks = reportProgress ? StreamController<ImageChunkEvent>() : null;
+    var disposed = false;
 
     Stream<Codec> codecs() async* {
+      var seenFile = false;
       try {
         await for (final response in manager.getFileStream(
           url,
           key: cacheKey,
           headers: headers,
-          withProgress: true,
+          withProgress: reportProgress,
         )) {
+          // Continue draining the cache manager even after Flutter removes its
+          // final owner; the storage refresh still belongs to the disk cache.
+          if (disposed) continue;
           if (response is DownloadProgress) {
             chunks?.add(
               ImageChunkEvent(
@@ -101,8 +107,13 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
             );
           } else if (response is FileInfo) {
             // Capture eligibility for this file, not a later refresh event.
-            final mayQueue = manager.mayQueue;
+            final mayQueue = _canQueueFile(response, seenFile: seenFile);
+            seenFile = true;
             final buffer = await _openPosterBuffer(response.file);
+            if (disposed) {
+              buffer.dispose();
+              continue;
+            }
             final codec = decode(buffer);
             yield await (mayQueue ? _queued(codec) : codec);
           }
@@ -117,7 +128,8 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       }
     }
 
-    return MultiImageStreamCompleter(
+    return _LocalPosterCompleter(
+      onDispose: () => disposed = true,
       codec: codecs(),
       scale: key.scale,
       debugLabel: key.url,
@@ -180,6 +192,25 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       PosterDecodeCodec.wrap(await codec);
 }
 
+class _LocalPosterCompleter extends MultiImageStreamCompleter {
+  _LocalPosterCompleter({
+    required this.onDispose,
+    required super.codec,
+    required super.scale,
+    super.debugLabel,
+    super.chunkEvents,
+    super.informationCollector,
+  });
+
+  final VoidCallback onDispose;
+
+  @override
+  void onDisposed() {
+    onDispose();
+    super.onDisposed();
+  }
+}
+
 /// Intercepts actual stream metadata, not a racy second cache-validity lookup.
 /// All storage/network operations remain owned by the original cache manager.
 class _PosterResolutionCache implements BaseCacheManager {
@@ -204,11 +235,7 @@ class _PosterResolutionCache implements BaseCacheManager {
       )
       .map((response) {
         if (response is FileInfo) {
-          mayQueue =
-              !_seenFile &&
-              (response.source == FileSource.Cache ||
-                  response.source == FileSource.Online) &&
-              response.validTill.isAfter(DateTime.now());
+          mayQueue = _canQueueFile(response, seenFile: _seenFile);
           _seenFile = true;
         }
         return response;
@@ -297,3 +324,9 @@ class _PosterResolutionCache implements BaseCacheManager {
   @override
   Future<void> dispose() => delegate.dispose();
 }
+
+bool _canQueueFile(FileInfo response, {required bool seenFile}) =>
+    !seenFile &&
+    (response.source == FileSource.Cache ||
+        response.source == FileSource.Online) &&
+    response.validTill.isAfter(DateTime.now());

@@ -13,6 +13,79 @@ import 'package:path/path.dart' as p;
 import '../../../support/manga_image_fixtures.dart';
 
 void main() {
+  test('fresh chapter writes one durable empty manifest; resumed chapter still rewrites', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-fresh-manga-checkpoint-');
+    addTearDown(() => directory.delete(recursive: true));
+    final io = _DelayedManifestPublicationIO(
+      p.join(directory.path, '${MangaChapterManifestV2.fileName}.tmp'),
+    );
+    final starter = _FakePageStarter();
+    const pages = [MangaPage(index: 0, imageUrl: 'http://127.0.0.1/first.png')];
+    final spec = MangaChapterTransportSpecV2(
+      taskId: 'fresh',
+      mangaId: 'manga',
+      chapterId: 'chapter',
+      destinationDirectory: directory.path,
+      retries: 1,
+      maxConcurrentPages: 1,
+      pages: pages,
+    );
+    await IOOverrides.runWithIOOverrides(() async {
+      final first = await MangaChapterTransportV2(startPage: starter.start).start(spec);
+      await starter.waitUntilStarted(0);
+      expect(io.publicationCount, 1);
+      expect(io.flushedWrites, 1);
+      final original = await File(
+        p.join(directory.path, MangaChapterManifestV2.fileName),
+      ).readAsString();
+      final manifest = MangaChapterManifestV2.fromJson(jsonDecode(original))!;
+      expect(manifest.completedIndexes, isEmpty);
+      expect(manifest.isComplete, isFalse);
+      await first.dispose();
+
+      final second = await MangaChapterTransportV2(startPage: starter.start).start(spec);
+      expect(io.publicationCount, 2);
+      expect(io.flushedWrites, 2);
+      expect(await File(
+        p.join(directory.path, MangaChapterManifestV2.fileName),
+      ).readAsString(), original);
+      await second.dispose();
+    }, io);
+    if (const bool.fromEnvironment('AW_LANE_BENCH')) {
+      // ignore: avoid_print
+      print('0405 actual fresh manga startup flushed checkpoint writes and renames 2 -> 1; resumed remains 1');
+    }
+  });
+
+  test('completion still resolves the current page URL if a source changes while queued', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-change-page-suffix-');
+    addTearDown(() => directory.delete(recursive: true));
+    final starter = _FakePageStarter();
+    final pages = [const MangaPage(index: 0, imageUrl: 'http://127.0.0.1/old.png')];
+    final handle = await MangaChapterTransportV2(startPage: starter.start).start(
+      MangaChapterTransportSpecV2(
+        taskId: 'changing-page',
+        mangaId: 'manga',
+        chapterId: 'chapter',
+        destinationDirectory: directory.path,
+        retries: 1,
+        maxConcurrentPages: 1,
+        pages: pages,
+      ),
+    );
+    addTearDown(handle.dispose);
+    await starter.waitUntilStarted(0);
+    expect(starter.startedTasks.single.destinationPath, endsWith('0001.png'));
+    pages[0] = const MangaPage(index: 0, imageUrl: 'http://127.0.0.1/new.jpeg');
+    final replacement = File(p.join(directory.path, '0001.jpeg'));
+    await replacement.writeAsBytes(tinyMangaJpeg);
+    starter.handles[0]!.complete();
+    await _waitForStatus(handle, DownloadTransportStatus.complete);
+    final manifest = (await MangaChapterManifestV2.readFrom(directory))!;
+    expect(manifest.pageDigests[0], await MangaChapterManifestV2.pageDigest(replacement));
+    expect(await File(starter.startedTasks.single.destinationPath).exists(), isFalse);
+  });
+
   test('startAllPagesImmediately still honors a page limit below the page count', () async {
     final temp = await Directory.systemTemp.createTemp('aw-manga-start-all-');
     addTearDown(() => temp.delete(recursive: true));
@@ -1427,6 +1500,8 @@ final class _DelayedManifestPublicationIO extends IOOverrides {
   _DelayedManifestPublicationIO(this.tempPath);
   final String tempPath;
   bool delayNextPublication = false;
+  int publicationCount = 0;
+  int flushedWrites = 0;
   final entered = Completer<void>();
   final release = Completer<void>();
   final published = Completer<void>();
@@ -1448,10 +1523,12 @@ final class _DelayedManifestPublicationFile implements File {
     FileMode mode = FileMode.write, Encoding encoding = utf8, bool flush = false,
   }) async {
     await delegate.writeAsString(contents, mode: mode, encoding: encoding, flush: flush);
+    if (flush) io.flushedWrites++;
     return this;
   }
   @override
   Future<File> rename(String newPath) async {
+    io.publicationCount++;
     if (!io.delayNextPublication) return delegate.rename(newPath);
     io.delayNextPublication = false;
     io.entered.complete();

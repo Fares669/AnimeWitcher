@@ -1107,14 +1107,17 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     Curve curve = Curves.easeOutCubic,
   }) {
     final animation = _animation;
+    // No reverse curve is used. Share one transformed progress value and
+    // avoid CurvedAnimation status listeners accumulating across gestures.
+    final progress = animation.drive(CurveTween(curve: curve));
     _scaleAnimation = Tween<double>(
       begin: fromScale,
       end: toScale,
-    ).animate(CurvedAnimation(parent: animation, curve: curve));
+    ).animate(progress);
     _translateAnimation = Tween<ui.Offset>(
       begin: fromTranslate,
       end: toTranslate,
-    ).animate(CurvedAnimation(parent: animation, curve: curve));
+    ).animate(progress);
     animation.duration = duration;
     animation.reset();
     animation.forward();
@@ -1244,28 +1247,36 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     }
   }
 
-  void _setupInitialViewState() {
+  void _ensureTileGrid() {
     final sourceRect = widget.srcRect;
+    if (_tilingEngine.tileMap.isNotEmpty && _tileSourceRect == sourceRect) {
+      return;
+    }
+    if (_tilingEngine.tileMap.isNotEmpty) {
+      _tilingEngine.dispose();
+      _tilingEngine = TilingEngine();
+    }
+    _tileSourceRect = sourceRect;
+    _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
+    _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
+    // A settled distant row still reports geometry, but it does not need
+    // tile descriptors until its owner brings it back into the warm window.
+    if (!widget.retainDecodedTiles && _loadState == LoadState.completed) return;
+    _tilingEngine.initialiseTileMap(
+      sWidth: _sWidth,
+      sHeight: _sHeight,
+      maxTileWidth: 4096.0,
+      maxTileHeight: 4096.0,
+      baseSampleSize: 1,
+      viewWidth: _viewSize.width,
+      viewHeight: _viewSize.height,
+    );
+  }
+
+  void _setupInitialViewState() {
     // Tiles describe raw pixels; rotation, viewport size, and fit change
     // only the painter's transform. Keep both decoded and in-flight tiles.
-    if (_tilingEngine.tileMap.isEmpty || _tileSourceRect != sourceRect) {
-      if (_tilingEngine.tileMap.isNotEmpty) {
-        _tilingEngine.dispose();
-        _tilingEngine = TilingEngine();
-      }
-      _tileSourceRect = sourceRect;
-      _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
-      _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
-      _tilingEngine.initialiseTileMap(
-        sWidth: _sWidth,
-        sHeight: _sHeight,
-        maxTileWidth: 4096.0,
-        maxTileHeight: 4096.0,
-        baseSampleSize: 1,
-        viewWidth: _viewSize.width,
-        viewHeight: _viewSize.height,
-      );
-    }
+    _ensureTileGrid();
 
     final swapsAxes = _swapsSourceAxes;
     final effWidth = (swapsAxes ? _sHeight : _sWidth).toDouble();
@@ -1384,11 +1395,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     // Cancel/rescind outstanding results before clearing their Flutter
     // image handles. The render size and source bounds stay mounted.
     _tileRequestsGeneration++;
-    for (final grid in _tilingEngine.tileMap.values) {
-      for (final tile in grid) {
-        tile.dispose();
-      }
-    }
+    _tilingEngine.dispose();
     _tilesRevision++;
   }
 
@@ -1399,6 +1406,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       return;
     }
 
+    if (_tilingEngine.tileMap.isEmpty) {
+      if (!load) return;
+      _ensureTileGrid();
+    }
     final baseSampleSize = _tilingEngine.fullImageSampleSize;
     // In the reader's single-resolution grid every tile is always visible.
     // Gesture updates without decoding leave that grid unchanged.
@@ -1698,14 +1709,15 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     );
 
     final animation = _animation;
+    final progress = animation.drive(CurveTween(curve: Curves.easeInOutCubic));
     _scaleAnimation = Tween<double>(
       begin: _scale,
       end: targetScale,
-    ).animate(CurvedAnimation(parent: animation, curve: Curves.easeInOutCubic));
+    ).animate(progress);
     _translateAnimation = Tween<ui.Offset>(
       begin: _vTranslate,
       end: targetTranslate,
-    ).animate(CurvedAnimation(parent: animation, curve: Curves.easeInOutCubic));
+    ).animate(progress);
     animation.duration = widget.doubleTapZoomDuration;
     animation.forward(from: 0.0);
   }

@@ -83,14 +83,23 @@ class _MangaViewAllScreenState<T> extends State<MangaViewAllScreen<T>> {
     await future;
     if (!isCurrent()) return;
     setState(() {});
-    // Fill a viewport whose first page is too short to scroll.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (isCurrent()) _onScroll();
-    });
+    // Fill a viewport whose first page is too short to scroll, but leave a
+    // failed request for an explicit retry or pull-to-refresh.
+    if (pager.error == null && pager.hasMore) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isCurrent()) _onScroll();
+      });
+    }
   }
 
   void _onScroll() {
-    if (!mounted || !_scroll.hasClients) return;
+    if (!mounted ||
+        _pager.loading ||
+        _pager.error != null ||
+        !_pager.hasMore ||
+        !_scroll.hasClients) {
+      return;
+    }
     if (_scroll.position.extentAfter < 800) unawaited(_loadMore());
   }
 

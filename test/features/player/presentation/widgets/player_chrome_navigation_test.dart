@@ -3,9 +3,11 @@ import 'dart:collection';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_osd_overlay.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -63,6 +65,24 @@ class _Show extends MultimediaItem {
 
   @override
   final List<Episode> episodes;
+}
+
+class _CountedHeading extends Episode {
+  _CountedHeading(int number, this.rawName)
+    : super(
+        name: rawName,
+        url: 'https://player.test/episode/$number',
+        episode: number,
+      );
+
+  final String rawName;
+  int reads = 0;
+
+  @override
+  String get name {
+    reads++;
+    return rawName;
+  }
 }
 
 class _Controller extends PlayerController {
@@ -123,16 +143,22 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (_) async => null);
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     }
+    final heading = _CountedHeading(998, 'A story begins');
     final rows = [
       for (var i = 1; i <= 1200; i++)
-        Episode(
-          name: 'Episode $i',
-          url: 'https://player.test/episode/$i',
-          episode: i,
-        ),
+        if (i == heading.episode)
+          heading
+        else
+          Episode(
+            name: 'Episode $i',
+            url: 'https://player.test/episode/$i',
+            episode: i,
+          ),
     ];
     final episodes = _CountingEpisodes(rows);
-    final controller = _Controller(_Show(episodes), rows[997]);
+    final controller = _Controller(_Show(episodes), heading);
+    var headingReads = -1;
+    var osdReplacements = 0;
     final player = mk.Player(platformPlayer: _LocalMediaKit());
     try {
       await tester.pumpWidget(
@@ -164,12 +190,39 @@ void main() {
       tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
       await tester.pumpAndSettle();
       expect(episodes.reads, greaterThan(900));
+      expect(find.textContaining('A story begins'), findsOneWidget);
+      final overlay = find.byType(PlayerOSDVolumeOverlay);
+      var previousOSD = tester.widget<PlayerOSDVolumeOverlay>(overlay);
+      final previousHeadingReads = heading.reads;
       var previous = episodes.reads;
       for (var index = 0; index < 20; index++) {
         controller.reportTitle('Synthetic title $index');
         await tester.pump();
+        final currentOSD = tester.widget<PlayerOSDVolumeOverlay>(overlay);
+        if (!identical(currentOSD, previousOSD)) osdReplacements++;
+        previousOSD = currentOSD;
       }
+      headingReads = heading.reads - previousHeadingReads;
+      debugPrint('PLAYBACK0908_OSD_REPLACEMENTS $osdReplacements');
+      debugPrint('PLAYBACK0909_HEADING_READS $headingReads');
       expect(find.text('Synthetic title 19'), findsOneWidget);
+      expect(find.textContaining('A story begins'), findsOneWidget);
+      final gesture = ProviderScope.containerOf(tester.element(controls))
+          .read(playerGestureHandlerProvider.notifier);
+      gesture.showToast('Real overlay update', Icons.settings);
+      await tester.pump();
+      expect(find.text('Real overlay update'), findsOneWidget);
+      gesture.dismissOSD();
+      await tester.pump();
+      expect(find.text('Real overlay update'), findsNothing);
+
+      final revised = _CountedHeading(998, 'A revised story');
+      controller.changeEpisode(revised);
+      controller.reportTitle('Retaining the same url');
+      await tester.pump();
+      expect(find.textContaining('A story begins'), findsNothing);
+      expect(find.textContaining('A revised story'), findsOneWidget);
+      expect(revised.reads, greaterThan(0));
       final total = episodes.reads - previous;
       debugPrint('METRIC playback_chrome_episode_reads=$total');
       expect(total, 0);
@@ -188,5 +241,6 @@ void main() {
       await player.dispose();
     }
     expect(tester.takeException(), isNull);
+    expect((osdReplacements, headingReads), (0, 0));
   });
 }

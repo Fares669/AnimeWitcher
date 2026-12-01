@@ -463,6 +463,23 @@ class _RouteSettings extends PlayerSettingsNotifier {
   Future<PlayerSettings> build() async => const PlayerSettings();
 }
 
+class _CountedChoiceSource extends StreamResult {
+  _CountedChoiceSource({
+    required String url,
+    required this.rawSource,
+    required String quality,
+  }) : super(url: url, source: rawSource, quality: quality);
+
+  final String rawSource;
+  int reads = 0;
+
+  @override
+  String get source {
+    reads++;
+    return rawSource;
+  }
+}
+
 class _RouteController extends PlayerController {
   static const active = StreamResult(
     url: 'https://offline.test/play',
@@ -553,19 +570,19 @@ void _addPlayerRouteTest() {
     await tester.pump();
     expect(controller.reads, 1);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    const alternate = StreamResult(
+    final alternate = _CountedChoiceSource(
       url: 'https://offline.test/mf',
-      source: 'MF (عربي مترجم)',
+      rawSource: 'MF (عربي مترجم)',
       quality: '720p',
     );
-    controller.choices.complete(const [
+    controller.choices.complete([
       alternate,
-      StreamResult(
+      const StreamResult(
         url: 'https://offline.test/pd',
         source: 'PD (عربي مترجم)',
         quality: '1080p',
       ),
-      StreamResult(
+      const StreamResult(
         url: 'https://offline.test/dub',
         source: 'ST (عربي مدبلج)',
         quality: '480p',
@@ -575,6 +592,8 @@ void _addPlayerRouteTest() {
     expect(find.text('PD'), findsOneWidget);
     expect(find.text('MF'), findsOneWidget);
     expect(find.text('ST'), findsNothing);
+    final sourceReads = alternate.reads;
+    debugPrint('PLAYBACK0906_SOURCE_LABEL_READS $sourceReads');
     expect(
       tester.getTopLeft(find.text('PD')).dy,
       lessThan(tester.getTopLeft(find.text('MF')).dy),
@@ -587,5 +606,6 @@ void _addPlayerRouteTest() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+    expect(sourceReads, 2);
   });
 }

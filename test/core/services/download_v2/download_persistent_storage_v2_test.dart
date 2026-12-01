@@ -346,6 +346,51 @@ void main() {
     );
   });
 
+  test('diagnostic presence stays bool while preserving checkpoint decode errors', () async {
+    final ids = [for (var index=0; index<24; index++) 'diagnostic-$index'];
+    // Synthetic opaque stand-in; never an account or actual resume token.
+    final payload = List<String>.filled(8192, 'ZXQ8Qw==').join();
+    for (var index=0; index<ids.length; index++) {
+      final child = task(ids[index], metadata: '{"attemptGeneration":1}');
+      if (index % 4 != 0) await storage.storeResumeData(ResumeData(child, payload));
+      if (index % 3 != 0) await storage.storePausedTask(child);
+    }
+    Future<List<(bool, bool)>> readAll(bool old) async => [
+      for (final id in ids)
+        old ? (
+          await storage.retrieveResumeData(id) != null,
+          await storage.retrievePausedTask(id) != null,
+        ) : (
+          await storage.hasResumeData(id),
+          await storage.hasPausedTask(id),
+        ),
+    ];
+    expect(await readAll(false), await readAll(true));
+    expect(await readAll(false), [
+      for (var i=0; i<ids.length; i++) (i % 4 != 0, i % 3 != 0),
+    ]);
+    final bad=File(p.join(support.path,
+        DownloadPersistentStorageV2.resumeDataPath, 'invalid_diagnostic'));
+    await bad.writeAsString('{}');
+    await expectLater(storage.retrieveResumeData('invalid/diagnostic'), throwsA(isA<TypeError>()));
+    await expectLater(storage.hasResumeData('invalid/diagnostic'), throwsA(isA<TypeError>()));
+
+    if (const bool.fromEnvironment('AW_LANE_BENCH')) {
+      final before=<int>[],after=<int>[];
+      for (var i=-4; i<16; i++) {
+        final old = i % 4 == 0 || i % 4 == 3;
+        final timer=Stopwatch()..start();
+        await readAll(old);
+        if (i>=0) (old ? before : after).add(timer.elapsedMicroseconds);
+      }
+      before.sort(); after.sort();
+      // Ignore the outer message envelope: only the checkpoint reply payload
+      // changes, and deadlines/order remain two sequential calls per range.
+      // ignore: avoid_print
+      print('0409 actual worker 24 checkpoint pairs: 34 typed record payloads (1179648 opaque chars) -> 0; 48 unchanged calls; median µs ${before[before.length~/2]} -> ${after[after.length~/2]}; $before / $after');
+    }
+  });
+
   test('typed worker replies remain independent of other durable reads', () async {
     final original = DownloadTask(
       taskId: 'independent',

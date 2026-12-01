@@ -28,3 +28,16 @@ class PlaybackTimelineLabels {
     return '$shown / $_fullLength';
   }
 }
+
+
+/// The displayed second for fine-grained clock samples. Remaining time needs
+/// only scalar microseconds until a visible second changes.
+int playbackDisplayedSecond(
+  Duration duration,
+  Duration position, {
+  required bool showRemaining,
+}) {
+  if (!showRemaining) return position.inSeconds.abs();
+  final remaining = duration.inMicroseconds - position.inMicroseconds;
+  return remaining <= 0 ? 0 : remaining ~/ Duration.microsecondsPerSecond;
+}

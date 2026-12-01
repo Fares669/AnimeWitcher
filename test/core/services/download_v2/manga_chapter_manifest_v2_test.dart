@@ -9,6 +9,29 @@ import 'package:path/path.dart' as p;
 import '../../../support/manga_image_fixtures.dart';
 
 void main() {
+  test('manifest digest accepts only exactly 64 lowercase hexadecimal units', () {
+    final valid = List<String>.filled(4, '0123456789abcdef').join();
+    final other = <Object>[
+      'F' * 64, 'G' * 64, 'م' * 64, '0' * 63, '9' * 65,
+      '${'a' * 63}\n', '${'a' * 63} ', '${'a' * 63}仔', 0,
+    ];
+    final manifest = MangaChapterManifestV2.fromJson({
+      'version': 1,
+      'mangaId': 'manga',
+      'chapterId': 'chapter',
+      'pageCount': 1 + other.length,
+      'completedIndexes': [0],
+      'isComplete': false,
+      'pageDigests': {
+        '0': valid,
+        for (var index=0; index<other.length; index++)
+          '${index + 1}': other[index],
+      },
+    })!;
+    expect(manifest.pageDigests[0], valid);
+    expect(manifest.pageDigests.values.skip(1), everyElement('invalid'));
+  });
+
   for (final image in tinyMangaImages.entries) {
     test('digest-bearing extensionless ${image.key} page is valid', () async {
       final directory = await Directory.systemTemp.createTemp('aw-image-header-');

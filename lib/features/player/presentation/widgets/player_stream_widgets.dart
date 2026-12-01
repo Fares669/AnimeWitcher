@@ -346,12 +346,11 @@ class _TimelineTimeState extends State<_TimelineTime> {
   late int _second;
   late PlaybackTimelineLabels _labels;
 
-  int _displayedSecond() {
-    final position = _position;
-    if (!widget.showRemaining) return position.inSeconds.abs();
-    final remaining = widget.duration - position;
-    return remaining.isNegative ? 0 : remaining.inSeconds;
-  }
+  int _displayedSecond() => playbackDisplayedSecond(
+    widget.duration,
+    _position,
+    showRemaining: widget.showRemaining,
+  );
 
   void _onSample() {
     final second = _displayedSecond();
