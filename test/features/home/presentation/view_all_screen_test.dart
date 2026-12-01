@@ -29,6 +29,50 @@ MultimediaItem _item(String title, String id) {
 }
 
 void main() {
+  testWidgets('native watch IDs preserve aliases and external URLs', (
+    tester,
+  ) async {
+    MultimediaItem item(String label, String url) =>
+        MultimediaItem(title: label, url: url, posterUrl: '');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ViewAllScreen(
+          title: 'Mixed catalogue',
+          initialMediaList: [
+            item('Native winner', 'https://animewitcher.com/watch/ep-A9_~'),
+            item(
+              'Encoded alias',
+              'https://www.animewitcher.com/watch/%65p-A9_~',
+            ),
+            item(
+              'With query',
+              'https://animewitcher.com/watch/ep-A9_~?episode=2',
+            ),
+            item(
+              'Dots resolved',
+              'https://animewitcher.com/watch/unused/../ep-A9_~',
+            ),
+            item('External original', 'https://elsewhere.test/watch/ep-A9_~'),
+            item(
+              'External variant',
+              'https://elsewhere.test/watch/ep-A9_~?s=2',
+            ),
+          ],
+          category: ViewAllCategory.providerContent,
+          initialHasMore: false,
+          forcePortrait: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Native winner'), findsWidgets);
+    expect(find.text('Encoded alias'), findsNothing);
+    expect(find.text('With query'), findsNothing);
+    expect(find.text('Dots resolved'), findsNothing);
+    expect(find.text('External original'), findsWidgets);
+    expect(find.text('External variant'), findsWidgets);
+  });
+
   testWidgets('changing the View All source ignores an earlier pending page', (
     tester,
   ) async {

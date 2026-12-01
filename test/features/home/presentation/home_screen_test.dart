@@ -13,6 +13,7 @@ import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/latest_episodes_provider.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
@@ -152,6 +153,7 @@ Widget _app({
   int rankingOffset = 10,
   ProviderMediaPage Function(MalRanking)? loadRanking,
   AnimeWitcherProvider? secondarySource,
+  Future<DeviceProfile>? profile,
 }) {
   final source = _FakeHomeSource();
   final storage = MemoryStorageService();
@@ -177,7 +179,9 @@ Widget _app({
               hasMore: withRankings,
             ),
       ),
-      deviceProfileProvider.overrideWith((ref) async => const DeviceProfile()),
+      deviceProfileProvider.overrideWith(
+        (ref) => profile ?? Future.value(const DeviceProfile()),
+      ),
     ],
     child: MaterialApp(
       locale: const Locale('ar'),
@@ -214,6 +218,35 @@ void main() {
 
   tearDown(() {
     VisibilityDetectorController.instance.notifyNow();
+  });
+
+  testWidgets('phone profile discovery keeps the loaded Home hero untouched', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final profile = Completer<DeviceProfile>();
+    await tester.pumpWidget(_app(profile: profile.future));
+    await tester.pump();
+    await tester.pump();
+    final finder = find.byType(HomeHeroCarousel);
+    expect(finder, findsOneWidget);
+    final previous = tester.widget<HomeHeroCarousel>(finder);
+
+    profile.complete(const DeviceProfile());
+    await tester.pump();
+    await tester.pump();
+    final replaced = !identical(
+      tester.widget<HomeHeroCarousel>(finder),
+      previous,
+    );
+    debugPrint('NAV0677 phone_profile_replaced_hero=$replaced');
+    expect(replaced, isFalse);
+    expect(
+      find.descendant(of: finder, matching: find.text('Hero Show')),
+      findsWidgets,
+    );
   });
 
   testWidgets('optional latest episodes follow the active rail and source', (

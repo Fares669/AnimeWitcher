@@ -30,8 +30,11 @@ String normalizeHomeSectionTitle(String title) {
   return folded.toString().trim();
 }
 
-bool isLatestEpisodesSectionTitle(String title) {
-  final normalized = normalizeHomeSectionTitle(title);
+bool isLatestEpisodesSectionTitle(String title) =>
+    isLatestEpisodesNormalizedTitle(normalizeHomeSectionTitle(title));
+
+/// Matches a title already folded by [normalizeHomeSectionTitle].
+bool isLatestEpisodesNormalizedTitle(String normalized) {
   return const [
     'احدث الحلقات',
     'اخر الحلقات',

@@ -7,12 +7,11 @@ enum MangaChapterFilter { all, unread, downloaded }
 /// How many chapters one range of the range menu holds.
 const int mangaChapterRangeSize = 50;
 
-/// The chapters in reading order, lowest number first. A source that leaves
-/// any chapter without a number keeps its own order, reversed when it lists
-/// the newest first, unless [reverseMixedNumbering] is disabled.
-List<MangaChapter> mangaChaptersInReadingOrder(
+enum _ChapterOrder { source, reversed, reversedMixed, sorted }
+
+_ChapterOrder _chapterOrder(
   List<MangaChapter> chapters, {
-  bool reverseMixedNumbering = true,
+  required bool reverseMixedNumbering,
 }) {
   var ascending = true;
   var descending = true;
@@ -26,8 +25,8 @@ List<MangaChapter> mangaChaptersInReadingOrder(
               first != null &&
               last != null &&
               first > last
-          ? chapters.reversed.toList(growable: false)
-          : List<MangaChapter>.of(chapters);
+          ? _ChapterOrder.reversedMixed
+          : _ChapterOrder.source;
     }
     if (previous != null && (ascending || descending)) {
       final order = previous.compareTo(number);
@@ -36,25 +35,59 @@ List<MangaChapter> mangaChaptersInReadingOrder(
     }
     previous = number;
   }
+  if (ascending) return _ChapterOrder.source;
+  if (descending) return _ChapterOrder.reversed;
+  return _ChapterOrder.sorted;
+}
 
-  final ordered = List<MangaChapter>.of(chapters);
-  if (ascending) return ordered;
-  if (descending) {
-    for (
-      var left = 0, right = ordered.length - 1;
-      left < right;
-      left++, right--
-    ) {
-      final first = ordered[left];
-      ordered[left] = ordered[right];
-      ordered[right] = first;
-    }
-    return ordered;
+List<MangaChapter> _sortChapterCopy(List<MangaChapter> chapters) =>
+    List<MangaChapter>.of(chapters)
+      ..sort((a, b) => a.number!.compareTo(b.number!));
+
+/// One scan of a published chapter snapshot. A source-order list or reverse
+/// traversal can be walked directly without copying every chapter reference.
+Iterable<MangaChapter> mangaChapterReadingOrderView(
+  List<MangaChapter> chapters, {
+  bool reverseMixedNumbering = true,
+}) => switch (_chapterOrder(
+  chapters,
+  reverseMixedNumbering: reverseMixedNumbering,
+)) {
+  _ChapterOrder.source => chapters,
+  _ChapterOrder.reversed || _ChapterOrder.reversedMixed => chapters.reversed,
+  _ChapterOrder.sorted => _sortChapterCopy(chapters),
+};
+
+/// A detached reading-order snapshot for callers that retain or index it.
+List<MangaChapter> mangaChaptersInReadingOrder(
+  List<MangaChapter> chapters, {
+  bool reverseMixedNumbering = true,
+}) {
+  final order = _chapterOrder(
+    chapters,
+    reverseMixedNumbering: reverseMixedNumbering,
+  );
+  switch (order) {
+    case _ChapterOrder.source:
+      return List<MangaChapter>.of(chapters);
+    case _ChapterOrder.reversed:
+      final ordered = List<MangaChapter>.of(chapters);
+      for (
+        var left = 0, right = ordered.length - 1;
+        left < right;
+        left++, right--
+      ) {
+        final first = ordered[left];
+        ordered[left] = ordered[right];
+        ordered[right] = first;
+      }
+      return ordered;
+    case _ChapterOrder.reversedMixed:
+      return chapters.reversed.toList(growable: false);
+    case _ChapterOrder.sorted:
+      // Keep the existing comparator and the order of tied editions.
+      return _sortChapterCopy(chapters);
   }
-  // Sorting ties and irregular lists through the old path preserves which
-  // edition comes first for sources with repeated chapter numbers.
-  ordered.sort((a, b) => a.number!.compareTo(b.number!));
-  return ordered;
 }
 
 /// The range menu's groups: consecutive runs of [size] in reading order.

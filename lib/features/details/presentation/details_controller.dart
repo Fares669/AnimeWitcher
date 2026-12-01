@@ -178,6 +178,7 @@ class DetailsController extends _$DetailsController {
   int _loadGeneration = 0;
   int _catalogFilterGeneration = 0;
   bool? _hidesEcchiAtLoad;
+  List<Episode>? _lastPlaybackInput;
 
   @override
   DetailsState build(String itemUrl) {
@@ -225,27 +226,11 @@ class DetailsController extends _$DetailsController {
       unawaited(_reloadFilteredCatalogLists());
     });
 
-    ref.listen(watchHistoryProvider, (prev, next) {
-      final details = state.details.asData?.value;
-      if (details != null) {
-        _processEpisodes(
-          state.episodes.asData?.value ?? details.episodes,
-          details,
-          isInitial: false,
-        );
-      }
-    });
-
-    ref.listen(episodeWatchRevisionProvider, (prev, next) {
-      final details = state.details.asData?.value;
-      if (details != null) {
-        _processEpisodes(
-          state.episodes.asData?.value ?? details.episodes,
-          details,
-          isInitial: false,
-        );
-      }
-    });
+    ref.listen(watchHistoryProvider, (_, _) => _refreshPlaybackTarget());
+    ref.listen(
+      episodeWatchRevisionProvider,
+      (_, _) => _refreshPlaybackTarget(),
+    );
 
     final savedAscending = ref.read(episodeSortAscendingProvider);
 
@@ -1113,12 +1098,48 @@ class DetailsController extends _$DetailsController {
     return loadEpisodesOnDemand(forceReload: true);
   }
 
+  Episode _choosePlaybackTarget(
+    List<Episode> normalizedEpisodes,
+    MultimediaItem item,
+  ) {
+    final repository = ref.read(episodeWatchRepositoryProvider);
+    return detailsPlaybackTarget(
+      detailsPlaybackOrder(normalizedEpisodes),
+      linkedUrl: _linkedEpisodeUrl,
+      isWatched: (episode) => episodeIsWatchedFor(repository, item, episode),
+    );
+  }
+
+  void _refreshPlaybackTarget() {
+    final details = state.details.asData?.value;
+    if (details == null) return;
+    final episodes = state.episodes.asData?.value ?? details.episodes;
+    final normalized = state.seasonMap[1];
+    if (state.isMovie ||
+        details.contentType == MultimediaContentType.movie ||
+        details.contentType == MultimediaContentType.livestream ||
+        normalized == null ||
+        normalized.isEmpty ||
+        !identical(episodes, _lastPlaybackInput)) {
+      _processEpisodes(episodes, details);
+      return;
+    }
+
+    // A watch/history tick doesn't replace the catalog. Keep the published
+    // normalized rows and recompute only the history-dependent next target.
+    final target = _choosePlaybackTarget(normalized, details);
+    if (!identical(target, state.targetEpisode) || state.selectedSeason != 1) {
+      state = state.copyWith(targetEpisode: target, selectedSeason: 1);
+    }
+  }
+
   List<Episode>? _processEpisodes(
     List<Episode>? episodes,
     MultimediaItem contextItem, {
     bool isInitial = false,
   }) {
     if (episodes == null || episodes.isEmpty) {
+      _lastPlaybackInput = null;
       state = state.copyWith(
         isMovie:
             contextItem.contentType == MultimediaContentType.movie ||
@@ -1139,6 +1160,7 @@ class DetailsController extends _$DetailsController {
     // layouts for a fraction of a second while loading.
 
     if (isMovie) {
+      _lastPlaybackInput = null;
       state = state.copyWith(
         isMovie: true,
         seasonMap: {1: episodes},
@@ -1163,21 +1185,13 @@ class DetailsController extends _$DetailsController {
         .toList(growable: false);
 
     final Map<int, List<Episode>> seasonMap = {1: normalizedEpisodes};
-    final episodeWatchRepo = ref.read(episodeWatchRepositoryProvider);
-
-    // Playback uses canonical ascending order, independently of the visible
-    // sort order or the last history position.
-    final orderedEpisodes = detailsPlaybackOrder(
-      normalizedEpisodes,
-      episodeSelectionKey,
-    );
-
-    final targetEpisode = detailsPlaybackTarget(
-      orderedEpisodes,
-      linkedUrl: _linkedEpisodeUrl,
-      isWatched: (episode) =>
-          episodeIsWatchedFor(episodeWatchRepo, contextItem, episode),
-    );
+    final result = normalizedEpisodesChanged ? normalizedEpisodes : episodes;
+    // Some enrichment paths publish their input before processing; the
+    // regular load publishes the returned snapshot instead.
+    _lastPlaybackInput = identical(episodes, state.episodes.asData?.value)
+        ? episodes
+        : result;
+    final targetEpisode = _choosePlaybackTarget(normalizedEpisodes, contextItem);
 
     final selectedDubStatus = isInitial
         ? detailsInitialDubStatus(normalizedEpisodes)
@@ -1190,7 +1204,7 @@ class DetailsController extends _$DetailsController {
       targetEpisode: targetEpisode,
       selectedDubStatus: selectedDubStatus,
     );
-    return normalizedEpisodesChanged ? normalizedEpisodes : episodes;
+    return result;
   }
 
   Future<bool> _canPlayDownloadedWithoutCatalog({

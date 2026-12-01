@@ -334,6 +334,38 @@ const _archiveSeasonNames = <String>['شتاء', 'ربيع', 'صيف', 'خريف
 
 final _archiveSeasonPattern = RegExp(r'^(شتاء|ربيع|صيف|خريف)\s+عام\s+(\d{4})$');
 
+// The native provider generates a fixed Arabic label and four ASCII digits.
+// Leave custom or whitespace-variant labels to the existing parser.
+(int, int)? _archiveSeasonKey(String value) {
+  final canonical = _canonicalArchiveSeasonKey(value);
+  if (canonical != null) return canonical;
+  final match = _archiveSeasonPattern.firstMatch(value);
+  if (match == null) return null;
+  final year = int.tryParse(match.group(2)!);
+  if (year == null) return null;
+  return (_archiveSeasonNames.indexOf(match.group(1)!), year);
+}
+
+(int, int)? _canonicalArchiveSeasonKey(String value) {
+  final digitsStart = value.length - 4;
+  if (digitsStart != 9 && digitsStart != 8) return null;
+  final season = switch (value.codeUnitAt(0)) {
+    0x0634 when digitsStart == 9 && value.startsWith('شتاء عام ') => 0,
+    0x0631 when digitsStart == 9 && value.startsWith('ربيع عام ') => 1,
+    0x0635 when digitsStart == 8 && value.startsWith('صيف عام ') => 2,
+    0x062e when digitsStart == 9 && value.startsWith('خريف عام ') => 3,
+    _ => -1,
+  };
+  if (season < 0) return null;
+  var year = 0;
+  for (var index = digitsStart; index < value.length; index++) {
+    final digit = value.codeUnitAt(index) - 0x30;
+    if (digit < 0 || digit > 9) return null;
+    year = year * 10 + digit;
+  }
+  return (season, year);
+}
+
 class _SeasonArchiveYear {
   _SeasonArchiveYear(this.year, List<String?> seasons)
     : _winter = seasons[0],
@@ -356,11 +388,9 @@ List<_SeasonArchiveYear> _groupArchiveYears(List<String> allSeasons) {
   final grouped = <int, List<String?>>{};
   for (final raw in allSeasons) {
     final value = raw.trim();
-    final match = _archiveSeasonPattern.firstMatch(value);
-    if (match == null) continue;
-    final year = int.tryParse(match.group(2)!);
-    if (year == null) continue;
-    final season = _archiveSeasonNames.indexOf(match.group(1)!);
+    final key = _archiveSeasonKey(value);
+    if (key == null) continue;
+    final (season, year) = key;
     // Preserve the exact supplied label and last occurrence for this slot.
     grouped.putIfAbsent(year, () => List<String?>.filled(4, null))[season] =
         value;

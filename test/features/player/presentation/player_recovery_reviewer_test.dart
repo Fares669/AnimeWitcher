@@ -43,6 +43,7 @@ class _Player extends Fake implements media.Player {
   Duration? nextMediaDuration;
   Duration? staleDurationBeforeReset;
   final opened = <String>[];
+  final openingHeaders = <Map<String, String>?>[];
   Completer<void>? pendingPause;
   Completer<void>? pendingOpen;
   _ReadinessNative? native;
@@ -66,7 +67,9 @@ class _Player extends Fake implements media.Player {
   media.PlatformPlayer? get platform => native;
   @override
   Future<void> open(media.Playable playable, {bool play = true}) async {
-    opened.add((playable as media.Media).uri);
+    final mediaFile = playable as media.Media;
+    opened.add(mediaFile.uri);
+    openingHeaders.add(mediaFile.httpHeaders);
     await native?.open(playable, play: play);
     if (!openEnteredSignal.isCompleted) openEnteredSignal.complete();
     await pendingOpen?.future;
@@ -790,6 +793,64 @@ void main() {
       expect(native.cacheWrites, ['yes']);
     });
   }
+
+  for (final changed in [false, true]) {
+    test('artwork only notifies playback for real changes (changed=$changed)', () async {
+      const originalPoster = 'https://artwork.test/original.png';
+      const changedPoster = 'https://artwork.test/different.png';
+      final first = _episode(1, poster: originalPoster);
+      await startSource(episodes: [first, _episode(2)]);
+      catalog.episodes.single.complete(const []);
+      await flush();
+      final previous = controller.currentState;
+      final states = <PlayerState>[];
+      final observer = container.listen(
+        playerControllerProvider,
+        (_, next) => states.add(next),
+      );
+      addTearDown(observer.close);
+      catalog.artwork.single.complete([
+        _episode(1, poster: changed ? changedPoster : originalPoster),
+      ]);
+      await flush();
+      final current = controller.currentState;
+      expect(
+        current.episodes.first.posterUrl,
+        changed ? changedPoster : originalPoster,
+      );
+      if (changed) {
+        expect(current.episodes, isNot(same(previous.episodes)));
+      } else {
+        expect(current.episodes, same(previous.episodes));
+      }
+      debugPrint(
+        'PLAYBACK0843_ARTWORK_STATE_PUBLICATIONS changed=$changed count=${states.length}',
+      );
+      expect(states, hasLength(changed ? 1 : 0));
+    });
+  }
+
+  test('non-HLS playback sends unchanged headers without proxying', () async {
+    const url = 'https://video.test/fixture.mp4';
+    const headers = {
+      'Cookie': 'fixture=yes',
+      'Referer': 'https://ref.test/fixture',
+      'User-Agent': 'FixturePlayer',
+      'X-Example': 'fixture',
+    };
+    await controller.init(
+      player: player,
+      item: _item([], type: MultimediaContentType.movie),
+      videoUrl: url,
+      selectedSource: StreamResult(
+        url: url,
+        source: 'Selected',
+        headers: headers,
+      ),
+    );
+    expect(player.opened, [url]);
+    expect(player.openingHeaders, [headers]);
+  });
 
   test('adaptive buffering still activates on the second VOD stall', () async {
     await startSource();

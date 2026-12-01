@@ -16,23 +16,29 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
   final Duration Function() getDuration;
   final String Function(Duration) formatDuration;
 
-  String _formatSignedDelta(Duration delta) {
-    final sign = delta.isNegative ? '-' : '+';
-    return '$sign${formatDuration(delta.abs())}';
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(playerGestureHandlerProvider);
-    final handler = ref.read(playerGestureHandlerProvider.notifier);
-    final seekDelta = state.swipeSeekValue != null
-        ? state.swipeSeekValue! -
-              (state.swipeSeekStartValue ?? state.swipeSeekValue!)
-        : Duration.zero;
-    final size = MediaQuery.sizeOf(context);
-    final seekFontSize = size.shortestSide < 600 ? 24.0 : 32.0;
+    final seek = ref.watch(
+      playerGestureHandlerProvider.select((state) {
+        final target = state.swipeSeekValue;
+        if (target == null) return null;
+        final delta = target - (state.swipeSeekStartValue ?? target);
+        // Keep the millisecond target in the gesture handler for the seek.
+        // This label displays only whole seconds and the original sign.
+        return (
+          targetSeconds: target.inSeconds,
+          deltaSeconds: delta.abs().inSeconds,
+          negative: delta.isNegative,
+        );
+      }),
+    );
 
-    if (state.swipeSeekValue != null) {
+    if (seek != null) {
+      final size = MediaQuery.sizeOf(context);
+      final seekFontSize = size.shortestSide < 600 ? 24.0 : 32.0;
+      final target = formatDuration(Duration(seconds: seek.targetSeconds));
+      final delta = formatDuration(Duration(seconds: seek.deltaSeconds));
+      final sign = seek.negative ? '-' : '+';
       return Stack(
         children: [
           Positioned.fill(
@@ -52,7 +58,7 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
                         vertical: 6,
                       ),
                       child: Text(
-                        '${formatDuration(state.swipeSeekValue!)} [${_formatSignedDelta(seekDelta)}]',
+                        '$target [$sign$delta]',
                         maxLines: 1,
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -79,6 +85,8 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
       );
     }
 
+    final state = ref.watch(playerGestureHandlerProvider);
+    final handler = ref.read(playerGestureHandlerProvider.notifier);
     return Stack(
       children: [
         PlayerOsdOverlay(

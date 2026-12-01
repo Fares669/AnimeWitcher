@@ -1780,11 +1780,9 @@ class AnimeWitcherPlayerControlsState
                           SkipSegmentOverlay(
                             focusNode: _skipFocusNode,
                             onActiveSegmentChanged: (active) {
-                              if (mounted) {
-                                setState(() {
-                                  _isSkipActive = active;
-                                });
-                              }
+                              // Only the scrubber's key handler reads this;
+                              // the skip overlay owns its own presentation.
+                              if (mounted) _isSkipActive = active;
                             },
                             player: widget.player,
                             videoViewController: widget.videoViewController,

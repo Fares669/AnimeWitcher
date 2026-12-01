@@ -35,7 +35,7 @@ MangaResumeTarget? mangaResumeTarget(
   MangaReadingProgress? Function(MangaChapter chapter) progressOf,
 ) {
   if (chapters.isEmpty) return null;
-  final ordered = mangaChaptersInReadingOrder(
+  final ordered = mangaChapterReadingOrderView(
     chapters,
     reverseMixedNumbering: false,
   );

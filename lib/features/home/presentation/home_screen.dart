@@ -33,7 +33,6 @@ import '../../../l10n/generated/app_localizations.dart';
 
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
-import 'package:animewitcher/core/extensions/home_section_titles.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 
@@ -87,17 +86,17 @@ class _NoScrollbarBehavior extends ScrollBehavior {
 class _HomeCatalogueLayout {
   _HomeCatalogueLayout(Iterable<String> keys) : keys = keys.toList() {
     for (final title in this.keys) {
-      if (isHiddenHomeRailTitle(title)) continue;
+      final rule = classifyHomeRailTitle(
+        title,
+        checkLatestEpisodes: latestEpisodesIndex < 0,
+        checkMostWatched: mostWatchedIndex < 0,
+      );
+      if (rule.hidden) continue;
       final index = rails.length;
-      final isLatestAdded = isLatestAddedSectionTitle(title);
-      if (latestEpisodesIndex < 0 && isLatestEpisodesSectionTitle(title)) {
-        latestEpisodesIndex = index;
-      }
-      if (mostWatchedIndex < 0 && isMostWatchedAnimationSectionTitle(title)) {
-        mostWatchedIndex = index;
-      }
-      if (latestAddedIndex < 0 && isLatestAdded) latestAddedIndex = index;
-      rails.add((title, isLatestAdded));
+      if (rule.latestEpisodes) latestEpisodesIndex = index;
+      if (rule.mostWatched) mostWatchedIndex = index;
+      if (latestAddedIndex < 0 && rule.latestAdded) latestAddedIndex = index;
+      rails.add((title, rule.latestAdded));
     }
   }
 
@@ -312,12 +311,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final hasContinueWatching = ref.watch(
       continueWatchingProvider.select((items) => items.isNotEmpty),
     );
-    final profile = ref.watch(deviceProfileProvider).asData?.value;
+    final hasLargeDeviceProfile = ref.watch(
+      deviceProfileProvider.select((state) {
+        final profile = state.asData?.value;
+        return profile?.isTv == true || profile?.isLargeScreen == true;
+      }),
+    );
     final isWidescreen =
-        profile?.isTv == true ||
-        context.isTv ||
-        profile?.isLargeScreen == true ||
-        context.isTabletOrLarger;
+        hasLargeDeviceProfile || context.isTv || context.isTabletOrLarger;
 
     final scaffold = AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,

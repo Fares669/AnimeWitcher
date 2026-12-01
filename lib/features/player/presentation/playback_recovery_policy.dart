@@ -71,11 +71,13 @@ class PlaybackRecoveryPolicy {
     return BufferWatchdogStage.none;
   }
 
+  static final _permanentStatus = RegExp(r'\b(401|403|404|410)\b');
+
   /// HTTP 401/403/404/410 and similar "this URL is dead" errors should skip
   /// the reconnect ladder and fail over immediately.
   static bool isPermanentPlaybackError(Object error) {
     final text = error.toString().toLowerCase();
-    if (RegExp(r'\b(401|403|404|410)\b').hasMatch(text)) return true;
+    if (_permanentStatus.hasMatch(text)) return true;
     if (text.contains('unauthorized') ||
         text.contains('forbidden') ||
         text.contains('not found') ||

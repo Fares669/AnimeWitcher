@@ -38,6 +38,44 @@ void main() {
     expect(isNewChaptersHomeSectionTitle('Trending'), isFalse);
   });
 
+  test('classifies a Home rail and keeps earlier matches authoritative', () {
+    const title = 'أحدث الحلقات والانميشن الأكثر مشاهدة';
+    expect(
+      classifyHomeRailTitle(
+        title,
+        checkLatestEpisodes: true,
+        checkMostWatched: true,
+      ),
+      (
+        hidden: false,
+        latestAdded: false,
+        latestEpisodes: true,
+        mostWatched: true,
+      ),
+    );
+    expect(
+      classifyHomeRailTitle(
+        title,
+        checkLatestEpisodes: false,
+        checkMostWatched: false,
+      ),
+      (
+        hidden: false,
+        latestAdded: false,
+        latestEpisodes: false,
+        mostWatched: false,
+      ),
+    );
+    expect(
+      classifyHomeRailTitle(
+        'فصول جديدة',
+        checkLatestEpisodes: true,
+        checkMostWatched: true,
+      ).hidden,
+      isTrue,
+    );
+  });
+
   test('home hides New Chapters and Trending rails only', () {
     final data = <String, List<MultimediaItem>>{
       'Trending': <MultimediaItem>[_item('Hero')],
@@ -49,9 +87,9 @@ void main() {
       'آخر الأعمال المضافة': <MultimediaItem>[_item('Added Show')],
     };
 
-    final visible = visibleHomeRailEntries(
-      data,
-    ).map((entry) => entry.key).toList(growable: false);
+    final visible = visibleHomeRailEntries(data)
+        .map((entry) => entry.key)
+        .toList(growable: false);
 
     expect(visible, <String>['الحلقات الجديدة', 'آخر الأعمال المضافة']);
     expect(homeHeroMovies(data)?.first.title, 'Hero');
@@ -64,9 +102,8 @@ void main() {
     };
 
     expect(homeHeroMovies(data)?.first.title, 'Added Show');
-    expect(
-      visibleHomeRailEntries(data).map((entry) => entry.key),
-      <String>['آخر الأعمال المضافة'],
-    );
+    expect(visibleHomeRailEntries(data).map((entry) => entry.key), <String>[
+      'آخر الأعمال المضافة',
+    ]);
   });
 }

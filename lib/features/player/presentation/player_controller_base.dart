@@ -938,14 +938,19 @@ class PlayerController extends Notifier<PlayerState> {
           updated[i] = episode.copyWith(posterUrl: poster);
         }
       }
-      _item = _item.copyWith(episodes: updated);
+      if (!identical(updated, _item.episodes)) {
+        _item = _item.copyWith(episodes: updated);
+      }
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
       _episode =
           updated.firstWhereOrNull((e) => e.url == _currentProgressUrl) ??
           _episode;
-      // Item/episode equality omits artwork; a new list notifies the drawer.
-      state = state.copyWith(episodes: updated);
+      // Item/episode equality omits artwork; an actual new list notifies
+      // the drawer, but an unchanged metadata response has nothing to publish.
+      if (!identical(updated, state.episodes)) {
+        state = state.copyWith(episodes: updated);
+      }
     }
 
     Future<void> loadCatalog() async {
@@ -2990,9 +2995,11 @@ class PlayerController extends Notifier<PlayerState> {
     final isHlsUrl =
         lowerPlayUrl.contains('.m3u8') ||
         (lowerPlayUrl.contains('/hls/') && !lowerPlayUrl.startsWith('file'));
-    final lowerHdrs = headers.map((k, v) => MapEntry(k.toLowerCase(), v));
-    if (isHlsUrl && lowerHdrs.containsKey('cookie')) {
-      final cookieNames = lowerHdrs['cookie']!
+    final lowerHdrs = isHlsUrl
+        ? headers.map((k, v) => MapEntry(k.toLowerCase(), v))
+        : null;
+    if (lowerHdrs?['cookie'] case final cookie?) {
+      final cookieNames = cookie
           .split(';')
           .map((c) => c.trim().split('=').first.trim())
           .where((s) => s.isNotEmpty)

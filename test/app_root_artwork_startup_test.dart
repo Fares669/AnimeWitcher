@@ -194,6 +194,72 @@ Future<int> _firstArtwork(WidgetTester tester, [String? url]) async {
 }
 
 void main() {
+  testWidgets('optional display configuration cannot hold the first UI', (
+    tester,
+  ) async {
+    final display = Completer<void>();
+    final clock = tester.binding.clock;
+    final start = clock.now();
+    var displayRequests = 0;
+    await tester.pumpWidget(
+      AppRoot.test(
+        _Storage(
+          initDelay: const Duration(milliseconds: 100),
+          probedAt: DateTime.now(),
+        ),
+        _Probe().call,
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Text('Ready app'),
+        ),
+        setupDisplay: () {
+          displayRequests++;
+          return display.future;
+        },
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    final early = find.text('Ready app').evaluate().isNotEmpty;
+    final earlyMs = clock.now().difference(start).inMilliseconds;
+    expect(displayRequests, 1);
+    expect(display.isCompleted, isFalse);
+
+    await tester.pump(const Duration(milliseconds: 650));
+    display.complete();
+    await tester.pump();
+    final afterMs = clock.now().difference(start).inMilliseconds;
+    expect(find.text('Ready app'), findsOneWidget);
+    debugPrint(
+      'NAV0678 display_resolved_ms=$afterMs '
+      'first_app_frame_ms=${early ? earlyMs : afterMs}',
+    );
+    expect(early, isTrue);
+  });
+
+  testWidgets('a rejected optional display request leaves startup usable', (
+    tester,
+  ) async {
+    final display = Completer<void>();
+    await tester.pumpWidget(
+      AppRoot.test(
+        _Storage(probedAt: DateTime.now()),
+        _Probe().call,
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Text('Ready app'),
+        ),
+        setupDisplay: () => display.future,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Ready app'), findsOneWidget);
+    display.completeError(StateError('display channel fixture'));
+    await tester.pump();
+    expect(find.text('Ready app'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   tearDown(() {
     seedMalArtworkReachability(false);
     applyArtworkFallbackEnabled(false);

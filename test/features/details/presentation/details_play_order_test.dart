@@ -18,13 +18,7 @@ void main() {
       episode(3, season: 2),
     ];
 
-    expect(
-      detailsPlaybackOrder(
-        episodes,
-        (_) => throw StateError('Ordered episodes do not need tie-breaking'),
-      ),
-      same(episodes),
-    );
+    expect(detailsPlaybackOrder(episodes), same(episodes));
   });
 
   test('sorts a copy for descending and tied catalogs', () {
@@ -34,10 +28,36 @@ void main() {
     final raw1b = episode(1, url: 'a');
     final episodes = [season2, raw2, raw1a, raw1b];
 
-    final ordered = detailsPlaybackOrder(episodes, (episode) => episode.url);
+    final ordered = detailsPlaybackOrder(episodes);
 
     expect(ordered, orderedEquals([raw1b, raw1a, raw2, season2]));
     expect(episodes, orderedEquals([season2, raw2, raw1a, raw1b]));
+  });
+
+  test('matches the serialized selection key for mixed dub and URL ties', () {
+    final randomOrder = [
+      for (var i = 0; i < 160; i++)
+        Episode(
+          name: 'Episode $i',
+          season: i % 2 + 1,
+          episode: i % 5,
+          dubStatus: DubStatus.values[i % 3],
+          url: '${i % 7}|عنوان/${i % 9}',
+        ),
+    ];
+    String key(Episode e) =>
+        [e.season, e.episode, e.dubStatus.name, e.url].join('|');
+    final expected = [...randomOrder]
+      ..sort((a, b) {
+        final s = a.season.compareTo(b.season);
+        if (s != 0) return s;
+        final n = a.episode.compareTo(b.episode);
+        return n != 0 ? n : key(a).compareTo(key(b));
+      });
+    final actual = detailsPlaybackOrder(randomOrder);
+    for (var i = 0; i < expected.length; i++) {
+      expect(actual[i], same(expected[i]));
+    }
   });
 
   test('only defaults to subtitles for a regular mixed-language catalog', () {

@@ -346,6 +346,56 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  testWidgets('skip prompts update without rebuilding player chrome', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller(
+      segments: [
+        SkipSegment(startTime: 2, endTime: 4, type: SkipType.intro),
+        SkipSegment(startTime: 5, endTime: 6, type: SkipType.recap),
+      ],
+    );
+    try {
+      await _mount(tester, player, controller);
+      final previousHook = debugOnRebuildDirtyWidget;
+      var chromeBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previousHook?.call(element, builtOnce);
+        if (element.widget is AnimeWitcherPlayerControls) chromeBuilds++;
+      };
+      try {
+        for (final (ms, type) in [
+          (2000, SkipType.intro),
+          (4000, null),
+          (5000, SkipType.recap),
+          (6000, null),
+        ]) {
+          source.tick(ms);
+          await tester.idle();
+          await tester.pumpAndSettle();
+          final button = find.byType(SkipPill);
+          if (type == null) {
+            expect(button, findsNothing);
+          } else {
+            expect(
+              tester.widget<SkipPill>(button).key,
+              ValueKey('skip_${type.name}'),
+            );
+          }
+        }
+        debugPrint('PLAYBACK0840_CHROME_BUILDS $chromeBuilds');
+        expect(chromeBuilds, 0);
+      } finally {
+        debugOnRebuildDirtyWidget = previousHook;
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('only the transport that shows buffering rebuilds for it', (
     tester,
   ) async {

@@ -116,8 +116,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }
     final chapters = source
         .where(
-          (chapter) =>
-              !repository.isChapterRead(chapter.mangaId, chapter.id),
+          (chapter) => !repository.isChapterRead(chapter.mangaId, chapter.id),
         )
         .toList(growable: false);
     _unread = (
@@ -353,8 +352,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                     () {
                       final read = ranges[i]
                           .where(
-                            (c) =>
-                                repository.isChapterRead(c.mangaId, c.id),
+                            (c) => repository.isChapterRead(c.mangaId, c.id),
                           )
                           .length;
                       if (read == ranges[i].length) {
@@ -752,29 +750,53 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
   }
 
-  Widget? _downloadAction(
-    BuildContext context,
-    MangaChapter chapter,
-    Map<String, DownloadProgressData> progressById,
-  ) {
+  Widget? _chapterDownloadAction(BuildContext context, MangaChapter chapter) {
     if (widget.onDownload == null) return null;
-    DownloadProgressData? data;
-    var progressIdentity = chapter.url;
-    final mangaId = chapter.mangaId.trim();
-    if (progressById.isNotEmpty &&
-        mangaId.isNotEmpty &&
-        chapter.id.trim().isNotEmpty) {
-      final logicalId = logicalDownloadIdForMangaChapter(
-        mangaId: mangaId,
-        chapterId: chapter.id,
-      ).value;
-      data = progressById[logicalId];
-      if (data != null) progressIdentity = logicalId;
+    final completed = _completedDownloads.completed(chapter);
+    if (completed != null) {
+      return _downloadAction(context, chapter, completedDownload: completed);
     }
-    data ??= progressById[chapter.url];
 
-    final completedDownload = _completedDownloads.completed(chapter);
-    final status = data?.status;
+    late final String? logicalId =
+        chapter.mangaId.trim().isNotEmpty && chapter.id.trim().isNotEmpty
+        ? logicalDownloadIdForMangaChapter(
+            mangaId: chapter.mangaId.trim(),
+            chapterId: chapter.id,
+          ).value
+        : null;
+
+    // Live progress affects this action, not the chapter row's reading state
+    // or the other chapters. Ignore unrelated downloads and byte-only ticks.
+    return Consumer(
+      builder: (context, ref, _) {
+        final action = ref.watch(
+          downloadProgressProvider.select((map) {
+            if (map.isEmpty) return null;
+            final id = logicalId;
+            final logical = id == null ? null : map[id];
+            final identity = logical != null ? id! : chapter.url;
+            final data = logical ?? map[identity];
+            return data == null
+                ? null
+                : (
+                    identity: identity,
+                    status: data.status,
+                    progress: data.progress,
+                  );
+          }),
+        );
+        return _downloadAction(context, chapter, action: action);
+      },
+    );
+  }
+
+  Widget _downloadAction(
+    BuildContext context,
+    MangaChapter chapter, {
+    DownloadItem? completedDownload,
+    ({String identity, TaskStatus status, double progress})? action,
+  }) {
+    final status = action?.status;
     final active =
         status == TaskStatus.running ||
         status == TaskStatus.enqueued ||
@@ -792,11 +814,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       );
     }
 
-    if (data != null && active) {
+    if (action != null && active) {
       void showProgress() => DownloadProgressDialog.show(
         context,
         chapter.displayName,
-        progressIdentity,
+        action.identity,
       );
 
       if (status == TaskStatus.paused) {
@@ -810,7 +832,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           ),
         );
       }
-      final value = data.progress.clamp(0.0, 1.0);
+      final value = action.progress.clamp(0.0, 1.0);
       return EpisodeActionChip(
         tooltip: 'جارٍ تنزيل الفصل',
         onPressed: showProgress,
@@ -848,7 +870,9 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   Widget build(BuildContext context) {
     final readingRevision = ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
-    final progressById = ref.watch(downloadProgressProvider);
+    final progressById = _filter == MangaChapterFilter.downloaded
+        ? ref.watch(downloadProgressProvider)
+        : const <String, DownloadProgressData>{};
     final l10n = AppLocalizations.of(context);
 
     final ascending = ref.watch(episodeSortAscendingProvider);
@@ -909,7 +933,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         publishedLabel: publishedLabel,
         selected: _selectedChapterIds.contains(chapter.id),
         selecting: _selecting,
-        action: _downloadAction(context, chapter, progressById),
+        action: _chapterDownloadAction(context, chapter),
         onLongPress: () => _beginSelection(chapter),
         onTap: () {
           if (_selecting) {

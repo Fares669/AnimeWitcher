@@ -194,6 +194,7 @@ class _IosKeyboardEdgeSwipeDismissState
 class AppRoot extends StatefulWidget {
   const AppRoot({super.key})
     : _storage = null,
+      _setupDisplay = null,
       _probeArtwork = probeMalArtworkUnreachable,
       _application = const MyApp();
 
@@ -203,9 +204,11 @@ class AppRoot extends StatefulWidget {
     this._probeArtwork,
     this._application, {
     super.key,
-  });
+    Future<void> Function()? setupDisplay,
+  }) : _setupDisplay = setupDisplay;
 
   final StorageService? _storage;
+  final Future<void> Function()? _setupDisplay;
   final Future<bool?> Function({required Duration timeout}) _probeArtwork;
   final Widget _application;
 
@@ -230,13 +233,20 @@ class _AppRootState extends State<AppRoot> {
     final started = Stopwatch()..start();
     appDiagnostics.record('app.storage.init.start');
     try {
-      await Future.wait([
-        _storageService.init(),
-        if (Platform.isAndroid)
-          FlutterDisplayMode.setHighRefreshRate().catchError((Object e) {
+      final storageReady = _storageService.init();
+      final setupDisplay =
+          widget._setupDisplay ??
+          (Platform.isAndroid ? FlutterDisplayMode.setHighRefreshRate : null);
+      if (setupDisplay != null) {
+        // Request the preferred Android mode, but a delayed display service
+        // must not hold startup once storage and artwork settings are ready.
+        unawaited(
+          Future<void>.sync(setupDisplay).catchError((Object e) {
             if (kDebugMode) debugPrint("Error setting high refresh rate: $e");
           }),
-      ]);
+        );
+      }
+      await storageReady;
       if (!mounted) return;
 
       // Image widgets read the artwork quality switch directly, so publish it

@@ -3,12 +3,9 @@ import '../../../core/utils/episode_label.dart';
 
 /// The canonical order used to choose the next episode to play, independent
 /// of the viewer's sort direction. A strictly ordered catalog needs no copy.
-/// Retain the prior sort path for duplicate episode numbers because those
-/// need the provider-specific selection-key tie break.
-List<Episode> detailsPlaybackOrder(
-  List<Episode> episodes,
-  String Function(Episode) selectionKey,
-) {
+/// Equal season/episode numbers use the same dub/URL ordering as the
+/// selection key without repeatedly allocating or splitting key strings.
+List<Episode> detailsPlaybackOrder(List<Episode> episodes) {
   for (var index = 1; index < episodes.length; index++) {
     final previous = episodes[index - 1];
     final current = episodes[index];
@@ -20,9 +17,10 @@ List<Episode> detailsPlaybackOrder(
       final season = left.season.compareTo(right.season);
       if (season != 0) return season;
       final episode = left.episode.compareTo(right.episode);
-      return episode != 0
-          ? episode
-          : selectionKey(left).compareTo(selectionKey(right));
+      if (episode != 0) return episode;
+      // The three DubStatus names are mutually prefix-free.
+      final dub = left.dubStatus.name.compareTo(right.dubStatus.name);
+      return dub != 0 ? dub : left.url.compareTo(right.url);
     });
   }
   return episodes;

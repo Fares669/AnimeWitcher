@@ -11,6 +11,7 @@ import '../../../core/account/animewitcher_title_report.dart';
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/theme/app_theme.dart';
@@ -44,6 +45,41 @@ import 'widgets/manga_chapter_list.dart';
 import 'widgets/manga_genre_chips.dart';
 import 'widgets/manga_information_section.dart';
 import 'widgets/manga_reference_section.dart';
+
+// A video row never owns a manga chapter, even when its URLs happen to
+// overlap. Keep the complete manga subsequence for the batch/alias index;
+// video progress must not rebuild the chapter list or its reading rows.
+final class _ChapterDownloadSnapshot {
+  const _ChapterDownloadSnapshot(this.rows);
+
+  factory _ChapterDownloadSnapshot.from(List<DownloadItem>? downloads) {
+    List<DownloadItem>? rows;
+    for (final item in downloads ?? const <DownloadItem>[]) {
+      if (item.mediaKind == DownloadMediaKind.mangaChapter) {
+        (rows ??= <DownloadItem>[]).add(item);
+      }
+    }
+    return rows == null
+        ? const _ChapterDownloadSnapshot(<DownloadItem>[])
+        : _ChapterDownloadSnapshot(rows);
+  }
+
+  final List<DownloadItem> rows;
+
+  @override
+  bool operator ==(Object other) {
+    if (other is! _ChapterDownloadSnapshot || rows.length != other.rows.length) {
+      return false;
+    }
+    for (var i = 0; i < rows.length; i++) {
+      if (!identical(rows[i], other.rows[i])) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hashAll(rows.map(identityHashCode));
+}
 
 /// Reading a long series is independent of download progress and the rest of
 /// the details screen. Re-project only when the chapter list or reading state
@@ -787,9 +823,11 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                     }
                     setState(() => _chapterSelectionBar = bar);
                   },
-                  downloads:
-                      chapterRef.watch(downloadsProvider).value ??
-                      const <DownloadItem>[],
+                  downloads: chapterRef.watch(
+                    downloadsProvider.select(
+                      (state) => _ChapterDownloadSnapshot.from(state.value),
+                    ),
+                  ).rows,
                   onDeleteDownload: (download) => unawaited(
                     confirmAndRemoveDownload(context, ref, download),
                   ),

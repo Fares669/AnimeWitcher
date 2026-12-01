@@ -151,6 +151,15 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   String _itemKey(MultimediaItem item) {
     final url = item.url.trim();
     if (url.isNotEmpty) {
+      // The native catalogue emits a plain first-party watch URL per card.
+      // Avoid parsing and splitting it. Unusual syntax still goes through
+      // Uri so case, encoding and path normalization keep their old meaning.
+      const nativeWatch = 'https://animewitcher.com/watch/';
+      if (url.startsWith(nativeWatch) &&
+          url.length > nativeWatch.length &&
+          _hasPlainWatchId(url, nativeWatch.length)) {
+        return 'animewitcher:watch:${url.substring(nativeWatch.length)}';
+      }
       final uri = Uri.tryParse(url);
       if (uri != null &&
           (uri.host == 'animewitcher.com' ||
@@ -162,6 +171,22 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       return url;
     }
     return '${item.id}|${item.title}|${item.posterUrl}';
+  }
+
+  static bool _hasPlainWatchId(String url, int start) {
+    for (var index = start; index < url.length; index++) {
+      final unit = url.codeUnitAt(index);
+      if ((unit >= 0x30 && unit <= 0x39) ||
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x61 && unit <= 0x7a) ||
+          unit == 0x2d ||
+          unit == 0x5f ||
+          unit == 0x7e) {
+        continue;
+      }
+      return false;
+    }
+    return true;
   }
 
   Future<void> _loadNextProviderPage() async {

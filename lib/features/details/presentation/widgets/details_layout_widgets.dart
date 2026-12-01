@@ -11,6 +11,8 @@ import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 
+import '../../../library/presentation/history_provider.dart';
+
 import '../details_controller.dart';
 
 import 'episode_card.dart';
@@ -235,6 +237,8 @@ String detailsPlayActionLabel(
   required String itemUrl,
 }) {
   final l10n = AppLocalizations.of(context)!;
+  // The target may be unchanged when its saved playback position changes.
+  ref.watch(watchHistoryProvider);
   final historyRepo = ref.watch(historyRepositoryProvider);
   final targetEpisode = ref.watch(
     detailsControllerProvider(itemUrl).select((s) => s.targetEpisode),

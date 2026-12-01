@@ -473,6 +473,55 @@ void main() {
     expect(container.read(details).targetEpisode?.url, 'episode://2');
   });
 
+  test('Details watch ticks preserve catalog rows and update playback target', () async {
+    final storage = _Storage();
+    final account = AnimeWitcherAccountService(
+      storage: storage,
+      secureStorage: SecureTokenStorage(storage),
+    );
+    final repository = _WatchReconciliation(storage, account);
+    final container = ProviderContainer(
+      overrides: [
+        episodeSortAscendingProvider.overrideWith(_AscendingSort.new),
+        storageServiceProvider.overrideWithValue(storage),
+        downloadsProvider.overrideWith(_EmptyDownloads.new),
+        watchHistoryProvider.overrideWith(_EmptyHistory.new),
+        episodeWatchRepositoryProvider.overrideWithValue(repository),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final item = MultimediaItem(
+      title: 'Season normalization, watch and playback',
+      url: 'https://example.test/actual-watch-ticks',
+      posterUrl: '',
+      provider: 'Local',
+      contentType: MultimediaContentType.anime,
+      episodes: [
+        for (var i = 1; i <= 1600; i++)
+          Episode(name: 'Episode $i', url: 'episode://$i', episode: i, season: 2),
+      ],
+    );
+    final provider = detailsControllerProvider(item.url);
+    addTearDown(container.listen(provider, (_, _) {}).close);
+    await container.read(provider.notifier).loadDetails(item);
+    final original = container.read(provider).seasonMap[1]!;
+    expect(original.where((e) => e.season != 1), isEmpty);
+
+    var replacements = 0;
+    for (var tick = 0; tick < 8; tick++) {
+      repository.firstWatched = tick.isEven;
+      container.read(episodeWatchRevisionProvider.notifier).bump();
+      final next = container.read(provider);
+      if (!identical(next.seasonMap[1], original)) replacements++;
+      expect(next.targetEpisode?.episode, tick.isEven ? 2 : 1);
+      expect(next.seasonMap[1]!.length, original.length);
+    }
+    debugPrint('DETAILS0174 normalized episode snapshots replaced=$replacements');
+    const baseline = bool.fromEnvironment('AW_CYCLE0174_STOCK');
+    expect(replacements, baseline ? 8 : 0);
+  });
+
   test('movie details also defer episodes until explicitly opened', () async {
     final provider = _Provider();
     final container = ProviderContainer(

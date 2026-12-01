@@ -40,6 +40,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../../support/memory_storage_service.dart';
 
 final class _Storage extends MemoryStorageService {
+  int playPosition = 0;
   @override
   Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async =>
       const <String, Map<String, dynamic>>{};
@@ -60,7 +61,7 @@ final class _Storage extends MemoryStorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) => 0;
+  }) => playPosition;
 
   @override
   int getEpisodeDuration(
@@ -68,7 +69,7 @@ final class _Storage extends MemoryStorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) => 0;
+  }) => playPosition == 0 ? 0 : 90000;
 }
 
 final class _EmptyLibrary extends Library {
@@ -183,6 +184,8 @@ final class _ProjectionFiles extends DownloadedFiles {
 final class _ProjectionHistory extends WatchHistory {
   @override
   List<HistoryItem> build() => const [];
+  void publish(HistoryItem item) => state = [item];
+
 }
 
 final class _ProjectionSort extends EpisodeSortAscendingNotifier {
@@ -318,7 +321,62 @@ Future<void> _tapProjection(WidgetTester tester, Finder button) async {
   await tester.pumpAndSettle();
 }
 
+final class _StableProgressDetails extends _ReadyDetailsController {
+  _StableProgressDetails(super.item);
+
+  @override
+  DetailsState build(String itemUrl) =>
+      super.build(itemUrl).copyWith(targetEpisode: item.episodes!.first);
+}
+
 void main() {
+  testWidgets('Details play controls update when the target row is unchanged', (
+    tester,
+  ) async {
+    final item = _projectionItem();
+    final storage = _Storage();
+    final controller = _StableProgressDetails(item);
+    final history = _ProjectionHistory();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        detailsControllerProvider(item.url).overrideWith(() => controller),
+        watchHistoryProvider.overrideWith(() => history),
+      ],
+    );
+    addTearDown(container.dispose);
+    final provider = detailsControllerProvider(item.url);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              children: [
+                DetailsHeroPlayPill(item: item, details: item, itemUrl: item.url),
+                DetailsActionButtons(item: item, details: item, itemUrl: item.url),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('تشغيل'), findsNWidgets(2));
+    final prior = container.read(provider);
+    storage.playPosition = 45000;
+    history.publish(
+      HistoryItem(item: item, position: 45000, duration: 90000, timestamp: 1),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(provider), same(prior));
+    expect(find.textContaining('استئناف'), findsNWidgets(2));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+  });
+
   for (final wide in [false, true]) {
     testWidgets(
       'Details isolates other series downloads on ${wide ? 'desktop' : 'phone'}',
