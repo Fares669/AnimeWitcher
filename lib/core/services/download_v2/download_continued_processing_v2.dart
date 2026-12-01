@@ -431,6 +431,8 @@ final class IosDownloadContinuedProcessingObserverV2
   bool _deferSystemRequestUntilForeground = false;
   bool _disposed = false;
   String? _nativeQueueSignature;
+  String? _lastEpisodeDisplayPath;
+  String? _lastEpisodeDisplayName;
 
   @override
   Future<void> observe(
@@ -443,10 +445,15 @@ final class IosDownloadContinuedProcessingObserverV2
     final pending = _pendingObservations[key];
     // One newest sample per logical item, so a slow native ACK cannot make
     // deletion wait for a timeout for every obsolete progress observation.
-    _pendingObservations[key] = _PendingContinuedEntryV2(
-      _ContinuedEntryV2(record, snapshot),
-      [...?pending?.waiters, result],
-    );
+    final entry = _ContinuedEntryV2(record, snapshot);
+    if (pending == null) {
+      _pendingObservations[key] = _PendingContinuedEntryV2(entry, [result]);
+    } else {
+      // The pending list is private and is removed before a drain awaits
+      // platform work. Keep arrival order without recopying its backlog.
+      pending.entry = entry;
+      pending.waiters.add(result);
+    }
     if (!_drainingObservations) {
       _drainingObservations = true;
       _tail = Future<void>.microtask(_drainObservations);
@@ -826,27 +833,30 @@ final class IosDownloadContinuedProcessingObserverV2
           ? name.substring(0, name.length - suffix.length)
           : name;
     }
-    final name = p.basenameWithoutExtension(record.destinationPath).trim();
-    return name.isEmpty ? 'Download' : name;
+    final destination = record.destinationPath;
+    if (_lastEpisodeDisplayPath == destination) return _lastEpisodeDisplayName!;
+    final name = p.basenameWithoutExtension(destination).trim();
+    _lastEpisodeDisplayPath = destination;
+    return _lastEpisodeDisplayName = name.isEmpty ? 'Download' : name;
   }
 
   void _sampleMangaBandwidth() {
     if (_disposed) return;
-    final active = _outstanding.values
-        .where(_isPackageOwnedActive)
-        .toList(growable: false);
-    if (!active.any((entry) =>
-        entry.record.mediaKind == DownloadMediaKind.mangaChapter)) return;
-
+    _ContinuedEntryV2? current;
+    var hasActiveManga = false;
+    var episodeSpeed = 0.0;
+    for (final entry in _outstanding.values) {
+      if (!_isPackageOwnedActive(entry)) continue;
+      current ??= entry;
+      if (entry.record.mediaKind == DownloadMediaKind.mangaChapter) {
+        hasActiveManga = true;
+      } else {
+        episodeSpeed += _speedBytesPerSecond(entry.snapshot);
+      }
+    }
+    if (!hasActiveManga) return;
     _lastMangaSpeedBytesPerSecond = _mangaBandwidth.sample();
-    final totalSpeed = _lastMangaSpeedBytesPerSecond +
-        active
-            .where((entry) =>
-                entry.record.mediaKind != DownloadMediaKind.mangaChapter)
-            .fold<double>(
-              0,
-              (sum, entry) => sum + _speedBytesPerSecond(entry.snapshot),
-            );
+    final totalSpeed = _lastMangaSpeedBytesPerSecond + episodeSpeed;
 
     final summary = downloadSessionSummaryNotifier.value;
     if (summary.isActive) {
@@ -858,8 +868,7 @@ final class IosDownloadContinuedProcessingObserverV2
     }
 
     // The system task gets exactly the same one-second session measurement.
-    if (_sessionActive && active.isNotEmpty) {
-      final current = active.first;
+    if (_sessionActive && current != null) {
       final snapshot = current.snapshot;
       final totalBytes = snapshot.totalBytes ??
           current.record.expectedBytes ?? -1;
@@ -899,6 +908,8 @@ final class IosDownloadContinuedProcessingObserverV2
     _deferSystemRequestUntilForeground = false;
     _sessionActive = false;
     _nativeQueueSignature = null;
+    _lastEpisodeDisplayPath = null;
+    _lastEpisodeDisplayName = null;
     _sessionMembers.clear();
     _completedMembers.clear();
     _outstanding.clear();
@@ -923,8 +934,8 @@ final class _ContinuedEntryV2 {
 }
 
 final class _PendingContinuedEntryV2 {
-  const _PendingContinuedEntryV2(this.entry, this.waiters);
+  _PendingContinuedEntryV2(this.entry, this.waiters);
 
-  final _ContinuedEntryV2 entry;
+  _ContinuedEntryV2 entry;
   final List<Completer<void>> waiters;
 }

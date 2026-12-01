@@ -134,7 +134,12 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   Future<void> _applySearch(String raw) async {
     final query = raw.trim();
-    if (query == _activeQuery && _catalog.isNotEmpty) return;
+    if (query == _activeQuery &&
+        (_catalog.isNotEmpty || (query.isNotEmpty && _searching))) {
+      // Submitting the field again must not restart its pending search.
+      // An empty or failed settled response can still be explicitly retried.
+      return;
+    }
     _activeQuery = query;
     if (_tabController.index != 0) {
       _tabController.animateTo(0);

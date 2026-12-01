@@ -340,6 +340,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       _rangeMembers.clear();
       _narrowed = null;
       _unread = null;
+      _downloaded = null;
     }
   }
 
@@ -382,12 +383,42 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   /// search does, rather than jumping to one chapter.
   void _search(String raw) => setState(() => _query = raw);
 
-  bool _isDownloaded(
-    MangaChapter chapter,
+  ({
+    List<MangaChapter> source,
+    MangaChapterDownloadIndex completed,
     _ChapterProgressMembership progress,
-  ) =>
-      _completedDownloads.completed(chapter) != null ||
-      progress.contains(chapter);
+    List<MangaChapter> chapters,
+  })?
+  _downloaded;
+
+  List<MangaChapter> _downloadedChapters(
+    List<MangaChapter> source,
+    _ChapterProgressMembership progress,
+  ) {
+    final completed = _completedDownloads;
+    final cached = _downloaded;
+    if (cached != null &&
+        identical(cached.source, source) &&
+        identical(cached.completed, completed) &&
+        (identical(cached.progress, progress) || cached.progress == progress)) {
+      return cached.chapters;
+    }
+    final chapters = _completedRows.isEmpty && progress.complete.isEmpty
+        ? const <MangaChapter>[]
+        : [
+            for (final chapter in source)
+              if (completed.completed(chapter) != null ||
+                  progress.contains(chapter))
+                chapter,
+          ];
+    _downloaded = (
+      source: source,
+      completed: completed,
+      progress: progress,
+      chapters: chapters,
+    );
+    return chapters;
+  }
 
   List<int> _rangeReadCounts(
     List<List<MangaChapter>> ranges,
@@ -1015,6 +1046,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         : null;
     final narrowed = _chaptersForRangeAndQuery(range);
     if (_filter != MangaChapterFilter.unread) _unread = null;
+    if (_filter != MangaChapterFilter.downloaded) _downloaded = null;
     final chapters = switch (_filter) {
       MangaChapterFilter.all => narrowed,
       MangaChapterFilter.unread => _unreadChapters(
@@ -1022,10 +1054,10 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         repository,
         readingRevision,
       ),
-      MangaChapterFilter.downloaded =>
-        narrowed
-            .where((chapter) => _isDownloaded(chapter, downloadedProgress))
-            .toList(growable: false),
+      MangaChapterFilter.downloaded => _downloadedChapters(
+        narrowed,
+        downloadedProgress,
+      ),
     };
     // Slivers need random access to individual displayed rows, not a
     // second list holding all the same references just to reverse them.

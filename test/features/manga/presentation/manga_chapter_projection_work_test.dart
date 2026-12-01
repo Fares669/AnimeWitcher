@@ -64,6 +64,9 @@ final _progress =
 class _Sort extends EpisodeSortAscendingNotifier {
   @override
   bool build() => true;
+
+  @override
+  void setAscending(bool value) => state = value;
 }
 
 Future<_Progress> _mount(
@@ -107,6 +110,37 @@ Future<void> _downloaded(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Manga downloaded filter reuses membership across sort flips', (
+    tester,
+  ) async {
+    final chapters = _CountedChapterList(1600);
+    final first = chapters.first;
+    final last = chapters.last;
+    final progress = await _mount(tester, chapters);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(MangaChapterList)),
+    );
+    final sort = scope.read(episodeSortAscendingProvider.notifier);
+    progress.publish({first.url: _status(TaskStatus.complete)});
+    await _downloaded(tester);
+    expect(_row(1), findsOneWidget);
+    expect(_row(1600), findsNothing);
+    chapters.reads = 0;
+    for (var tick = 1; tick <= 8; tick++) {
+      sort.setAscending(tick.isEven);
+      await tester.pump();
+      expect(_row(1), findsOneWidget);
+      expect(_row(1600), findsNothing);
+    }
+    print('DETAILS0226 downloaded membership source reads=${chapters.reads}');
+    const stock = bool.fromEnvironment('AW_CYCLE0226_STOCK');
+    expect(chapters.reads, stock ? 12800 : 0);
+    progress.publish({last.url: _status(TaskStatus.complete)});
+    await tester.pumpAndSettle();
+    expect(_row(1), findsNothing);
+    expect(_row(1600), findsOneWidget);
+  });
+
   testWidgets('Manga downloaded filter avoids absent canonical chapter keys', (
     tester,
   ) async {

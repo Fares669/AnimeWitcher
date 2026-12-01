@@ -13,6 +13,7 @@ import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/utils/offset_pager.dart';
+import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
@@ -31,7 +32,8 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
     with SingleTickerProviderStateMixin {
   late Future<_SeasonsBootstrap> _bootstrapFuture;
   late final TabController _tabController;
-  int _reloadGeneration = 0;
+  final _bootstrapGeneration = RequestGeneration();
+  int get _reloadGeneration => _bootstrapGeneration.current;
   bool _hidesEcchiAtLoad = false;
 
   @override
@@ -43,6 +45,7 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
 
   @override
   void dispose() {
+    _bootstrapGeneration.begin();
     _tabController.dispose();
     super.dispose();
   }
@@ -53,6 +56,8 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
   }
 
   Future<_SeasonsBootstrap> _loadBootstrap() async {
+    final generationScope = _bootstrapGeneration;
+    final generation = generationScope.begin();
     final provider = _readCatalogProvider();
     _hidesEcchiAtLoad =
         provider is AnimeWitcherNativeProvider &&
@@ -61,13 +66,17 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
       throw StateError('Season catalog provider is unavailable');
     }
     final config = await provider.getSeasonConfig();
-    return _SeasonsBootstrap(provider: provider, config: config);
+    return _SeasonsBootstrap(
+      provider: provider,
+      config: config,
+      generationScope: generationScope,
+      generation: generation,
+    );
   }
 
   Future<void> _refreshSeasons({bool waitForArchive = false}) async {
     final future = _loadBootstrap();
     setState(() {
-      _reloadGeneration++;
       _bootstrapFuture = future;
     });
     final data = await future;
@@ -285,12 +294,21 @@ class _SeasonsLoadingBody extends StatelessWidget {
 class _SeasonsBootstrap {
   final AnimeWitcherProvider provider;
   final ProviderSeasonConfig config;
+  final RequestGeneration generationScope;
+  final int generation;
+
   // Parse and sort the archive once per config/provider generation, only
   // when Archive is opened. Tab visits can rebuild without scanning it again.
   late final Future<List<_SeasonArchiveYear>> allSeasons = _loadArchive();
 
-  Future<List<_SeasonArchiveYear>> _loadArchive() async =>
-      _groupArchiveYears(await provider.getAllSeasons());
+  Future<List<_SeasonArchiveYear>> _loadArchive() async {
+    final labels = await provider.getAllSeasons();
+    // Refresh or source changes can supersede an in-flight archive without
+    // invalidating the provider's cache. Skip the retired UI projection.
+    return generationScope.isCurrent(generation)
+        ? _groupArchiveYears(labels)
+        : const [];
+  }
 
   // Retain cheap paging/scroll data, not entire trees of offscreen cards.
   final _catalogs = <int, _SeasonCatalog>{};
@@ -298,7 +316,12 @@ class _SeasonsBootstrap {
   _SeasonCatalog catalog(int tab, String season) =>
       _catalogs.putIfAbsent(tab, () => _SeasonCatalog(provider, season));
 
-  _SeasonsBootstrap({required this.provider, required this.config});
+  _SeasonsBootstrap({
+    required this.provider,
+    required this.config,
+    required this.generationScope,
+    required this.generation,
+  });
 }
 
 class _SeasonTabs extends StatelessWidget {

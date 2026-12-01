@@ -62,26 +62,35 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
       }
       return;
     }
-    final future = pager.loadNext(
-      (offset) => provider
-          .getUpcomingPage(offset: offset)
-          .then(
-            (page) => (
-              items: page.items,
-              nextOffset: page.nextOffset,
-              hasMore: page.hasMore,
-            ),
-          ),
-    );
+    bool isCurrent() => mounted && identical(pager, _pager);
+    final future = pager.loadNext((offset) async {
+      final page = await provider.getUpcomingPage(offset: offset);
+      if (!isCurrent()) {
+        // A refresh replaced this cursor. Do not iterate or retain its
+        // response once it can no longer reach the screen.
+        return (
+          items: const <MultimediaItem>[],
+          nextOffset: offset,
+          hasMore: false,
+        );
+      }
+      return (
+        items: page.items,
+        nextOffset: page.nextOffset,
+        hasMore: page.hasMore,
+      );
+    });
     setState(() {});
     await future;
-    if (mounted && identical(pager, _pager)) setState(() {});
+    if (isCurrent()) setState(() {});
   }
 
   Future<void> _refresh() async {
     _hidesEcchiAtLoad = null;
+    final retired = _pager;
     setState(() {
       _pager = OffsetPager<MultimediaItem>(keyOf: multimediaItemPageKey);
+      retired.reset();
     });
     await _loadNext();
   }

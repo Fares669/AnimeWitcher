@@ -36,7 +36,6 @@ class MangaMinSubsamplingImage extends StatelessWidget {
   final int retryEpoch;
 
   Widget _failedView(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => onLoadSettled());
     return SizedBox(
       height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
       child: Center(
@@ -66,6 +65,9 @@ class MangaMinSubsamplingImage extends StatelessWidget {
       zoomEnabled: false,
       quickScaleEnabled: false,
       onImageLoaded: onImageLoaded,
+      // A failure is an event for this source, not a side effect of every
+      // retry-widget redraw. The renderer already de-duplicates the source.
+      onError: (_) => onLoadSettled(),
       loadStateChanged: (state) => switch (state.loadState) {
         LoadState.loading => MangaReaderPageLoadingPlaceholder(
           progress: mangaReaderChunkProgress(state.loadingProgress),

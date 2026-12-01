@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
@@ -88,6 +90,60 @@ Widget _app(
 
 void main() {
   group('ranges and go-to', () {
+    test(
+      'descending chapter groups never require a full temporary catalog',
+      () {
+        final rows = <MangaChapter>[
+          for (var n = 1603; n >= 1; n--) _chapter(n),
+        ];
+        final mixed = [
+          ...rows.take(731),
+          const MangaChapter(
+            id: 'special',
+            mangaId: 'm1',
+            url: 'https://example.test/special',
+            name: 'Special',
+          ),
+          ...rows.skip(731),
+        ];
+        final copies = <int>[];
+        runZoned(
+          () {
+            final normal = mangaChapterRanges(rows);
+            final special = mangaChapterRanges(mixed, size: 37);
+            expect(normal.length, 33);
+            expect(normal.last.length, 3);
+            expect(special.last.length, 13);
+            final flatNormal = normal.expand((group) => group).toList();
+            final flatMixed = special.expand((group) => group).toList();
+            for (var i = 0; i < rows.length; i++) {
+              expect(flatNormal[i], same(rows[rows.length - 1 - i]));
+            }
+            for (var i = 0; i < mixed.length; i++) {
+              expect(flatMixed[i], same(mixed[mixed.length - 1 - i]));
+            }
+            final original = rows.last;
+            normal.first[0] = _chapter(8000);
+            expect(rows.last, same(original));
+          },
+          zoneSpecification: ZoneSpecification(
+            print: (self, parent, zone, line) {
+              const prefix = 'DETAILS0224_RANGE_TEMP_REFS=';
+              if (line.startsWith(prefix)) {
+                copies.add(int.parse(line.substring(prefix.length)));
+              }
+            },
+          ),
+        );
+        if (const bool.fromEnvironment('AW_CYCLE0224_INSTRUMENTED')) {
+          final count = copies.fold<int>(0, (a, b) => a + b);
+          print('DETAILS0224 temporary descending catalog refs=$count');
+          const stock = bool.fromEnvironment('AW_CYCLE0224_STOCK');
+          expect(count, stock ? 3207 : 0);
+        }
+      },
+    );
+
     test('ranges run in reading order, fifty at a time', () {
       final ranges = mangaChapterRanges(_many);
       expect(ranges, hasLength(3));

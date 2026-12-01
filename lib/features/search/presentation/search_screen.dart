@@ -503,24 +503,33 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return _buildMobileLayout(context);
   }
 
-  Widget _buildMobileSearchActionGroup(BuildContext context) {
-    final activeFilters = ref.watch(searchProviderFiltersProvider);
-    final domain = ref.watch(searchDomainProvider);
-    final capabilities = domain.capabilities;
+  Widget _buildMobileSearchActionGroup(
+    BuildContext context,
+    WidgetRef actionRef,
+  ) {
+    final capabilities = actionRef.watch(searchDomainProvider).capabilities;
+    final settings = actionRef.watch(
+      searchProviderFiltersProvider.select(
+        (filters) => (
+          sort: filters.sort,
+          count: capabilities.showFilter ? filters.count : 0,
+        ),
+      ),
+    );
 
     return SearchActionButtons(
       showSort: capabilities.showSort,
       // The sheet also picks the category, so it is always there.
       showFilter: true,
-      filterCount: capabilities.showFilter ? activeFilters.count : 0,
+      filterCount: settings.count,
       isFilterLoading: _isLoadingProviderFilters,
-      sortValue: activeFilters.sort,
+      sortValue: settings.sort,
       sortItems: _searchSortMenuItems(context),
       onSortSelected: _setSearchSort,
-      sortIcon: _sortMenuIcon(activeFilters.sort),
-      sortSystemImage: _sortMenuSystemImage(activeFilters.sort),
+      sortIcon: _sortMenuIcon(settings.sort),
+      sortSystemImage: _sortMenuSystemImage(settings.sort),
       sortTooltip:
-          '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: ${_sortLabel(context, activeFilters.sort)}',
+          '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: ${_sortLabel(context, settings.sort)}',
       filterTooltip: appText(context, english: 'Filters', arabic: 'الفلاتر'),
       // Match the library filter's theme accent.
       tintColor: Theme.of(context).colorScheme.primary,
@@ -529,16 +538,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildMobileSearchField(BuildContext context) {
+  Widget _buildMobileSearchField(
+    BuildContext context,
+    WidgetRef fieldRef,
+    TextDirection fieldDirection,
+  ) {
     final theme = Theme.of(context);
-    final fieldDirection = Directionality.of(context);
     final searchPlaceholder = searchDomainHint(
       context,
-      ref.watch(searchDomainProvider),
+      fieldRef.watch(searchDomainProvider),
     );
     // Only whether a search is running: watching the whole results state
     // rebuilt the field with every page of results that came in.
-    final searching = ref.watch(
+    final searching = fieldRef.watch(
       searchPagedResultsProvider.select((state) => state.isLoading),
     );
 
@@ -591,6 +603,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       MediaQuery.sizeOf(context).shortestSide < 600;
 
   Widget _buildMobileLayout(BuildContext context) {
+    final fieldDirection = Directionality.of(context);
     final usePersistentGlass = appleUsesPersistentLiquidGlassHeader;
     // Results of a search are on screen: back returns to the search page.
     final searched = ref.watch(
@@ -600,14 +613,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // The chips ride in the bar rather than below it, so they stay put while
     // the results scroll under both.
     final capabilities = ref.watch(searchDomainProvider).capabilities;
-    final activeFilterCount = capabilities.showFilter
-        ? ref.watch(searchProviderFiltersProvider).count
-        : 0;
+    final hasFilterChips =
+        capabilities.showFilter &&
+        ref.watch(
+          searchProviderFiltersProvider.select((filters) => filters.count > 0),
+        );
     const chipsHeight = 44.0;
     final barExtent =
         MediaQuery.paddingOf(context).top +
         kToolbarHeight +
-        (activeFilterCount > 0 ? chipsHeight : 0);
+        (hasFilterChips ? chipsHeight : 0);
 
     final scaffold = Scaffold(
       // Nothing is painted behind the bar: the results show through it as
@@ -620,13 +635,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         elevation: 0,
         scrolledUnderElevation: 0,
         flexibleSpace: const AppProgressiveHeaderBackdrop(),
-        bottom: activeFilterCount == 0
+        bottom: !hasFilterChips
             ? null
             : PreferredSize(
                 preferredSize: const Size.fromHeight(chipsHeight),
-                child: _ActiveSearchFilterChips(
-                  filters: ref.watch(searchProviderFiltersProvider),
-                  onRemove: _removeSearchFilter,
+                child: Consumer(
+                  builder: (context, chipRef, _) => _ActiveSearchFilterChips(
+                    filters: chipRef.watch(searchProviderFiltersProvider),
+                    onRemove: _removeSearchFilter,
+                  ),
                 ),
               ),
         automaticallyImplyLeading: false,
@@ -647,9 +664,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 )
               else
                 const AppSideMenuButton(padding: EdgeInsets.only(right: 8)),
-              Expanded(child: _buildMobileSearchField(context)),
+              Expanded(
+                child: Consumer(
+                  // Result loading changes the field suffix, not the AppBar,
+                  // filter chips or the menu controls around it.
+                  builder: (context, fieldRef, _) => _buildMobileSearchField(
+                    context,
+                    fieldRef,
+                    fieldDirection,
+                  ),
+                ),
+              ),
               const SizedBox(width: 2),
-              _buildMobileSearchActionGroup(context),
+              Consumer(
+                builder: (context, actionRef, _) =>
+                    _buildMobileSearchActionGroup(context, actionRef),
+              ),
               // Details pins its iOS toolbar 34pt from the trailing edge.
               // AppBar already contributes 12pt of title spacing, so reserve
               // the remaining 22pt here to put Search on the same coordinate.

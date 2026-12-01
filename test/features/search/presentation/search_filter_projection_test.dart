@@ -9,6 +9,8 @@ import 'package:animewitcher/features/home/presentation/widgets/provider_search_
 import 'package:animewitcher/features/search/presentation/search_domain.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
 import 'package:animewitcher/features/search/presentation/search_screen.dart';
+import 'package:animewitcher/features/search/presentation/widgets/search_action_buttons.dart';
+import 'package:animewitcher/shared/widgets/app_search_field.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -28,6 +30,13 @@ class _LocalAnime extends WitanimeProvider {
       });
 
   int optionsLoads = 0;
+  Completer<ProviderMediaPage>? holdNextPage;
+  int pageLoads = 0;
+  static const emptyPage = ProviderMediaPage(
+    items: [],
+    nextOffset: 0,
+    hasMore: false,
+  );
 
   Future<ProviderSearchFilterOptions> rawOptions() =>
       super.getSearchFilterOptions();
@@ -45,7 +54,12 @@ class _LocalAnime extends WitanimeProvider {
     int offset = 0,
     int limit = 30,
     CancelToken? cancelToken,
-  }) async => const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
+  }) async {
+    pageLoads++;
+    final pending = holdNextPage;
+    holdNextPage = null;
+    return pending == null ? emptyPage : await pending.future;
+  }
 }
 
 class _LocalManga extends _LocalAnime {
@@ -82,6 +96,128 @@ class _Extensions extends ExtensionManager {
 }
 
 void main() {
+  testWidgets(
+    'phone filter selections keep the AppBar and badge when unchanged',
+    (tester) async {
+      final oldPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(() {
+        tester.view.reset();
+        debugDefaultTargetPlatformOverride = oldPlatform;
+      });
+      final anime = _LocalAnime();
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          extensionManagerProvider.overrideWith(() => _Extensions([anime])),
+          activeProviderProvider.overrideWithValue(anime),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final prefs = container.read(searchProviderFiltersProvider.notifier);
+      void genres(Set<String> values, {String sort = 'name_asc'}) {
+        prefs.set(ProviderSearchFilters(genres: values, sort: sort));
+      }
+
+      genres({'أكشن رقم صفر'});
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SearchScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fieldFinder = find.byType(AppSearchField);
+      final actionFinder = find.byType(SearchActionButtons);
+      final appBarFinder = find.byType(AppBar);
+      final baselineAppBar = tester.widget<AppBar>(appBarFinder);
+      final baselineField = tester.widget<AppSearchField>(fieldFinder);
+      final baselineActions = tester.widget<SearchActionButtons>(actionFinder);
+      expect(baselineAppBar.bottom, isNotNull);
+      expect(baselineActions.filterCount, 1);
+
+      final initialPageLoads = anime.pageLoads;
+      var fieldUpdates = 0;
+      var actionUpdates = 0;
+      var appBarUpdates = 0;
+      var field = baselineField;
+      var actions = baselineActions;
+      var appBar = baselineAppBar;
+      var label = 'أكشن رقم صفر';
+      for (var i = 1; i <= 6; i++) {
+        final nextLabel = 'خيال رقم $i';
+        genres({nextLabel});
+        await tester.pumpAndSettle();
+        final currentField = tester.widget<AppSearchField>(fieldFinder);
+        final currentActions = tester.widget<SearchActionButtons>(actionFinder);
+        final currentAppBar = tester.widget<AppBar>(appBarFinder);
+        if (!identical(field, currentField)) fieldUpdates++;
+        if (!identical(actions, currentActions)) actionUpdates++;
+        if (!identical(appBar, currentAppBar)) appBarUpdates++;
+        field = currentField;
+        actions = currentActions;
+        appBar = currentAppBar;
+        expect(find.text(label), findsNothing);
+        expect(find.text(nextLabel), findsOneWidget);
+        expect(actions.filterCount, 1);
+        expect(actions.sortValue, 'name_asc');
+        label = nextLabel;
+      }
+      debugPrint(
+        'NAV0747 filter_replacements=6 field=$fieldUpdates actions=$actionUpdates app_bar=$appBarUpdates',
+      );
+      expect((actionUpdates, appBarUpdates), (0, 0));
+      expect(anime.pageLoads, initialPageLoads + 6);
+      expect(field.controller, same(baselineField.controller));
+      expect(field.focusNode, same(baselineField.focusNode));
+      expect(field.textDirection, TextDirection.rtl);
+
+      final initialHeight = appBar.preferredSize.height;
+      final pending = Completer<ProviderMediaPage>();
+      anime.holdNextPage = pending;
+      genres({label, 'مغامرات'}, sort: 'rating');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        tester.widget<AppSearchField>(fieldFinder).suffixIcon,
+        isA<Padding>(),
+      );
+      expect(tester.widget<AppBar>(appBarFinder), same(appBar));
+      expect(tester.widget<SearchActionButtons>(actionFinder).filterCount, 2);
+      expect(
+        tester.widget<SearchActionButtons>(actionFinder).sortValue,
+        'rating',
+      );
+      expect(
+        tester.widget<AppBar>(appBarFinder).preferredSize.height,
+        initialHeight,
+      );
+      pending.complete(_LocalAnime.emptyPage);
+      await tester.pumpAndSettle();
+      expect(tester.widget<AppSearchField>(fieldFinder).suffixIcon, isNull);
+      expect(tester.widget<AppBar>(appBarFinder), same(appBar));
+
+      genres({});
+      await tester.pumpAndSettle();
+      expect(tester.widget<AppBar>(appBarFinder).bottom, isNull);
+      expect(tester.widget<SearchActionButtons>(actionFinder).filterCount, 0);
+      expect(find.text(label), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('Search filter badge, Reset and Apply use only offered choices', (
     tester,
   ) async {

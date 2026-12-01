@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,9 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/features/characters/presentation/character_card.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:dio/dio.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/characters/presentation/characters_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
@@ -121,7 +125,93 @@ class _FavoriteFixture extends AnimeWitcherAccountService {
   }
 }
 
+class _SlowCharacterSearch extends AnimeWitcherNativeProvider {
+  _SlowCharacterSearch(StorageService storage)
+    : super(Dio(), SettingsRepository(storage));
+
+  final queries = <String>[];
+  final pending = <Completer<AnimeWitcherCharacterPage>>[];
+  final catalogPages = <int>[];
+
+  @override
+  Future<AnimeWitcherCharacterPage> getCharactersPage({
+    int page = 0,
+    int hitsPerPage = animeWitcherCharacterBrowseHitsPerPage,
+  }) async {
+    catalogPages.add(page);
+    return AnimeWitcherCharacterPage(items: [], page: page, hasMore: false);
+  }
+
+  @override
+  Future<AnimeWitcherCharacterPage> searchCharacters(String query) {
+    queries.add(query);
+    final deferred = Completer<AnimeWitcherCharacterPage>();
+    pending.add(deferred);
+    return deferred.future;
+  }
+}
+
 void main() {
+  testWidgets('Characters joins repeated submissions of its pending search', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final storage = MemoryStorageService();
+    final source = _SlowCharacterSearch(storage);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountControllerProvider.overrideWith(
+            _SignedOutAccount.new,
+          ),
+          extensionManagerProvider.overrideWithValue([source]),
+          activeProviderProvider.overrideWithValue(source),
+        ],
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: CharactersScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    await tester.enterText(field, '  ناروتو  ');
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(source.queries, ['ناروتو']);
+    for (var i = 0; i < 3; i++) {
+      await tester.showKeyboard(field);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    debugPrint(
+      'NAV0752 matching_submissions=4 search_requests=${source.queries.length} catalog_requests=${source.catalogPages.length}',
+    );
+    expect(source.queries, ['ناروتو']);
+    expect(source.catalogPages, [0]);
+
+    source.pending.single.completeError(StateError('fixture offline'));
+    await tester.pumpAndSettle();
+    await tester.showKeyboard(field);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    expect(source.queries, ['ناروتو', 'ناروتو']);
+    source.pending.last.complete(
+      const AnimeWitcherCharacterPage(
+        items: [AnimeWitcherCharacterHit(id: '1', name: 'ناروتو أوتشيها')],
+        page: 0,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('ناروتو أوتشيها'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'favorite Characters keeps its rendered grid on non-session account changes',
     (tester) async {

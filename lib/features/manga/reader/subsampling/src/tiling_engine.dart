@@ -60,10 +60,8 @@ class TilingEngine {
     required double viewWidth,
     required double viewHeight,
   }) {
-    // Clears the old grid
+    // The map stays with this engine; dispose clears every retired grid.
     dispose();
-
-    tileMap = {};
     fullImageSampleSize = baseSampleSize;
     int sampleSize = fullImageSampleSize;
 
@@ -102,7 +100,7 @@ class TilingEngine {
 
   /// Updates visibility and loads tiles.
   /// Keeps loaded tiles visible without disposing them on scroll to ensure 0 FFI overhead during panning.
-  void refreshRequiredTiles({
+  bool refreshRequiredTiles({
     required double scale,
     required ui.Offset vTranslate,
     required ui.Size viewSize,
@@ -110,19 +108,23 @@ class TilingEngine {
     required int sWidth,
     required int sHeight,
     required int targetSampleSize,
-    required void Function(Tile tile) loadTileCallback,
+    required void Function(Tile tile)? loadTileCallback,
   }) {
     _detailSampleSize = targetSampleSize == fullImageSampleSize
         ? null
         : targetSampleSize;
+    var targetHasTiles = false;
+    var targetComplete = true;
     for (final entry in tileMap.entries) {
       final tiles = entry.value;
 
       for (final tile in tiles) {
         if (tile.sampleSize == targetSampleSize) {
+          targetHasTiles = true;
           tile.visible = true;
-          if (!tile.loading && tile.image == null) {
-            loadTileCallback(tile);
+          if (tile.image == null) {
+            targetComplete = false;
+            if (!tile.loading) loadTileCallback?.call(tile);
           }
         } else if (tile.sampleSize != fullImageSampleSize) {
           tile.visible = false;
@@ -130,6 +132,7 @@ class TilingEngine {
         }
       }
     }
+    return targetHasTiles && targetComplete;
   }
 
   /// Determines if the base layer is completely loaded

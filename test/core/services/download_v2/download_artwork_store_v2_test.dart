@@ -26,6 +26,60 @@ void main() {
     fetchBytes: fetchBytes ?? (_) async => throw StateError('offline'),
   );
 
+  test('cached artwork stat keeps exact type, size and image header selection', () async {
+    const max = 1024;
+    final good = await File('${root.path}/cached.png').writeAsBytes(tinyMangaPng);
+    final empty = await File('${root.path}/empty.img').create();
+    final tooLong = await File('${root.path}/limit.png')
+        .writeAsBytes([...tinyMangaPng, ...List<int>.filled(max, 1)]);
+    final invalid = await File('${root.path}/bad.png').writeAsString('<html>offline</html>');
+    final missing = File('${root.path}/missing.png');
+    expect(await matchesDownloadArtworkCacheFile(good, max), isTrue);
+    for (final rejected in [empty, tooLong, invalid, missing, File(root.path)]) {
+      expect(await matchesDownloadArtworkCacheFile(rejected, max), isFalse);
+    }
+    if (!Platform.isWindows) {
+      final linked = await Link('${root.path}/alias.png').create(good.path);
+      final dangling = await Link('${root.path}/broken.png').create(missing.path);
+      expect(await matchesDownloadArtworkCacheFile(File(linked.path), max), isTrue);
+      expect(await matchesDownloadArtworkCacheFile(File(dangling.path), max), isFalse);
+    }
+  });
+
+  test('artwork observation still separates capture generations, completion, and deletion', () async {
+    final art = store();
+    var reads = 0;
+    final observer = DownloadArtworkObserverV2(store: art, sourceFor: (_) async {
+      reads++;
+      return const DownloadArtworkSourceV2();
+    });
+    addTearDown(observer.dispose);
+    final row = LogicalDownloadRecordV2(
+      schemaVersion: kLogicalDownloadSchemaVersionV2, logicalId: const DownloadLogicalId('episode:7:1'),
+      mediaId: 'show', unitKey: 'ep', variantKey: 'sub', generation: 1,
+      taskId: 'episode-g1', intent: DownloadUserIntent.active,
+      destinationPath: 'unused', sourceDescriptor: const {}, updatedAtMillis: 0,
+    );
+    Future<void> run(LogicalDownloadRecordV2 record, DownloadTransportStatus status) =>
+        observer.observe(record, DownloadTransportSnapshot(
+          taskId: record.taskId, status: status, progress: .5,
+        ));
+    for (var i=0; i<10; i++) {
+      await run(row, DownloadTransportStatus.running);
+    }
+    expect(reads, 1);
+    final next = row.copyWith(generation: 2, taskId: 'episode-g2');
+    await run(next, DownloadTransportStatus.running);
+    expect(reads, 2);
+    final complete = next.copyWith(completedAtMillis: 1);
+    await run(complete, DownloadTransportStatus.complete);
+    await run(complete, DownloadTransportStatus.complete);
+    expect(reads, 3);
+    await art.delete(row.logicalId.value);
+    await run(complete, DownloadTransportStatus.complete);
+    expect(reads, 4);
+  });
+
   test('logical copies survive cache eviction and restart; deleting one retains the other poster', () async {
     final cache = await File('${root.path}/cache.img')
         .writeAsBytes(tinyMangaPng);

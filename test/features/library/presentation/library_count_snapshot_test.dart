@@ -216,14 +216,22 @@ class _ActiveCatalog extends ActiveProvider {
 
 class _WitanimeAccount extends Fake implements WitanimeAccountService {
   bool signedIn = true;
+  int authReads = 0;
   @override
-  bool get isSignedIn => signedIn;
+  bool get isSignedIn {
+    authReads++;
+    return signedIn;
+  }
 }
 
 class _Anime3rbAccount extends Fake implements Anime3rbAccountService {
   bool signedIn = true;
+  int authReads = 0;
   @override
-  bool get isSignedIn => signedIn;
+  bool get isSignedIn {
+    authReads++;
+    return signedIn;
+  }
 }
 
 class _WitanimeLibrary extends ChangeNotifier
@@ -842,7 +850,9 @@ void main() {
     }); // Both shelves belong to signed-in Witanime, not the Hive box.
     expect(storage.batchedReads, 0);
     expect(storage.boundedReads, 0);
+    witAccount.authReads = 0;
     var view = library.categoryCounts(witanimeAnime: true);
+    final witanimeBatchReads = witAccount.authReads;
     expect(view, _individualCounts(library, witanimeAnime: true));
     expect(view[anime]!.length, 4);
     expect(view[anime]![watching], 41);
@@ -856,11 +866,21 @@ void main() {
             throw StateError('network forbidden'),
       ),
     );
+    arAccount.authReads = 0;
     view = library.categoryCounts(witanimeAnime: false);
+    final anime3rbBatchReads = arAccount.authReads;
     expect(view, _individualCounts(library));
     expect(view[anime]!.length, 6);
     expect(view[anime]![watching], 51);
     expect(view[manga]![watching], 1);
+    debugPrint(
+      'NAV0750 witanime_auth_reads=$witanimeBatchReads anime3rb_auth_reads=$anime3rbBatchReads',
+    );
+    expect((witanimeBatchReads, anime3rbBatchReads), (1, 1));
+    expect(library.categoryCountsFor(anime, [watching, completed]), {
+      watching: 50 + watching.index,
+      completed: 50 + completed.index,
+    });
     storage.resetWork();
     expect(library.itemsForSearchShelves(anime, [watching, completed]), {
       watching: <MultimediaItem>[],

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -37,7 +38,124 @@ class _HangingProvider extends AnimeWitcherNativeProvider {
   }
 }
 
+class _PagedUpcoming extends AnimeWitcherNativeProvider {
+  _PagedUpcoming(this.packageName)
+    : super(Dio(), SettingsRepository(_MemoryStorage()));
+  @override
+  final String packageName;
+  final offsets = <int>[];
+  final requests = <Completer<ProviderMediaPage>>[];
+
+  @override
+  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) {
+    offsets.add(offset);
+    final operation = Completer<ProviderMediaPage>();
+    requests.add(operation);
+    return operation.future;
+  }
+}
+
+class _UpcomingSelection extends ActiveProvider {
+  _UpcomingSelection(this.initial);
+  final AnimeWitcherProvider initial;
+  @override
+  AnimeWitcherProvider? build() => initial;
+  void choose(AnimeWitcherProvider value) => state = value;
+}
+
+class _CountedUpcoming extends ListBase<MultimediaItem> {
+  _CountedUpcoming(this.items);
+  final List<MultimediaItem> items;
+  int reads = 0;
+
+  @override
+  int get length => items.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only provider list');
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return items[index];
+  }
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only provider list');
+}
+
+MultimediaItem _upcomingItem(String id) => MultimediaItem(
+  title: id,
+  url: 'https://fixture.invalid/$id',
+  posterUrl: '',
+);
+
 void main() {
+  testWidgets('Coming Soon does not index a superseded source page', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final retired = _PagedUpcoming('fixture.upcoming.retired');
+    final replacement = _PagedUpcoming('fixture.upcoming.replacement');
+    final selected = _UpcomingSelection(retired);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [activeProviderProvider.overrideWith(() => selected)],
+        child: const MaterialApp(home: ComingSoonScreen()),
+      ),
+    );
+    expect(retired.offsets, [0]);
+    retired.requests.first.complete(
+      ProviderMediaPage(
+        items: [
+          for (var index = 0; index < 30; index++)
+            _upcomingItem('old-card-$index'),
+        ],
+        nextOffset: 30,
+        hasMore: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('old-card-0'), findsWidgets);
+    final scroll = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pump();
+    expect(retired.offsets, [0, 30]);
+    selected.choose(replacement);
+    await tester.pump();
+    expect(replacement.offsets, [0]);
+
+    replacement.requests.single.complete(
+      ProviderMediaPage(
+        items: [_upcomingItem('new-sole-article')],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('new-sole-article'), findsWidgets);
+    final stale = _CountedUpcoming([
+      for (var index = 0; index < 30; index++)
+        _upcomingItem('retired-card-$index'),
+    ]);
+    retired.requests.last.complete(
+      ProviderMediaPage(items: stale, nextOffset: 60, hasMore: false),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('retired-card-0'), findsNothing);
+    expect(find.text('new-sole-article'), findsWidgets);
+    expect(retired.offsets, [0, 30]);
+    expect(replacement.offsets, [0]);
+    debugPrint(
+      'NAV0749 stale_rows=${stale.reads} old_requests=${retired.offsets.length} new_requests=${replacement.offsets.length}',
+    );
+    expect(stale.reads, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('coming soon renders its loading state in the first frame', (
     tester,
   ) async {

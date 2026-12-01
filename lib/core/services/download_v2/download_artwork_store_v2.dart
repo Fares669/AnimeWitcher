@@ -490,11 +490,9 @@ final class DownloadArtworkStoreV2 {
                     .getFileFromCache(url)
                     .timeout(const Duration(seconds: 1)))
                 ?.file;
-        if (file != null &&
-            await file.exists() &&
-            await file.length() <= _maxBytes &&
-            await isMangaPageImageV2(file))
+        if (file != null && await matchesDownloadArtworkCacheFile(file, _maxBytes)) {
           return file;
+        }
       } catch (_) {}
     }
     return null;
@@ -534,6 +532,16 @@ final class DownloadArtworkStoreV2 {
 }
 
 final downloadArtworkStoreV2 = DownloadArtworkStoreV2();
+
+/// Check a shared Flutter-cache candidate. Like the former exists/length
+/// reads, this follows a cached alias; the later staging copy still refuses
+/// symlinks before publishing anything to the owned download artwork store.
+Future<bool> matchesDownloadArtworkCacheFile(File file, int maximumBytes) async {
+  final stat = await file.stat();
+  return stat.type == FileSystemEntityType.file &&
+      stat.size <= maximumBytes &&
+      await isMangaPageImageV2(file);
+}
 
 Future<void> deleteDownloadArtworkV2(
   String logicalId, {
@@ -596,6 +604,8 @@ final class DownloadArtworkSourceV2 {
   final String? legacyTaskId;
 }
 
+typedef _ArtworkObservationKey = (String logicalId, int generation, int epoch, bool complete);
+
 /// Capture is independent of screen lifetime and never delays a video slot.
 /// Metadata is read once on first active and once on completed/recovered state.
 final class DownloadArtworkObserverV2
@@ -612,9 +622,9 @@ final class DownloadArtworkObserverV2
   final Future<DownloadArtworkSourceV2?> Function(LogicalDownloadRecordV2)
   _sourceFor;
   final DownloadArtworkStoreV2 _store;
-  final Set<String> _seen = <String>{};
+  final _seen = <_ArtworkObservationKey>{};
   final DateTime Function() _now;
-  final Map<String, DateTime> _retryAfter = {};
+  final _retryAfter = <_ArtworkObservationKey, DateTime>{};
   final Queue<_ArtworkJobV2> _queue = Queue<_ArtworkJobV2>();
   int _active = 0;
   final Set<_ArtworkJobV2> _activeJobs = <_ArtworkJobV2>{};
@@ -636,8 +646,7 @@ final class DownloadArtworkObserverV2
         snapshot.status != DownloadTransportStatus.held)
       return Future<void>.value();
     final epoch = _store._epochFor(record.logicalId.value);
-    final key =
-        '${record.logicalId.value}:${record.generation}:$epoch:${complete ? 'complete' : 'active'}';
+    final key = (record.logicalId.value, record.generation, epoch, complete);
     final retryAt = _retryAfter[key];
     if (retryAt != null && _now().isBefore(retryAt))
       return Future<void>.value();
@@ -732,7 +741,7 @@ final class _ArtworkWriteV2 {
 
 final class _ArtworkJobV2 {
   _ArtworkJobV2(this.record, this.epoch, this.key);
-  final String key;
+  final _ArtworkObservationKey key;
   final LogicalDownloadRecordV2 record;
   final int epoch;
   final Completer<void> finished = Completer<void>();

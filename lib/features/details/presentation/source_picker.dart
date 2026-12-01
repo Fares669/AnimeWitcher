@@ -424,26 +424,17 @@ List<StreamSourceQualityGroup> groupStreamSourcesByQuality(
   List<StreamResult> sources,
 ) {
   final entries = <_SourcePickerEntry>[
-    for (var i = 0; i < sources.length; i++)
-      _SourcePickerEntry(
-        source: sources[i],
-        originalIndex: i,
-        qualityScore: _qualityScore(sources[i].quality),
-        qualityLabel: _qualityLabel(sources[i].quality),
-      ),
+    for (var i = 0; i < sources.length; i++) _SourcePickerEntry(sources[i], i),
   ];
 
   entries.sort((a, b) {
     final qualityCompare = b.qualityScore.compareTo(a.qualityScore);
     if (qualityCompare != 0) return qualityCompare;
 
-    final serverCompare = _serverPriority(a.source.source)
-        .compareTo(_serverPriority(b.source.source));
+    final serverCompare = a.serverPriority.compareTo(b.serverPriority);
     if (serverCompare != 0) return serverCompare;
 
-    final nameCompare = a.source.source.toLowerCase().compareTo(
-      b.source.source.toLowerCase(),
-    );
+    final nameCompare = a.serverName.compareTo(b.serverName);
     if (nameCompare != 0) return nameCompare;
 
     return a.originalIndex.compareTo(b.originalIndex);
@@ -474,8 +465,10 @@ class StreamSourceQualityGroup {
   final List<StreamResult> sources;
 }
 
+final _serverPriorityNoise = RegExp(r'[^A-Z0-9]');
+
 int _serverPriority(String source) {
-  final normalized = source.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  final normalized = source.toUpperCase().replaceAll(_serverPriorityNoise, '');
   if (normalized.startsWith('PD') || normalized.contains('PIXELDRAIN')) {
     return 0;
   }
@@ -508,8 +501,8 @@ int _qualityScore(String? quality) {
   return -1;
 }
 
-String _qualityLabel(String? quality) {
-  final score = _qualityScore(quality);
+String _qualityLabel(String? quality, [int? qualityScore]) {
+  final score = qualityScore ?? _qualityScore(quality);
   if (score > 0) return '${score}p';
 
   final raw = quality?.trim();
@@ -518,17 +511,19 @@ String _qualityLabel(String? quality) {
 }
 
 class _SourcePickerEntry {
+  _SourcePickerEntry(this.source, this.originalIndex);
+
   final StreamResult source;
   final int originalIndex;
-  final int qualityScore;
-  final String qualityLabel;
 
-  const _SourcePickerEntry({
-    required this.source,
-    required this.originalIndex,
-    required this.qualityScore,
-    required this.qualityLabel,
-  });
+  // Sorting may never compare this entry within its quality. Defer the
+  // server keys to the first relevant comparison, then reuse them.
+  late final String? _rawQuality = source.quality;
+  late final int qualityScore = _qualityScore(_rawQuality);
+  late final String qualityLabel = _qualityLabel(_rawQuality, qualityScore);
+  late final String _rawServer = source.source;
+  late final int serverPriority = _serverPriority(_rawServer);
+  late final String serverName = _rawServer.toLowerCase();
 }
 
 class _SourcePickerRow {

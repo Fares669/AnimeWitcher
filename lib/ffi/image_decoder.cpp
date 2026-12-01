@@ -811,6 +811,15 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
     // Fast path: copy from pre-decoded RGBA buffer (no decompression)
     if (ctx->android_mem.full_rgba) {
         int src_w = ctx->width;
+        // With a full-width 1:1 tile all requested rows are contiguous.
+        // Small spans, cropped widths and sampled tiles keep the row/pixel path.
+        if (sample_size == 1 && dest_height >= 256 && raw_left == 0 &&
+            raw_right == src_w && raw_top >= 0 && raw_bottom <= ctx->height) {
+            const size_t stride = (size_t)src_w * 4;
+            memcpy(out_rgba_buffer, ctx->android_mem.full_rgba + (size_t)raw_top * stride,
+                   stride * (size_t)dest_height);
+            return true;
+        }
         for (int dy = 0; dy < dest_height; dy++) {
             int sy = raw_top + dy * sample_size;
             const unsigned char* src_row = ctx->android_mem.full_rgba + (size_t)sy * src_w * 4;

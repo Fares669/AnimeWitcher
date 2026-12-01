@@ -103,8 +103,21 @@ List<List<MangaChapter>> mangaChapterRanges(
   int size = mangaChapterRangeSize,
 }) {
   final order = _chapterOrder(chapters, reverseMixedNumbering: true);
-  // A range sublist is itself detached. No need to copy the entire
-  // source-order catalog before taking its detached groups.
+  if (size > 0 &&
+      (order == _ChapterOrder.reversed ||
+          order == _ChapterOrder.reversedMixed)) {
+    // The groups own their rows. Write them in reading order directly
+    // instead of reversing another full catalog first.
+    final length = chapters.length;
+    return [
+      for (var start = 0; start < length; start += size)
+        List<MangaChapter>.generate(
+          size.clamp(0, length - start),
+          (offset) => chapters[length - start - 1 - offset],
+        ),
+    ];
+  }
+  // Sorting the irregular fallback still requires a detached whole list.
   final ordered = order == _ChapterOrder.source
       ? chapters
       : _detachedChapterOrder(chapters, order);

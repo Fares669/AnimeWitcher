@@ -41,6 +41,8 @@ class LibraryShelfPageInfo {
   final bool loadFailed;
 }
 
+enum _LibraryBadgeAuthority { localOrNative, witanime, anime3rb }
+
 class _LibraryShelfCursorState {
   int visibleLimit = Library.pageSize;
   int cachedLocalCount = 0;
@@ -352,9 +354,27 @@ class Library extends _$Library {
       _categoryCount(
         kind,
         category,
+        kind == LibraryMediaKind.anime
+            ? _animeBadgeAuthority()
+            : _LibraryBadgeAuthority.localOrNative,
         () => _localItems(kind, category).length,
         () => _cachedCategoryCount(kind, category),
       );
+
+  _LibraryBadgeAuthority _animeBadgeAuthority() {
+    try {
+      final provider = ref.read(activeProviderProvider);
+      if (provider is WitanimeProvider && _witanimeAccountSignedIn) {
+        return _LibraryBadgeAuthority.witanime;
+      }
+      if (provider is Anime3rbProvider && _anime3rbAccountSignedIn) {
+        return _LibraryBadgeAuthority.anime3rb;
+      }
+    } catch (_) {
+      // An unavailable provider leaves the local/native authority unchanged.
+    }
+    return _LibraryBadgeAuthority.localOrNative;
+  }
 
   /// Batch badge counts for the requested phone tabs without opening shelves.
   Map<LibraryCategory, int?> categoryCountsFor(
@@ -387,9 +407,13 @@ class Library extends _$Library {
   int? Function(LibraryMediaKind, LibraryCategory) _countProjection() {
     Map<String, ({int anime, int manga})>? local;
     final cached = <LibraryMediaKind, Map<String, int>>{};
+    _LibraryBadgeAuthority? animeAuthority;
     return (kind, category) => _categoryCount(
       kind,
       category,
+      kind == LibraryMediaKind.anime
+          ? (animeAuthority ??= _animeBadgeAuthority())
+          : _LibraryBadgeAuthority.localOrNative,
       () {
         final counts = (local ??= ref
             .read(storageServiceProvider)
@@ -409,15 +433,17 @@ class Library extends _$Library {
   int? _categoryCount(
     LibraryMediaKind kind,
     LibraryCategory category,
+    _LibraryBadgeAuthority authority,
     int Function() getLocal,
     int? Function() getCached,
   ) {
-    if (_useWitanimeShelf(kind) && isWitanimeSyncedCategory(category)) {
+    if (authority == _LibraryBadgeAuthority.witanime &&
+        isWitanimeSyncedCategory(category)) {
       return ref
           .read(witanimeLibraryServiceProvider)
           .countForCategory(category);
     }
-    if (_useAnime3rbShelf(kind)) {
+    if (authority == _LibraryBadgeAuthority.anime3rb) {
       return ref
           .read(anime3rbLibraryServiceProvider)
           .countForCategory(category);

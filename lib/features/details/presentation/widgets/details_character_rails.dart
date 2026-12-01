@@ -71,7 +71,7 @@ double detailsCharacterRailsHeight(
   return height;
 }
 
-class DetailsCharacterRails extends StatelessWidget {
+class DetailsCharacterRails extends StatefulWidget {
   const DetailsCharacterRails({
     super.key,
     required this.cast,
@@ -79,6 +79,7 @@ class DetailsCharacterRails extends StatelessWidget {
     this.onShowMore,
   });
 
+  /// Published cast snapshot; replace the list when its actors change.
   final List<Actor> cast;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
@@ -86,7 +87,26 @@ class DetailsCharacterRails extends StatelessWidget {
   static bool isMainCast(Actor actor) => actor.role == 'شخصية رئيسية';
 
   @override
-  Widget build(BuildContext context) {
+  State<DetailsCharacterRails> createState() => _DetailsCharacterRailsState();
+}
+
+typedef _CastRailPreview = ({
+  List<Actor> main,
+  List<Actor> supporting,
+  int mainCount,
+  int supportingCount,
+});
+
+class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
+  _CastRailPreview? _preview;
+
+  @override
+  void didUpdateWidget(covariant DetailsCharacterRails oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.cast, widget.cast)) _preview = null;
+  }
+
+  _CastRailPreview _projectCast(List<Actor> cast) {
     // A provider can supply its complete cast. Keep the rendered prefix,
     // but count every role to preserve Show More and the rail's reset rules.
     final main = <Actor>[];
@@ -94,7 +114,7 @@ class DetailsCharacterRails extends StatelessWidget {
     var mainCount = 0;
     var supportingCount = 0;
     for (final actor in cast) {
-      if (isMainCast(actor)) {
+      if (DetailsCharacterRails.isMainCast(actor)) {
         mainCount++;
         if (main.length < animeWitcherAnimeCastStripLimit) main.add(actor);
       } else {
@@ -104,6 +124,18 @@ class DetailsCharacterRails extends StatelessWidget {
         }
       }
     }
+    return (
+      main: main,
+      supporting: supporting,
+      mainCount: mainCount,
+      supportingCount: supportingCount,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (:main, :supporting, :mainCount, :supportingCount) = _preview ??=
+        _projectCast(widget.cast);
     if (main.isEmpty && supporting.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -117,8 +149,8 @@ class DetailsCharacterRails extends StatelessWidget {
             characters: main,
             fetchedCount: mainCount,
             role: 'Main',
-            onCharacterTap: onCharacterTap,
-            onShowMore: onShowMore,
+            onCharacterTap: widget.onCharacterTap,
+            onShowMore: widget.onShowMore,
           ),
         if (main.isNotEmpty && supporting.isNotEmpty)
           const SizedBox(height: detailsCharacterRailSectionGap),
@@ -128,8 +160,8 @@ class DetailsCharacterRails extends StatelessWidget {
             characters: supporting,
             fetchedCount: supportingCount,
             role: 'Supporting',
-            onCharacterTap: onCharacterTap,
-            onShowMore: onShowMore,
+            onCharacterTap: widget.onCharacterTap,
+            onShowMore: widget.onShowMore,
           ),
       ],
     );

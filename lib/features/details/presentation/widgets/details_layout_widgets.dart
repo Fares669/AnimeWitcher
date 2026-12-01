@@ -307,23 +307,43 @@ String detailsPlayActionLabel(
     detailsControllerProvider(itemUrl).select((s) => s.seasonMap),
   );
 
-  final position = targetEpisode != null
-      ? historyPositionForItem(
-          historyRepo,
-          item,
-          episodeUrl: targetEpisode.url,
-          season: targetEpisode.season,
-          episode: targetEpisode.episode,
-        )
-      : historyPositionForItem(historyRepo, item);
+  return _detailsPlayLabel(
+    l10n,
+    position: _detailsPlayPosition(historyRepo, item, targetEpisode),
+    targetEpisode: targetEpisode,
+    isMovie: isMovie,
+    isSingleSeason: seasonMap.length <= 1,
+  );
+}
 
+int _detailsPlayPosition(
+  HistoryRepository historyRepo,
+  MultimediaItem item,
+  Episode? targetEpisode,
+) => targetEpisode == null
+    ? historyPositionForItem(historyRepo, item)
+    : historyPositionForItem(
+        historyRepo,
+        item,
+        episodeUrl: targetEpisode.url,
+        season: targetEpisode.season,
+        episode: targetEpisode.episode,
+      );
+
+String _detailsPlayLabel(
+  AppLocalizations l10n, {
+  required int position,
+  required Episode? targetEpisode,
+  required bool isMovie,
+  required bool isSingleSeason,
+}) {
   final label = position > 5000 ? l10n.resume : l10n.play;
   if (targetEpisode == null || isMovie) return label;
   if (targetEpisode.serverName.trim().isNotEmpty) {
     return '$label ${targetEpisode.serverName}';
   }
 
-  return seasonMap.keys.length <= 1
+  return isSingleSeason
       ? l10n.playEpisodeOnly(label, targetEpisode.episode)
       : l10n.playEpisode(label, targetEpisode.season, targetEpisode.episode);
 }
@@ -391,6 +411,7 @@ class DetailsActionButtons extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(watchHistoryProvider);
     final historyRepo = ref.watch(historyRepositoryProvider);
     final targetEpisode = ref.watch(
       detailsControllerProvider(itemUrl).select((s) => s.targetEpisode),
@@ -417,30 +438,13 @@ class DetailsActionButtons extends HookConsumerWidget {
       horizontal: LayoutConstants.spacingMd,
     );
 
-    final pos = targetEpisode != null
-        ? historyPositionForItem(
-            historyRepo,
-            item,
-            episodeUrl: targetEpisode.url,
-            season: targetEpisode.season,
-            episode: targetEpisode.episode,
-          )
-        : historyPositionForItem(historyRepo, item);
-    final dur = targetEpisode != null
-        ? historyDurationForItem(
-            historyRepo,
-            item,
-            episodeUrl: targetEpisode.url,
-            season: targetEpisode.season,
-            episode: targetEpisode.episode,
-          )
-        : historyDurationForItem(historyRepo, item);
-
-    final playLabel = detailsPlayActionLabel(
-      context,
-      ref,
-      item: item,
-      itemUrl: itemUrl,
+    final pos = _detailsPlayPosition(historyRepo, item, targetEpisode);
+    final playLabel = _detailsPlayLabel(
+      AppLocalizations.of(context)!,
+      position: pos,
+      targetEpisode: targetEpisode,
+      isMovie: isMovie,
+      isSingleSeason: isSingleSeason,
     );
 
     final playBtn = CustomButton(
@@ -503,7 +507,18 @@ class DetailsActionButtons extends HookConsumerWidget {
     final isLivestream = item.contentType == MultimediaContentType.livestream;
 
     Widget progressWidget = const SizedBox.shrink();
-    if (pos > 0 && dur > 0 && !isLivestream) {
+    final dur = pos <= 0 || isLivestream
+        ? 0
+        : targetEpisode == null
+        ? historyDurationForItem(historyRepo, item)
+        : historyDurationForItem(
+            historyRepo,
+            item,
+            episodeUrl: targetEpisode.url,
+            season: targetEpisode.season,
+            episode: targetEpisode.episode,
+          );
+    if (dur > 0) {
       final progress = (pos / dur).clamp(0.0, 1.0);
       progressWidget = Padding(
         padding: const EdgeInsets.only(bottom: 16.0, left: 8.0, right: 8.0),

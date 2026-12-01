@@ -159,6 +159,72 @@ final class _CountedActor extends Actor {
 }
 
 void main() {
+  testWidgets('character role previews reuse the same published cast', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var roleReads = 0;
+    const castSize = 240;
+    final cast = [
+      for (var index = 0; index < castSize; index++)
+        _CountedActor(
+          index,
+          index.isEven ? 'شخصية رئيسية' : 'شخصية مساعدة',
+          () => roleReads++,
+        ),
+    ];
+    final revised = [
+      _actor(id: 'changed-first', name: 'Updated actor', role: 'شخصية رئيسية'),
+      ...cast.skip(1),
+    ];
+    final revision = ValueNotifier(0);
+    addTearDown(revision.dispose);
+    final taps = <(int, Actor)>[];
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<int>(
+          valueListenable: revision,
+          builder: (_, value, _) => ListView(
+            children: [
+              DetailsCharacterRails(
+                cast: value == 9 ? revised : cast,
+                onCharacterTap: (actor) => taps.add((value, actor)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _settleCharacterRails(tester);
+    final cold = roleReads;
+    roleReads = 0;
+    for (var update = 1; update <= 8; update++) {
+      revision.value = update;
+      await tester.pump();
+      expect(find.text('Actor 0'), findsWidgets);
+      expect(find.text('Actor 1'), findsWidgets);
+    }
+    print('DETAILS0225 cast role reads cold=$cold, eight revisions=$roleReads');
+    const stock = bool.fromEnvironment('AW_CYCLE0225_STOCK');
+    expect(cold, castSize);
+    expect(roleReads, stock ? castSize * 8 : 0);
+    final firstRoleCard = find.byKey(
+      const ValueKey('details-character-Main-0'),
+    );
+    await tester.tap(firstRoleCard);
+    expect(taps.single.$1, 8);
+    expect(taps.single.$2, same(cast.first));
+    revision.value = 9;
+    await tester.pumpAndSettle();
+    expect(find.text('Updated actor'), findsWidgets);
+    expect(find.text('Actor 0'), findsNothing);
+    await tester.tap(firstRoleCard);
+    expect(taps.last.$1, 9);
+    expect(taps.last.$2, same(revised.first));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('character rails avoid redundant role reads on initial layout', (
     tester,
   ) async {

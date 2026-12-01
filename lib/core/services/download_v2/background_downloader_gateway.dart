@@ -1109,11 +1109,14 @@ final class PackageBackgroundDownloaderGateway
     return active;
   }
 
-  Future<Set<String>> _durablePartOwnershipIds() async => {
-    ...await _activeDurablePartTaskIds(),
-    ..._pendingDurableStarts.keys,
-    ..._pendingDurablePauses.keys,
-  };
+  Future<Set<String>> _durablePartOwnershipIds() async {
+    // The inventory is freshly allocated for this call. Preserve insertion
+    // order while filling its reservations with the latest acknowledgement state.
+    final owners = await _activeDurablePartTaskIds();
+    return owners
+      ..addAll(_pendingDurableStarts.keys)
+      ..addAll(_pendingDurablePauses.keys);
+  }
 
   Future<bool> _awaitDurableStart(DownloadTask task, Future<bool> acknowledgement) async {
     _pendingDurableStarts[task.taskId] = acknowledgement;
@@ -1250,10 +1253,15 @@ final class PackageBackgroundDownloaderGateway
         paused?.metaData == metadata;
   }
 
-  Set<String> _durablePauseIdsForParent(String parentTaskId) => {
-    ..._pendingDurablePauses.keys,
-    ..._pendingDurablePauseCheckpoints.keys,
-  }.where((id) => id.startsWith('$parentTaskId.part.')).toSet();
+  Set<String> _durablePauseIdsForParent(String parentTaskId) {
+    final prefix = '$parentTaskId.part.';
+    return {
+      for (final id in _pendingDurablePauses.keys)
+        if (id.startsWith(prefix)) id,
+      for (final id in _pendingDurablePauseCheckpoints.keys)
+        if (id.startsWith(prefix)) id,
+    };
+  }
 
   Future<void> _afterDurablePause(String parentTaskId) async {
     await _waitForDurablePauseCheckpoints(_durablePauseIdsForParent(parentTaskId));

@@ -504,12 +504,12 @@ class _SettingsGroupPane extends ConsumerWidget {
       ),
     );
 
-    final previews = _previewsFor(context, ref);
+    if (section != SettingsSection.general) return Center(child: list);
     return LayoutBuilder(
       builder: (context, constraints) {
         // The preview sits beside the settings only where both fit; a
         // narrower pane keeps the list alone rather than squeezing it.
-        if (previews.isEmpty || constraints.maxWidth < 900) {
+        if (constraints.maxWidth < 900) {
           return Center(child: list);
         }
         return Row(
@@ -522,9 +522,10 @@ class _SettingsGroupPane extends ConsumerWidget {
               width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 20, 24, 24),
-                child: Column(
+                child: const Column(
                   children: [
-                    for (final preview in previews) Expanded(child: preview),
+                    Expanded(child: _HomeSettingsPreview()),
+                    Expanded(child: _AnimeSettingsPreview()),
                   ],
                 ),
               ),
@@ -534,41 +535,38 @@ class _SettingsGroupPane extends ConsumerWidget {
       },
     );
   }
+}
 
-  /// Pictures of what this group changes, drawn from the saved settings so
-  /// they move as the rows beside them are changed: home and an anime page
-  /// for the general group. The player is pictured in the first-launch setup
-  /// only; its group, like the others, keeps the full width here.
-  List<Widget> _previewsFor(BuildContext context, WidgetRef ref) {
-    final caption = 'معاينة مباشرة';
-    switch (section) {
-      case SettingsSection.general:
-        final theme = ref.watch(appThemeStyleProvider);
-        final layout = effectiveAppLayout(
-          stored: ref.watch(appLayoutStyleProvider),
-          isDesktopPlatform: appLayoutsAvailable(context),
-        );
-        return [
-          LivePreviewFrame(
-            followTheme: true,
-            caption: '$caption · ${'الرئيسية'}',
-            child: HomeLayoutPreview(
-              layout: layout,
-              theme: theme,
-              mangaTab: ref.watch(mangaHasOwnTabProvider),
-            ),
-          ),
-          LivePreviewFrame(
-            followTheme: true,
-            caption: 'صفحة الأنمي',
-            child: SeasonsBarPagePreview(
-              style: ref.watch(seasonsBarStyleProvider),
-              theme: theme,
-            ),
-          ),
-        ];
-      default:
-        return const <Widget>[];
-    }
-  }
+/// Each preview observes only the preferences it depicts. Narrow panes do not
+/// mount them at all, so their settings cannot invalidate the settings list.
+class _HomeSettingsPreview extends ConsumerWidget {
+  const _HomeSettingsPreview();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
+    followTheme: true,
+    caption: 'معاينة مباشرة · الرئيسية',
+    child: HomeLayoutPreview(
+      layout: effectiveAppLayout(
+        stored: ref.watch(appLayoutStyleProvider),
+        isDesktopPlatform: appLayoutsAvailable(context),
+      ),
+      theme: ref.watch(appThemeStyleProvider),
+      mangaTab: ref.watch(mangaHasOwnTabProvider),
+    ),
+  );
+}
+
+class _AnimeSettingsPreview extends ConsumerWidget {
+  const _AnimeSettingsPreview();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => LivePreviewFrame(
+    followTheme: true,
+    caption: 'صفحة الأنمي',
+    child: SeasonsBarPagePreview(
+      style: ref.watch(seasonsBarStyleProvider),
+      theme: ref.watch(appThemeStyleProvider),
+    ),
+  );
 }

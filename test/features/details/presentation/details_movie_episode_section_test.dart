@@ -42,6 +42,9 @@ import '../../../support/memory_storage_service.dart';
 
 final class _Storage extends MemoryStorageService {
   int playPosition = 0;
+  int playPositionReads = 0;
+  int playDurationReads = 0;
+
   @override
   Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async =>
       const <String, Map<String, dynamic>>{};
@@ -62,7 +65,10 @@ final class _Storage extends MemoryStorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) => playPosition;
+  }) {
+    playPositionReads++;
+    return playPosition;
+  }
 
   @override
   int getEpisodeDuration(
@@ -70,7 +76,10 @@ final class _Storage extends MemoryStorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) => playPosition == 0 ? 0 : 90000;
+  }) {
+    playDurationReads++;
+    return playPosition == 0 ? 0 : 90000;
+  }
 }
 
 final class _EmptyLibrary extends Library {
@@ -761,6 +770,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('تشغيل'), findsNWidgets(2));
     final prior = container.read(provider);
+    storage.playPositionReads = 0;
+    storage.playDurationReads = 0;
+    for (var update = 1; update <= 8; update++) {
+      history.publish(
+        HistoryItem(item: item, position: 0, duration: 0, timestamp: update),
+      );
+      await tester.pump();
+      expect(find.textContaining('تشغيل'), findsNWidgets(2));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+    print(
+      'DETAILS0227 history position=${storage.playPositionReads}, duration=${storage.playDurationReads}',
+    );
+    const stock = bool.fromEnvironment('AW_CYCLE0227_STOCK');
+    expect(storage.playPositionReads, stock ? 24 : 16);
+    expect(storage.playDurationReads, stock ? 8 : 0);
     storage.playPosition = 45000;
     history.publish(
       HistoryItem(item: item, position: 45000, duration: 90000, timestamp: 1),

@@ -120,7 +120,7 @@ Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
         file.path,
       );
     }
-    return inspection;
+    return (bytes: inspection.bytes, digest: inspection.digest.toString());
   } finally {
     await input?.close();
   }
@@ -163,7 +163,7 @@ var _largePageCheckInFlight = false;
   }
 }
 
-Future<({int bytes, String digest})> _readPageDigest(
+Future<({int bytes, Digest digest})> _readPageDigest(
   RandomAccessFile input,
   List<int> header,
 ) async {
@@ -177,7 +177,23 @@ Future<({int bytes, String digest})> _readPageDigest(
     hash.add(block);
   }
   hash.close();
-  return (bytes: bytes, digest: result.result.toString());
+  return (bytes: bytes, digest: result.result);
+}
+
+/// Verify the stored lowercase hexadecimal digest without allocating a new
+/// hexadecimal string for every existing page.
+bool _matchesStoredPageDigest(Digest computed, String expected) {
+  final bytes = computed.bytes;
+  if (expected.length != bytes.length * 2) return false;
+  const hex = '0123456789abcdef';
+  for (var index = 0; index < bytes.length; index++) {
+    final byte = bytes[index];
+    if (expected.codeUnitAt(index * 2) != hex.codeUnitAt(byte >> 4) ||
+        expected.codeUnitAt(index * 2 + 1) != hex.codeUnitAt(byte & 15)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Tests a bounded header without decoding or reopening the image.
@@ -260,6 +276,20 @@ final class _PageDigestSink implements Sink<Digest> {
   void close() {}
 }
 
+// Consecutive page publications serialize the same numeric keys repeatedly.
+final _manifestPageKeyCache = List<String?>.filled(256, null);
+
+Map<String, String> _manifestDigestsToJson(Map<int, String> pageDigests) {
+  final encoded = <String, String>{};
+  pageDigests.forEach((index, digest) {
+    final key = index >= 0 && index < _manifestPageKeyCache.length
+        ? (_manifestPageKeyCache[index] ??= index.toString())
+        : index.toString();
+    encoded[key] = digest;
+  });
+  return encoded;
+}
+
 /// Durable chapter-level checkpoint. Page URLs stay outside this file because
 /// they are transport metadata and may rotate between launches.
 final class MangaChapterManifestV2 {
@@ -306,9 +336,8 @@ final class MangaChapterManifestV2 {
       try {
         final header = await input.read(64);
         if (!isMangaPageImageHeaderV2(header)) return false;
-        if ((await _readPageDigest(input, header)).digest != expected) {
-          return false;
-        }
+        final computed = (await _readPageDigest(input, header)).digest;
+        if (!_matchesStoredPageDigest(computed, expected)) return false;
       } finally {
         await input.close();
       }
@@ -348,7 +377,7 @@ final class MangaChapterManifestV2 {
     'completedIndexes': completedIndexes.toList()..sort(),
     'isComplete': isComplete,
     if (pageDigests.isNotEmpty)
-      'pageDigests': pageDigests.map((index, hash) => MapEntry('$index', hash)),
+      'pageDigests': _manifestDigestsToJson(pageDigests),
   };
 
   static MangaChapterManifestV2? fromJson(Object? raw) {

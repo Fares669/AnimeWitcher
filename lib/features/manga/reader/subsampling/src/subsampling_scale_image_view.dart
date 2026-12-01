@@ -488,6 +488,8 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   Timer? _resizeTimer;
 
   VoidCallback? _releaseDecoderCache;
+  late final void Function(Tile) _dispatchTile = _loadTile;
+  bool _warmBaseTilesComplete = false;
 
   void _updateDecoderCacheRetention() {
     // Cold kept rows still need their initial dimensions/base tile. Once
@@ -707,6 +709,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   }
 
   void _invalidateSource() {
+    _warmBaseTilesComplete = false;
     _clearPendingProgress();
     _sourceGeneration++;
     _sourceWidth = _sourceHeight = 0;
@@ -1256,6 +1259,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _tilingEngine.dispose();
       _tilingEngine = TilingEngine();
     }
+    _warmBaseTilesComplete = false;
     _tileSourceRect = sourceRect;
     _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
     _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
@@ -1395,6 +1399,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     // Cancel/rescind outstanding results before clearing their Flutter
     // image handles. The render size and source bounds stay mounted.
     _tileRequestsGeneration++;
+    _warmBaseTilesComplete = false;
     _tilingEngine.dispose();
     _tilesRevision++;
   }
@@ -1413,10 +1418,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     final baseSampleSize = _tilingEngine.fullImageSampleSize;
     // In the reader's single-resolution grid every tile is always visible.
     // Gesture updates without decoding leave that grid unchanged.
-    if (!load && baseSampleSize == 1) return;
+    if (baseSampleSize == 1 && (!load || _warmBaseTilesComplete)) return;
     final targetSampleSize = baseSampleSize == 1 ? 1 : _calculateSampleSize();
 
-    _tilingEngine.refreshRequiredTiles(
+    final complete = _tilingEngine.refreshRequiredTiles(
       scale: _scale,
       vTranslate: _vTranslate,
       viewSize: _viewSize,
@@ -1424,10 +1429,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       sWidth: _sWidth,
       sHeight: _sHeight,
       targetSampleSize: targetSampleSize,
-      loadTileCallback: (tile) {
-        if (load) _loadTile(tile);
-      },
+      loadTileCallback: load ? _dispatchTile : null,
     );
+    if (baseSampleSize == 1 && complete) _warmBaseTilesComplete = true;
   }
 
   int _calculateSampleSize() {

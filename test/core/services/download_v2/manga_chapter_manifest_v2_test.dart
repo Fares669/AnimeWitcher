@@ -9,6 +9,38 @@ import 'package:path/path.dart' as p;
 import '../../../support/manga_image_fixtures.dart';
 
 void main() {
+  test('persisted lowercase digest still authorizes only the same file bytes', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-digest-bytes-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = await File(p.join(directory.path, 'page.png')).writeAsBytes(tinyMangaPng);
+    final digest = await MangaChapterManifestV2.pageDigest(file);
+    expect(await _singlePageManifest(digest: digest).isPageValid(0, file), isTrue);
+    for (final mismatch in [digest.toUpperCase(), digest.substring(0, 63), 'invalid',
+        '${digest[0] == 'a' ? 'b' : 'a'}${digest.substring(1)}']) {
+      expect(await _singlePageManifest(digest: mismatch).isPageValid(0, file), isFalse);
+    }
+    await file.writeAsBytes(tinyMangaJpeg);
+    expect(await _singlePageManifest(digest: digest).isPageValid(0, file), isFalse);
+  });
+
+  test('repeated manifest JSON keeps digest key order and uncached numeric keys', () {
+    final values = <int,String>{15:'unknown', 0:'a' * 64, 128:'b' * 64,
+      255:'c' * 64, 256:'d' * 64, -1:'e' * 64, 99999:'f' * 64};
+    final manifest = MangaChapterManifestV2(
+      version: 1, mangaId: 'm', chapterId: 'c', pageCount: 260,
+      completedIndexes: const {129, 1, 0}, isComplete: false, pageDigests: values,
+    );
+    final expected = values.map((index, digest) => MapEntry('$index', digest));
+    for (var i=0; i<3; i++) {
+      final json = manifest.toJson();
+      expect(json['completedIndexes'], [0,1,129]);
+      expect(jsonEncode(json['pageDigests']), jsonEncode(expected));
+    }
+    final fresh = manifest.toJson()['pageDigests']! as Map;
+    fresh['0'] = 'edited copy';
+    expect((manifest.toJson()['pageDigests'] as Map)['0'], expected['0']);
+  });
+
   test('manifest digest accepts only exactly 64 lowercase hexadecimal units', () {
     final valid = List<String>.filled(4, '0123456789abcdef').join();
     final other = <Object>[
