@@ -241,6 +241,17 @@ void main() {
       expect(gradient.colors.first.a, greaterThan(0.75));
       expect(gradient.colors[1].a, greaterThan(0.65));
       expect(gradient.colors.last.a, 0);
+      final alpha = gradient.colors.map((color) => color.a).toList();
+      final firstDrop = alpha[0] - alpha[1];
+      final edgeDrop = alpha[alpha.length - 2] - alpha.last;
+      expect(firstDrop, closeTo(0, 0.001));
+      expect(edgeDrop, lessThan(0.015));
+      for (var i = 1; i < alpha.length; i++) {
+        expect(alpha[i], lessThanOrEqualTo(alpha[i - 1]));
+        expect(alpha[i - 1] - alpha[i], lessThan(0.09));
+      }
+      expect(gradient.stops!.first, 0);
+      expect(gradient.stops!.last, 1);
       expect(gradient.begin, Alignment.topCenter);
       expect(gradient.end, Alignment.bottomCenter);
     });
