@@ -112,6 +112,17 @@ void main() {
             #item: item,
             #sliver: true,
           }) as Widget;
+    final print = debugPrint;
+    var peakConfigs = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message?.startsWith('DETAILS0221_CONFIGS=') ?? false) {
+        final count = int.parse(message!.split('=').last);
+        if (count > peakConfigs) peakConfigs = count;
+      } else {
+        print(message, wrapWidth: wrapWidth);
+      }
+    };
+    addTearDown(() => debugPrint = print);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -174,6 +185,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('fixture-review-0'), findsOneWidget);
     expect(service.loads, 10);
+    if (const bool.fromEnvironment('AW_CYCLE0221_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0221_STOCK');
+      expect(peakConfigs, stock ? 60 : 24);
+      print('DETAILS0221 peak retained handset review configs=$peakConfigs');
+    }
     expect(find.byKey(kDetailsCommentsPreviewKey), findsOneWidget);
   });
 

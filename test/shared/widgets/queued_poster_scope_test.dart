@@ -216,6 +216,82 @@ void main() {
     },
   );
 
+  testWidgets('unchanged poster rows retain equal providers and frames', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0068_BASELINE');
+    _configure(tester);
+    final urls = List.generate(
+      12,
+      (i) => 'https://fixture.invalid/poster-68-$i.png',
+    );
+    for (final url in urls) {
+      await _seedDecodedPoster(url, width: 240);
+    }
+    final revision = ValueNotifier<int>(0);
+    addTearDown(revision.dispose);
+    final instances = Set<CachedNetworkImageProvider>.identity();
+    final baselineKeys = <Object>[];
+    Future<void> read() async {
+      final octos = tester
+          .widgetList<OctoImage>(find.byType(OctoImage))
+          .toList();
+      expect(octos, hasLength(12));
+      for (var i = 0; i < octos.length; i++) {
+        final image = octos[i];
+        final source = _source(image);
+        expect(source.url, urls[i]);
+        expect(source, isA<QueuedPosterImageProvider>());
+        expect((source as QueuedPosterImageProvider).reportProgress, isFalse);
+        instances.add(source);
+        final key = await image.image.obtainKey(ImageConfiguration.empty);
+        if (revision.value == 0) {
+          baselineKeys.add(key);
+        } else {
+          expect(key, baselineKeys[i]);
+        }
+      }
+      final frames = tester.widgetList<RawImage>(find.byType(RawImage));
+      expect(frames.map((f) => (f.image?.width, f.image?.height)), [
+        for (var i = 0; i < 12; i++) (2, 3),
+      ]);
+    }
+
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<int>(
+          valueListenable: revision,
+          builder: (_, value, _) => Wrap(
+            children: [
+              for (final url in urls)
+                FallbackPosterImage(
+                  key: ValueKey(url),
+                  imageUrl: url,
+                  malId: null,
+                  width: 72,
+                  height: 105,
+                  queueStaticPosterDecode: true,
+                  memCacheWidth: 240,
+                  placeholder: (_) => const SizedBox.shrink(),
+                  errorWidget: (_) => Text('Failed tile $value'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await read();
+    for (var i = 1; i < 5; i++) {
+      revision.value = i;
+      await tester.pump(const Duration(milliseconds: 16));
+      await read();
+    }
+    expect(instances.length, baseline ? 60 : 12);
+    debugPrint('ARTWORK_0068_PROVIDERS ${instances.length}');
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('standard desktop cards use the queued resized provider', (
     tester,
   ) async {

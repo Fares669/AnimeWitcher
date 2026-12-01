@@ -342,8 +342,8 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
       if (!mounted || _visiblePages.isEmpty) return;
-      _visiblePages.advanceRound();
       if (_initialJumpPending) {
+        _visiblePages.advanceRound();
         final targetPage = _sessionInitialPage
             .clamp(0, widget.pages.length - 1)
             .toInt();
@@ -358,7 +358,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         // A later user/visibility update may advance it normally.
         return;
       }
-      final best = _visiblePages.mostVisiblePage;
+      final best = _visiblePages.advanceRoundAndPick();
       if (best != null && best != _lastReported) {
         _lastReported = best;
         widget.onPageChanged(best);

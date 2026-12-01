@@ -14,7 +14,79 @@ MultimediaItem _item(String url, {String? type, int? year}) => MultimediaItem(
   year: year,
 );
 
+class _CountedSpinItem extends MultimediaItem {
+  _CountedSpinItem(
+    String url, {
+    required int year,
+    required this.onRead,
+    String? relation,
+  }) : super(
+         title: url,
+         url: url,
+         posterUrl: '',
+         year: year,
+         relationType: relation,
+         contentType: MultimediaContentType.anime,
+       );
+  final void Function() onRead;
+
+  @override
+  String get url {
+    onRead();
+    return super.url;
+  }
+}
+
 void main() {
+  test(
+    'wide spin-off graph keeps exact order without repeated URL walks',
+    () async {
+      var reads = 0;
+      MultimediaItem item(String id, int year, [String? type]) =>
+          _CountedSpinItem(
+            id,
+            year: year,
+            relation: type,
+            onRead: () => reads++,
+          );
+      final current = item('base', 1999);
+      final starts = [
+        for (var i = 0; i < 20; i++) item('s$i', 2000 + i, 'SPIN_OFF'),
+      ];
+      final children = [
+        for (var i = 0; i < 180; i++) item('e$i', 2050 + i, 'SEQUEL'),
+        item('s1', 2400, 'SEQUEL'),
+      ];
+      final requests = <String>[];
+      final result = await walkSeasonsBar(
+        current: current,
+        related: starts,
+        fetchRelated: (url) async {
+          requests.add(url);
+          return url == 's0' ? children : const [];
+        },
+      );
+      final urlReads = reads;
+      expect(requests, ['s0', for (var i = 0; i < 11; i++) 'e$i']);
+      expect(result.map((entry) => entry.item.url), [
+        'base',
+        's0',
+        for (var i = 0; i < 180; i++) 'e$i',
+        's1',
+        for (var i = 2; i < 20; i++) 's$i',
+      ]);
+      expect(
+        result.where((entry) => entry.isCurrent).single.item,
+        same(current),
+      );
+      if (const bool.fromEnvironment('AW_CYCLE0220_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0220_STOCK');
+        expect(urlReads, stock ? greaterThan(30000) : lessThan(5000));
+        debugPrint('DETAILS0220 franchise URL getter reads=$urlReads');
+      }
+    },
+  );
+
   test(
     'wide franchise keeps discovered tail after exhausting fetch budget',
     () async {

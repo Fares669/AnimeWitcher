@@ -353,6 +353,112 @@ final class _ExtraProjectionDetails extends _ReadyDetailsController {
 
 void main() {
   testWidgets(
+    'adjacent Anime range switches reuse proven distinct catalog URLs',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      const count = 1600;
+      final catalog = [
+        for (var i = 1; i <= count; i++)
+          Episode(
+            name: 'Episode $i',
+            url: '/episode/$i',
+            season: 1,
+            episode: i,
+            dubStatus: DubStatus.subbed,
+          ),
+      ];
+      final item = MultimediaItem(
+        title: 'Anime',
+        url: '/range-proof',
+        posterUrl: '',
+        provider: 'fixture.extension',
+        contentType: MultimediaContentType.anime,
+        episodes: catalog,
+      );
+      final details = _ProjectionDetails(item);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      episodeRangeIndex.value = 0;
+      episodeSearchQuery.value = '99';
+      final print = debugPrint;
+      var urls = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0218_RANGE_URL') urls++;
+      };
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              theme: ThemeData.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: DetailsDesktopEpisodeColumn(
+                    parentItem: item,
+                    itemUrl: item.url,
+                    isMovie: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_shownProjection(tester), [99]);
+        final cold = urls;
+        urls = 0;
+        for (var group = 1; group <= 8; group++) {
+          final chosen = group * 100 + 61;
+          episodeRangeIndex.value = group;
+          episodeSearchQuery.value = '$chosen';
+          await tester.pumpAndSettle();
+          expect(_shownProjection(tester), [chosen]);
+        }
+        if (const bool.fromEnvironment('AW_CYCLE0218_INSTRUMENTED')) {
+          const stock = bool.fromEnvironment('AW_CYCLE0218_STOCK');
+          expect(cold, stock ? 1700 : 1600);
+          expect(urls, stock ? 13600 : 0);
+          print(
+            'DETAILS0218 range URL checks cold=$cold, eight warm switches=$urls',
+          );
+        }
+      } finally {
+        debugPrint = print;
+      }
+      final withAlias = [
+        ...catalog.take(count - 1),
+        catalog.last.copyWith(url: catalog.first.url),
+      ];
+      details.publish(withAlias);
+      episodeRangeIndex.value = 0;
+      episodeSearchQuery.value = '1600';
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [1600]);
+    },
+  );
+
+  testWidgets(
     'Details hero only normalizes genres when their snapshot changes',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 1000));

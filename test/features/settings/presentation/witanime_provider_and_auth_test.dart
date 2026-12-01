@@ -14,6 +14,7 @@ import 'package:animewitcher/features/library/presentation/widgets/library_side_
 import 'package:animewitcher/features/home/presentation/latest_episodes_provider.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
+import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/witanime_account_section.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/witanime_auth_webview_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -146,12 +147,35 @@ void main() {
       expect(latestSwitch(nativeSwitch).onChanged, isNull);
       expect(latestSwitch(witSwitch).value, isFalse);
       expect(latestSwitch(witSwitch).onChanged, isNotNull);
+      final general = find.byWidgetPredicate(
+        (widget) => widget is SettingsGroup && widget.title == 'عام',
+      );
+      final initialGeneral = tester.widget<SettingsGroup>(general);
+      final initialNativeSwitch = latestSwitch(nativeSwitch);
       await tester.tap(
         find.descendant(of: witSwitch, matching: find.byType(Switch)),
       );
       await tester.pumpAndSettle();
+      final toggledGeneral = tester.widget<SettingsGroup>(general);
+      final toggledNativeSwitch = latestSwitch(nativeSwitch);
+      final groupChanged = !identical(initialGeneral, toggledGeneral);
+      final nativeChanged = !identical(
+        initialNativeSwitch,
+        toggledNativeSwitch,
+      );
       container.invalidate(latestEpisodesSettingsProvider);
       await tester.pumpAndSettle();
+      final reloadedGeneral = tester.widget<SettingsGroup>(general);
+      final reloadedNativeSwitch = latestSwitch(nativeSwitch);
+      final reloadChanged = !identical(toggledGeneral, reloadedGeneral);
+      final nativeReloadChanged = !identical(
+        toggledNativeSwitch,
+        reloadedNativeSwitch,
+      );
+      debugPrint(
+        'NAV0741 secondary_toggle_group=$groupChanged native=$nativeChanged '
+        'same_setting_reload_group=$reloadChanged native=$nativeReloadChanged',
+      );
       expect(latestSwitch(witSwitch).value, isTrue);
 
       final witChip = find.descendant(
@@ -182,6 +206,10 @@ void main() {
       );
       expect(latestSwitch(witSwitch).value, isTrue);
       expect(latestSwitch(witSwitch).onChanged, isNotNull);
+      expect(
+        (groupChanged, nativeChanged, reloadChanged, nativeReloadChanged),
+        (false, false, false, false),
+      );
     },
   );
 
@@ -197,22 +225,21 @@ void main() {
       backend: backend,
     );
 
-      final unverified = await service.tryCompleteBrowserAuth(
-        sessionCookie: 'witanime_session=guest',
-      );
-      expect(unverified, isNull);
-      expect(service.isSignedIn, isFalse);
+    final unverified = await service.tryCompleteBrowserAuth(
+      sessionCookie: 'witanime_session=guest',
+    );
+    expect(unverified, isNull);
+    expect(service.isSignedIn, isFalse);
 
-      service.recordPendingAuthReturnRoute('/anime/frieren');
-      final verified = await service.tryCompleteBrowserAuth(
-        sessionCookie: 'witanime_session=valid',
-      );
-      expect(verified, isNotNull);
-      expect(verified!.profile.displayName, 'فارس');
-      expect(verified.returnRoute, '/anime/frieren');
-      expect(service.isSignedIn, isTrue);
-    },
-  );
+    service.recordPendingAuthReturnRoute('/anime/frieren');
+    final verified = await service.tryCompleteBrowserAuth(
+      sessionCookie: 'witanime_session=valid',
+    );
+    expect(verified, isNotNull);
+    expect(verified!.profile.displayName, 'فارس');
+    expect(verified.returnRoute, '/anime/frieren');
+    expect(service.isSignedIn, isTrue);
+  });
 
   test('cookie and auth path helpers parse WebView results accurately', () {
     final parsed = parseWitanimeDocumentCookies(
@@ -331,10 +358,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(
-        find.byKey(const ValueKey('library-filter-onHold')),
-        findsNothing,
-      );
+      expect(find.byKey(const ValueKey('library-filter-onHold')), findsNothing);
       expect(
         find.byKey(const ValueKey('library-filter-noWatching')),
         findsNothing,

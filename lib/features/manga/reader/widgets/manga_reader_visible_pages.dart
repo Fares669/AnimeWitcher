@@ -32,6 +32,23 @@ final class MangaReaderVisiblePages {
     _samples.removeWhere((_, sample) => sample.seenRound < _round - 1);
   }
 
+  /// Expire stale samples and pick the same first strictly-greatest sample
+  /// in one insertion-order pass. Most scroll frames need both operations.
+  int? advanceRoundAndPick() {
+    _round++;
+    int? page;
+    var fraction = 0.0;
+    _samples.removeWhere((index, sample) {
+      if (sample.seenRound < _round - 1) return true;
+      if (sample.fraction > fraction) {
+        page = index;
+        fraction = sample.fraction;
+      }
+      return false;
+    });
+    return page;
+  }
+
   int? get mostVisiblePage {
     int? page;
     var fraction = 0.0;

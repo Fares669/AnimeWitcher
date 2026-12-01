@@ -275,8 +275,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _visibilityUpdateScheduled = false;
       if (!mounted || _visiblePages.isEmpty) return;
-      _visiblePages.advanceRound();
-      final bestIndex = _visiblePages.mostVisiblePage;
+      final bestIndex = _visiblePages.advanceRoundAndPick();
       if (bestIndex == null || bestIndex == _lastReported) return;
       _lastReported = bestIndex;
       _tileWindow.move(bestIndex, _tileWindow.radius);

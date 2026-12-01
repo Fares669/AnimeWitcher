@@ -185,7 +185,6 @@ class _SettingsSectionView extends ConsumerWidget {
       );
       final activeCatalog = sectionRef.watch(activeProviderProvider);
       final installedProviders = sectionRef.watch(extensionManagerProvider);
-      final latestEpisodes = sectionRef.watch(latestEpisodesSettingsProvider);
       return SettingsGroup(
         title: SettingsSection.general.title(context),
         children: [
@@ -250,20 +249,30 @@ class _SettingsSectionView extends ConsumerWidget {
               .map((source) {
                 final id = source.packageName;
                 final active = id == activeCatalog?.packageName;
-                final enabled = active || latestEpisodes.contains(id);
                 Future<void> toggle(bool value) => ref
                     .read(latestEpisodesSettingsProvider.notifier)
                     .setEnabled(id, value);
-                return SettingsTile(
-                  key: ValueKey('settings-latest-episodes-$id'),
-                  icon: Icons.new_releases_outlined,
-                  title: 'أحدث الحلقات (${source.name})',
-                  subtitle: active ? 'المصدر النشط' : null,
-                  trailing: Switch(
-                    value: enabled,
-                    onChanged: active ? null : toggle,
-                  ),
-                  onTap: active ? null : () => toggle(!enabled),
+                return Consumer(
+                  builder: (context, rowRef, _) {
+                    final enabled =
+                        active ||
+                        rowRef.watch(
+                          latestEpisodesSettingsProvider.select(
+                            (enabledIds) => enabledIds.contains(id),
+                          ),
+                        );
+                    return SettingsTile(
+                      key: ValueKey('settings-latest-episodes-$id'),
+                      icon: Icons.new_releases_outlined,
+                      title: 'أحدث الحلقات (${source.name})',
+                      subtitle: active ? 'المصدر النشط' : null,
+                      trailing: Switch(
+                        value: enabled,
+                        onChanged: active ? null : toggle,
+                      ),
+                      onTap: active ? null : () => toggle(!enabled),
+                    );
+                  },
                 );
               }),
           SettingsTile(

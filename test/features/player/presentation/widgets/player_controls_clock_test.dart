@@ -272,6 +272,17 @@ class _FixtureVideoView extends vv.VideoController {
   final _ReadCountVideoProperty<vv.VideoControllerMediaInfo?> mediaInfo =
       _ReadCountVideoProperty<vv.VideoControllerMediaInfo?>(null);
 
+  @override
+  final _ReadCountVideoProperty<Size> videoSize =
+      _ReadCountVideoProperty<Size>(Size.zero);
+
+  void setDimensions(Size size, int rotation) {
+    // ignore: invalid_use_of_protected_member
+    videoSize.value = size;
+    // ignore: invalid_use_of_protected_member
+    orientation.value = rotation;
+  }
+
   void tick(int ms, {int? durationMs}) {
     if (durationMs != null) {
       // ignore: invalid_use_of_protected_member
@@ -288,6 +299,17 @@ class _FixtureVideoView extends vv.VideoController {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _OrientationRecorder extends PlayerPlatformService {
+  _OrientationRecorder() : super(nativePip: false);
+
+  final sizes = <(int?, int?)>[];
+
+  @override
+  void updateOrientation(int? width, int? height) {
+    sizes.add((width, height));
+  }
 }
 
 void _mockVolume(WidgetTester tester) {
@@ -311,13 +333,14 @@ Future<void> _mount(
   ValueChanged<bool>? onVisibilityChanged,
   FocusNode? rootFocus,
   bool tv = false,
+  PlayerPlatformService? platformService,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
     child: AnimeWitcherPlayerControls(
       player: player,
       videoViewController: videoView,
-      platformService: PlayerPlatformService(nativePip: false),
+      platformService: platformService ?? PlayerPlatformService(nativePip: false),
       title: 'Offline fixture',
       onBackPointer: onBack ?? () {},
       onVisibilityChanged: onVisibilityChanged,
@@ -503,6 +526,145 @@ void main() {
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
+    }
+  });
+
+
+  testWidgets('timeline seconds replace text but not its tap and hover controls', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..tick(3000, durationMs: 120000);
+    final player = mk.Player(platformPlayer: source);
+    try {
+      await _mount(tester, player, _Controller(), tv: true);
+      GestureDetector tapFor(int second) {
+        final label = find.text('0:${second.toString().padLeft(2, '0')} / 2:00');
+        GestureDetector? tap;
+        tester.element(label).visitAncestorElements((element) {
+          final widget = element.widget;
+          if (widget is GestureDetector && widget.onTap != null) {
+            tap = widget;
+            return false;
+          }
+          return true;
+        });
+        return tap!;
+      }
+
+      var previous = tapFor(3);
+      var replacements = 0;
+      for (var i = 4; i <= 23; i++) {
+        source.tick(i * 1000);
+        await tester.idle();
+        await tester.pump();
+        final next = tapFor(i);
+        if (!identical(previous, next)) replacements++;
+        previous = next;
+      }
+      debugPrintSynchronously('PLAYBACK0897_TIME_TAP_REPLACEMENTS $replacements');
+      await tester.tap(find.text('0:23 / 2:00'));
+      await tester.pump();
+      expect(find.text('-1:37 / 2:00'), findsOneWidget);
+      expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('native metadata hands the read dimensions to orientation', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final video = _FixtureVideoView()
+      ..setDimensions(const Size(1920, 1080), 1)
+      ..tick(6000, durationMs: 120000);
+    final orientation = _OrientationRecorder();
+    try {
+      await _mount(
+        tester,
+        player,
+        _Controller(initialVideoView: true),
+        videoView: video,
+        platformService: orientation,
+      );
+      video.videoSize.reads = 0;
+      orientation.sizes.clear();
+      for (var i = 1; i <= 20; i++) {
+        video.tick(6000, durationMs: 120000 + i);
+        await tester.idle();
+        await tester.pump();
+      }
+      final reads = video.videoSize.reads;
+      debugPrintSynchronously('PLAYBACK0898_NATIVE_SIZE_READS $reads');
+      expect(orientation.sizes, List.filled(20, (1080, 1920)));
+      video.setDimensions(const Size(1600, 900), 0);
+      await tester.idle();
+      await tester.pump();
+      expect(orientation.sizes.last, (1600, 900));
+      expect(reads, 20);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      video.dispose();
+      await player.dispose();
+    }
+  });
+
+  testWidgets('suppressed touch buffering surface does not rebuild', (
+    tester,
+  ) async {
+    final controller = _Controller();
+    final container = ProviderContainer(overrides: [
+      playerControllerProvider.overrideWith(() => controller),
+    ]);
+    final keepAlive = container.listen(playerControllerProvider, (_, _) {});
+    Future<void> mount(bool shown, bool touch) => tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: PlayerBufferingIndicator(isVisible: shown, isTouch: touch),
+          ),
+        ),
+      ),
+    );
+    const buffering = PlaybackUiPhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
+    const idle = PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle);
+    final spinner = find.byType(CircularProgressIndicator);
+    final oldBuildHook = debugOnRebuildDirtyWidget;
+    try {
+      await mount(true, true);
+      await tester.pumpAndSettle();
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        oldBuildHook?.call(element, built);
+        if (element.widget is Consumer &&
+            element.findAncestorWidgetOfExactType<PlayerBufferingIndicator>() != null) {
+          rebuilds++;
+        }
+      };
+      for (var i = 0; i < 13; i++) {
+        controller.phase(i.isEven ? buffering : idle);
+        await tester.idle();
+        await tester.pump();
+        expect(spinner, findsNothing);
+      }
+      debugOnRebuildDirtyWidget = oldBuildHook;
+      debugPrintSynchronously('PLAYBACK0899_SUPPRESSED_BUFFER_REBUILDS $rebuilds');
+      await mount(false, true);
+      expect(spinner, findsOneWidget);
+      await mount(true, false);
+      expect(spinner, findsOneWidget);
+      controller.phase(idle);
+      await tester.pump();
+      expect(spinner, findsNothing);
+      expect(rebuilds, 0);
+    } finally {
+      debugOnRebuildDirtyWidget = oldBuildHook;
+      await tester.pumpWidget(const SizedBox.shrink());
+      keepAlive.close();
+      container.dispose();
     }
   });
 

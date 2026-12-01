@@ -29,6 +29,82 @@ Future<void> _writeShot(WidgetTester tester, String filename) async {
 }
 
 void main() {
+  testWidgets('source sheet parses audio labels once across option changes', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(520, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final sources = [
+      for (final (prefix, label) in [
+        ('AS', 'عربي مترجم'),
+        ('AD', 'عربي مدبلج'),
+        ('ES', 'English sub'),
+        ('ED', 'English dub'),
+      ])
+        for (var i = 0; i < 12; i++)
+          StreamResult(
+            url: '$prefix-$i',
+            source: '$prefix${i.toString().padLeft(2, '0')} ($label)',
+            quality: '1080',
+          ),
+    ];
+    StreamResult? chosen;
+    final print = debugPrint;
+    var parses = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0222_PARSE_SOURCE_AUDIO') parses++;
+    };
+    addTearDown(() => debugPrint = print);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => chosen = await showStreamSourcePicker(
+                context,
+                sources,
+                forDownload: true,
+              ),
+              child: const Text('Open variant picker'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open variant picker'));
+    await tester.pumpAndSettle();
+    expect(find.text('AS00'), findsOneWidget);
+    final cold = parses;
+    parses = 0;
+    Future<void> tap(String option) async {
+      await tester.tap(find.byKey(ValueKey('source-picker-$option')));
+      await tester.pumpAndSettle();
+    }
+
+    for (var i = 0; i < 2; i++) {
+      await tap('language-english');
+      expect(find.text('ES00'), findsOneWidget);
+      await tap('mode-dubbed');
+      expect(find.text('ED00'), findsOneWidget);
+      await tap('language-arabic');
+      expect(find.text('AS00'), findsOneWidget);
+      await tap('mode-dubbed');
+      expect(find.text('AD00'), findsOneWidget);
+      expect(find.textContaining('عربي مدبلج'), findsNothing);
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0222_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0222_STOCK');
+      expect(cold, stock ? greaterThan(48) : 48);
+      expect(parses, stock ? greaterThan(480) : 0);
+      print(
+        'DETAILS0222 source audio parses cold=$cold, eight option toggles=$parses',
+      );
+    }
+    await tester.tap(find.text('AD00'));
+    await tester.pumpAndSettle();
+    expect(chosen, same(sources[12]));
+  });
+
   test('Server variants map to available languages and audio modes only', () {
     const sources = <StreamResult>[
       StreamResult(url: 'ar-sub', source: 'PD (عربي مترجم)', quality: '1080'),

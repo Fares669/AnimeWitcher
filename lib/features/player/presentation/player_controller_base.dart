@@ -659,9 +659,14 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _markSourceAttempt(int index, SourceAttemptStatus status) {
-    if (index < 0 || index >= state.sourceAttempts.length) return;
+    final attempts = state.sourceAttempts;
+    if (index < 0 || index >= attempts.length) return;
+    final existing = attempts[index];
+    // The health check and the immediate open can both mark it trying.
+    // Avoid copying and broadcasting an identical ordered catalogue.
+    if (existing.index == index && existing.status == status) return;
     final updated = [
-      for (final entry in state.sourceAttempts)
+      for (final entry in attempts)
         if (entry.index == index) entry.copyWith(status: status) else entry,
     ];
     state = state.copyWith(sourceAttempts: updated);

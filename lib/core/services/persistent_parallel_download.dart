@@ -700,7 +700,7 @@ class PersistentParallelDownload {
     _cancelTailStallWatch(part);
     part.progress = repaired;
     part.credibleProgress = repaired;
-    part.durableBytes = durableBytes;
+    session.setDurableBytes(part, durableBytes);
     part.speed = 0;
     part.recoveryAttempts = 0;
     part.tailRecoveryAttempted = false;
@@ -1345,7 +1345,7 @@ class PersistentParallelDownload {
                 );
               } else if (bytes > 0 && bytes < part.size) {
                 part.credibleProgress = bytes / part.size;
-                part.durableBytes = bytes;
+                session.setDurableBytes(part, bytes);
               }
             } catch (_) {}
           }
@@ -1633,7 +1633,7 @@ class PersistentParallelDownload {
             final diskProgress = saved.bytes / part.size;
             if (diskProgress > part.credibleProgress) {
               part.credibleProgress = diskProgress;
-              part.durableBytes = saved.bytes;
+              session.setDurableBytes(part, saved.bytes);
             }
           }
           if (part.complete) {
@@ -2413,7 +2413,7 @@ class PersistentParallelDownload {
     // or any of its already-completed siblings.
     part.progress = part.size > 0 ? savedBytes / part.size : 0;
     part.credibleProgress = part.progress;
-    part.durableBytes = savedBytes;
+    session.setDurableBytes(part, savedBytes);
     part.recoveryAttempts = 0;
     await saveRecord(
       TaskRecord(part.task, TaskStatus.paused, part.progress, part.size),
@@ -2810,7 +2810,7 @@ class PersistentParallelDownload {
     part.complete = true;
     part.progress = 1;
     part.credibleProgress = 1;
-    part.durableBytes = part.size;
+    session.setDurableBytes(part, part.size);
     await saveRecord(TaskRecord(part.task, TaskStatus.complete, 1, part.size));
     onPartProgress(session.task.taskId, part.task.taskId, 1);
     return true;
@@ -2953,7 +2953,7 @@ class PersistentParallelDownload {
         if (diskProgress <= part.credibleProgress) continue;
 
         part.credibleProgress = diskProgress;
-        part.durableBytes = bytes;
+        session.setDurableBytes(part, bytes);
         if (part.progress >= kParallelNativeCompletionSentinel ||
             diskProgress > part.progress) {
           part.progress = diskProgress;
@@ -3770,7 +3770,7 @@ class PersistentParallelDownload {
             part.complete = true;
             part.progress = 1;
             part.credibleProgress = 1;
-            part.durableBytes = part.size;
+            session.setDurableBytes(part, part.size);
             await saveRecord(
               TaskRecord(part.task, TaskStatus.complete, 1, part.size),
             );
@@ -4823,7 +4823,7 @@ class PersistentParallelDownload {
     part.complete = false;
     part.progress = 0;
     part.credibleProgress = 0;
-    part.durableBytes = 0;
+    session.setDurableBytes(part, 0);
     part.speed = 0;
     part.recoveryAttempts = 0;
     part.tailRecoveryAttempted = false;
@@ -5521,7 +5521,8 @@ class _ParallelSession {
     this.resourceValidatorQualified = true,
   }) : partsByTaskId = <String, _DownloadPart>{
          for (final part in parts) part.task.taskId: part,
-       };
+       },
+       _creditedBytes = parts.fold<int>(0, (sum, part) => sum + part.durableBytes);
 
   ParallelDownloadTask task;
   final File manifest;
@@ -5577,8 +5578,13 @@ class _ParallelSession {
   // Ranges are fixed for the life of this session, including across source
   // replacement and child retries. Only their task handles/state can mutate.
   late final int size = parts.fold(0, (sum, part) => sum + part.size);
-  int get creditedBytes =>
-      parts.fold<int>(0, (sum, part) => sum + part.durableBytes);
+  int _creditedBytes;
+  int get creditedBytes => _creditedBytes;
+
+  void setDurableBytes(_DownloadPart part, int bytes) {
+    _creditedBytes += bytes - part._durableBytes;
+    part._durableBytes = bytes;
+  }
   double get progress => size <= 0
       ? 0
       : parts.fold<double>(
@@ -5688,7 +5694,7 @@ class _DownloadPart {
     this.retryNotBefore,
     this.pendingRetryMetadataGeneration,
   }) : task = _canonicalMultipartPartTask(task, from, to),
-       durableBytes = complete
+       _durableBytes = complete
            ? to - from + 1
            : (durableBytes ?? 0).clamp(0, to - from + 1).toInt(),
        credibleProgress = complete
@@ -5731,7 +5737,8 @@ class _DownloadPart {
   double credibleProgress;
 
   /// Exact recoverable bytes proven by a visible part file or completion.
-  int durableBytes;
+  int _durableBytes;
+  int get durableBytes => _durableBytes;
 
   bool complete;
   int attemptGeneration;

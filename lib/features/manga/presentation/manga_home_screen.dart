@@ -43,7 +43,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   void initState() {
     super.initState();
     final prefetched = ref.read(mangaHomeWarmupProvider).open();
-    final provider = prefetched == null ? null : _provider();
+    final warmProviders = prefetched == null
+        ? null
+        : ref.read(extensionManagerProvider);
+    final provider = warmProviders == null
+        ? null
+        : mangaCatalogueOf(warmProviders);
     final warm = identical(prefetched?.source, provider) ? prefetched : null;
     _latest = warm?.cachedLatest ?? _latest;
     _popular = warm?.cachedPopular ?? _popular;
@@ -54,7 +59,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
-        _reload(warmSource: provider, warmLatest: latest, warmPopular: popular),
+        _reload(
+          warmSource: provider,
+          warmProviders: warmProviders,
+          warmLatest: latest,
+          warmPopular: popular,
+        ),
       );
     });
   }
@@ -64,11 +74,17 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
 
   Future<void> _reload({
     AnimeWitcherProvider? warmSource,
+    List<AnimeWitcherProvider>? warmProviders,
     Future<List<MangaLatestChapter>?>? warmLatest,
     Future<List<MultimediaItem>?>? warmPopular,
   }) async {
     final generation = ++_loadGeneration;
-    final provider = _provider();
+    final providers = ref.read(extensionManagerProvider);
+    // The registry publishes replacement snapshots. A change before the
+    // post-frame load must resolve the new source, not revive the warm one.
+    final provider = identical(providers, warmProviders)
+        ? warmSource
+        : mangaCatalogueOf(providers);
     setState(() {
       _failed = false;
       _loading = provider != null && _popular.isEmpty;
@@ -174,7 +190,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
-    final mq = MediaQuery.of(context);
+    final viewPadding = MediaQuery.paddingOf(context);
 
     return Scaffold(
       body: RefreshIndicator(
@@ -187,7 +203,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   padding + 8,
-                  mq.padding.top + 24,
+                  viewPadding.top + 24,
                   padding + 8,
                   8,
                 ),
@@ -236,7 +252,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                 padding,
                 4,
                 padding,
-                24 + mq.padding.bottom,
+                24 + viewPadding.bottom,
               ),
               sliver: _failed && _popular.isEmpty
                   ? SliverToBoxAdapter(

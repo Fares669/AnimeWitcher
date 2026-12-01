@@ -2,6 +2,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -215,6 +218,53 @@ void main() {
       });
     },
   );
+
+  testWidgets('visible same-size plates can share native gradient shaders', (
+    tester,
+  ) async {
+    const names = ['Une affiche Alpha 0066', 'ملصق تجريبي 0066'];
+    expect(PosterPlate.hueOf(names[0]), isNot(PosterPlate.hueOf(names[1])));
+    final boundary = GlobalKey();
+    debugPrint('ARTWORK_0066_PLATES_BEGIN');
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Center(
+            child: Wrap(
+              spacing: 2,
+              runSpacing: 2,
+              children: [
+                for (var i = 0; i < 24; i++)
+                  SizedBox(
+                    width: 83,
+                    height: 119,
+                    child: PosterPlate(seed: names[i % names.length]),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final layer =
+        boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final hash = await tester.runAsync(() async {
+      final image = await layer.toImage();
+      try {
+        return sha256.convert(
+          Uint8List.sublistView((await image.toByteData())!),
+        );
+      } finally {
+        image.dispose();
+      }
+    });
+    debugPrint('ARTWORK_0066_PLATES_END');
+    expect(find.byType(PosterPlate), findsNWidgets(24));
+    debugPrint('ARTWORK_0066_PIXELS $hash');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('same hue reuses a single decoration across builds', (
     tester,

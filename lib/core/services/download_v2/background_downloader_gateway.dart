@@ -83,6 +83,28 @@ abstract interface class DownloadTransportHandle {
   Future<bool> cancel();
 }
 
+typedef DownloadTransportLiveMetricsV2 = ({
+  DownloadTransportStatus status,
+  Duration timeRemaining,
+});
+
+abstract interface class _LiveMetricDownloadHandle {
+  DownloadTransportLiveMetricsV2 get liveMetrics;
+}
+
+extension DownloadTransportLiveMetrics on DownloadTransportHandle {
+  /// Only read status/ETA when aggregating attached page workers. Custom
+  /// transports still get the same one live snapshot read as before.
+  DownloadTransportLiveMetricsV2 get liveMetrics {
+    final handle = this;
+    if (handle is _LiveMetricDownloadHandle) {
+      return (handle as _LiveMetricDownloadHandle).liveMetrics;
+    }
+    final snapshot = current;
+    return (status: snapshot.status, timeRemaining: snapshot.timeRemaining);
+  }
+}
+
 /// The coordinator accepted a pause, but its recovery checkpoint could not be
 /// validated/persisted. Keep the user's paused intent even though no safely
 /// settled paused snapshot was published; resume must retry the checkpoint.
@@ -2777,7 +2799,8 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
   }
 }
 
-class _PackageDownloadTransportHandle implements DownloadTransportHandle {
+class _PackageDownloadTransportHandle
+    implements DownloadTransportHandle, _LiveMetricDownloadHandle {
   _PackageDownloadTransportHandle(
     this.transfer,
     this._downloader, {
@@ -2804,6 +2827,18 @@ class _PackageDownloadTransportHandle implements DownloadTransportHandle {
 
   @override
   DownloadTransportSnapshot get current => _snapshot();
+
+  @override
+  DownloadTransportLiveMetricsV2 get liveMetrics {
+    final status = transfer.status;
+    final progress = transfer.progress ?? (status == TaskStatus.complete ? 1.0 : 0.0);
+    return (
+      status: _packageProjectedStatus(status, transfer.holdReason, progress),
+      timeRemaining: isIOS && transfer.task is ParallelDownloadTask
+          ? Duration.zero
+          : transfer.timeRemainingNotifier.value,
+    );
+  }
 
   @override
   Stream<DownloadTransportSnapshot> get snapshots => _snapshots.stream;
@@ -2851,7 +2886,9 @@ class _PackageDownloadTransportHandle implements DownloadTransportHandle {
   }
 
   void _emitCurrent() {
-    if (_disposed || _snapshots.isClosed) return;
+    // Preserve expected-byte updates in _onUpdate even when nobody watches.
+    // The current getter still reads live package notifiers on demand.
+    if (_disposed || _snapshots.isClosed || !_snapshots.hasListener) return;
     _snapshots.add(_snapshot());
   }
 
@@ -2900,22 +2937,11 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
       : (totalBytes * progress).round();
   final exception = transfer.exception;
   final packageStatus = transfer.status;
-  var projectedStatus = transportStatusFromPackage(
+  final projectedStatus = _packageProjectedStatus(
     packageStatus,
     transfer.holdReason,
+    progress,
   );
-
-  // On iOS, background_downloader 9.6.2 can keep a ParallelDownloadTask
-  // parent enqueued while multiple child chunks are already transferring.
-  // A real parent progress update is authoritative evidence that transport is
-  // active. Promote presentation only; user-paused state is still fenced by
-  // DownloadManagerV2 and raw package pause/resume semantics stay untouched.
-  if (packageStatus == TaskStatus.enqueued &&
-      progress > 0 &&
-      progress < 1 &&
-      transfer.holdReason == TransferHoldReason.none) {
-    projectedStatus = DownloadTransportStatus.running;
-  }
 
   final parallelParent = transfer.task is ParallelDownloadTask;
   final configuredConnections = parallelParent
@@ -2946,6 +2972,25 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
     failureCategory: _failureCategory(transfer.status, exception),
     failureMessage: exception?.toString(),
   );
+}
+
+DownloadTransportStatus _packageProjectedStatus(
+  TaskStatus packageStatus,
+  TransferHoldReason holdReason,
+  double progress,
+) {
+  // On iOS, background_downloader 9.6.2 can keep a ParallelDownloadTask
+  // parent enqueued while multiple child chunks are already transferring.
+  // A real parent progress update is authoritative evidence that transport is
+  // active. Promote presentation only; user-paused state is still fenced by
+  // DownloadManagerV2 and raw package pause/resume semantics stay untouched.
+  if (packageStatus == TaskStatus.enqueued &&
+      progress > 0 &&
+      progress < 1 &&
+      holdReason == TransferHoldReason.none) {
+    return DownloadTransportStatus.running;
+  }
+  return transportStatusFromPackage(packageStatus, holdReason);
 }
 
 /// Normalizes package status into the package-neutral V2 state model.

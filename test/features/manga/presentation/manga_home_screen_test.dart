@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -8,6 +10,8 @@ import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
+import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
+import 'package:animewitcher/features/manga/presentation/manga_home_prefetch.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
 import 'package:animewitcher/features/manga/presentation/manga_view_all_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -37,6 +41,16 @@ final class _MangaSource extends AnimeWitcherNativeProvider {
   _MangaSource() : super(Dio(), SettingsRepository(_Storage()));
 
   int popularCalls = 0;
+  int latestCalls = 0;
+  int capabilityReads = 0;
+  Completer<ProviderMediaPage>? pendingPopular;
+  Completer<MangaLatestChapterPage>? pendingLatest;
+
+  @override
+  Set<ProviderType> get supportedTypes {
+    capabilityReads++;
+    return super.supportedTypes;
+  }
 
   @override
   Future<ProviderMediaPage> searchMangaPage(
@@ -47,6 +61,7 @@ final class _MangaSource extends AnimeWitcherNativeProvider {
     CancelToken? cancelToken,
   }) async {
     popularCalls++;
+    if (pendingPopular case final pending?) return pending.future;
     return ProviderMediaPage(
       items: <MultimediaItem>[
         for (var i = offset; i < offset + 20; i++) _manga('Popular $i'),
@@ -60,22 +75,26 @@ final class _MangaSource extends AnimeWitcherNativeProvider {
   Future<MangaLatestChapterPage> getLatestMangaPage({
     int offset = 0,
     int limit = 30,
-  }) async => MangaLatestChapterPage(
-    items: <MangaLatestChapter>[
-      MangaLatestChapter(
-        manga: _manga('Fresh Chapter Manga'),
-        chapter: const MangaChapter(
-          id: 'c9',
-          mangaId: 'm9',
-          url: '',
-          name: 'الفصل 9',
-          number: 9,
+  }) async {
+    latestCalls++;
+    if (pendingLatest case final pending?) return pending.future;
+    return MangaLatestChapterPage(
+      items: <MangaLatestChapter>[
+        MangaLatestChapter(
+          manga: _manga('Fresh Chapter Manga'),
+          chapter: const MangaChapter(
+            id: 'c9',
+            mangaId: 'm9',
+            url: '',
+            name: 'الفصل 9',
+            number: 9,
+          ),
         ),
-      ),
-    ],
-    nextOffset: 1,
-    hasMore: false,
-  );
+      ],
+      nextOffset: 1,
+      hasMore: false,
+    );
+  }
 }
 
 final class _Manager extends ExtensionManager {
@@ -84,6 +103,9 @@ final class _Manager extends ExtensionManager {
 
   @override
   List<AnimeWitcherProvider> build() => <AnimeWitcherProvider>[provider];
+
+  void replaceSource(AnimeWitcherProvider next) =>
+      state = <AnimeWitcherProvider>[next];
 }
 
 void main() {
@@ -146,6 +168,141 @@ void main() {
     await tester.pump();
     return source;
   }
+
+  testWidgets('Manga opening an in-flight warmup resolves its registry once', (
+    tester,
+  ) async {
+    final source = _MangaSource()
+      ..pendingPopular = Completer<ProviderMediaPage>()
+      ..pendingLatest = Completer<MangaLatestChapterPage>();
+    final registry = _Manager(source);
+    final container = ProviderContainer(
+      overrides: [
+        extensionManagerProvider.overrideWith(() => registry),
+        storageServiceProvider.overrideWithValue(_Storage()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final warmup = container.read(mangaHomeWarmupProvider);
+    warmup.prefetch(() => source);
+    expect((source.latestCalls, source.popularCalls), (1, 1));
+    expect(source.capabilityReads, 0);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: MangaHomeScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    final routeReads = source.capabilityReads;
+    debugPrint(
+      'NAV0742 manga_warm_capability_reads=$routeReads '
+      'manga_latest_calls=${source.latestCalls} manga_popular_calls=${source.popularCalls}',
+    );
+    source.pendingPopular!.complete(
+      ProviderMediaPage(
+        items: [_manga('Adopted popular warmup')],
+        nextOffset: 1,
+        hasMore: false,
+      ),
+    );
+    final concrete = _MangaSource();
+    source.pendingLatest!.complete(await concrete.getLatestMangaPage());
+    await tester.pumpAndSettle();
+    expect(find.text('Adopted popular warmup'), findsWidgets);
+    expect(find.text('Fresh Chapter Manga'), findsWidgets);
+    expect((source.latestCalls, source.popularCalls), (1, 1));
+    expect(tester.takeException(), isNull);
+    expect(routeReads, 1);
+  });
+
+  testWidgets(
+    'Manga does not adopt a warm page after its registry is replaced',
+    (tester) async {
+      final original = _MangaSource()
+        ..pendingPopular = Completer<ProviderMediaPage>()
+        ..pendingLatest = Completer<MangaLatestChapterPage>();
+      final live = _MangaSource();
+      final registry = _Manager(original);
+      final container = ProviderContainer(
+        overrides: [
+          extensionManagerProvider.overrideWith(() => registry),
+          storageServiceProvider.overrideWithValue(_Storage()),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(mangaHomeWarmupProvider).prefetch(() => original);
+      // This post-frame job is registered before the route schedules its load.
+      tester.binding.addPostFrameCallback((_) => registry.replaceSource(live));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: MangaHomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      original.pendingPopular!.complete(
+        ProviderMediaPage(
+          items: [_manga('Stale warm page')],
+          nextOffset: 1,
+          hasMore: false,
+        ),
+      );
+      original.pendingLatest!.complete(
+        const MangaLatestChapterPage(items: [], nextOffset: 0, hasMore: false),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Stale warm page'), findsNothing);
+      expect(find.text('Popular 0'), findsWidgets);
+      expect((original.latestCalls, original.popularCalls), (1, 1));
+      expect((live.latestCalls, live.popularCalls), (1, 1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Manga Home ignores unrelated window keyboard inset changes', (
+    tester,
+  ) async {
+    final source = await pumpPage(tester);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.view.resetPadding);
+    final latest = find.byType(LatestMangaChaptersSection);
+    final popular = find.byKey(const ValueKey('manga-popular-header'));
+    final title = find.text('المانجا');
+    expect(latest, findsOneWidget);
+    final top = tester.getTopLeft(title).dy;
+    var latestConfigs = 0;
+    var popularConfigs = 0;
+    for (final bottom in [40.0, 100.0, 200.0, 270.0, 240.0, 195.0, 80.0, 0.0]) {
+      final latestBefore = tester.widget(latest);
+      final popularBefore = tester.widget(popular);
+      tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+      await tester.pumpAndSettle();
+      if (!identical(tester.widget(latest), latestBefore)) latestConfigs++;
+      if (!identical(tester.widget(popular), popularBefore)) popularConfigs++;
+      expect(tester.getTopLeft(title).dy, top);
+    }
+    debugPrint(
+      'NAV0743 keyboard_ticks=8 latest_configs=$latestConfigs '
+      'popular_configs=$popularConfigs popular_requests=${source.popularCalls}',
+    );
+    tester.view.padding = const FakeViewPadding(top: 32);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(title).dy, top + 32);
+    expect((source.latestCalls, source.popularCalls), (1, 1));
+    expect(tester.takeException(), isNull);
+    expect((latestConfigs, popularConfigs), (0, 0));
+  });
 
   testWidgets('the manga page shows new chapters and two rows of most read', (
     tester,

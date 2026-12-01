@@ -24,6 +24,21 @@ import 'package:video_view/video_view.dart' as vv;
 class _CountedNavigationController extends PlayerController {
   int nextReads = 0;
 
+  void seedSourceCatalogue(List<StreamResult> streams) {
+    // The health check already approved the second source. Seed that exact
+    // state so the normal backend error/failover runs with no network probe.
+    state = state.copyWith(
+      streams: streams,
+      sourceAttempts: [
+        for (var i = 0; i < streams.length; i++)
+          SourceAttemptEntry(
+            index: i,
+            status: i < 2 ? SourceAttemptStatus.trying : SourceAttemptStatus.pending,
+          ),
+      ],
+    );
+  }
+
   @override
   Episode? get nextEpisode {
     nextReads++;
@@ -608,6 +623,54 @@ void main() {
     expect(container.read(playerControllerProvider).nextEpisodeTitle, _episode(2).name);
     expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isTrue);
     expect(reads, 30);
+  });
+
+
+  test('already-checked failover does not republish unchanged source statuses', () async {
+    final episode = _episode(1);
+    final sources = [
+      for (var i = 0; i < 30; i++)
+        StreamResult(url: 'https://video.test/source-$i.mp4', source: '$i'),
+    ];
+    await controller.init(
+      player: player,
+      item: _item([episode]),
+      videoUrl: sources.first.url,
+      episode: episode,
+      selectedSource: sources.first,
+    );
+    controller.seedSourceCatalogue(sources);
+    var duplicate = 0;
+    final changes = <List<SourceAttemptStatus>>[];
+    final watch = container.listen(playerControllerProvider, (previous, next) {
+      final before = previous?.sourceAttempts;
+      final after = next.sourceAttempts;
+      if (before == null || identical(before, after)) return;
+      if (before.length == after.length &&
+          Iterable.generate(before.length, (i) => i).every(
+            (i) => before[i].index == after[i].index && before[i].status == after[i].status,
+          )) {
+        duplicate++;
+      } else {
+        changes.add(after.take(2).map((entry) => entry.status).toList());
+      }
+    });
+    try {
+      player.errors.add('Connection reset by peer');
+      await flush();
+      expect(player.opened, sources.take(2).map((source) => source.url));
+      expect(container.read(playerControllerProvider).currentStreamIndex, 1);
+      player.advance(const Duration(seconds: 5));
+      await flush();
+      expect(changes, [
+        [SourceAttemptStatus.failed, SourceAttemptStatus.trying],
+        [SourceAttemptStatus.failed, SourceAttemptStatus.playing],
+      ]);
+      debugPrintSynchronously('PLAYBACK0896_DUPLICATE_SOURCE_ATTEMPTS $duplicate');
+      expect(duplicate, 0);
+    } finally {
+      watch.close();
+    }
   });
 
   test('player opens a prepared source without resolving it again', () async {

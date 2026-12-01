@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -209,6 +211,48 @@ void main() {
     );
   });
 
+
+
+  test('device level HUD retains the exact trailing expiry under repeated samples', () {
+    fakeAsync((clock) {
+      final timers = <Duration>[];
+      runZoned(
+        () {
+          for (var i = 0; i < 20; i++) {
+            handler.syncDeviceVolume(0.35 + i / 100);
+            if (i < 19) clock.elapse(const Duration(milliseconds: 10));
+          }
+          clock.elapse(const Duration(milliseconds: 999));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+          clock.elapse(const Duration(milliseconds: 1));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+          final count = timers.length;
+          debugPrintSynchronously('PLAYBACK0895_VOLUME_TIMERS $count');
+
+          handler.syncDeviceVolume(0.6);
+          clock.elapse(const Duration(milliseconds: 700));
+          handler.showToast('toggle captions', Icons.subtitles);
+          clock.elapse(const Duration(milliseconds: 1999));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+          expect(container.read(playerGestureHandlerProvider).osdLabel, 'toggle captions');
+          clock.elapse(const Duration(milliseconds: 1));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+          handler.syncDeviceVolume(0.6);
+          handler.detachDeviceControls();
+          clock.flushMicrotasks();
+          expect(clock.nonPeriodicTimerCount, 0);
+          expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+          expect(count, 2);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            timers.add(delay);
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+    });
+  });
 
   test('ordinary device volume HUD samples avoid volume boost capability lookups', () async {
     var reads = 0;

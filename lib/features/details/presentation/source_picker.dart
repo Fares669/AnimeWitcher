@@ -67,6 +67,27 @@ class _SourcePickerSheet extends StatefulWidget {
 class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   StreamSourceLanguage? _language;
   StreamSourceAudioType? _audioType;
+  List<StreamResult>? _parsedSources;
+  var _parsedLength = 0;
+  var _sourceAudio = Map<StreamResult, StreamSourceAudioMetadata>.identity();
+
+  void _prepareAudio(List<StreamResult> sources) {
+    if (identical(_parsedSources, sources) &&
+        _parsedLength == sources.length &&
+        sources.every(_sourceAudio.containsKey)) {
+      return;
+    }
+    final audio = Map<StreamResult, StreamSourceAudioMetadata>.identity();
+    for (final source in sources) {
+      audio.putIfAbsent(
+        source,
+        () => _sourceAudio[source] ?? streamSourceAudioMetadata(source),
+      );
+    }
+    _sourceAudio = audio;
+    _parsedSources = sources;
+    _parsedLength = sources.length;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -131,27 +152,40 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
     if (sources.isEmpty) {
       return const _SourcePickerMessage('لم يتم العثور على مصادر تشغيل.');
     }
-    final languages = availableStreamSourceLanguages(sources);
+    _prepareAudio(sources);
+    // Keep an old sliver builder bound to its own parsed snapshot.
+    final sourceAudio = _sourceAudio;
+    final presentLanguages = {
+      for (final source in sources) sourceAudio[source]!.language,
+    };
+    final languages = [
+      for (final candidate in StreamSourceLanguage.values)
+        if (presentLanguages.contains(candidate)) candidate,
+    ];
     final language = languages.contains(_language)
         ? _language!
         : languages.first;
-    final languageSources = filterStreamSourcesByAudio(
-      sources,
-      language: language,
-    );
-    final audioTypes = availableStreamSourceAudioTypes(languageSources);
+    final languageSources = [
+      for (final source in sources)
+        if (sourceAudio[source]!.language == language) source,
+    ];
+    final presentTypes = {
+      for (final source in languageSources) sourceAudio[source]!.audioType,
+    };
+    final audioTypes = [
+      for (final candidate in StreamSourceAudioType.values)
+        if (presentTypes.contains(candidate)) candidate,
+    ];
     final audioType = audioTypes.contains(_audioType)
         ? _audioType
         : audioTypes.isEmpty
         ? null
         : audioTypes.first;
-    final rows = _buildSourcePickerRows(
-      filterStreamSourcesByAudio(
-        languageSources,
-        language: language,
-        audioType: audioType,
-      ),
-    );
+    final rows = _buildSourcePickerRows([
+      for (final source in languageSources)
+        if (audioType == null || sourceAudio[source]!.audioType == audioType)
+          source,
+    ]);
     return Column(
       children: [
         if (languages.length > 1 ||
@@ -222,7 +256,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       : Icons.play_circle_outline,
                 ),
                 title: Text(
-                  streamSourceDisplayName(source),
+                  sourceAudio[source]!.serverName,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 onTap: () => Navigator.of(context).pop(source),

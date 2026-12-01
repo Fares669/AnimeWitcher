@@ -538,12 +538,12 @@ class AnimeWitcherPlayerControlsState
     super.dispose();
   }
 
-  void _updateOrientation() {
+  void _updateOrientation([Size? videoViewSize]) {
     final useExo = ref.read(
       playerControllerProvider.select((s) => s.useExoPlayer),
     );
     if (useExo && widget.videoViewController != null) {
-      final size = widget.videoViewController!.videoSize.value;
+      final size = videoViewSize ?? widget.videoViewController!.videoSize.value;
       final orientation = widget.videoViewController!.orientation.value;
 
       if (size.width > 0 && size.height > 0) {
@@ -933,7 +933,7 @@ class AnimeWitcherPlayerControlsState
     if (widget.videoViewController != null) {
       final size = widget.videoViewController!.videoSize.value;
       if (size.width > 0 && size.height > 0) {
-        _updateOrientation();
+        _updateOrientation(size);
       }
     }
   }

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -232,7 +234,13 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
   final Set<int> _startingIndexes = <int>{};
   final Map<int, Future<void>> _startingPages = <int, Future<void>>{};
   // One cumulative byte counter for the chapter, not per-image speed samples.
-  final Map<int, int> _observedPageBytes = <int, int>{};
+  // Allocate dense counters in blocks only as pages actually transfer. A
+  // giant/mutated page list cannot force an unbounded block directory; any
+  // index past the captured bound keeps the original sparse representation.
+  late final int _pageByteCount = math.min(spec.pages.length, 65536);
+  late final _pageByteBlocks =
+      List<Int64List?>.filled((_pageByteCount + 63) >> 6, null);
+  late final _sparsePageBytes = <int, int>{};
   int _receivedBytes = 0;
 
   MangaChapterManifestV2 _manifest;
@@ -588,10 +596,21 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
 
   void _recordPageByteCount(int index, int bytes) {
     if (bytes <= 0) return;
-    final previous = _observedPageBytes[index] ?? 0;
-    if (bytes <= previous) return;
-    _observedPageBytes[index] = bytes;
-    _receivedBytes += bytes - previous;
+    if (index >= 0 && index < _pageByteCount) {
+      final blockIndex = index >> 6;
+      final block = _pageByteBlocks[blockIndex] ??=
+          Int64List(math.min(64, _pageByteCount - (blockIndex << 6)));
+      final offset = index & 63;
+      final previous = block[offset];
+      if (bytes <= previous) return;
+      block[offset] = bytes;
+      _receivedBytes += bytes - previous;
+    } else {
+      final previous = _sparsePageBytes[index] ?? 0;
+      if (bytes <= previous) return;
+      _sparsePageBytes[index] = bytes;
+      _receivedBytes += bytes - previous;
+    }
   }
 
   DownloadTransportSnapshot _aggregate(
@@ -604,7 +623,7 @@ final class _MangaChapterTransportHandle implements MangaChapterTransportHandleV
     Duration? timeRemaining;
 
     for (final handle in _pageHandles.values) {
-      final page = handle.current;
+      final page = handle.liveMetrics;
       if (page.status == DownloadTransportStatus.running) activeConnections++;
       if (page.timeRemaining > (timeRemaining ?? Duration.zero)) {
         timeRemaining = page.timeRemaining;

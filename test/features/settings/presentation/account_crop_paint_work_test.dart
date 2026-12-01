@@ -38,6 +38,7 @@ void _registerCropPaintFixture(AnimeWitcherProfileImageKind kind) {
         ),
       );
       final boundary = GlobalKey();
+      debugPrint('ARTWORK_0070_GEOMETRY_BEGIN');
       await tester.pumpWidget(
         RepaintBoundary(
           key: boundary,
@@ -91,6 +92,7 @@ void _registerCropPaintFixture(AnimeWitcherProfileImageKind kind) {
         frames.add(await digest());
       }
       debugPrint('ARTWORK_0059_SLIDER_END');
+      debugPrint('ARTWORK_0070_GEOMETRY_END');
       expect(frames.toSet(), hasLength(7));
       debugPrint('ARTWORK_0059_PIXELS ${kind.name} ${frames.join(' ')}');
       expect(tester.takeException(), isNull);

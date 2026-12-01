@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
@@ -5,6 +6,7 @@ import 'package:animewitcher/features/settings/presentation/account_management_s
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +38,8 @@ final class _SelectedImage extends PlatformFile {
 
 class _ImagePicker extends FilePickerPlatform {
   PlatformFile? result;
+  Completer<PlatformFile?>? pending;
+  int calls = 0;
   FileType? requestedType;
 
   @override
@@ -53,7 +57,9 @@ class _ImagePicker extends FilePickerPlatform {
     WebOptions webOptions = const WebOptions(),
   }) async {
     requestedType = type;
-    return result;
+    calls++;
+    final inProgress = pending;
+    return inProgress == null ? result : await inProgress.future;
   }
 }
 
@@ -99,6 +105,35 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('one system picker opens for two same-frame actions', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0069_BASELINE');
+    await showProfile(tester);
+    final field = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'تغيير صورة الحساب',
+    );
+    final action = tester.widget<IconButton>(field).onPressed!;
+    final hold = Completer<PlatformFile?>();
+    picker.pending = hold;
+    action();
+    action();
+    await tester.pump();
+    expect(picker.requestedType, FileType.image);
+    final initial = picker.calls;
+    expect(initial, baseline ? 2 : 1);
+    debugPrint('ARTWORK_0069_SYSTEM_CALLS $initial');
+    hold.complete(null);
+    picker.pending = null;
+    await tester.pumpAndSettle();
+    expect(find.text('تعديل الملف الشخصي'), findsWidgets);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.byTooltip('تغيير صورة الحساب'));
+    await tester.pumpAndSettle();
+    expect(picker.calls, initial + 1);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('selected profile image is read using the stable picker API', (
     tester,

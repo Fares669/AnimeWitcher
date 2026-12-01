@@ -78,7 +78,7 @@ class _EpisodeListInputs {
 class _EpisodePresentation {
   _EpisodePresentation({
     required List<Episode> episodes,
-    required bool ascending,
+    required this.ascending,
     required bool isMovie,
     required this.selectedDubStatus,
   }) {
@@ -132,6 +132,7 @@ class _EpisodePresentation {
     }
   }
 
+  final bool ascending;
   final DubStatus selectedDubStatus;
   late final bool showLanguageToggle;
   late final List<Episode> ordered;
@@ -141,6 +142,29 @@ class _EpisodePresentation {
 
   int? _projectedRangeIndex;
   List<Episode>? _projectedRange;
+  bool? _distinctBrowseUrls;
+
+  List<Episode>? _alignedRange(int index) {
+    if (_distinctBrowseUrls == false) return null;
+    final block = ranges[index];
+    final start = ascending
+        ? index * episodeRangeSize
+        : ordered.length - index * episodeRangeSize - block.length;
+    for (var offset = 0; offset < block.length; offset++) {
+      final local = ascending ? offset : block.length - offset - 1;
+      if (!identical(ordered[start + offset], block[local])) return null;
+    }
+    // A real alias elsewhere in the catalog is part of the range under the
+    // old URL-based rule. Prove uniqueness once, retaining only this bool.
+    final distinct = _distinctBrowseUrls ??= _proveDistinctBrowseUrls();
+    if (!distinct) return null;
+    return ascending ? block : block.reversed.toList(growable: false);
+  }
+
+  bool _proveDistinctBrowseUrls() {
+    final urls = <String>{};
+    return ordered.every((episode) => urls.add(episode.url));
+  }
 
   // Range membership uses the static list and display order only. Searching
   // and live watch/download filters can reuse it without revisiting the
@@ -152,10 +176,9 @@ class _EpisodePresentation {
       return ordered;
     }
     if (index != _projectedRangeIndex) {
-      _projectedRange = episodeRowsInRange(
-        ordered,
-        ranges[index],
-      ).toList(growable: false);
+      _projectedRange =
+          _alignedRange(index) ??
+          episodeRowsInRange(ordered, ranges[index]).toList(growable: false);
       _projectedRangeIndex = index;
     }
     return _projectedRange!;

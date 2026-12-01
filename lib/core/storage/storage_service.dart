@@ -1085,6 +1085,12 @@ class StorageService {
       if (raw is! String || raw.trim().isEmpty) return <String, String>{};
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return <String, String>{};
+      if (decoded is Map<String, dynamic> &&
+          decoded.values.every((value) => value is String)) {
+        // App-written values are already strings. Return a typed view of this
+        // fresh JSON map rather than copying all restored entries again.
+        return decoded.cast<String, String>();
+      }
       return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
     } catch (_) {
       return <String, String>{};

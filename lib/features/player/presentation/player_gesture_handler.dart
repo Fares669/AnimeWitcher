@@ -6,6 +6,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 
 import '../../settings/presentation/player_settings_provider.dart';
+import 'playback_chrome_deadline.dart';
 
 part 'player_gesture_handler.g.dart';
 
@@ -99,7 +100,8 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   void Function(bool isLeft, Offset tapPos, int seekSeconds)?
   onDoubleTapAnimationStart;
 
-  Timer? _osdTimer;
+  Timer? _toastTimer;
+  PlaybackChromeDeadline? _levelDeadline;
   int _deviceSession = 0;
   int _dragSerial = 0;
   double? _deviceVolume;
@@ -113,7 +115,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     ref.onDispose(() {
       _deviceSession++;
       _pendingLevel = null;
-      _osdTimer?.cancel();
+      _cancelOsdTimers();
     });
     return const PlayerGestureState();
   }
@@ -166,8 +168,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     _dragSerial++;
     _writingLevel = false;
     _pendingLevel = null;
-    _osdTimer?.cancel();
-    _osdTimer = null;
+    _cancelOsdTimers();
     // This notifier outlives the player route. Do not retain closures that
     // capture the disposed controls State and its player/backend references.
     getSettings = null;
@@ -256,11 +257,23 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     }
   }
 
+  void _hideOsd() => state = state.copyWith(showOSD: false);
+
+  void _cancelOsdTimers() {
+    _toastTimer?.cancel();
+    _toastTimer = null;
+    _levelDeadline?.cancel();
+  }
+
   void _triggerOSDTimer() {
-    _osdTimer?.cancel();
-    _osdTimer = Timer(const Duration(seconds: 1), () {
-      state = state.copyWith(showOSD: false);
-    });
+    // Repeated level echoes refresh one trailing deadline. Text toasts still
+    // have a separate two-second lifetime and can replace a pending deadline.
+    _toastTimer?.cancel();
+    _toastTimer = null;
+    (_levelDeadline ??= PlaybackChromeDeadline(
+      _hideOsd,
+      const Duration(seconds: 1),
+    )).restart();
   }
 
   void dismissOSD() {
@@ -276,9 +289,10 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       osdAlignment: Alignment.bottomCenter,
     );
 
-    _osdTimer?.cancel();
-    _osdTimer = Timer(const Duration(seconds: 2), () {
-      state = state.copyWith(showOSD: false);
+    _cancelOsdTimers();
+    _toastTimer = Timer(const Duration(seconds: 2), () {
+      _toastTimer = null;
+      _hideOsd();
     });
   }
 
@@ -343,7 +357,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       swipeSeekForward: null,
     );
 
-    _osdTimer?.cancel();
+    _cancelOsdTimers();
   }
 
   void handleDragUpdate(DragUpdateDetails details) {

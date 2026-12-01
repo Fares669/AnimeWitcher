@@ -53,6 +53,7 @@ class _AnimeWitcherAccountImageCropScreen extends StatefulWidget {
 class _AnimeWitcherAccountImageCropScreenState
     extends State<_AnimeWitcherAccountImageCropScreen> {
   ui.Image? _image;
+  late Size _maximumCropSize;
   Object? _decodeError;
   bool _saving = false;
 
@@ -108,6 +109,7 @@ class _AnimeWitcherAccountImageCropScreenState
         widget.input.bytes = null;
         setState(() {
           _image = frame.image;
+          _maximumCropSize = _maximumNormalizedCropSize(frame.image);
           _cropCenter = const Offset(0.5, 0.5);
           _cropScale = _initialCropScale;
         });
@@ -151,7 +153,7 @@ class _AnimeWitcherAccountImageCropScreenState
             : Column(
                 children: [
                   Expanded(child: _buildCropCanvas(image, colors)),
-                  _buildControls(image, colors),
+                  _buildControls(colors),
                 ],
               ),
       ),
@@ -201,7 +203,7 @@ class _AnimeWitcherAccountImageCropScreenState
     return LayoutBuilder(
       builder: (context, constraints) {
         final imageRect = _resolveImageRect(image, constraints);
-        final normalizedCrop = _normalizedCropRect(image);
+        final normalizedCrop = _normalizedCropRect();
         final cropRect = Rect.fromLTWH(
           imageRect.left + normalizedCrop.left * imageRect.width,
           imageRect.top + normalizedCrop.top * imageRect.height,
@@ -214,9 +216,7 @@ class _AnimeWitcherAccountImageCropScreenState
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onScaleStart: _saving ? null : _onScaleStart,
-          onScaleUpdate: _saving
-              ? null
-              : (details) => _onScaleUpdate(details, image),
+          onScaleUpdate: _saving ? null : _onScaleUpdate,
           onDoubleTap: _saving ? null : _resetCrop,
           child: Semantics(
             label: appText(
@@ -249,7 +249,7 @@ class _AnimeWitcherAccountImageCropScreenState
     );
   }
 
-  Widget _buildControls(ui.Image image, ColorScheme colors) {
+  Widget _buildControls(ColorScheme colors) {
     final ratioText = _isAvatar ? '1:1' : '7:4';
     return ColoredBox(
       color: Colors.black,
@@ -291,7 +291,6 @@ class _AnimeWitcherAccountImageCropScreenState
                             setState(() {
                               _cropScale = value;
                               _cropCenter = _clampCropCenter(
-                                image,
                                 _cropCenter,
                                 value,
                               );
@@ -363,10 +362,10 @@ class _AnimeWitcherAccountImageCropScreenState
     return Size(1, sourceAspect / _targetAspectRatio);
   }
 
-  Rect _normalizedCropRect(ui.Image image) {
-    final maximum = _maximumNormalizedCropSize(image);
+  Rect _normalizedCropRect() {
+    final maximum = _maximumCropSize;
     final size = Size(maximum.width * _cropScale, maximum.height * _cropScale);
-    final center = _clampCropCenter(image, _cropCenter, _cropScale);
+    final center = _clampCropCenter(_cropCenter, _cropScale);
     return Rect.fromCenter(
       center: center,
       width: size.width,
@@ -374,8 +373,8 @@ class _AnimeWitcherAccountImageCropScreenState
     );
   }
 
-  Offset _clampCropCenter(ui.Image image, Offset center, double scale) {
-    final maximum = _maximumNormalizedCropSize(image);
+  Offset _clampCropCenter(Offset center, double scale) {
+    final maximum = _maximumCropSize;
     final halfWidth = maximum.width * scale / 2;
     final halfHeight = maximum.height * scale / 2;
     return Offset(
@@ -399,7 +398,7 @@ class _AnimeWitcherAccountImageCropScreenState
         .any((point) => (details.localFocalPoint - point).distance <= 34);
   }
 
-  void _onScaleUpdate(ScaleUpdateDetails details, ui.Image image) {
+  void _onScaleUpdate(ScaleUpdateDetails details) {
     final imageRect = _gestureImageRect;
     final gestureCropRect = _gestureCropRect;
     if (!_gestureActive ||
@@ -428,7 +427,7 @@ class _AnimeWitcherAccountImageCropScreenState
               );
     setState(() {
       _cropScale = nextScale;
-      _cropCenter = _clampCropCenter(image, nextCenter, nextScale);
+      _cropCenter = _clampCropCenter(nextCenter, nextScale);
     });
   }
 
@@ -464,7 +463,7 @@ class _AnimeWitcherAccountImageCropScreenState
     if (image == null) return;
     setState(() => _saving = true);
     try {
-      final normalized = _normalizedCropRect(image);
+      final normalized = _normalizedCropRect();
       final source = Rect.fromLTWH(
         normalized.left * image.width,
         normalized.top * image.height,

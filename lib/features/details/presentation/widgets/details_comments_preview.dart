@@ -50,9 +50,12 @@ class DetailsCommentsPreview extends ConsumerStatefulWidget {
 
 class _DetailsCommentsPreviewState
     extends ConsumerState<DetailsCommentsPreview> {
-  // Keep each page's rows stable across pagination and parent rebuilds. A
-  // fresh backend read replaces the snapshot, including its action targets.
-  final List<Widget> _reviewRows = <Widget>[];
+  final _reviews = <AnimeWitcherComment>[];
+  // A desktop box still mounts every row. Handset slivers build on demand
+  // and retain a bounded window of stable widget configs across pagination.
+  final _reviewRows = <Widget>[];
+  final _nearbyRows = <int, Widget>{};
+  static const _nearbyLimit = 24;
   late final GlobalKey _sliverRevealKey = GlobalKey();
   bool _loading = true;
   bool _startedLoading = false;
@@ -151,6 +154,11 @@ class _DetailsCommentsPreviewState
   void didUpdateWidget(covariant DetailsCommentsPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
     final urlChanged = oldWidget.item.url != widget.item.url;
+    if (oldWidget.sliver != widget.sliver) {
+      _reviewRows.clear();
+      _nearbyRows.clear();
+      if (!widget.sliver) _reviewRows.addAll(_reviews.map(_reviewRow));
+    }
     if (urlChanged ||
         oldWidget.item.title != widget.item.title ||
         oldWidget.item.provider != widget.item.provider) {
@@ -159,7 +167,7 @@ class _DetailsCommentsPreviewState
     }
     if (urlChanged) {
       _startedLoading = false;
-      _reviewRows.clear();
+      _clearReviews();
       _loading = true;
       _loadingMore = false;
       _hasMore = true;
@@ -176,7 +184,7 @@ class _DetailsCommentsPreviewState
       return;
     }
     setState(() {
-      _reviewRows.clear();
+      _clearReviews();
       _loading = true;
       _loadingMore = false;
       _hasMore = true;
@@ -189,9 +197,8 @@ class _DetailsCommentsPreviewState
           .loadComments(target, limit: kDetailsCommentsPageSize);
       if (!mounted || widget.item.url != itemUrl) return;
       setState(() {
-        _reviewRows
-          ..clear()
-          ..addAll(page.items.map(_reviewRow));
+        _clearReviews();
+        _appendReviews(page.items);
         _cursor = page.cursor;
         _hasMore = page.hasMore;
         _loading = false;
@@ -220,7 +227,7 @@ class _DetailsCommentsPreviewState
           );
       if (!mounted || widget.item.url != itemUrl) return;
       setState(() {
-        _reviewRows.addAll(page.items.map(_reviewRow));
+        _appendReviews(page.items);
         _cursor = page.cursor;
         // A page that came back short is the end of them, whatever it says.
         _hasMore = page.hasMore && page.items.isNotEmpty;
@@ -253,6 +260,26 @@ class _DetailsCommentsPreviewState
       ),
     );
     if (mounted) _load();
+  }
+
+  void _clearReviews() {
+    _reviews.clear();
+    _reviewRows.clear();
+    _nearbyRows.clear();
+  }
+
+  void _appendReviews(List<AnimeWitcherComment> page) {
+    _reviews.addAll(page);
+    if (!widget.sliver) _reviewRows.addAll(page.map(_reviewRow));
+  }
+
+  Widget _nearbyReview(int index) {
+    final previous = _nearbyRows.remove(index);
+    if (previous != null) return _nearbyRows[index] = previous;
+    if (_nearbyRows.length >= _nearbyLimit) {
+      _nearbyRows.remove(_nearbyRows.keys.first);
+    }
+    return _nearbyRows[index] = _reviewRow(_reviews[index]);
   }
 
   Widget _reviewRow(AnimeWitcherComment comment) => Padding(
@@ -310,7 +337,7 @@ class _DetailsCommentsPreviewState
         ),
         onTap: _load,
       );
-    } else if (_reviewRows.isEmpty) {
+    } else if (_reviews.isEmpty) {
       notice = _PreviewNotice(
         text: appText(
           context,
@@ -341,9 +368,9 @@ class _DetailsCommentsPreviewState
                 ),
                 if (notice == null)
                   SliverList.builder(
-                    itemCount: _reviewRows.length + (_loadingMore ? 1 : 0),
-                    itemBuilder: (context, index) => index < _reviewRows.length
-                        ? _reviewRows[index]
+                    itemCount: _reviews.length + (_loadingMore ? 1 : 0),
+                    itemBuilder: (context, index) => index < _reviews.length
+                        ? _nearbyReview(index)
                         : progress,
                   ),
               ],

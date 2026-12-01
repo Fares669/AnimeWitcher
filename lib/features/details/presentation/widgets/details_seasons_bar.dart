@@ -267,16 +267,35 @@ Future<List<SeasonsBarEntry>> walkSeasonsBar({
   // Spin-off series the main seasons name — "Wan!" from season one — with
   // their own seasons, so every page of the franchise shows the same bar,
   // not only the spin-off's own pages.
+  // Tiny franchises only check a few rows. Larger graphs should not
+  // repeatedly scan the main/spin-off lists for every alias they discover.
+  final mainUrls = spinOffStarts.length > 2
+      ? {for (final item in main) item.url}
+      : null;
+  Set<String>? spinOffUrls = spinOffStarts.length + spinOff.length > 8
+      ? {for (final item in spinOff) item.url}
+      : null;
   for (final start in spinOffStarts) {
-    if (spinOff.any((item) => item.url == start.url)) continue;
-    if (main.any((item) => item.url == start.url)) continue;
+    final url = start.url;
+    if (spinOffUrls?.contains(url) ?? spinOff.any((item) => item.url == url))
+      continue;
+    if (mainUrls?.contains(url) ?? main.any((item) => item.url == url)) {
+      continue;
+    }
     final walk = await _walkChain(
       start: start,
       fetchRelated: fetchRelated,
       budget: budget,
     );
+    if (spinOffUrls == null && spinOff.length + walk.chain.length > 8) {
+      spinOffUrls = {for (final item in spinOff) item.url};
+    }
     for (final item in walk.chain) {
-      if (!spinOff.any((known) => known.url == item.url)) spinOff.add(item);
+      final itemUrl = item.url;
+      if (spinOffUrls?.add(itemUrl) ??
+          !spinOff.any((known) => known.url == itemUrl)) {
+        spinOff.add(item);
+      }
     }
   }
 

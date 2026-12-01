@@ -327,6 +327,9 @@ class _AnimeWitcherProfileEditScreenState
   }
 
   Future<void> _pickImage(AnimeWitcherProfileImageKind kind) async {
+    // The disabled controls become visible on the next frame. Before then,
+    // a second callback must not open another system picker.
+    if (_preparingImage || _saving) return;
     setState(() => _preparingImage = true);
     try {
       final selection = await FilePicker.pickFile(type: FileType.image);

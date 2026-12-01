@@ -432,10 +432,48 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     });
   }
 
+  ImageProvider<Object>? _displayProvider;
+
+  ImageProvider<Object> _displayProviderFor(String url, Size? cover) {
+    final limit = widget.memCacheWidth;
+    final queued = widget.queueStaticPosterDecode;
+    final progress = cover == null && limit == null;
+    final width = cover?.width.ceil();
+    final height = cover?.height.ceil();
+    final previous = _displayProvider;
+    final oldCover = previous is _DisplayCoverPoster ? previous : null;
+    final oldSource = oldCover?.source ?? previous;
+    if (oldSource is CachedNetworkImageProvider &&
+        oldSource.url == url &&
+        (queued
+            ? oldSource is QueuedPosterImageProvider &&
+                  oldSource.reportProgress == progress
+            : oldSource is! QueuedPosterImageProvider) &&
+        (cover == null
+            ? oldCover == null
+            : oldCover?.width == width &&
+                  oldCover?.height == height &&
+                  oldCover?.maxWidth == limit)) {
+      return previous!;
+    }
+
+    final source = queued
+        ? QueuedPosterImageProvider(url, reportProgress: progress)
+        : CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
+    final ImageProvider<Object> next = cover == null
+        ? source
+        : _DisplayCoverPoster(source, width!, height!, limit);
+    _displayProvider = next;
+    return next;
+  }
+
   @override
   Widget build(BuildContext context) {
     final url = _fallbackUrl ?? widget.imageUrl;
-    if (url.trim().isEmpty) return widget.errorWidget(context);
+    if (url.trim().isEmpty) {
+      _displayProvider = null;
+      return widget.errorWidget(context);
+    }
     // A host known to be blocked here is not asked at all: the request would
     // hang for twenty seconds holding one of the few download slots, and
     // every other poster would queue behind it. The lookup started in
@@ -443,6 +481,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     if (_fallbackUrl == null &&
         malArtworkUnreachable.value &&
         isMalArtworkUrl(url)) {
+      _displayProvider = null;
       return _lookedUp && _lookupFinished
           ? widget.errorWidget(context)
           : widget.placeholder(context);
@@ -477,25 +516,9 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       // CachedNetworkImage itself renders through OctoImage. Keep its visual
       // options and original cache provider semantics, adding only the codec
       // adapter at the public provider boundary.
-      final source = widget.queueStaticPosterDecode
-          ? QueuedPosterImageProvider(
-              url,
-              // Only display-sized keys are poster-specific. Let shared
-              // original-size keys retain the standard progress behavior.
-              reportProgress:
-                  coverDecodeSize == null && widget.memCacheWidth == null,
-            )
-          : CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
       image = OctoImage(
         key: key,
-        image: coverDecodeSize == null
-            ? source
-            : _DisplayCoverPoster(
-                source,
-                coverDecodeSize.width.ceil(),
-                coverDecodeSize.height.ceil(),
-                widget.memCacheWidth,
-              ),
+        image: _displayProviderFor(url, coverDecodeSize),
         fit: widget.fit,
         alignment: widget.alignment,
         width: widget.width,
@@ -509,6 +532,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
         gaplessPlayback: true,
       );
     } else {
+      _displayProvider = null;
       image = CachedNetworkImage(
         key: key,
         imageUrl: url,

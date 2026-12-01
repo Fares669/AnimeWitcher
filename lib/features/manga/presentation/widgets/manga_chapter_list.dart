@@ -667,14 +667,21 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   Future<void> _setSelectedRead(bool read) async {
     final repository = ref.read(mangaReadingRepositoryProvider);
-    final selected = widget.chapters
-        .where((chapter) => _selectedChapterIds.contains(chapter.id))
-        .toList(growable: false);
     final byManga = <String, List<String>>{};
-    for (final chapter in selected) {
-      final mangaId = chapter.mangaId.trim();
-      if (mangaId.isEmpty) continue;
-      byManga.putIfAbsent(mangaId, () => <String>[]).add(chapter.id);
+    String? lastRawManga;
+    List<String>? lastGroup;
+    for (final chapter in widget.chapters) {
+      final id = chapter.id;
+      if (!_selectedChapterIds.contains(id)) continue;
+      final rawManga = chapter.mangaId;
+      if (rawManga != lastRawManga) {
+        lastRawManga = rawManga;
+        final mangaId = rawManga.trim();
+        lastGroup = mangaId.isEmpty
+            ? null
+            : byManga.putIfAbsent(mangaId, () => <String>[]);
+      }
+      lastGroup?.add(id);
     }
 
     // Match Anime selection UX: close the selection surface immediately.

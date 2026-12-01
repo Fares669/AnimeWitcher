@@ -149,7 +149,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   Widget _buildTimeHeader({
     required bool isLive,
     required bool showRemaining,
-    String? label,
+    Widget? label,
   }) {
     if (isLive) {
       return Padding(
@@ -203,18 +203,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
             },
             child: Padding(
               padding: const EdgeInsets.only(bottom: 2),
-              child: Text(
-                label!,
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.clip,
-                style: const TextStyle(
-                  color: HotstarPlayerStyle.primaryText,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
+              child: label!,
             ),
           ),
         ),
@@ -273,15 +262,14 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                 showRemaining: false,
               )
             else
-              _TimelineTime(
-                duration: duration,
-                position: signals.position,
-                fixedPosition: fixedPosition,
+              _buildTimeHeader(
+                isLive: false,
                 showRemaining: showRemaining,
-                builder: (label) => _buildTimeHeader(
-                  isLive: false,
+                label: _TimelineTime(
+                  duration: duration,
+                  position: signals.position,
+                  fixedPosition: fixedPosition,
                   showRemaining: showRemaining,
-                  label: label,
                 ),
               ),
             SizedBox(
@@ -338,14 +326,12 @@ class _TimelineTime extends StatefulWidget {
     required this.position,
     required this.fixedPosition,
     required this.showRemaining,
-    required this.builder,
   });
 
   final Duration duration;
   final ValueListenable<Duration> position;
   final Duration? fixedPosition;
   final bool showRemaining;
-  final Widget Function(String label) builder;
 
   @override
   State<_TimelineTime> createState() => _TimelineTimeState();
@@ -404,8 +390,17 @@ class _TimelineTimeState extends State<_TimelineTime> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(
+  Widget build(BuildContext context) => Text(
     _labels.at(_position, showRemaining: widget.showRemaining),
+    maxLines: 1,
+    softWrap: false,
+    overflow: TextOverflow.clip,
+    style: const TextStyle(
+      color: HotstarPlayerStyle.primaryText,
+      fontSize: 13,
+      fontWeight: FontWeight.w700,
+      fontFeatures: [FontFeature.tabularFigures()],
+    ),
   );
 }
 
@@ -958,6 +953,9 @@ class PlayerBufferingIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The touch play/pause button already paints the spinner while chrome
+    // is visible. This duplicate surface does not need playback listeners.
+    if (isVisible && isTouch) return const SizedBox.shrink();
     return Consumer(
       builder: (context, ref, _) {
         final isBuffering = ref.watch(
@@ -968,8 +966,6 @@ class PlayerBufferingIndicator extends StatelessWidget {
         );
 
         if (!isBuffering && !isLoading) return const SizedBox.shrink();
-        // Touch + controls visible → the centered play/pause spinner covers it.
-        if (isVisible && isTouch) return const SizedBox.shrink();
         // While the blocking loading UI is up, defer to it.
         if (isLoading) return const SizedBox.shrink();
 

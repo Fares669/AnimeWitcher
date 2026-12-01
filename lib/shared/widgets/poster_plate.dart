@@ -4,6 +4,7 @@
 
 import 'dart:ui' show Shader;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 /// A poster's own colour while its picture loads: two soft glows over a dark
@@ -79,8 +80,36 @@ class _PlateDecoration extends Decoration {
   final RadialGradient outerGlow;
   final RadialGradient innerGlow;
 
+  // Use one size across visible copies of each hue, without retaining its
+  // native resources after the last painter goes away.
+  static final _recentShaders = Expando<WeakReference<_PlateShaders>>();
+
+  _PlateShaders shadersFor(Rect rect) {
+    // Dart can polyfill weak references strongly on older browsers. Keep
+    // their shaders painter-local rather than accidentally pinning them.
+    final current = kIsWeb ? null : _recentShaders[this]?.target;
+    if (current != null && current.rect == rect) return current;
+    final created = _PlateShaders(
+      rect,
+      base.createShader(rect),
+      outerGlow.createShader(rect),
+      innerGlow.createShader(rect),
+    );
+    if (!kIsWeb) _recentShaders[this] = WeakReference(created);
+    return created;
+  }
+
   @override
   BoxPainter createBoxPainter([VoidCallback? onChanged]) => _PlatePainter(this);
+}
+
+class _PlateShaders {
+  const _PlateShaders(this.rect, this.base, this.outer, this.inner);
+
+  final Rect rect;
+  final Shader base;
+  final Shader outer;
+  final Shader inner;
 }
 
 class _PlatePainter extends BoxPainter {
@@ -88,33 +117,27 @@ class _PlatePainter extends BoxPainter {
 
   final _PlateDecoration decoration;
   final Paint _paint = Paint();
-  Rect? _localRect;
-  late Shader _base;
-  late Shader _outer;
-  late Shader _inner;
+  _PlateShaders? _shaders;
 
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final size = configuration.size!;
-    var rect = _localRect;
-    if (rect == null ||
-        rect.width != size.width ||
-        rect.height != size.height) {
-      // Keep native shaders in local coordinates so scrolling or moving
-      // the same-size placeholder does not recreate its three gradients.
-      _localRect = rect = Offset.zero & size;
-      _base = decoration.base.createShader(rect);
-      _outer = decoration.outerGlow.createShader(rect);
-      _inner = decoration.innerGlow.createShader(rect);
+    var shaders = _shaders;
+    if (shaders == null ||
+        shaders.rect.width != size.width ||
+        shaders.rect.height != size.height) {
+      // Local coordinates preserve the gradients while this poster moves.
+      _shaders = shaders = decoration.shadersFor(Offset.zero & size);
     }
+    final rect = shaders.rect;
     final translated = offset != Offset.zero;
     if (translated) {
       canvas.save();
       canvas.translate(offset.dx, offset.dy);
     }
-    canvas.drawRect(rect, _paint..shader = _base);
-    canvas.drawRect(rect, _paint..shader = _outer);
-    canvas.drawRect(rect, _paint..shader = _inner);
+    canvas.drawRect(rect, _paint..shader = shaders.base);
+    canvas.drawRect(rect, _paint..shader = shaders.outer);
+    canvas.drawRect(rect, _paint..shader = shaders.inner);
     if (translated) canvas.restore();
   }
 }
