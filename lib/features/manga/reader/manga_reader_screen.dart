@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -94,6 +95,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     Widget contents,
   })?
   _topChromeProjection;
+  ({
+    SliderThemeData source,
+    Color accent,
+    Color foreground,
+    SliderThemeData resolved,
+  })?
+  _pageSliderTheme;
+
   bool _readerScrolling = false;
   int _scrollStateGeneration = 0;
   bool _tapBeganWhileScrolling = false;
@@ -114,7 +123,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   ({String chapterId, int flatStart})? _streamActiveChapterStart;
   List<int> _streamSegmentEnds = const <int>[];
   List<MangaPage>? _streamPageProjection;
-  ({String mangaName, Map<int, Widget> dividers})? _streamDividerProjection;
+  ({String mangaName, int segmentCount, Map<int, Widget> dividers})?
+  _streamDividerProjection;
   ({
     MangaChapter chapter,
     MangaChapter? next,
@@ -297,7 +307,10 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   // New segment membership is committed only here. Segment page lists
   // have already been snapshotted by the anchor or fetchChapterPages.
-  void _replaceStreamSegments(List<_StreamSegment> segments) {
+  void _replaceStreamSegments(
+    List<_StreamSegment> segments, {
+    bool appending = false,
+  }) {
     _streamSegments = segments;
     _streamActiveChapterStart = null;
     var offset = 0;
@@ -305,7 +318,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       for (final segment in segments) offset += segment.pages.length,
     ];
     _streamPageProjection = null;
-    _streamDividerProjection = null;
+    if (!appending) _streamDividerProjection = null;
     _streamNextResolved = false;
     _streamNextProjection = null;
   }
@@ -349,28 +362,34 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   Map<int, Widget> _streamDividers() {
-    if (_streamSegments.length < 2) return const <int, Widget>{};
+    final segmentCount = _streamSegments.length;
+    if (segmentCount < 2) return const <int, Widget>{};
     final mangaName = widget.manga.title;
     final cached = _streamDividerProjection;
-    if (cached != null && cached.mangaName == mangaName) {
-      return cached.dividers;
+    final reusable = cached?.mangaName == mangaName ? cached : null;
+    if (reusable != null && reusable.segmentCount == segmentCount) {
+      return reusable.dividers;
     }
 
-    // Reading progress and controls can rebuild the screen without changing
-    // chapter seams. Only rebuild dividers for a new stream or manga title.
-    final dividers = <int, Widget>{};
-    var offset = 0;
-    for (var i = 1; i < _streamSegments.length; i++) {
-      final previous = _streamSegments[i - 1];
-      offset += previous.pages.length;
-      dividers[offset] = MangaReaderChapterDivider(
-        currentChapter: previous.chapter,
+    // Appending adds only a new seam. Copy the map, not its existing
+    // widgets: older sliver delegates can still own their exact snapshot.
+    final dividers = reusable == null
+        ? <int, Widget>{}
+        : Map.of(reusable.dividers);
+    for (var i = reusable?.segmentCount ?? 1; i < segmentCount; i++) {
+      dividers[_streamSegmentStart(i)] = MangaReaderChapterDivider(
+        currentChapter: _streamSegments[i - 1].chapter,
         nextChapter: _streamSegments[i].chapter,
         mangaName: mangaName,
       );
     }
-    _streamDividerProjection = (mangaName: mangaName, dividers: dividers);
-    return dividers;
+    final snapshot = UnmodifiableMapView(dividers);
+    _streamDividerProjection = (
+      mangaName: mangaName,
+      segmentCount: segmentCount,
+      dividers: snapshot,
+    );
+    return snapshot;
   }
 
   MangaChapter? get _streamNextChapter {
@@ -417,7 +436,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         _replaceStreamSegments([
           ..._streamSegments,
           _StreamSegment(next, pages),
-        ]);
+        ], appending: true);
       });
     } finally {
       _streamAppending = false;
@@ -1511,19 +1530,35 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// The page slider in the theme's accent, whichever way it runs.
   Widget _themedSlider(BuildContext context, Widget slider) {
     final colors = Theme.of(context).colorScheme;
-    return SliderTheme(
-      data: SliderTheme.of(context).copyWith(
-        activeTrackColor: colors.primary,
-        inactiveTrackColor: colors.primary.withValues(alpha: 0.22),
-        thumbColor: colors.primary,
-        overlayColor: colors.primary.withValues(alpha: 0.12),
-        valueIndicatorColor: colors.primary,
-        valueIndicatorTextStyle: TextStyle(color: colors.onPrimary),
-        activeTickMarkColor: colors.onPrimary.withValues(alpha: 0.5),
-        inactiveTickMarkColor: colors.primary.withValues(alpha: 0.4),
-      ),
-      child: slider,
+    final source = SliderTheme.of(context);
+    final accent = colors.primary;
+    final foreground = colors.onPrimary;
+    final previous = _pageSliderTheme;
+    if (previous != null &&
+        identical(source, previous.source) &&
+        previous.accent == accent &&
+        previous.foreground == foreground) {
+      return SliderTheme(data: previous.resolved, child: slider);
+    }
+    // The value and its label still update on every page; resolving these
+    // style objects depends only on the inherited slider theme and colors.
+    final resolved = source.copyWith(
+      activeTrackColor: accent,
+      inactiveTrackColor: accent.withValues(alpha: 0.22),
+      thumbColor: accent,
+      overlayColor: accent.withValues(alpha: 0.12),
+      valueIndicatorColor: accent,
+      valueIndicatorTextStyle: TextStyle(color: foreground),
+      activeTickMarkColor: foreground.withValues(alpha: 0.5),
+      inactiveTickMarkColor: accent.withValues(alpha: 0.4),
     );
+    _pageSliderTheme = (
+      source: source,
+      accent: accent,
+      foreground: foreground,
+      resolved: resolved,
+    );
+    return SliderTheme(data: resolved, child: slider);
   }
 
   /// The bars at the foot, and Mihon's vertical navigator down the side in

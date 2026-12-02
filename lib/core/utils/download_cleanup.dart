@@ -187,6 +187,23 @@ Directory? seriesFolderForDownloadedFile(
   }
 }
 
+enum _PruneDirectoryState { missing, blocked, owned }
+
+Future<_PruneDirectoryState> _inspectPruneDirectory(
+  Directory directory,
+  List<String> roots,
+) => runLocalFileIo(() {
+  final type = FileSystemEntity.typeSync(directory.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) {
+    return _PruneDirectoryState.missing;
+  }
+  if (type != FileSystemEntityType.directory ||
+      !_resolvesInsideConfiguredAppDownloadsSync(directory, roots)) {
+    return _PruneDirectoryState.blocked;
+  }
+  return _PruneDirectoryState.owned;
+});
+
 /// Prune only the deleted artifact's empty ancestors, up to its title folder.
 /// Nonrecursive deletes preserve files arriving between the checks and rmdir.
 Future<void> deleteSeriesFolderIfNoVideosRemain(
@@ -206,13 +223,12 @@ Future<void> deleteSeriesFolderIfNoVideosRemain(
   while (_downloadPathIsWithin(series.path, directory.path)) {
     try {
       final candidate = directory;
-      final type = await localPathType(candidate.path);
-      if (type != FileSystemEntityType.notFound) {
-        if (type != FileSystemEntityType.directory ||
-            !await _resolvesInsideConfiguredAppDownloads(candidate, roots) ||
-            isProtected?.call(directory.path) == true) {
-          return;
-        }
+      // Both read-only filesystem checks can run on the same worker hop.
+      // Keep the current writer guard immediately before nonrecursive delete.
+      final state = await _inspectPruneDirectory(candidate, roots);
+      if (state == _PruneDirectoryState.blocked) return;
+      if (state == _PruneDirectoryState.owned) {
+        if (isProtected?.call(candidate.path) == true) return;
         await localDelete(candidate);
       }
     } on FileSystemException {
