@@ -36,6 +36,12 @@ bool isMalArtworkUrl(String url) {
   // The overwhelmingly common MAL poster host has an unambiguous authority
   // with this exact prefix. Keep URI parsing for all noncanonical forms.
   if (url.startsWith('https://cdn.myanimelist.net/')) return true;
+  // The catalog's AniList alternatives have a fixed authority too. A MAL
+  // mention in the remainder can still matter to the malformed-URI fallback.
+  if (url.startsWith('https://s4.anilist.co/file/') &&
+      !url.contains('myanimelist.net')) {
+    return false;
+  }
   final host = Uri.tryParse(url)?.host.toLowerCase();
   if (host == null || host.isEmpty) return url.contains('myanimelist.net');
   return host.endsWith('myanimelist.net');

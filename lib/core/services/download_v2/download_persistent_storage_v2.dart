@@ -136,16 +136,10 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
         parentTaskId,
       ]) as List<TaskRecord>;
 
-  /// Scoped read over the worker's locally owned package task files.
-  Future<List<TaskRecord>> retrieveDurableChildRecords(
-    String parentTaskId,
-  ) async {
-    final rows = await _run('local.durableChildren', [
-      taskRecordsPath,
-      parentTaskId,
-    ]) as List;
-    return rows.map((row) => TaskRecord.fromJson(_workerRow(row))).toList();
-  }
+  /// Sorted, freshly validated local IDs for settled range tracking cleanup.
+  Future<List<String>> retrieveDurableChildTaskIds(String parentTaskId) async =>
+      await _run('local.durableChildTaskIds', [taskRecordsPath, parentTaskId])
+          as List<String>;
 
   /// Revalidate the scoped durable rows but return no raw task credentials
   /// across the worker port when the caller only needs a presence decision.

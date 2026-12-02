@@ -60,11 +60,11 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  test('durable presence matches full rows and rejects malformed warm entries', () async {
+  test('durable cleanup IDs stay sorted, exact, and freshly validated', () async {
     const parent = 'exact-durable-parent';
     const other = 'independent-durable-parent';
     final children = [
-      for (var i = 0; i < 24; i++)
+      for (var i = 23; i >= 0; i--)
         DownloadTask(
           taskId: '$parent.part.$i',
           url: 'https://example.invalid/video',
@@ -75,25 +75,35 @@ void main() {
     for (final child in children) {
       await storage.storeTaskRecord(TaskRecord(child, TaskStatus.complete, 1, 4));
     }
+    final row = TaskRecord(children.last, TaskStatus.complete, 1, 4).toJson();
+    final folder = p.join(support.path, DownloadPersistentStorageV2.taskRecordsPath);
+    // Duplicate IDs persisted under a legacy filename are selected like the
+    // old record-based cleanup, not deduplicated or filtered by filename.
+    await File(p.join(folder, 'legacy-alias')).writeAsString(jsonEncode(row));
+
     expect(await storage.hasDurableChildRecord(parent), isTrue);
     expect(await storage.hasDurableChildRecord(other), isFalse);
-    final rows = await storage.retrieveDurableChildRecords(parent);
-    expect(rows, hasLength(children.length));
-    expect(rows.any((row) => isDurableChildRecordForParentV2(row, parent)), isTrue);
-
-    // Keep the indexed filename but tear its TaskRecord shape after warmup.
-    // An earlier valid record must not hide this still-selected row.
-    final malformed = File(p.join(
-      support.path,
-      DownloadPersistentStorageV2.taskRecordsPath,
+    expect(await storage.retrieveDurableChildTaskIds(other), isEmpty);
+    expect(await storage.retrieveDurableChildTaskIds(parent), [
+      for (final child in children) child.taskId,
       children.last.taskId,
-    ));
-    await malformed.writeAsString(jsonEncode({
-      ...rows.first.toJson(),
-      'taskId': children.last.taskId,
-      'status': 'bad package enum',
+    ]..sort());
+
+    // Refresh the ownership in the warmed row, then tear its record shape.
+    // The old filename index is not authority for the current record content.
+    final legacy = File(p.join(folder, 'legacy-alias'));
+    await legacy.writeAsString(jsonEncode({
+      ...row,
+      'metaData': jsonEncode({'parentTaskId': other}),
     }));
-    await expectLater(storage.retrieveDurableChildRecords(parent), throwsA(isA<TypeError>()));
+    expect(await storage.retrieveDurableChildTaskIds(parent), [
+      for (final child in children) child.taskId,
+    ]..sort());
+    await legacy.writeAsString(jsonEncode({...row, 'status': 'bad package enum'}));
+    await expectLater(
+      storage.retrieveDurableChildTaskIds(parent),
+      throwsA(isA<TypeError>()),
+    );
     await expectLater(storage.hasDurableChildRecord(parent), throwsA(isA<TypeError>()));
   });
 

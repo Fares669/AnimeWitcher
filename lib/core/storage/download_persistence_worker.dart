@@ -354,11 +354,15 @@ Future<dynamic> _dispatch(
           count++;
         }
         return count;
-      case 'local.durableChildren':
+      case 'local.durableChildTaskIds':
         if (collection != LocalStorePersistentStorage.taskRecordsPath) {
           throw StateError('Durable lookup requires task records');
         }
-        return durableRecords.read(directory, args[1] as String);
+        final parent = args[1] as String;
+        return durableChildTaskIdsForParentV2(
+          durableRecords.read(directory, parent).map(TaskRecord.fromJson),
+          parent,
+        );
       case 'local.hasDurableChildRecord':
         if (collection != LocalStorePersistentStorage.taskRecordsPath) {
           throw StateError('Durable lookup requires task records');

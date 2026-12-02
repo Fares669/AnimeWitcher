@@ -75,6 +75,40 @@ void main() {
     expect(isMalArtworkUrl(aniList), isFalse);
   });
 
+  test('AniList artwork keeps its authority despite the rest of the URL', () {
+    const prefix = 'https://s4.anilist.co/file/';
+    const suffixes = [
+      'anilistcdn/media/anime/cover/large/bx21.jpg',
+      'anilistcdn/media/manga/banner/abc.jpg?x=%E2%9C%93',
+      'art.jpg?source=https://cdn.myanimelist.net/cover.jpg',
+      'art.jpg#cdn.myanimelist.net',
+      'art%zz?source=cdn.myanimelist.net',
+      '../@cdn.myanimelist.net/art.jpg',
+      '\\@cdn.myanimelist.net/art.jpg',
+      '漫画/العربية/🖼.jpg',
+    ];
+    for (final suffix in suffixes) {
+      final url = '$prefix$suffix';
+      final host = Uri.tryParse(url)?.host.toLowerCase();
+      expect(
+        isMalArtworkUrl(url),
+        host == null || host.isEmpty
+            ? url.contains('myanimelist.net')
+            : host.endsWith('myanimelist.net'),
+        reason: url,
+      );
+    }
+    expect(
+      isMalArtworkUrl('https://s4.anilist.co@myanimelist.net/file/'),
+      isTrue,
+    );
+    expect(
+      isMalArtworkUrl('https://s4.anilist.co.myanimelist.net/file/'),
+      isTrue,
+    );
+    expect(isMalArtworkUrl('https://s4.anilist.co:443/file/bx21.jpg'), isFalse);
+  });
+
   test('turning the lookup setting off does not forget the block', () {
     malArtworkUnreachable.value = true;
     applyArtworkFallbackEnabled(false);

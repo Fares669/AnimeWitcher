@@ -215,6 +215,23 @@ bool isDurableChildRecordForParentV2(TaskRecord record, String parentTaskId) =>
     record.task.group == kPersistentDownloadChunkGroup &&
     downloadInternalParentTaskId(record.task) == parentTaskId;
 
+/// Selects package child records owned by one durable V2 range parent.
+///
+/// Child transport state is private to the gateway and must be removed once a
+/// parent is terminal so background_downloader does not rehydrate stale
+/// part transfers on later launches.
+List<String> durableChildTaskIdsForParentV2(
+  Iterable<TaskRecord> records,
+  String parentTaskId,
+) {
+  final ids = <String>[
+    for (final record in records)
+      if (isDurableChildRecordForParentV2(record, parentTaskId)) record.taskId,
+  ];
+  ids.sort();
+  return ids;
+}
+
 /// Persistent multipart children store only their logical parent identity in
 /// JSON metadata. Keep this parsing centralized so retry/source-refresh code
 /// never mistakes a child for an independent logical download.

@@ -312,23 +312,6 @@ Future<void> withdrawNativeRangeParentV2(
 }
 
 
-/// Selects package child records owned by one durable V2 range parent.
-///
-/// Child transport state is private to the gateway and must be removed once a
-/// parent is terminal so background_downloader does not rehydrate stale
-/// part transfers on later launches.
-List<String> durableChildTaskIdsForParentV2(
-  Iterable<TaskRecord> records,
-  String parentTaskId,
-) {
-  final ids = <String>[
-    for (final record in records)
-      if (isDurableChildRecordForParentV2(record, parentTaskId)) record.taskId,
-  ];
-  ids.sort();
-  return ids;
-}
-
 ({DownloadLogicalId logicalId, int generation, int? pageIndex})?
 _mangaParentIdentity(String taskId) {
   final parent = parseDownloadTaskIdentityV2(taskId);
@@ -969,17 +952,6 @@ final class PackageBackgroundDownloaderGateway
     await _downloader.database.deleteRecordWithId(taskId);
   }
 
-  Future<List<TaskRecord>> _durableTrackingRecords(String parentTaskId) {
-    // Database.allRecords(group:) reads every task file before filtering.
-    // Keep unrelated task files out of the cleanup hot path when we own the
-    // serialized store; injected/legacy stores keep the default full read.
-    // ignore: invalid_use_of_visible_for_testing_member
-    final storage = _downloader.database.storage;
-    return storage is DownloadPersistentStorageV2
-        ? storage.retrieveDurableChildRecords(parentTaskId)
-        : _downloader.database.allRecords(group: kPersistentDownloadChunkGroup);
-  }
-
   Future<void> _ensureDurableTrackingSettled(String parentTaskId) async {
     final parent = await _downloader.database.recordForId(parentTaskId);
     var durable = _durableHandles.containsKey(parentTaskId) ||
@@ -992,9 +964,11 @@ final class PackageBackgroundDownloaderGateway
       final storage = _downloader.database.storage;
       durable = storage is DownloadPersistentStorageV2
           ? await storage.hasDurableChildRecord(parentTaskId)
-          : (await _durableTrackingRecords(parentTaskId)).any(
-              (record) => isDurableChildRecordForParentV2(record, parentTaskId),
-            );
+          : (await _downloader.database.allRecords(
+                  group: kPersistentDownloadChunkGroup,
+                )).any((record) => isDurableChildRecordForParentV2(
+                  record, parentTaskId,
+                ));
     }
     // Already-cleaned ordinary tracking must stay locally idempotent; its
     // logical completed artifact remains independently verified by the manager.
@@ -1065,8 +1039,19 @@ final class PackageBackgroundDownloaderGateway
         // Exact generation fences make retained metadata harmless.
       }
     }
-    final records = await _durableTrackingRecords(parentTaskId);
-    final childIds = durableChildTaskIdsForParentV2(records, parentTaskId);
+    // Fetch fresh IDs only after the native writer and pause-checkpoint
+    // fences. The worker validates the same records without transferring
+    // their headers, URLs, and other fields to the coordinator.
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
+    final childIds = storage is DownloadPersistentStorageV2
+        ? await storage.retrieveDurableChildTaskIds(parentTaskId)
+        : durableChildTaskIdsForParentV2(
+            await _downloader.database.allRecords(
+              group: kPersistentDownloadChunkGroup,
+            ),
+            parentTaskId,
+          );
     if (childIds.isEmpty) return;
 
     for (final taskId in childIds) {
