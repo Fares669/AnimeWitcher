@@ -170,10 +170,6 @@ class EpisodeCard extends HookConsumerWidget {
     final hasServerName = episodeTitle.isNotEmpty;
     final historyRepo = ref.watch(historyRepositoryProvider);
     ref.watch(watchHistoryProvider);
-    final historyItem = historyRepo.getWatchHistoryItem(parentItem);
-
-    final progress = episode.historyProgress(historyRepo, parentItem).progress;
-
     ref.watch(episodeWatchRevisionProvider);
     ref.watch(accountDataRevisionProvider);
     final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
@@ -188,10 +184,14 @@ class EpisodeCard extends HookConsumerWidget {
     final isWatched =
         explicitWatchState ??
         episodeIsWatchedFor(episodeWatchRepo, parentItem, episode);
+    // A watched row paints a full meter and the watched badge regardless
+    // of saved progress or the last episode. Read those only when needed.
     final watch = episode.watchPresentation(
       l10n,
-      historyItem,
-      progress,
+      isWatched ? null : historyRepo.getWatchHistoryItem(parentItem),
+      isWatched
+          ? 0.0
+          : episode.historyProgress(historyRepo, parentItem).progress,
       isWatched: isWatched,
       explicitWatchState: explicitWatchState,
     );

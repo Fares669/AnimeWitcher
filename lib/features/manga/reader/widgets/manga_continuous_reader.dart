@@ -17,6 +17,7 @@ import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
 import 'manga_continuous_plain_layout.dart';
 import 'manga_continuous_zoom_surface.dart';
+import 'manga_webtoon_double_layout.dart';
 
 class _ContinuousPagePart {
   const _ContinuousPagePart(this.pageIndex, this.slice);
@@ -58,9 +59,20 @@ class _ContinuousEntry {
   int get primaryIndex => first?.pageIndex ?? dividerPageIndex!;
 }
 
+abstract class _OnDemandContinuousEntries extends ListBase<_ContinuousEntry> {
+  int rowForPage(int pageIndex);
+
+  @override
+  set length(int value) => throw UnsupportedError('Reader layout is read-only');
+
+  @override
+  void operator []=(int index, _ContinuousEntry value) =>
+      throw UnsupportedError('Reader layout is read-only');
+}
+
 /// Single, unsplit pages use their arithmetic row positions instead of
 /// materializing and retaining a separate entry for every page.
-class _PlainContinuousEntries extends ListBase<_ContinuousEntry> {
+class _PlainContinuousEntries extends _OnDemandContinuousEntries {
   _PlainContinuousEntries(int pageCount, this._dividers)
     : layout = MangaContinuousPlainLayout(pageCount, _dividers.keys);
 
@@ -71,7 +83,7 @@ class _PlainContinuousEntries extends ListBase<_ContinuousEntry> {
   int get length => layout.length;
 
   @override
-  set length(int value) => throw UnsupportedError('Reader layout is read-only');
+  int rowForPage(int pageIndex) => layout.rowForPage(pageIndex);
 
   @override
   _ContinuousEntry operator [](int index) {
@@ -84,10 +96,41 @@ class _PlainContinuousEntries extends ListBase<_ContinuousEntry> {
       _ContinuousPagePart(entry, MangaReaderPageSlice.full),
     );
   }
+}
+
+/// Long paired chapters retain only their section boundaries and create each
+/// visible spread from the same arithmetic used by the Webtoon reader.
+class _DoubleContinuousEntries extends _OnDemandContinuousEntries {
+  _DoubleContinuousEntries(int pageCount, bool singleFirst, this._dividers)
+    : layout = MangaWebtoonDoubleLayout(
+        pageCount: pageCount,
+        singleFirst: singleFirst,
+        dividerPages: _dividers.keys,
+      );
+
+  final MangaWebtoonDoubleLayout layout;
+  final Map<int, Widget> _dividers;
 
   @override
-  void operator []=(int index, _ContinuousEntry value) =>
-      throw UnsupportedError('Reader layout is read-only');
+  int get length => layout.rowCount;
+
+  @override
+  int rowForPage(int pageIndex) => layout.rowForPage(pageIndex);
+
+  @override
+  _ContinuousEntry operator [](int index) {
+    final row = layout.rowAt(index);
+    if (row.divider) {
+      return _ContinuousEntry.dividerEntry(_dividers[row.first]!, row.first);
+    }
+    final second = row.second;
+    return _ContinuousEntry(
+      _ContinuousPagePart(row.first, MangaReaderPageSlice.full),
+      second == null
+          ? null
+          : _ContinuousPagePart(second, MangaReaderPageSlice.full),
+    );
+  }
 }
 
 bool _isWideContinuousPage(Size? size) =>
@@ -243,6 +286,14 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   }
 
   List<_ContinuousEntry> _buildEntries() {
+    final pageCount = widget.pages.length;
+    if (_doublePageActive && pageCount >= 128) {
+      return _DoubleContinuousEntries(
+        pageCount,
+        widget.settings.doublePageSingleFirstPage,
+        _entryDividers!,
+      );
+    }
     final entries = <_ContinuousEntry>[];
     if (_doublePageActive) {
       for (final spread in mangaReaderPageSpreads(
@@ -304,8 +355,8 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   int _spreadIndexForPage(int pageIndex) {
     final entries = _entries;
-    if (entries is _PlainContinuousEntries) {
-      return entries.layout.rowForPage(pageIndex);
+    if (entries is _OnDemandContinuousEntries) {
+      return entries.rowForPage(pageIndex);
     }
     var low = 0;
     var high = entries.length;

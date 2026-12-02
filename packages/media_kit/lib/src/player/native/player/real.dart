@@ -1375,15 +1375,51 @@ class NativePlayer extends PlatformPlayer {
     await _command(command);
   }
 
+  static final _positionPropertyId = 'time-pos'.hashCode;
+  static final _bufferPropertyId = 'demuxer-cache-time'.hashCode;
+
+  static String _readPropertyName(
+    Pointer<generated.mpv_event_property> property,
+    int format,
+    int reply,
+  ) {
+    final name = property.ref.name.cast<Utf8>();
+    if (format == generated.mpv_format.MPV_FORMAT_DOUBLE) {
+      // Typed position and buffer events usually have their registration's
+      // reply_userdata. Confirm the actual ASCII name as well: callers can
+      // access the mpv handle, and observation IDs need not be unique.
+      final clockName = reply == _positionPropertyId
+          ? 'time-pos'
+          : reply == _bufferPropertyId
+              ? 'demuxer-cache-time'
+              : null;
+      if (clockName != null &&
+          _isExactAsciiName(name.cast<Uint8>(), clockName)) {
+        return clockName;
+      }
+    }
+    return name.toDartString();
+  }
+
+  static bool _isExactAsciiName(Pointer<Uint8> actual, String expected) {
+    final length = expected.length;
+    for (var i = 0; i < length; i++) {
+      if (actual[i] != expected.codeUnitAt(i)) return false;
+    }
+    // The loop short-circuited on any earlier NUL (or mismatch). Only now
+    // can we check for the terminator and reject names with a shared prefix.
+    return actual[length] == 0;
+  }
+
   Future<void> _handler(Pointer<generated.mpv_event> event) async {
     final eventId = event.ref.event_id;
     final prop = eventId == generated.mpv_event_id.MPV_EVENT_PROPERTY_CHANGE
         ? event.ref.data.cast<generated.mpv_event_property>()
         : null;
-    // Position and buffer updates are frequent. Decode the native name only
-    // once, including for the properties handled before initialization.
-    final propertyName = prop?.ref.name.cast<Utf8>().toDartString();
     final propertyFormat = prop?.ref.format;
+    final propertyName = prop != null
+        ? _readPropertyName(prop, propertyFormat!, event.ref.reply_userdata)
+        : null;
     if (prop != null) {
       if (propertyName == 'idle-active' &&
           propertyFormat == generated.mpv_format.MPV_FORMAT_FLAG) {
