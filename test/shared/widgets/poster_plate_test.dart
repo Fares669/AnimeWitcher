@@ -18,6 +18,41 @@ void main() {
     expect(long, inInclusiveRange(0, 359));
   });
 
+  test('palette selection preserves Harbor signed UTF-16 title hashes', () {
+    int harborHue(String title) {
+      var hash = 0;
+      for (final unit in title.codeUnits) {
+        hash = (((hash << 5).toSigned(32)) - hash + unit).toSigned(32);
+      }
+      return hash.abs() % 360;
+    }
+
+    // The base-31 digits of 2^31 generate exactly the minimum signed hash.
+    final minHashDigits = <int>[];
+    for (var value = 0x80000000; value > 0; value ~/= 31) {
+      minHashDigits.add(value % 31);
+    }
+    final minHash = String.fromCharCodes(minHashDigits.reversed);
+    expect(PosterPlate.hueOf(minHash), 0x80000000 % 360);
+
+    for (final title in [
+      '',
+      'JoJo',
+      'Frieren: Beyond Journey’s End',
+      'Sousou no Frieren',
+      'ون بيس: أرك جزيرة البرمائيين',
+      '夏目友人帳 漆',
+      'Pokémon',
+      'ドラゴンボール 🐉 الموسم الثاني',
+      String.fromCharCodes([0, 0xff, 0xd800, 0x42, 0xfffe]),
+      minHash,
+      'ドラゴンボール 🐉 موسم' * 4096,
+      for (var i = 0; i < 128; i++) 'عنوان العمل $i · 葬送のフリーレン',
+    ]) {
+      expect(PosterPlate.hueOf(title), harborHue(title));
+    }
+  });
+
   test('retries wait 1.2 s and double, five times, then rest', () {
     final policy = PosterRetryPolicy.instance;
     expect(policy.delayFor(0), const Duration(milliseconds: 1200));

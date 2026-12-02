@@ -20,6 +20,14 @@ class PosterPlate extends StatelessWidget {
   /// Harbor's string hash: the same title always gives the same hue.
   static int hueOf(String seed) {
     var h = 0;
+    // Native int overflow preserves the low 32 bits, so only the final
+    // result needs sign extension. JavaScript numbers need stepwise wrapping.
+    if (!kIsWeb) {
+      for (var i = 0; i < seed.length; i++) {
+        h = h * 31 + seed.codeUnitAt(i);
+      }
+      return h.toSigned(32).abs() % 360;
+    }
     for (var i = 0; i < seed.length; i++) {
       h = (((h << 5).toSigned(32)) - h + seed.codeUnitAt(i)).toSigned(32);
     }
