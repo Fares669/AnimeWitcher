@@ -30,6 +30,8 @@ class MangaReaderPageCache {
     null,
   );
 
+  final _recentReadablePath = List<String?>.filled(8, null);
+
   Future<Directory> _directory() async {
     final custom = _customCacheDirectory;
     if (custom != null) {
@@ -77,16 +79,26 @@ class MangaReaderPageCache {
   }
 
   Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async {
+    final slot = chapter.url.hashCode & 7;
+    String? attemptedPath;
     try {
       final file = await _file(mangaId, chapter);
-      if (!await file.exists()) return null;
+      attemptedPath = file.path;
+      if (_recentReadablePath[slot] != attemptedPath &&
+          !await file.exists()) {
+        return null;
+      }
       final bytes = await file.readAsBytes();
+      _recentReadablePath[slot] = attemptedPath;
       if (bytes.length < 256 * 1024) {
         return _decodeCachedPages(utf8.decode(bytes));
       }
       final transfer = TransferableTypedData.fromList([bytes]);
       return await _decodeLargeCachedPageBytes(transfer);
     } catch (_) {
+      if (attemptedPath != null && _recentReadablePath[slot] == attemptedPath) {
+        _recentReadablePath[slot] = null;
+      }
       return null;
     }
   }
