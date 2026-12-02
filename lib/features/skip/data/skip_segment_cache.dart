@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/storage/storage_service.dart';
+import '../../../core/storage/storage_service.dart';
 import 'skip_service.dart';
 
 part 'skip_segment_cache.g.dart';

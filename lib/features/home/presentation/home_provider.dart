@@ -3,15 +3,15 @@ import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/account/account_providers.dart';
-import '../../../../core/account/animewitcher_comment_models.dart'
+import '../../../core/account/account_providers.dart';
+import '../../../core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
-import '../../../../core/extensions/extension_manager.dart';
-import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/storage/storage_service.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/domain/entity/manga.dart';
-import '../../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/extension_manager.dart';
+import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/storage/storage_service.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/domain/entity/manga.dart';
+import '../../../core/extensions/base_provider.dart';
 
 import '../../settings/presentation/general_settings_provider.dart';
 import './home_state.dart';

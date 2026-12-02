@@ -14,12 +14,12 @@ import 'package:video_view/video_view.dart' as vv;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/utils/immersive_mode.dart';
-import '../../../../core/utils/window_controls_visibility.dart';
-import '../../../../core/providers/device_info_provider.dart';
-import '../../../../core/storage/settings_repository.dart';
-import '../../../../features/settings/presentation/player_settings_provider.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/immersive_mode.dart';
+import '../../../core/utils/window_controls_visibility.dart';
+import '../../../core/providers/device_info_provider.dart';
+import '../../../core/storage/settings_repository.dart';
+import '../../../features/settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
 import 'widgets/animewitcher_player_controls.dart';
 import 'widgets/player_ltr.dart';

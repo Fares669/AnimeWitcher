@@ -12,8 +12,8 @@ import 'dart:collection';
 import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/network/dio_client_provider.dart';
-import '../../../../core/storage/storage_service.dart';
+import '../../../core/network/dio_client_provider.dart';
+import '../../../core/storage/storage_service.dart';
 import 'skip_id_persistence.dart';
 
 part 'anime_id_mappings.g.dart';

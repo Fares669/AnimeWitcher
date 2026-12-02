@@ -11,7 +11,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/extensions/native_provider_resolution.dart';
+import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';

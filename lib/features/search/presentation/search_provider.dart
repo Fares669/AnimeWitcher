@@ -5,11 +5,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/account/account_providers.dart';
-import '../../../../core/extensions/extension_manager.dart';
-import '../../../../core/extensions/base_provider.dart';
-import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/account/account_providers.dart';
+import '../../../core/extensions/extension_manager.dart';
+import '../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
 import 'search_domain.dart';
 import 'search_page_index.dart';
 

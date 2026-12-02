@@ -1,5 +1,5 @@
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/domain/entity/manga.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/domain/entity/manga.dart';
 
 sealed class HomeState {
   const HomeState();

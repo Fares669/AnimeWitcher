@@ -1,5 +1,5 @@
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/storage/library_category.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/storage/library_category.dart';
 import 'library_media_kind.dart';
 
 sealed class LibraryState {
