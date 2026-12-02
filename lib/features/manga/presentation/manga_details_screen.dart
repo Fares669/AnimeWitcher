@@ -147,6 +147,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   bool _loadingUserRating = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingMangaId;
+  ({MultimediaItem base, String url, MultimediaItem item})? _coverProjection;
   final _chapterSelectionBar = ValueNotifier<Widget?>(null);
   bool _chaptersExpanded = false;
   bool _chaptersVisible = false;
@@ -880,6 +881,30 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     );
   }
 
+  MultimediaItem _projectCover(MultimediaItem base, String cover) {
+    if (cover.isEmpty) {
+      _coverProjection = null;
+      return base;
+    }
+    if (base.runtimeType != MultimediaItem || base.episodes != null) {
+      // A subtype can expose live getters and copyWith snapshots episodes.
+      // The ordinary Manga record has neither dependency.
+      _coverProjection = null;
+      return mangaDetailsItemWithCustomCover(base, cover);
+    }
+    final previous = _coverProjection;
+    // MultimediaItem equality does not cover every Details field. A new
+    // authoritative item always needs a new projection, even for one URL.
+    if (previous != null &&
+        identical(previous.base, base) &&
+        previous.url == cover) {
+      return previous.item;
+    }
+    final item = mangaDetailsItemWithCustomCover(base, cover);
+    _coverProjection = (base: base, url: cover, item: item);
+    return item;
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(mangaDetailsControllerProvider(widget.item.url));
@@ -889,7 +914,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         (covers) => covers[baseItem.url]?.trim() ?? '',
       ),
     );
-    final item = mangaDetailsItemWithCustomCover(baseItem, customCover);
+    final item = _projectCover(baseItem, customCover);
     _ensureUserRatingLoaded(item);
 
     Library? libraryNotifier;

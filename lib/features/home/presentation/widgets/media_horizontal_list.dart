@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/network/poster_cache.dart';
@@ -11,7 +13,9 @@ import '../../../../shared/widgets/multimedia_card.dart';
 import '../view_all_screen.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
+import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/image_utils.dart';
+import '../../../../core/utils/responsive_breakpoints.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
 
@@ -160,6 +164,23 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
     final isPortrait = widget.forcePortrait || _isPortrait;
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
+    // Warmed poster rails already fetch ahead. A low-RAM handset need not
+    // also mount and decode a full 1200 logical pixels on each side.
+    final cacheExtent =
+        !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            artworkUsesLowRamAndroid &&
+            context.isHandset &&
+            widget.warmProviderPosters &&
+            isPortrait
+        ? math.min(
+            1200.0,
+            math.max(
+              600.0,
+              MediaQuery.sizeOf(context).width + cardWidth + spacing,
+            ),
+          )
+        : 1200.0;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -196,6 +217,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
               child: PagedRail(
                 controller: _scrollController,
                 itemExtent: cardWidth + spacing,
+                cacheExtent: cacheExtent,
                 clipBehavior: Clip.none,
                 padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
                 itemCount: widget.mediaList.length,

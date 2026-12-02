@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,6 +19,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_information_section.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -71,6 +73,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
 
   List<MangaChapter>? _replacementChapters;
   int detailsCalls = 0;
+  String description = 'Manga description';
   int chaptersCalls = 0;
   bool detailsFinished = false;
   bool chaptersStartedBeforeDetailsFinished = false;
@@ -123,7 +126,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
       title: 'Solo Leveling',
       url: url,
       posterUrl: '',
-      description: 'Manga description',
+      description: description,
       contentType: MultimediaContentType.manga,
       provider: packageName,
       catalogType: 'مانهوا',
@@ -174,6 +177,9 @@ final class _MangaDetailsEmptyCoverNotifier
     extends MangaReaderCustomCoversNotifier {
   @override
   Map<String, String> build() => const <String, String>{};
+
+  void publish(String url, String cover) =>
+      state = cover.isEmpty ? const {} : {url: cover};
 }
 
 final class _MangaDetailsReadingStorage extends StorageService {
@@ -411,7 +417,19 @@ Widget _app(
   _MangaDetailsReadingStorage? readingStorage,
   _MangaDetailsDownloadFeed? downloadFeed,
   ValueChanged<MangaChapter>? onOpenChapter,
-}) => ProviderScope(
+  ValueNotifier<int>? rebuild,
+  _MangaDetailsEmptyCoverNotifier? covers,
+}) {
+  final item = MultimediaItem(
+    title: 'Solo Leveling',
+    url: 'https://animewitcher.com/manga/m1',
+    posterUrl: '',
+    contentType: MultimediaContentType.manga,
+    provider: provider.packageName,
+    syncData: const <String, String>{'mangaId': 'm1', 'awScore': '9.2'},
+  );
+  Widget screen() => MangaDetailsScreen(onOpenChapter: onOpenChapter, item: item);
+  return ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(provider)),
     if (account != null) ...[
@@ -428,7 +446,7 @@ Widget _app(
       _MangaDetailsReaderSettingsNotifier.new,
     ),
     mangaReaderCustomCoversProvider.overrideWith(
-      _MangaDetailsEmptyCoverNotifier.new,
+      () => covers ?? _MangaDetailsEmptyCoverNotifier(),
     ),
     if (readingStorage == null || progressRepository != null)
       mangaReadingRepositoryProvider.overrideWithValue(
@@ -440,19 +458,15 @@ Widget _app(
     locale: const Locale('ar'),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
-    home: MangaDetailsScreen(
-      onOpenChapter: onOpenChapter,
-      item: MultimediaItem(
-        title: 'Solo Leveling',
-        url: 'https://animewitcher.com/manga/m1',
-        posterUrl: '',
-        contentType: MultimediaContentType.manga,
-        provider: provider.packageName,
-        syncData: const <String, String>{'mangaId': 'm1', 'awScore': '9.2'},
-      ),
-    ),
+    home: rebuild == null
+        ? screen()
+        : ValueListenableBuilder<int>(
+            valueListenable: rebuild,
+            builder: (_, _, _) => screen(),
+          ),
   ),
 );
+}
 
 Future<void> _pumpUntil(
   WidgetTester tester,
@@ -1551,6 +1565,61 @@ void main() {
     // NotificationService keeps the success toast alive for one second.
     // Let that timer expire so this widget test does not leak a pending timer.
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('custom cover projection follows the actual manga and cover changes', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('DETAILS_MEASURE_0252_BASELINE');
+    const mangaUrl = 'https://animewitcher.com/manga/m1';
+    const cover1 = 'https://examples.test/manga-1.webp';
+    const cover2 = 'https://examples.test/manga-2.webp';
+    final provider = _MangaProvider();
+    final covers = _MangaDetailsEmptyCoverNotifier();
+    final rebuild = ValueNotifier<int>(0);
+    addTearDown(rebuild.dispose);
+    _usePhoneWindow(tester);
+    await tester.pumpWidget(_app(provider, rebuild: rebuild, covers: covers));
+    await _pumpUntil(tester, () => find.text('Manga description').evaluate().isNotEmpty);
+    final state = tester.state(find.byType(MangaDetailsScreen));
+    final container = ProviderScope.containerOf(tester.element(find.byType(MangaDetailsScreen)));
+    MultimediaItem info() => tester.widget<MangaInformationSection>(
+      find.byType(MangaInformationSection),
+    ).item;
+
+    covers.publish(mangaUrl, '  $cover1  ');
+    await tester.pump();
+    expect(info().posterUrl, cover1);
+    expect(info().fullPosterUrl, cover1);
+    final seen = HashSet<MultimediaItem>.identity()..add(info());
+    for (var i = 0; i < 8; i++) {
+      rebuild.value++;
+      await tester.pump();
+      expect(tester.state(find.byType(MangaDetailsScreen)), same(state));
+      expect(info().posterUrl, cover1);
+      seen.add(info());
+    }
+    debugPrint('DETAILS0252 COVER_ITEMS ${seen.length}');
+    expect(seen.length, baseline ? 9 : 1);
+    covers.publish(mangaUrl, cover2);
+    await tester.pump();
+    expect(info().posterUrl, cover2);
+    expect(info().fullPosterUrl, cover2);
+    final old = info();
+
+    provider.description = 'Updated authoritative description';
+    unawaited(container.read(mangaDetailsControllerProvider(mangaUrl).notifier).retry());
+    await _pumpUntil(tester,
+      () => find.text('Updated authoritative description').evaluate().isNotEmpty);
+    expect(info(), isNot(same(old)));
+    expect(info().posterUrl, cover2);
+
+    covers.publish(mangaUrl, '');
+    await tester.pump();
+    expect(info().posterUrl, isNot(cover2));
+    expect(info().fullPosterUrl, isNot(cover2));
+    expect(info().description, 'Updated authoritative description');
+    expect(tester.takeException(), isNull);
   });
 
   test('manga details uses the reader custom cover override', () {
