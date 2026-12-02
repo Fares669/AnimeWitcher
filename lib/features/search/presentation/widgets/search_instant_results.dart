@@ -189,25 +189,44 @@ class _SearchInstantProjection {
 class _SearchInstantResultsState extends State<SearchInstantResults> {
   _ResultKind _kind = _ResultKind.all;
   _SearchInstantProjection? _projection;
+  _SearchInstantProjection? _animeOnlyAll;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     var projection = _projection;
     if (projection == null || !projection.matches(widget, _kind)) {
-      final anime =
-          projection != null &&
-              identical(projection.items, widget.items) &&
-              projection.anime.canReuse
-          ? projection.anime
-          : _partitionPreviewAnime(widget.items);
-      _projection = projection = _SearchInstantProjection(
-        kind: _kind,
-        anime: anime,
-        items: widget.items,
-        animation: widget.animation,
-        manga: widget.manga,
-      );
+      if (_animeOnlyAll?.matches(widget, _ResultKind.all) == false) {
+        _animeOnlyAll = null;
+      }
+      if (_kind == _ResultKind.all && _animeOnlyAll != null) {
+        projection = _animeOnlyAll!;
+      } else {
+        final anime =
+            projection != null &&
+                identical(projection.items, widget.items) &&
+                projection.anime.canReuse
+            ? projection.anime
+            : _partitionPreviewAnime(widget.items);
+        projection = _SearchInstantProjection(
+          kind: _kind,
+          anime: anime,
+          items: widget.items,
+          animation: widget.animation,
+          manga: widget.manga,
+        );
+        // Hold only the bounded All preview of plain anime results. Returning
+        // from a tab need not scan their franchise again. Mixed catalogs and
+        // provider subclasses keep their current rebuild behavior.
+        if (_kind == _ResultKind.all &&
+            projection.top != null &&
+            anime.canReuse &&
+            widget.animation.isEmpty &&
+            widget.manga.isEmpty) {
+          _animeOnlyAll = projection;
+        }
+      }
+      _projection = projection;
     }
     final total =
         widget.items.length +
