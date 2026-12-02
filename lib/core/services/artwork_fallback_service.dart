@@ -337,23 +337,7 @@ class ArtworkFallbackService {
       // One query answers both: the ids waiting for a poster and the ids
       // waiting for a banner go out together, since AniList returns each
       // media's cover and banner in the same record.
-      final ids = _pendingIds.take(_idsPerQuery).toList();
-      if (ids.length < _idsPerQuery) {
-        for (final id in _pendingBanners) {
-          if (_pendingIds.contains(id)) continue;
-          ids.add(id);
-          if (ids.length == _idsPerQuery) break;
-        }
-      }
-      Set<int> takeWaiting(Set<int> pending) => pending.isEmpty
-          ? const <int>{}
-          : <int>{
-              for (final id in ids)
-                if (pending.remove(id)) id,
-            };
-      final waiting = takeWaiting(_pendingIds);
-      final bannerWaiting = takeWaiting(_pendingBanners);
-      unawaited(_runIdBatch(ids, waiting, bannerWaiting));
+      _flushArtworkIds();
     }
 
     if (_pendingTitleText.isNotEmpty) {
@@ -374,11 +358,49 @@ class ArtworkFallbackService {
     }
   }
 
+  static const _coverDemand = 1;
+  static const _bannerDemand = 2;
+
+  void _flushArtworkIds() {
+    final coversOnly = _pendingBanners.isEmpty;
+    final bannersOnly = _pendingIds.isEmpty;
+    final selected = bannersOnly ? _pendingBanners : _pendingIds;
+    final ids = selected.take(_idsPerQuery).toList();
+    if (coversOnly || bannersOnly) {
+      // Every row requests the same field. Keep no separate demand list or
+      // set alive while the network answers.
+      selected.removeAll(ids);
+      unawaited(_runIdBatch(ids, coversOnly ? _coverDemand : _bannerDemand));
+      return;
+    }
+
+    if (ids.length < _idsPerQuery) {
+      for (final id in _pendingBanners) {
+        if (_pendingIds.contains(id)) continue;
+        ids.add(id);
+        if (ids.length == _idsPerQuery) break;
+      }
+    }
+
+    // Freeze each row's request at its existing ID index, not in two sets.
+    final rowDemand = Uint8List(ids.length);
+    var demand = 0;
+    for (var i = 0; i < ids.length; i++) {
+      final id = ids[i];
+      final kind =
+          (_pendingIds.remove(id) ? _coverDemand : 0) |
+          (_pendingBanners.remove(id) ? _bannerDemand : 0);
+      rowDemand[i] = kind;
+      demand |= kind;
+    }
+    unawaited(_runIdBatch(ids, demand, rowDemand));
+  }
+
   Future<void> _runIdBatch(
     List<int> ids,
-    Set<int> waiting,
-    Set<int> bannerWaiting,
-  ) async {
+    int demand, [
+    Uint8List? rowDemand,
+  ]) async {
     Map<int, String> found;
     var banners = <int, String>{};
     // Whether AniList actually answered. A batch that never reached it has
@@ -387,8 +409,8 @@ class ArtworkFallbackService {
     try {
       final result = await _aniListByMalIds(
         ids,
-        needCovers: waiting.isNotEmpty,
-        needBanners: bannerWaiting.isNotEmpty,
+        needCovers: (demand & _coverDemand) != 0,
+        needBanners: (demand & _bannerDemand) != 0,
       );
       found = result.covers;
       banners = result.banners;
@@ -402,11 +424,13 @@ class ArtworkFallbackService {
 
     // Send ready artwork immediately. A different card's fallback must not
     // delay an AniList hit, nor should a missing banner hold back its cover.
-    for (final id in ids) {
-      final needsCover = waiting.contains(id);
+    for (var i = 0; i < ids.length; i++) {
+      final id = ids[i];
+      final kind = rowDemand == null ? demand : rowDemand[i];
+      final needsCover = (kind & _coverDemand) != 0;
       final cover = needsCover ? found[id] : null;
       if (cover != null) _completeIdPoster(id, cover, answered: true);
-      final needsBanner = bannerWaiting.contains(id);
+      final needsBanner = (kind & _bannerDemand) != 0;
       final banner = needsBanner ? banners[id] : null;
       if (banner != null) _completeIdBanner(id, banner, answered: true);
 
