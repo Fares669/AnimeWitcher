@@ -86,8 +86,22 @@ bool _assemblyRangesMatch(
           // Equality is independent of host byte order. Compare the full
           // machine words first, then include every trailing byte.
           final words = count ~/ 8;
-          for (var index = 0; index < words; index++) {
-            if (sourceWords[index] != targetWords[index]) return false;
+          var word = 0;
+          if (words >= 4096) {
+            // Preserve the quick first mismatch and leave short tails on the
+            // single-word path. Group the remaining full words four at a time.
+            if (sourceWords[0] != targetWords[0]) return false;
+            for (word = 1; word <= words - 4; word += 4) {
+              final diff =
+                  (sourceWords[word] ^ targetWords[word]) |
+                  (sourceWords[word + 1] ^ targetWords[word + 1]) |
+                  (sourceWords[word + 2] ^ targetWords[word + 2]) |
+                  (sourceWords[word + 3] ^ targetWords[word + 3]);
+              if (diff != 0) return false;
+            }
+          }
+          for (; word < words; word++) {
+            if (sourceWords[word] != targetWords[word]) return false;
           }
           for (var index = words * 8; index < count; index++) {
             if (sourceBytes[index] != targetBytes[index]) return false;

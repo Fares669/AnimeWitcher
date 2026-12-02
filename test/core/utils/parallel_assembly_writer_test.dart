@@ -113,6 +113,51 @@ void main() {
     }
   });
 
+  test(
+    'worker comparison finds changed words, block seams and tails',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'assembly-compare-word-groups-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      const blockBytes = 64 * 1024;
+      final original = List<int>.generate(
+        blockBytes + 19,
+        (index) => (index * 29) & 0xff,
+      );
+      final part = File('${root.path}/part')..writeAsBytesSync(original);
+      final target = File('${root.path}/target')..writeAsBytesSync(original);
+      final ranges = [(path: part.path, bytes: original.length)];
+      Future<bool?> compare() =>
+          tryAssemblyWorkerMatchesRanges(target.path, ranges, original.length);
+      expect(await compare(), isTrue);
+      for (final offset in [
+        0,
+        7,
+        8,
+        16,
+        24,
+        32,
+        39,
+        40,
+        47,
+        blockBytes - 32,
+        blockBytes - 8,
+        blockBytes - 1,
+        blockBytes,
+        blockBytes + 8,
+        blockBytes + 18,
+      ]) {
+        original[offset] ^= 0x80;
+        target.writeAsBytesSync(original);
+        expect(await compare(), isFalse, reason: 'changed byte $offset');
+        original[offset] ^= 0x80;
+      }
+      target.writeAsBytesSync(original);
+      expect(await compare(), isTrue);
+    },
+  );
+
   test('failure to create staging releases the worker budget', () async {
     final directory = await Directory.systemTemp.createTemp('assembly-init-');
     try {
