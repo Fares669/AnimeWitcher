@@ -215,7 +215,15 @@ final class _CountedCatalogue extends MapBase<String, List<MultimediaItem>> {
 List<Widget> _catalogueChildren(WidgetTester tester) {
   final scroll = tester.widget<CustomScrollView>(_scroll);
   final sliver = scroll.slivers.whereType<SliverList>().single;
-  return (sliver.delegate as SliverChildListDelegate).children;
+  final context = tester.element(find.byWidget(sliver));
+  return switch (sliver.delegate) {
+    SliverChildListDelegate(:final children) => children,
+    SliverChildBuilderDelegate(:final builder, :final childCount) => [
+      for (var index = 0; index < childCount!; index++)
+        builder(context, index)!,
+    ],
+    _ => throw StateError('Unexpected Home catalog delegate'),
+  };
 }
 
 void main() {

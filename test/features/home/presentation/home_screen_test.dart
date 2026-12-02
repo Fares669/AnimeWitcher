@@ -140,6 +140,58 @@ class _FakeHomeSource extends AnimeWitcherNativeProvider {
   }
 }
 
+final class _ObservedRailMap extends MapBase<String, List<MultimediaItem>> {
+  _ObservedRailMap(int count)
+    : data = {
+        'Trending': [_item('Hero Show')],
+        'Animation most watched': [_item('Most Watched')],
+        for (var rail = 0; rail < count; rail++)
+          'Catalog rail $rail': [
+            for (var item = 0; item < 14; item++)
+              _item('Rail $rail item $item'),
+          ],
+      };
+
+  final Map<String, List<MultimediaItem>> data;
+  final reads = <String, int>{};
+
+  @override
+  Iterable<String> get keys => data.keys;
+
+  @override
+  List<MultimediaItem>? operator [](Object? key) {
+    if (key is String && key.startsWith('Catalog rail ')) {
+      reads.update(key, (count) => count + 1, ifAbsent: () => 1);
+    }
+    return data[key];
+  }
+
+  @override
+  void operator []=(String key, List<MultimediaItem> value) =>
+      throw UnsupportedError('Fixture uses immutable snapshots');
+  @override
+  void clear() => throw UnsupportedError('Fixture uses immutable snapshots');
+  @override
+  List<MultimediaItem>? remove(Object? key) =>
+      throw UnsupportedError('Fixture uses immutable snapshots');
+}
+
+final class _ObservedRailSource extends _FakeHomeSource {
+  _ObservedRailSource(int count) : catalogue = _ObservedRailMap(count);
+  final _ObservedRailMap catalogue;
+  final news = Completer<ProviderNewsPage>();
+  int newsRequests = 0;
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async => catalogue;
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) {
+    newsRequests++;
+    return news.future;
+  }
+}
+
 class _CapabilityProbeSource extends _FakeHomeSource {
   _CapabilityProbeSource(this.packageName);
 
@@ -300,6 +352,83 @@ void main() {
   tearDown(() {
     VisibilityDetectorController.instance.notifyNow();
   });
+
+  for (final count in [4, 40]) {
+    testWidgets('Home lazy rails $count: late news keeps the mounted rail', (
+      tester,
+    ) async {
+      const stock = bool.fromEnvironment('HOME_RAILS_EXACT_STOCK');
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final source = _ObservedRailSource(count);
+      await tester.pumpWidget(_app(nativeSource: source, mangaOnOwnTab: true));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      final vertical = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CustomScrollView),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      vertical.jumpTo(400);
+      await tester.pump(const Duration(milliseconds: 16));
+      final first = find.byKey(const ValueKey(('fake.home', 'Catalog rail 0')));
+      final firstElement = tester.element(first);
+      final horizontal = tester
+          .state<ScrollableState>(
+            find.descendant(of: first, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      horizontal.jumpTo(90);
+      await tester.pump(const Duration(milliseconds: 16));
+
+      source.catalogue.reads.clear();
+      source.news.complete(
+        const ProviderNewsPage(
+          items: [NewsItem(id: 'late-news', title: 'خبر متأخر', imageUrl: '')],
+          nextOffset: 1,
+          hasMore: false,
+        ),
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      final reads = source.catalogue.reads;
+      debugPrint(
+        'HOME_LAZY_RAILS $count mounted/seen=${reads.length} reads=$reads',
+      );
+      expect(reads['Catalog rail 0'], greaterThanOrEqualTo(1));
+      if (count == 40) {
+        expect(reads.containsKey('Catalog rail 39'), stock);
+        if (!stock) expect(reads.length, lessThan(10));
+      }
+      expect(source.newsRequests, 1);
+      expect(find.text('خبر متأخر'), findsOneWidget);
+      expect(tester.element(first), same(firstElement));
+      expect(
+        tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: first, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position,
+        same(horizontal),
+      );
+      expect(horizontal.pixels, 90);
+      expect(vertical.pixels, 400);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('Home reuses the capped ranking while window metrics change', (
     tester,

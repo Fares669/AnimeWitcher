@@ -96,12 +96,14 @@ class _HomeCatalogueLayout {
       if (rule.latestEpisodes) latestEpisodesIndex = index;
       if (rule.mostWatched) mostWatchedIndex = index;
       if (latestAddedIndex < 0 && rule.latestAdded) latestAddedIndex = index;
+      ordinalByTitle[title] = index;
       rails.add((title, rule.latestAdded));
     }
   }
 
   final List<String> keys;
   final rails = <(String, bool)>[];
+  final ordinalByTitle = <String, int>{};
   int latestEpisodesIndex = -1;
   int mostWatchedIndex = -1;
   int latestAddedIndex = -1;
@@ -365,7 +367,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  List<Widget> _buildProviderSectionsWithNews(
+  SliverChildBuilderDelegate _buildProviderSectionsWithNews(
     BuildContext context,
     Map<String, List<MultimediaItem>> data,
     List<NewsItem> news,
@@ -391,29 +393,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       );
     }
 
-    final sections = <Widget>[];
-    if (latestEpisodesIndex < 0) sections.addAll(secondaryEpisodeRails);
-    if (entries.isEmpty && news.isNotEmpty) {
-      sections.add(buildNewsSection());
+    // Preserve the catalog order and existing insertion priorities without
+    // constructing rail widgets/callbacks for rows the sliver never mounts.
+    final beforeRail = <int, List<Widget>>{};
+    void insert(int before, List<Widget> rows) {
+      if (rows.isEmpty) return;
+      (beforeRail[before] ??= []).addAll(rows);
     }
 
-    for (var index = 0; index < entries.length; index++) {
-      final (title, forcePortrait) = entries[index];
-      sections.add(
-        _buildMediaSection(
-          context,
-          provider,
-          title,
-          data[title]!,
-          forcePortrait: forcePortrait,
-        ),
-      );
-      if (index == latestEpisodesIndex) sections.addAll(secondaryEpisodeRails);
-      // With manga on a tab of its own, its new chapters live there.
-      if (latestManga.isNotEmpty &&
-          !mangaHasOwnTab &&
-          index == latestEpisodesIndex) {
-        sections.add(
+    if (latestEpisodesIndex < 0) {
+      insert(0, secondaryEpisodeRails);
+    } else {
+      final afterEpisodes = latestEpisodesIndex + 1;
+      insert(afterEpisodes, secondaryEpisodeRails);
+      if (latestManga.isNotEmpty && !mangaHasOwnTab) {
+        insert(afterEpisodes, [
           LatestMangaChaptersSection(
             title: AppLocalizations.of(context)!.latestChapters,
             items: latestManga,
@@ -423,17 +417,62 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ).push<void>(context);
             },
           ),
-        );
+        ]);
       }
-      if (news.isNotEmpty && index == newsAfterIndex) {
-        sections.add(buildNewsSection());
-      }
-      // MyAnimeList's rankings, after the newest episodes.
-      if (index == 0) sections.addAll(_malRankingRails(context));
     }
-    if (entries.isEmpty) sections.addAll(_malRankingRails(context));
+    if (news.isNotEmpty) {
+      insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [buildNewsSection()]);
+    }
+    // Keep observing all three ranking seeds from Home rather than starting
+    // subscriptions from an individual lazy child.
+    insert(entries.isEmpty ? 0 : 1, _malRankingRails(context));
 
-    return sections;
+    final groups = beforeRail.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final sourceId = provider.packageName;
+    return SliverChildBuilderDelegate(
+      (_, index) {
+        var ordinal = index;
+        for (final MapEntry(:key, :value) in groups) {
+          if (ordinal < key) break;
+          if (ordinal < key + value.length) return value[ordinal - key];
+          ordinal -= value.length;
+        }
+        final (title, forcePortrait) = entries[ordinal];
+        return _buildMediaSection(
+          context,
+          provider,
+          title,
+          data[title]!,
+          forcePortrait: forcePortrait,
+        );
+      },
+      childCount:
+          entries.length +
+          groups.fold(0, (length, group) => length + group.value.length),
+      // The former list delegate automatically reconciled keyed rails when
+      // rankings or catalog sections arrived above them. Retain that state.
+      findChildIndexCallback: (key) {
+        if (key is ValueKey<(String, String)> && key.value.$1 == sourceId) {
+          final ordinal = layout.ordinalByTitle[key.value.$2];
+          if (ordinal == null) return null;
+          var index = ordinal;
+          for (final group in groups) {
+            if (group.key > ordinal) break;
+            index += group.value.length;
+          }
+          return index;
+        }
+        var inserted = 0;
+        for (final group in groups) {
+          for (var i = 0; i < group.value.length; i++) {
+            if (group.value[i].key == key) return group.key + inserted + i;
+          }
+          inserted += group.value.length;
+        }
+        return null;
+      },
+    );
   }
 
   Widget _buildMediaSection(
@@ -643,16 +682,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ),
 
             SliverList(
-              delegate: SliverChildListDelegate(
-                _buildProviderSectionsWithNews(
-                  context,
-                  data,
-                  showNewsOnHome ? homeNews : const <NewsItem>[],
-                  latestManga,
-                  activeProvider,
-                  secondaryEpisodeRails,
-                  layout,
-                ),
+              delegate: _buildProviderSectionsWithNews(
+                context,
+                data,
+                showNewsOnHome ? homeNews : const <NewsItem>[],
+                latestManga,
+                activeProvider,
+                secondaryEpisodeRails,
+                layout,
               ),
             ),
 
