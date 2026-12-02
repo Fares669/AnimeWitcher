@@ -315,7 +315,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
 
 typedef _ProgressSignals = ({
   ValueListenable<Duration> position,
-  ValueListenable<Duration> buffer,
+  ValueListenable<Duration>? buffer,
 });
 
 /// The readout only changes at displayed-second boundaries. Unlike the
@@ -435,8 +435,17 @@ class _ProgressClockState extends State<_ProgressClock> {
   // Keep each signal stable across ticks, and supply the same snapshots to
   // independently painted track parts.
   final _position = ValueNotifier(Duration.zero);
-  final _buffer = ValueNotifier(Duration.zero);
-  late final _ProgressSignals _signals = (position: _position, buffer: _buffer);
+  ValueNotifier<Duration>? _buffer;
+  ValueNotifier<Duration> get _mediaKitBuffer =>
+      _buffer ??= ValueNotifier(Duration.zero);
+  late final _ProgressSignals _mediaKitSignals = (
+    position: _position,
+    buffer: _mediaKitBuffer,
+  );
+  late final _ProgressSignals _videoViewSignals = (
+    position: _position,
+    buffer: null,
+  );
   bool _listening = false;
 
   @override
@@ -478,7 +487,6 @@ class _ProgressClockState extends State<_ProgressClock> {
         milliseconds: controller.mediaInfo.value?.duration ?? 0,
       );
       _position.value = Duration(milliseconds: controller.position.value);
-      _buffer.value = Duration.zero;
       controller.position.addListener(_onVideoViewPosition);
       controller.mediaInfo.addListener(_onVideoViewDuration);
       return;
@@ -487,11 +495,11 @@ class _ProgressClockState extends State<_ProgressClock> {
     final state = widget.player.state;
     _duration = state.duration;
     _position.value = state.position;
-    _buffer.value = state.buffer;
+    final buffer = _mediaKitBuffer..value = state.buffer;
     final stream = widget.player.stream;
     _listen(stream.position, (value) => _position.value = value);
     _listen(stream.duration, _setDuration);
-    _listen(stream.buffer, (value) => _buffer.value = value);
+    _listen(stream.buffer, (value) => buffer.value = value);
   }
 
   void _listen(Stream<Duration> stream, ValueChanged<Duration> save) {
@@ -536,13 +544,16 @@ class _ProgressClockState extends State<_ProgressClock> {
   void dispose() {
     _detach(widget);
     _position.dispose();
-    _buffer.dispose();
+    _buffer?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) =>
-      widget.builder(context, _duration, _signals);
+  Widget build(BuildContext context) => widget.builder(
+    context,
+    _duration,
+    widget.videoViewController == null ? _mediaKitSignals : _videoViewSignals,
+  );
 }
 
 class PlayerPlayPauseButton extends StatelessWidget {
@@ -1642,9 +1653,14 @@ extension on _TrackMotion {
 /// Share normalization across all fills and the thumb. Those render objects
 /// observe the same sample, even when several samples arrive before a frame.
 class _TrackExtentCache {
-  _TrackExtentCache(this.motion);
+  _TrackExtentCache(this.motion)
+    : liveBuffer = motion.durationMs > 0 ? motion.signals.buffer : null;
 
   final _TrackMotion motion;
+  // With no known duration, the buffered fill is always empty. Keep the
+  // MediaKit snapshot current for when duration arrives, without dispatching
+  // unusable samples to every clip. VideoView does not supply buffer data.
+  final ValueListenable<Duration>? liveBuffer;
   int? _positionMs;
   int? _bufferMs;
   double? _played;
@@ -1652,7 +1668,9 @@ class _TrackExtentCache {
 
   double value({required bool buffered}) {
     if (buffered) {
-      final ms = motion.signals.buffer.value.inMilliseconds;
+      final buffer = liveBuffer;
+      if (buffer == null) return 0.0;
+      final ms = buffer.value.inMilliseconds;
       if (_bufferMs != ms) {
         _bufferMs = ms;
         _buffered = _bufferExtent(ms);
@@ -1670,9 +1688,8 @@ class _TrackExtentCache {
     return _played!;
   }
 
-  double _bufferExtent(int ms) => motion.durationMs > 0
-      ? (ms / motion.durationMs).clamp(0.0, 1.0) * motion.width
-      : 0.0;
+  double _bufferExtent(int ms) =>
+      (ms / motion.durationMs).clamp(0.0, 1.0) * motion.width;
 
   double _playedExtent(num ms) {
     final range = motion.max - motion.min;
@@ -1684,9 +1701,7 @@ class _TrackExtentCache {
 
 class _TimelineClipper extends CustomClipper<RRect> {
   _TimelineClipper(this.extent, this.start, {required this.buffered})
-    : _signal = buffered
-          ? extent.motion.signals.buffer
-          : extent.motion.livePlayhead;
+    : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
 
   final _TrackExtentCache extent;
   final double start;

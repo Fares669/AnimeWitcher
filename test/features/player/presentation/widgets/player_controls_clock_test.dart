@@ -21,7 +21,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/l10n/generated/app_localizations_ar.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show debugPrintSynchronously;
+import 'package:flutter/foundation.dart' show ValueListenable, debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -2210,6 +2210,165 @@ void main() {
       await player.dispose();
     }
   });
+
+  for (final videoView in [false, true]) {
+    final backend = videoView ? 'VideoView' : 'MediaKit';
+    testWidgets('empty buffer fills stay idle and recover on $backend', (
+      tester,
+    ) async {
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME08_BASELINE');
+      final source = _FixtureMediaKit()..tick(1000, durationMs: 0, bufferMs: 0);
+      final player = mk.Player(platformPlayer: source);
+      final native = videoView ? (_FixtureVideoView()..tick(1000)) : null;
+      final controller = _Controller(initialVideoView: videoView);
+      final key = GlobalKey();
+      final hashes = <String>[];
+
+      final bufferClip = find.descendant(
+        of: _seekBar,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is ClipRRect &&
+              widget.clipper.runtimeType.toString() == '_TimelineClipper' &&
+              (widget.child! as ColoredBox).color ==
+                  Colors.white.withValues(alpha: .25),
+        ),
+      );
+      double bufferFraction() {
+        final size = tester.getSize(bufferClip);
+        final clipper = tester.widget<ClipRRect>(bufferClip).clipper!;
+        return clipper.getClip(size).width / size.width;
+      }
+
+      ValueNotifier<Duration>? signal() {
+        // The public fields on this private geometry expose the real clock
+        // notifier without adding a production-only test seam.
+        final dynamic bar = tester.widget(_seekBar);
+        final signals =
+            bar.signals
+                as ({
+                  ValueListenable<Duration> position,
+                  ValueListenable<Duration>? buffer,
+                });
+        return signals.buffer as ValueNotifier<Duration>?;
+      }
+
+      bool listening(ValueNotifier<Duration>? notifier) {
+        // ignore: invalid_use_of_protected_member
+        return notifier?.hasListeners ?? false;
+      }
+
+      Future<void> capture() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        final image = boundary.toImageSync();
+        try {
+          final bytes = (await tester.runAsync(
+            () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+          ))!;
+          hashes.add(
+            sha256
+                .convert(
+                  bytes.buffer.asUint8List(
+                    bytes.offsetInBytes,
+                    bytes.lengthInBytes,
+                  ),
+                )
+                .toString(),
+          );
+        } finally {
+          image.dispose();
+        }
+      }
+
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          videoView: native,
+          paintBoundaryKey: key,
+        );
+        await tester.tapAt(_showPoint);
+        await tester.pumpAndSettle();
+        expect(find.text('0:01 / 0:00'), findsOneWidget);
+        final idleSignal = signal();
+        expect(idleSignal == null, videoView && !stock);
+        expect(listening(idleSignal), stock);
+        expect(bufferFraction(), 0);
+        await capture();
+
+        final eventsBefore = source.bufferEvents.deliveries;
+        for (var i = 1; i <= 24; i++) {
+          source.tick(1000, bufferMs: i * 175);
+          await tester.idle();
+          expect(tester.binding.hasScheduledFrame, isFalse);
+          await tester.pump();
+        }
+        expect(
+          source.bufferEvents.deliveries - eventsBefore,
+          videoView ? 0 : 24,
+        );
+        expect(
+          idleSignal?.value,
+          videoView
+              ? (stock ? Duration.zero : null)
+              : const Duration(milliseconds: 4200),
+        );
+        await capture();
+        expect(hashes[1], hashes[0]);
+
+        // Opening a VOD timeline without a new backend buffer event must
+        // recover the most recent snapshot and start repainting normally.
+        if (native != null) {
+          native.tick(1000, durationMs: 12000);
+        } else {
+          source.tick(1000, durationMs: 12000);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('0:01 / 0:12'), findsOneWidget);
+        expect(identical(signal(), idleSignal), isTrue);
+        expect(listening(signal()), !videoView || stock);
+        expect(bufferFraction(), closeTo(videoView ? 0 : .35, 1e-9));
+        await capture();
+        final smallControlBefore = source.bufferEvents.deliveries;
+        source.tick(1000, bufferMs: 6000);
+        await tester.idle();
+        await tester.pump();
+        expect(
+          source.bufferEvents.deliveries - smallControlBefore,
+          videoView ? 0 : 1,
+        );
+        expect(bufferFraction(), closeTo(videoView ? 0 : .5, 1e-9));
+        await capture();
+        expect(hashes[3] == hashes[2], videoView);
+
+        // A later engine duration reset detaches the useless listeners,
+        // without discarding the last MediaKit progress or the seek surface.
+        if (native != null) {
+          native.tick(1000, durationMs: 0);
+        } else {
+          source.tick(1000, durationMs: 0);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('0:01 / 0:00'), findsOneWidget);
+        expect(listening(signal()), stock);
+        expect(bufferFraction(), 0);
+        await capture();
+        expect(hashes[4], hashes[0]);
+        expect(controller.seeks, isEmpty);
+        expect(tester.takeException(), isNull);
+        debugPrint(
+          'PLAYBACK_RESUME08 $backend notifier=${idleSignal != null} '
+          'idleListening=$stock rgba=${hashes.join(',')}',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
 
   for (final useVideoView in [false, true]) {
     final backend = useVideoView ? 'VideoView' : 'MediaKit';
