@@ -37,7 +37,6 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
-import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/recoverable_network_state.dart';
 
 import '../../library/presentation/library_provider.dart';
@@ -917,22 +916,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       detailsControllerProvider(detailsControllerKey(widget.item))
           .select((s) => s.episodes),
     );
-    final castAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.cast),
-    );
-    final trailersAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.trailers),
-    );
-    final relatedAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.related),
-    );
-    final recommendationsAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.recommendations),
-    );
     final currentItem = pageItem.item;
     final initialPageReady = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
@@ -979,10 +962,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         item,
         detailsAsync,
         episodesAsync,
-        castAsync,
-        trailersAsync,
-        relatedAsync,
-        recommendationsAsync,
         isMovie,
         l10n,
       );
@@ -1043,16 +1022,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 32),
-                _buildDesktopDetailsContentBelow(
-                  context,
-                  item,
-                  detailsAsync,
-                  castAsync,
-                  trailersAsync,
-                  relatedAsync,
-                  recommendationsAsync,
-                  l10n,
-                ),
+                _buildDesktopDetailsContentBelow(context, item, detailsAsync),
                 const SizedBox(height: 24),
               ],
             ),
@@ -1466,15 +1436,48 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   })?
   _extraMediaSnapshot;
 
-  Widget _buildDetailsExtraTabs(
+  Widget _buildDetailsExtraTabs(MultimediaItem item) {
+    final provider = detailsControllerProvider(
+      detailsControllerKey(widget.item),
+    );
+    // These deferred sections do not change the hero, episodes or synopsis.
+    // Subscribe beside the tabs so their progress doesn't rebuild the route.
+    return Consumer(
+      builder: (context, tabsRef, _) {
+        final sections = tabsRef.watch(
+          provider.select(
+            (state) => (
+              cast: state.cast,
+              related: state.related,
+              similar: state.recommendations,
+              relatedHasMore: state.relatedHasMore,
+              similarHasMore: state.similarHasMore,
+            ),
+          ),
+        );
+        return _buildExtraTabsContent(
+          context,
+          item,
+          sections.cast,
+          sections.related,
+          sections.similar,
+          relatedHasMore: sections.relatedHasMore,
+          similarHasMore: sections.similarHasMore,
+          controller: tabsRef.read(provider.notifier),
+        );
+      },
+    );
+  }
+
+  Widget _buildExtraTabsContent(
     BuildContext context,
     MultimediaItem item,
     AsyncValue<List<Actor>> castState,
     AsyncValue<List<MultimediaItem>> relatedState,
     AsyncValue<List<MultimediaItem>> recommendationsState, {
-    EdgeInsetsGeometry contentPadding = const EdgeInsets.symmetric(
-      horizontal: MultimediaCardLayout.handsetPortraitGridHorizontalPadding,
-    ),
+    required bool relatedHasMore,
+    required bool similarHasMore,
+    required DetailsController controller,
   }) {
     // Related wins on an identity present in both tabs. Seed the set while
     // building that tab, then deduplicate Similar against it in one pass.
@@ -1496,17 +1499,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     }
     final related = snapshot.related;
     final similarState = snapshot.similar;
-    final relatedHasMore = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((state) => state.relatedHasMore),
-    );
-    final similarHasMore = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((state) => state.similarHasMore),
-    );
-    final controller = ref.read(
-      detailsControllerProvider(detailsControllerKey(widget.item)).notifier,
-    );
     return DetailsExtraTabs(
       key: _extraTabsKey,
       similar: similarState,
@@ -1516,7 +1508,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       relatedHasMore: relatedHasMore,
       similarHasMore: similarHasMore,
       cast: castState,
-      contentPadding: contentPadding,
+      contentPadding: EdgeInsets.zero,
       onTabBecameVisible: _onExtraTabBecameVisible,
       onAnimeTap: (child) => _openExtraAnime(item, child),
       onCharacterTap: _openCharacter,
@@ -1548,10 +1540,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     MultimediaItem item,
     AsyncValue<MultimediaItem?> detailsState,
     AsyncValue<List<Episode>> episodesState,
-    AsyncValue<List<Actor>> castState,
-    AsyncValue<List<Trailer>> trailersState,
-    AsyncValue<List<MultimediaItem>> relatedState,
-    AsyncValue<List<MultimediaItem>> recommendationsState,
     bool isMovie,
     AppLocalizations l10n,
   ) {
@@ -1604,16 +1592,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             // have to go looking for a second screen to start it.
             _buildDesktopEpisodesContent(context, item, episodesState),
             const SizedBox(height: 44),
-            _buildDesktopDetailsContentBelow(
-              context,
-              item,
-              detailsState,
-              castState,
-              trailersState,
-              relatedState,
-              recommendationsState,
-              l10n,
-            ),
+            _buildDesktopDetailsContentBelow(context, item, detailsState),
             const SizedBox(height: 32),
             DetailsCommentsPreview(item: item),
           ],
@@ -1799,11 +1778,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     BuildContext context,
     MultimediaItem item,
     AsyncValue<MultimediaItem?> detailsState,
-    AsyncValue<List<Actor>> castState,
-    AsyncValue<List<Trailer>> trailersState,
-    AsyncValue<List<MultimediaItem>> relatedState,
-    AsyncValue<List<MultimediaItem>> recommendationsState,
-    AppLocalizations l10n,
   ) {
     if (detailsState.hasError) {
       return SizedBox(
@@ -1833,14 +1807,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         AnimeInformationSection(item: item),
         DetailsAnimeNews(item: item),
         const SizedBox(height: 24),
-        _buildDetailsExtraTabs(
-          context,
-          item,
-          castState,
-          relatedState,
-          recommendationsState,
-          contentPadding: EdgeInsets.zero,
-        ),
+        _buildDetailsExtraTabs(item),
       ],
     );
   }

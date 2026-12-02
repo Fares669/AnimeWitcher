@@ -11,6 +11,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:background_downloader/background_downloader.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/animewitcher_character_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
@@ -21,6 +22,8 @@ import 'package:animewitcher/features/details/presentation/download_launcher.dar
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_information_section.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_poster_grid.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_layout_widgets.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
@@ -367,7 +370,204 @@ final class _ExtraProjectionDetails extends _ReadyDetailsController {
       state = state.copyWith(related: AsyncData(rows));
 }
 
+final class _DeferredExtraTabsDetails extends _ReadyDetailsController {
+  _DeferredExtraTabsDetails(super.item);
+
+  final requests = <String>[];
+
+  @override
+  Future<void> loadRecommendationsIfNeeded() async => requests.add('similar');
+
+  @override
+  Future<void> loadRelatedIfNeeded() async => requests.add('related');
+
+  @override
+  Future<void> loadCastIfNeeded() async => requests.add('cast');
+
+  void publish(DetailsState Function(DetailsState) update) {
+    state = update(state);
+  }
+}
+
 void main() {
+  for (final wide in [false, true]) {
+    testWidgets(
+      'Deferred Details tabs isolate hero rebuilds on ${wide ? 'desktop' : 'phone'}',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(wide ? 1360 : 430, 1300));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final projection = _projectionItem();
+        final item = projection.copyWith(
+          provider: 'fixture.extension',
+          episodes: projection.episodes!.take(2).toList(),
+          tags: const ['Fantasy', 'Action'],
+        );
+        final details = _DeferredExtraTabsDetails(item);
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => details),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+          ],
+        );
+        addTearDown(container.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              theme: ThemeData.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: DetailsScreen(item: item),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final tabsFinder = find.byType(DetailsExtraTabs, skipOffstage: false);
+        final heroFinder = find.byType(DetailsDesktopHero, skipOffstage: false);
+        DetailsExtraTabs tabs() => tester.widget<DetailsExtraTabs>(tabsFinder);
+        DetailsDesktopHero hero() =>
+            tester.widget<DetailsDesktopHero>(heroFinder);
+        await _positionProjection(
+          tester,
+          find.descendant(
+            of: tabsFinder,
+            matching: find.text(animeWitcherSimilarTabLabel),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(details.requests, ['similar']);
+        final originalTabState = tester.state(tabsFinder);
+        final num headerWidth = tester.getSize(heroFinder).width;
+
+        final common = MultimediaItem(
+          url: 'https://extras.test/common',
+          title: 'عنوان مشترك',
+          posterUrl: '',
+        );
+        final similar = MultimediaItem(
+          url: 'https://extras.test/similar',
+          title: 'عنوان مشابه',
+          posterUrl: '',
+        );
+        final actor = Actor(name: 'شخصية الاختبار', role: 'MAIN');
+        var heroReplacements = 0;
+        var footerReplacements = 0;
+        Future<void> publish(DetailsState Function(DetailsState) update) async {
+          final previousHero = hero();
+          final previousTabs = tabs();
+          details.publish(update);
+          await tester.pump(const Duration(milliseconds: 16));
+          if (!identical(hero(), previousHero)) heroReplacements++;
+          if (!identical(tabs(), previousTabs)) footerReplacements++;
+          expect(tester.state(tabsFinder), same(originalTabState));
+          expect(tester.getSize(heroFinder).width, headerWidth);
+          expect(tester.takeException(), isNull);
+        }
+
+        await publish(
+          (state) => state.copyWith(recommendations: const AsyncLoading()),
+        );
+        expect(tabs().similar.isLoading, isTrue);
+        await publish(
+          (state) => state.copyWith(
+            recommendations: AsyncError(
+              StateError('fixture offline'),
+              StackTrace.empty,
+            ),
+          ),
+        );
+        expect(tabs().similar.hasError, isTrue);
+        await _tapProjection(tester, find.text('إعادة المحاولة'));
+        expect(details.requests, ['similar', 'similar']);
+        await publish(
+          (state) =>
+              state.copyWith(recommendations: AsyncData([common, similar])),
+        );
+        expect(tabs().similar.value, [common, similar]);
+        await publish((state) => state.copyWith(similarHasMore: true));
+        expect(tabs().similarHasMore, isTrue);
+
+        await _tapProjection(tester, find.text(animeWitcherRelatedTabLabel));
+        expect(details.requests, ['similar', 'similar', 'related']);
+        await publish((state) => state.copyWith(related: const AsyncLoading()));
+        expect(tabs().related.isLoading, isTrue);
+        await publish((state) => state.copyWith(related: AsyncData([common])));
+        expect(tabs().related.value, [common]);
+        expect(tabs().similar.value, [similar]);
+        DetailsPosterGrid visibleGrid(String prefix) =>
+            tester.widget<DetailsPosterGrid>(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is DetailsPosterGrid && widget.keyPrefix == prefix,
+              ),
+            );
+        expect(visibleGrid('related').items, [common]);
+        await publish((state) => state.copyWith(relatedHasMore: true));
+        expect(tabs().relatedHasMore, isTrue);
+
+        await _tapProjection(tester, find.text(animeWitcherCharactersTabLabel));
+        expect(details.requests, ['similar', 'similar', 'related', 'cast']);
+        await publish((state) => state.copyWith(cast: const AsyncLoading()));
+        expect(tabs().cast.isLoading, isTrue);
+        await publish((state) => state.copyWith(cast: AsyncData([actor])));
+        expect(tabs().cast.value, [actor]);
+        expect(find.text(actor.name), findsWidgets);
+        await _tapProjection(tester, find.text(animeWitcherSimilarTabLabel));
+        expect(visibleGrid('similar').items, [similar]);
+        expect(details.requests, ['similar', 'similar', 'related', 'cast']);
+
+        var previousHero = hero();
+        expect(find.byTooltip('العرض الدعائي'), findsNothing);
+        details.publish(
+          (state) => state.copyWith(
+            trailers: AsyncData([Trailer(url: 'https://extras.test/trailer')]),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(hero(), isNot(same(previousHero)));
+        expect(find.byTooltip('العرض الدعائي'), findsOneWidget);
+
+        previousHero = hero();
+        final updated = item.copyWith(title: 'عنوان محدث');
+        details.publish(
+          (state) => state.copyWith(item: updated, details: AsyncData(updated)),
+        );
+        await tester.pumpAndSettle();
+        expect(hero(), isNot(same(previousHero)));
+        expect(hero().displayItem.title, updated.title);
+        expect(tester.state(tabsFinder), same(originalTabState));
+        expect(tester.takeException(), isNull);
+
+        const stock = bool.fromEnvironment('AW_DETAILS09_STOCK');
+        print(
+          'DETAILS09_HERO ${wide ? 'desktop' : 'phone'} '
+          'hero=$heroReplacements footer=$footerReplacements',
+        );
+        print(
+          'DETAILS09_PARITY ${wide ? 'desktop' : 'phone'} '
+          'requests=${details.requests.join(',')} width=$headerWidth '
+          'title=${hero().displayItem.title} cast=${tabs().cast.value!.single.name} '
+          'similar=${tabs().similar.value!.single.title} '
+          'related=${tabs().related.value!.single.title}',
+        );
+        expect(heroReplacements, stock ? 9 : 0);
+        expect(footerReplacements, 9);
+      },
+    );
+  }
+
   testWidgets(
     'adjacent Anime range switches reuse proven distinct catalog URLs',
     (tester) async {
@@ -821,7 +1021,9 @@ void main() {
       debugPrint = previousDebugPrint;
       if (const bool.fromEnvironment('AW_CYCLE0236_INSTRUMENTED')) {
         const stock = bool.fromEnvironment('AW_CYCLE0236_STOCK');
-        debugPrint('DETAILS0236 cold extra-tab prefixed URL keys=$urlKeyCopies');
+        debugPrint(
+          'DETAILS0236 cold extra-tab prefixed URL keys=$urlKeyCopies',
+        );
         expect(urlKeyCopies, stock ? 479 : 0);
       }
       var identities = 0;
@@ -1785,7 +1987,9 @@ void main() {
             measurements = 0;
             await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
               SystemChannels.system.name,
-              SystemChannels.system.codec.encodeMessage({'type': 'fontsChange'}),
+              SystemChannels.system.codec.encodeMessage({
+                'type': 'fontsChange',
+              }),
               (_) {},
             );
             await tester.pumpAndSettle();
