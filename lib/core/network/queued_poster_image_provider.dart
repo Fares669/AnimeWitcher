@@ -32,6 +32,12 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       _queueFreshFirstFrame = false,
       super(cacheManager: posterCacheManager);
 
+  /// The same native disk loader for artwork already using the package's
+  /// default cache. No poster queue, storage namespace, or resize policy.
+  const QueuedPosterImageProvider.defaultCacheDisk(super.url)
+    : reportProgress = true,
+      _queueFreshFirstFrame = false;
+
   final bool _queueFreshFirstFrame;
 
   /// Disable chunk events when the consumer has only a static placeholder.
@@ -73,7 +79,8 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
     // Keep the package's platform-specific web loader and its existing
     // Windows cache-file I/O lifecycle. Disk resize and legacy loadBuffer
     // retain their original routes as well.
-    final cache = cacheManager!;
+    final cache =
+        cacheManager ?? CachedNetworkImageProvider.defaultCacheManager;
     if (!kIsWeb && defaultTargetPlatform != TargetPlatform.windows) {
       return _loadLocalFiles(key, cache, decode);
     }

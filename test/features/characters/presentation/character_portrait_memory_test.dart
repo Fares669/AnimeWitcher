@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -18,7 +19,10 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:file/file.dart' as package_file;
+import 'package:file/local.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -39,6 +43,60 @@ class _CachePaths extends PathProviderPlatform {
 
   @override
   Future<String?> getTemporaryPath() async => root;
+}
+
+class _ObservedPortraitFile implements package_file.File {
+  _ObservedPortraitFile(this.source);
+  final package_file.File source;
+  int bytesThroughDart = 0;
+
+  @override
+  String get path => source.path;
+
+  @override
+  package_file.FileSystem get fileSystem => source.fileSystem;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final result = await source.readAsBytes();
+    bytesThroughDart += result.length;
+    return result;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _CastFiles extends BaseCacheManager {
+  _CastFiles(this.portrait, this.refresh);
+  final _ObservedPortraitFile portrait;
+  final _ObservedPortraitFile refresh;
+  final releaseRefresh = Completer<void>();
+  final requests = <String>[];
+
+  @override
+  Stream<FileResponse> getFileStream(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+  }) async* {
+    requests.add(url);
+    final refreshable = url.endsWith('/0.png');
+    yield FileInfo(
+      portrait,
+      FileSource.Cache,
+      DateTime.utc(refreshable ? 2000 : 2045),
+      url,
+    );
+    if (refreshable) {
+      await releaseRefresh.future;
+      yield FileInfo(refresh, FileSource.Online, DateTime.utc(2045), url);
+    }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _CastProvider extends AnimeWitcherNativeProvider {
@@ -74,13 +132,16 @@ const _boundary = ValueKey<String>('casting-portrait-screen');
 const _top = 0x9867baff;
 const _bottom = 0x47a76bff;
 
-Future<Uint8List> _png(int width, int height) async {
+Future<Uint8List> _png(int width, int height, {bool refreshed = false}) async {
   final recorder = ui.PictureRecorder();
   ui.Canvas(recorder)
-    ..drawColor(const Color(_top >> 8 | 0xff000000), ui.BlendMode.src)
+    ..drawColor(
+      Color((refreshed ? _bottom : _top) >> 8 | 0xff000000),
+      ui.BlendMode.src,
+    )
     ..drawRect(
       Rect.fromLTRB(0, height / 2, width.toDouble(), height.toDouble()),
-      Paint()..color = const Color(_bottom >> 8 | 0xff000000),
+      Paint()..color = Color((refreshed ? _top : _bottom) >> 8 | 0xff000000),
     );
   final picture = recorder.endRecording();
   final frame = await picture.toImage(width, height);
@@ -145,6 +206,162 @@ void main() {
     }
   });
   tearDownAll(() => temp.delete(recursive: true));
+
+  const stockFileLoad = bool.fromEnvironment('STOCK_CHARACTER_FILE_LOAD');
+  for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
+    testWidgets(
+      'real cast retains file decode size, refresh and navigation on ${platform.name}',
+      (tester) async {
+        const fs = LocalFileSystem();
+        final initial = (await tester.runAsync(() async {
+          final bytes = await _png(1200, 1800);
+          return await fs
+              .file('${temp.path}/owned-picture-stale.png')
+              .writeAsBytes(bytes, flush: true);
+        }))!;
+        final refreshed = (await tester.runAsync(() async {
+          final bytes = await _png(1200, 1800, refreshed: true);
+          return await fs
+              .file('${temp.path}/owned-picture-refresh.png')
+              .writeAsBytes(bytes, flush: true);
+        }))!;
+        final files = _CastFiles(
+          _ObservedPortraitFile(initial),
+          _ObservedPortraitFile(refreshed),
+        );
+        final priorManager = CachedNetworkImageProvider.defaultCacheManager;
+        final priorMode = highQualityArtwork.value;
+        CachedNetworkImageProvider.defaultCacheManager = files;
+        highQualityArtwork.value = true;
+        final cache = PaintingBinding.instance.imageCache;
+        cache
+          ..clear()
+          ..clearLiveImages();
+        tester.view.physicalSize = const Size(2560, 1440);
+        tester.view.devicePixelRatio = 2;
+        addTearDown(() {
+          tester.view.reset();
+          highQualityArtwork.value = priorMode;
+          CachedNetworkImageProvider.defaultCacheManager = priorManager;
+          cache
+            ..clear()
+            ..clearLiveImages();
+        });
+        final actors = [
+          for (var i = 0; i < 6; i++)
+            Actor(
+              id: '$i',
+              name: 'Portrait $i',
+              image: 'https://owned-character.fixture.invalid/$i.png',
+              likes: 5,
+            ),
+        ];
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageServiceProvider.overrideWithValue(StorageService()),
+              activeProviderProvider.overrideWithValue(_CastProvider(actors)),
+            ],
+            child: const RepaintBoundary(
+              key: _boundary,
+              child: MaterialApp(
+                locale: Locale('ar'),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: AnimeCharactersScreen(animeId: 'fixture'),
+              ),
+            ),
+          ),
+        );
+        await _waitFor(
+          tester,
+          () => _photos.evaluate().length == actors.length,
+        );
+        final firstCard = find.widgetWithText(
+          CharacterPosterCard,
+          'Portrait 0',
+        );
+        final firstPhoto = find.descendant(of: firstCard, matching: _photos);
+        final before = tester.widget<RawImage>(firstPhoto).image!;
+        final beforeShape = (before.width, before.height);
+        expect(beforeShape, (598, 896));
+        expect(await _paintedColors(tester, firstPhoto), (_top, _bottom));
+        final initialReads = files.portrait.bytesThroughDart;
+        final expectCopy = stockFileLoad || platform == TargetPlatform.windows;
+        expect(initialReads, expectCopy ? 6 * initial.lengthSync() : 0);
+        expect(
+          files.requests,
+          unorderedEquals(actors.map((actor) => actor.image)),
+        );
+        final render = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(_boundary),
+        );
+        Future<String> digest() async => (await tester.runAsync(() async {
+          final frame = await render.toImage();
+          try {
+            final rgba = (await frame.toByteData())!;
+            return sha256.convert(rgba.buffer.asUint8List()).toString();
+          } finally {
+            frame.dispose();
+          }
+        }))!;
+
+        final staleFrame = await digest();
+        files.releaseRefresh.complete();
+        // Poll the raw decoded image's pixels, not just a request being sent.
+        for (var i = 0; i < 80; i++) {
+          if (await _paintedColors(tester, firstPhoto) == (_bottom, _top)) {
+            break;
+          }
+          await tester.pump(const Duration(milliseconds: 30));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(await _paintedColors(tester, firstPhoto), (_bottom, _top));
+        final updated = tester.widget<RawImage>(firstPhoto).image!;
+        expect((updated.width, updated.height), beforeShape);
+        final freshRead = files.refresh.bytesThroughDart;
+        expect(freshRead, expectCopy ? refreshed.lengthSync() : 0);
+        expect(files.requests, hasLength(actors.length));
+        final freshFrame = await digest();
+        debugPrint(
+          'art0097 platform=${platform.name} first_bytes=$initialReads '
+          'refresh_bytes=$freshRead frames=$staleFrame,$freshFrame',
+        );
+
+        // The shared hero must still show and keep the refreshed portrait.
+        await tester.tap(firstCard);
+        final character = find.byType(CharacterDetailsScreen);
+        await _waitFor(
+          tester,
+          () => find
+              .descendant(of: character, matching: _photos)
+              .evaluate()
+              .isNotEmpty,
+        );
+        expect(files.requests, hasLength(actors.length));
+        expect(
+          await _paintedColors(
+            tester,
+            find.descendant(of: character, matching: _photos),
+          ),
+          (_bottom, _top),
+        );
+        final heroFrame = await digest();
+        debugPrint('art0097 hero=${platform.name}:$heroFrame');
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (Platform.isLinux) {
+          final maps = File('/proc/self/maps').readAsStringSync();
+          expect(maps, isNot(contains('/owned-picture-stale.png')));
+          expect(maps, isNot(contains('/owned-picture-refresh.png')));
+        }
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
 
   const viewports = [
     (

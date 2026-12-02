@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:octo_image/octo_image.dart';
 
+import '../../../core/network/queued_poster_image_provider.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/multimedia_card.dart';
@@ -54,7 +55,9 @@ class CharacterPortraitImage extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: highQualityArtwork,
       builder: (context, highQuality, _) {
-        final source = CachedNetworkImageProvider(url);
+        final source = kIsWeb || defaultTargetPlatform == TargetPlatform.windows
+            ? CachedNetworkImageProvider(url)
+            : QueuedPosterImageProvider.defaultCacheDisk(url);
         Widget buildImage(
           ImageProvider<Object> provider, {
           int? standardDecodeWidth,

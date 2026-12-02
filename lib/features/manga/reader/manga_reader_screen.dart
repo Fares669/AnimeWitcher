@@ -313,10 +313,20 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }) {
     _streamSegments = segments;
     _streamActiveChapterStart = null;
-    var offset = 0;
-    _streamSegmentEnds = [
-      for (final segment in segments) offset += segment.pages.length,
-    ];
+    if (appending) {
+      final previous = _streamSegmentEnds;
+      // Keep previous projections read-only. Their end indexes do not
+      // change when a new chapter is added after them.
+      _streamSegmentEnds = [
+        ...previous,
+        previous.last + segments.last.pages.length,
+      ];
+    } else {
+      var offset = 0;
+      _streamSegmentEnds = [
+        for (final segment in segments) offset += segment.pages.length,
+      ];
+    }
     _streamPageProjection = null;
     if (!appending) _streamDividerProjection = null;
     _streamNextResolved = false;

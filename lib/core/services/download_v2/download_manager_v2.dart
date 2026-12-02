@@ -29,6 +29,11 @@ typedef _CanonicalPathInput = ({
   bool preferExisting,
 });
 typedef _CanonicalPathResult = ({String? key, Object? error});
+typedef _CleanupWriterIdentity = ({
+  DownloadLogicalId logicalId,
+  int generation,
+  int? pageIndex,
+});
 
 // Worker entry points capture only path data, never the manager or gateway.
 Future<String> _readCanonicalPath(_CanonicalPathInput input) =>
@@ -3302,12 +3307,26 @@ final class DownloadManagerV2 {
     return File(p.join(documents.path, destinationPath));
   }
 
-  bool _hasUnmappedDownloadWriter() {
+  bool _hasUnmappedDownloadWriter([
+    Map<String, _CleanupWriterIdentity?>? parsedWriterIds,
+  ]) {
     for (final handle in _handlesByTaskId.values) {
       if (!_hasLiveOwnership(handle.current)) {
         continue;
       }
-      final identity = parseDownloadTaskIdentityV2(handle.taskId);
+      final taskId = handle.taskId;
+      _CleanupWriterIdentity? identity;
+      if (parsedWriterIds == null) {
+        identity = parseDownloadTaskIdentityV2(taskId);
+      } else {
+        identity = parsedWriterIds[taskId];
+        if (identity == null && !parsedWriterIds.containsKey(taskId)) {
+          identity = parseDownloadTaskIdentityV2(taskId);
+          // Reuse only immutable parsed IDs for this cleanup pass. Never keep
+          // a live-ownership or current logical record decision across awaits.
+          if (parsedWriterIds.length < 32) parsedWriterIds[taskId] = identity;
+        }
+      }
       final owner = identity == null
           ? null
           : _recordsByLogicalId[identity.logicalId];
@@ -3359,8 +3378,9 @@ final class DownloadManagerV2 {
           canonicalRoots[key(root)] = key(canonicalRoot);
         }
       }
+      Map<String, _CleanupWriterIdentity?>? parsedWriterIds;
       bool isProtected(String directory) {
-        if (_hasUnmappedDownloadWriter()) {
+        if (_hasUnmappedDownloadWriter(parsedWriterIds)) {
           return true;
         }
         final lexical = key(directory);
@@ -3419,6 +3439,10 @@ final class DownloadManagerV2 {
             }
           }
         }
+      }
+      // Single-item deletion does not pay to create a sweep memo.
+      if (candidates.length >= 4 && _handlesByTaskId.isNotEmpty) {
+        parsedWriterIds = <String, _CleanupWriterIdentity?>{};
       }
       for (final candidate in candidates) {
         await deleteSeriesFolderIfNoVideosRemain(

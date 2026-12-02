@@ -194,6 +194,36 @@ void main() {
     },
   );
 
+  test('multiple startup orphans are pruned around a mapped live writer', () async {
+    final f = await _Fixture.create();
+    final mediaRoot = Directory(p.join(f.root.path, 'AnimeWitcher', 'Downloads'));
+    final owned = Directory(p.join(mediaRoot.path, 'Current owner'));
+    final orphanA = Directory(p.join(mediaRoot.path, 'Orphan A'));
+    final orphanB = Directory(p.join(mediaRoot.path, 'Orphan B'));
+    final orphanC = Directory(p.join(mediaRoot.path, 'Orphan C'));
+    await owned.create(recursive: true);
+    await orphanA.create();
+    await orphanB.create();
+    await orphanC.create();
+    final record = _record(
+      p.join(owned.path, 'episode.mp4'),
+      intent: DownloadUserIntent.paused,
+    );
+    await f.store.put(record);
+    f.gateway.recovered.add(_LiveHandle(record.taskId));
+
+    await f.manager.initialize();
+
+    expect(await owned.exists(), isTrue);
+    expect(await orphanA.exists(), isFalse);
+    expect(await orphanB.exists(), isFalse);
+    expect(await orphanC.exists(), isFalse);
+    expect(
+      (await f.store.get(record.logicalId))?.intent,
+      DownloadUserIntent.paused,
+    );
+  });
+
   test('unknown live native writer defers dedicated orphan sweep', () async {
     final f = await _Fixture.create();
     final empty = Directory(
