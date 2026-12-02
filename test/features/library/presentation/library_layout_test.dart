@@ -114,6 +114,28 @@ final class _History extends WatchHistory {
   }
 
   void replace(List<HistoryItem> rows) => state = List.unmodifiable(rows);
+
+  void publishReadOnlySnapshot(List<HistoryItem> rows) => state = rows;
+}
+
+final class _CountedHistorySnapshot extends ListBase<HistoryItem> {
+  _CountedHistorySnapshot(this._rows);
+  final List<HistoryItem> _rows;
+  int reads = 0;
+
+  @override
+  int get length => _rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only history fixture');
+  @override
+  HistoryItem operator [](int index) {
+    reads++;
+    return _rows[index];
+  }
+
+  @override
+  void operator []=(int index, HistoryItem item) =>
+      throw UnsupportedError('read-only history fixture');
 }
 
 class _CountedSnapshot extends ListBase<MultimediaItem> {
@@ -403,6 +425,110 @@ void main() {
     }
     expect(rebuilds, 0);
   });
+
+  testWidgets(
+    'phone hidden Recent avoids history scans and resumes with fresh results',
+    (tester) async {
+      const stock = bool.fromEnvironment('LIBRARY_HIDDEN_HISTORY_STOCK');
+      final recentTab = find.byKey(const ValueKey('library-list-tab-recent'));
+      final searchGrid = find.byKey(
+        const ValueKey('library-grid-anime-search'),
+      );
+      await _pump(
+        tester,
+        size: const Size(400, 860),
+        kind: 'anime',
+        strings: {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      List<HistoryItem> entries(int count) => [
+        for (var i = 0; i < count; i++)
+          HistoryItem(
+            item: _item(i == 0 ? 'Frieren from history' : 'Played $i'),
+            timestamp: count - i,
+            position: 0,
+            duration: 0,
+          ),
+      ];
+
+      Future<void> toggleRecent() async {
+        await tester.tap(find.byKey(const ValueKey('library-filter')));
+        await tester.pumpAndSettle();
+        final showRecent = find.byKey(const ValueKey('library-filter-recent'));
+        await tester.tap(showRecent);
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(showRecent)).pop();
+        await tester.pumpAndSettle();
+      }
+
+      expect(recentTab, findsNothing);
+      final idle = _CountedHistorySnapshot(entries(1200));
+      history.publishReadOnlySnapshot(idle);
+      await tester.pump();
+      expect(idle.reads, stock ? greaterThanOrEqualTo(1200) : 0);
+      expect(find.text('Frieren'), findsWidgets);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('library-search')),
+        'Frieren',
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(searchGrid, findsOneWidget);
+      expect(find.text('Frieren from history'), findsNothing);
+      final gridBefore = tester.widget<LibraryItemsGrid>(searchGrid);
+      final live = _CountedHistorySnapshot(entries(1500));
+      history.publishReadOnlySnapshot(live);
+      await tester.pump();
+      debugPrint(
+        'LIBRARY_HIDDEN_HISTORY idle_1200=${idle.reads} search_1500=${live.reads}',
+      );
+      expect(live.reads, stock ? greaterThanOrEqualTo(1500) : 0);
+      if (!stock)
+        expect(tester.widget<LibraryItemsGrid>(searchGrid), same(gridBefore));
+      expect(find.text('Frieren'), findsWidgets);
+      expect(find.text('Frieren from history'), findsNothing);
+      expect(recentTab, findsNothing);
+
+      final beforeNoOp = tester.widget<LibraryItemsGrid>(searchGrid);
+      history.publishReadOnlySnapshot(live);
+      await tester.pump();
+      expect(tester.widget<LibraryItemsGrid>(searchGrid), same(beforeNoOp));
+
+      await toggleRecent();
+      expect(recentTab, findsOneWidget);
+      expect(find.text('آخر المشاهدات 1500'), findsOneWidget);
+      expect(
+        tester
+            .widget<LibraryItemsGrid>(searchGrid)
+            .items
+            .map((item) => item.title),
+        ['Frieren', 'Frieren from history'],
+      );
+      final short = _CountedHistorySnapshot(entries(2));
+      history.publishReadOnlySnapshot(short);
+      await tester.pump();
+      expect(short.reads, greaterThanOrEqualTo(2));
+      expect(find.text('آخر المشاهدات 2'), findsOneWidget);
+      expect(find.text('Frieren from history'), findsWidgets);
+
+      await toggleRecent();
+      expect(recentTab, findsNothing);
+      expect(find.text('Frieren'), findsWidgets);
+      expect(find.text('Frieren from history'), findsNothing);
+      final disabledAgain = _CountedHistorySnapshot(entries(3));
+      history.publishReadOnlySnapshot(disabledAgain);
+      await tester.pump();
+      debugPrint(
+        'LIBRARY_HIDDEN_HISTORY disable_again_3=${disabledAgain.reads}',
+      );
+      expect(disabledAgain.reads, stock ? greaterThanOrEqualTo(3) : 0);
+      expect(history.serverRefreshes, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('native library keeps its existing history refresh', (
     tester,
