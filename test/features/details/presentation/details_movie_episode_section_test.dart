@@ -32,9 +32,11 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -51,6 +53,11 @@ final class _Storage extends MemoryStorageService {
 
   @override
   String? getString(String key) => settings[key] as String?;
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
 
   @override
   int getPosition(String url) => 0;
@@ -1657,9 +1664,10 @@ void main() {
         provider: animeWitcherNativeProviderId,
         episodes: [episode],
       );
+      final storage = _Storage();
       final container = ProviderContainer(
         overrides: [
-          storageServiceProvider.overrideWithValue(_Storage()),
+          storageServiceProvider.overrideWithValue(storage),
           downloadsProvider.overrideWith(_EmptyDownloads.new),
           logicalDownloadStoreV2Provider.overrideWithValue(
             InMemoryLogicalDownloadStoreV2(),
@@ -1670,7 +1678,26 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      for (final scale in [1.0, 1.5, 2.0]) {
+      final controller = container.read(
+        detailsControllerProvider(item.url).notifier,
+      );
+      final defaultTheme = ThemeData.dark();
+      double? originalHeight;
+      for (final (scale, bodySize) in <(double, double?)>[
+        (1.0, null),
+        (1.0, 32),
+        (1.5, null),
+        (2.0, null),
+      ]) {
+        final theme = bodySize == null
+            ? defaultTheme
+            : defaultTheme.copyWith(
+                textTheme: defaultTheme.textTheme.copyWith(
+                  bodySmall: defaultTheme.textTheme.bodySmall?.copyWith(
+                    fontSize: bodySize,
+                  ),
+                ),
+              );
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
@@ -1678,7 +1705,7 @@ void main() {
               locale: const Locale('ar'),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              theme: ThemeData.dark(),
+              theme: theme,
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context)
                     .copyWith(textScaler: TextScaler.linear(scale)),
@@ -1699,6 +1726,62 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.chat_bubble_outline_rounded), findsOneWidget);
         expect(tester.takeException(), isNull, reason: 'text scale $scale');
+        final rail = find.byType(PagedRail);
+        expect(rail, findsOneWidget);
+        double height() => tester.getSize(rail).height;
+        final expectedHeight = EpisodeCard.railHeight(
+          tester.element(rail),
+          width: 300,
+        );
+        expect(height(), expectedHeight);
+        if (bodySize != null) expect(height(), greaterThan(originalHeight!));
+
+        if (originalHeight == null) {
+          originalHeight = height();
+          var measurements = 0;
+          final originalDebugPrint = debugPrint;
+          debugPrint = (message, {wrapWidth}) {
+            if (message == 'DETAILS0249_RAIL_TEXT_LAYOUT') measurements++;
+          };
+          try {
+            for (var index = 0; index < 8; index++) {
+              controller.toggleSort();
+              await tester.pumpAndSettle();
+              expect(
+                storage.settings[episodeSortAscendingSettingKey],
+                index.isOdd,
+              );
+              expect(height(), originalHeight);
+            }
+            const instrumented = bool.fromEnvironment(
+              'AW_CYCLE0249_INSTRUMENTED',
+            );
+            const stock = bool.fromEnvironment('AW_CYCLE0249_STOCK');
+            if (instrumented) {
+              originalDebugPrint(
+                'DETAILS0249 steady rail TextPainter layouts=$measurements',
+              );
+              expect(measurements, stock ? 16 : 0);
+            }
+
+            measurements = 0;
+            await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+              SystemChannels.system.name,
+              SystemChannels.system.codec.encodeMessage({'type': 'fontsChange'}),
+              (_) {},
+            );
+            await tester.pumpAndSettle();
+            expect(height(), originalHeight);
+            if (instrumented) {
+              originalDebugPrint(
+                'DETAILS0249 fontsChange rail TextPainter layouts=$measurements',
+              );
+              if (!stock) expect(measurements, 2);
+            }
+          } finally {
+            debugPrint = originalDebugPrint;
+          }
+        }
         final thumbnail = find.descendant(
           of: find.byType(EpisodeCard),
           matching: find.byType(CachedNetworkImage),

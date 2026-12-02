@@ -1007,6 +1007,122 @@ void main() {
     });
   }
 
+  for (final shape in ['dense', 'sparse', 'duplicate', 'duplicate no-op']) {
+    test(
+      'playback source status preserves $shape catalogue publication',
+      () async {
+        final folder = await testDirectory.createTemp('attempt-orders-');
+        final path =
+            (File('${folder.path}/video.mp4')..writeAsBytesSync([
+                  0,
+                  0,
+                  0,
+                  24,
+                  102,
+                  116,
+                  121,
+                  112,
+                  105,
+                  115,
+                  111,
+                  109,
+                  0,
+                  0,
+                  0,
+                  0,
+                  105,
+                  115,
+                  111,
+                  109,
+                  109,
+                  112,
+                  52,
+                  50,
+                ]))
+                .path;
+        final episode = _episode(1);
+        await controller.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: episode.url,
+          episode: episode,
+          sourceResolution: Future.value([
+            for (var index = 0; index < 32; index++)
+              StreamResult(url: path, source: 'Local fixture $index'),
+          ]),
+        );
+        expect(player.opened, [path]);
+        expect(controller.currentState.currentStreamIndex, 0);
+        final attempts = controller.currentState.sourceAttempts;
+        expect(
+          attempts.map((entry) => entry.index),
+          List.generate(32, (i) => i),
+        );
+        expect(attempts.map((entry) => entry.status), [
+          for (var index = 0; index < 32; index++)
+            index < 3
+                ? SourceAttemptStatus.trying
+                : SourceAttemptStatus.pending,
+        ]);
+        final alternative = switch (shape) {
+          'sparse' => [attempts[4], attempts[0], attempts[3]],
+          'duplicate' => [attempts[4], attempts[0], attempts[0], attempts[3]],
+          'duplicate no-op' => [
+            attempts[0].copyWith(status: SourceAttemptStatus.playing),
+            attempts[4],
+            attempts[0],
+          ],
+          _ => attempts,
+        };
+        if (!identical(alternative, attempts)) {
+          controller.state = controller.currentState.copyWith(
+            sourceAttempts: alternative,
+          );
+        }
+
+        final publications = <List<SourceAttemptEntry>>[];
+        final watch = container.listen(playerControllerProvider, (prior, next) {
+          if (!identical(prior?.sourceAttempts, next.sourceAttempts)) {
+            publications.add(next.sourceAttempts);
+          }
+        });
+        try {
+          player.advance(const Duration(seconds: 1));
+          expect(controller.hasConfirmedPlaybackFrame, isTrue);
+          expect(controller.currentState.uiPhase.isIdle, isTrue);
+          final current = controller.currentState.sourceAttempts;
+          if (shape == 'duplicate no-op') {
+            // Legacy short-circuit: the indexed entry is already playing.
+            expect(current, same(alternative));
+            expect(publications, isEmpty);
+          } else {
+            expect(
+              current.map((entry) => entry.index),
+              alternative.map((e) => e.index),
+            );
+            expect(publications, hasLength(1));
+            expect(publications.single, same(current));
+            for (var index = 0; index < alternative.length; index++) {
+              final before = alternative[index];
+              if (before.index == 0) {
+                expect(before.status, SourceAttemptStatus.trying);
+                expect(current[index].status, SourceAttemptStatus.playing);
+              } else {
+                expect(current[index], same(before));
+              }
+            }
+          }
+          player.advance(const Duration(seconds: 2));
+          expect(controller.currentState.sourceAttempts, same(current));
+        } finally {
+          watch.close();
+          controller.disposeController(player: player);
+          await flush();
+        }
+      },
+    );
+  }
+
   test('source discovery publishes fetching phase once while provider waits', () async {
     final pending = Completer<List<StreamResult>>();
     catalog.pendingStreams = pending;

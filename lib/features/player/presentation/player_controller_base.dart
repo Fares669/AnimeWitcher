@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -96,6 +97,22 @@ class SourceAttemptEntry {
 
   SourceAttemptEntry copyWith({SourceAttemptStatus? status}) {
     return SourceAttemptEntry(index: index, status: status ?? this.status);
+  }
+}
+
+/// Controller-owned catalogues have exactly one entry per index. The
+/// read-only view protects that invariant between state publications.
+final class _DenseSourceAttempts
+    extends UnmodifiableListView<SourceAttemptEntry> {
+  _DenseSourceAttempts(this._entries) : super(_entries);
+
+  static const minLength = 8;
+  final List<SourceAttemptEntry> _entries;
+
+  _DenseSourceAttempts replace(int index, SourceAttemptEntry entry) {
+    final copy = List<SourceAttemptEntry>.of(_entries, growable: false);
+    copy[index] = entry;
+    return _DenseSourceAttempts(copy);
   }
 }
 
@@ -658,7 +675,11 @@ class PlayerController extends Notifier<PlayerState> {
               : SourceAttemptStatus.pending,
         ),
     ];
-    state = state.copyWith(sourceAttempts: attempts);
+    state = state.copyWith(
+      sourceAttempts: attempts.length >= _DenseSourceAttempts.minLength
+          ? _DenseSourceAttempts(attempts)
+          : attempts,
+    );
   }
 
   void _markSourceAttempt(int index, SourceAttemptStatus status) {
@@ -668,11 +689,32 @@ class PlayerController extends Notifier<PlayerState> {
     // The health check and the immediate open can both mark it trying.
     // Avoid copying and broadcasting an identical ordered catalogue.
     if (existing.index == index && existing.status == status) return;
-    final updated = [
-      for (final entry in attempts)
-        if (entry.index == index) entry.copyWith(status: status) else entry,
-    ];
+    final updated = attempts is _DenseSourceAttempts
+        ? attempts.replace(index, existing.copyWith(status: status))
+        : [
+            for (final entry in attempts)
+              if (entry.index == index)
+                entry.copyWith(status: status)
+              else
+                entry,
+          ];
     state = state.copyWith(sourceAttempts: updated);
+  }
+
+  void _markParallelSourceAttempts(Set<int> indices) {
+    final attempts = state.sourceAttempts;
+    final updated = attempts
+        .map(
+          (entry) => indices.contains(entry.index)
+              ? entry.copyWith(status: SourceAttemptStatus.trying)
+              : entry,
+        )
+        .toList();
+    state = state.copyWith(
+      sourceAttempts: attempts is _DenseSourceAttempts
+          ? _DenseSourceAttempts(updated)
+          : updated,
+    );
   }
 
   SourceAttemptEntry? _sourceAttemptAt(int index) {
@@ -2672,14 +2714,7 @@ class PlayerController extends Notifier<PlayerState> {
               for (int i = 0; i < checkCount; i++)
                 (initialIndex + i) % streams.length,
             };
-            final updated = state.sourceAttempts
-                .map(
-                  (e) => batchIndices.contains(e.index)
-                      ? e.copyWith(status: SourceAttemptStatus.trying)
-                      : e,
-                )
-                .toList();
-            state = state.copyWith(sourceAttempts: updated);
+            _markParallelSourceAttempts(batchIndices);
           } else {
             _markSourceAttempt(initialIndex, SourceAttemptStatus.trying);
           }
@@ -3886,14 +3921,7 @@ class PlayerController extends Notifier<PlayerState> {
           for (int i = 0; i < checkCount; i++)
             (nextIndex + i) % state.streams.length,
         };
-        final updatedAttempts = state.sourceAttempts
-            .map(
-              (e) => batchIndices.contains(e.index)
-                  ? e.copyWith(status: SourceAttemptStatus.trying)
-                  : e,
-            )
-            .toList();
-        state = state.copyWith(sourceAttempts: updatedAttempts);
+        _markParallelSourceAttempts(batchIndices);
         _enterStartupPhase(kind: PlaybackUiPhaseKind.checkingSources);
 
         targetIndex = await _findFirstWorkingStream(

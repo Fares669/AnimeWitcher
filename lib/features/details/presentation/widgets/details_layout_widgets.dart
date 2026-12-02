@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -1113,34 +1114,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
             valueListenable: episodeViewMode,
             builder: (context, mode, _) {
               if (mode == EpisodeViewMode.rail) {
-                const cardWidth = 300.0;
-                // One row to flick along. Lazy by construction, so the length
-                // of the series costs nothing here.
-                // A rail rather than a bare horizontal list: a mouse cannot
-                // drag one of those, and a wheel over it scrolls the page
-                // behind instead — so the row could be seen and not moved.
-                // This is the same rail the home screen rows use, drag and all.
-                return SizedBox(
-                  height: EpisodeCard.railHeight(context, width: cardWidth),
-                  child: PagedRail(
-                    itemExtent: cardWidth + 16,
-                    itemCount: displayedEpisodes.length,
-                    padding: EdgeInsets.zero,
-                    itemBuilder: (context, index) => Padding(
-                      padding: const EdgeInsets.only(right: 16),
-                      child: SizedBox(
-                        width: cardWidth,
-                        child: EpisodeCard(
-                          key: ValueKey(displayedEpisodes[index].url),
-                          episode: displayedEpisodes[index],
-                          parentItem: parentItem,
-                          vertical: true,
-                          plain: true,
-                          showDescription: false,
-                        ),
-                      ),
-                    ),
-                  ),
+                return _DesktopEpisodeRail(
+                  episodes: displayedEpisodes,
+                  parentItem: parentItem,
                 );
               }
 
@@ -1219,6 +1195,81 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
             },
           ),
       ],
+    );
+  }
+}
+
+
+// The lazy desktop rail has a fixed card width. Keep its one measured height
+// while the list changes; only inherited typography or fonts can change it.
+class _DesktopEpisodeRail extends StatefulWidget {
+  const _DesktopEpisodeRail({
+    required this.episodes,
+    required this.parentItem,
+  });
+
+  final List<Episode> episodes;
+  final MultimediaItem parentItem;
+
+  @override
+  State<_DesktopEpisodeRail> createState() => _DesktopEpisodeRailState();
+}
+
+class _DesktopEpisodeRailState extends State<_DesktopEpisodeRail> {
+  static const _cardWidth = 300.0;
+  double? _height;
+
+  @override
+  void initState() {
+    super.initState();
+    PaintingBinding.instance.systemFonts.addListener(_onFontsChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // railHeight registers Theme and MediaQuery.textScaler dependencies on
+    // this State's context, so neither input needs to be sampled per update.
+    _height = null;
+  }
+
+  void _onFontsChanged() => setState(() => _height = null);
+
+  @override
+  void dispose() {
+    PaintingBinding.instance.systemFonts.removeListener(_onFontsChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final episodes = widget.episodes;
+    final parentItem = widget.parentItem;
+    return SizedBox(
+      height: _height ??= EpisodeCard.railHeight(context, width: _cardWidth),
+      // Keep the existing lazy, draggable row and preserve card keys and scope.
+      child: PagedRail(
+        itemExtent: _cardWidth + 16,
+        itemCount: episodes.length,
+        padding: EdgeInsets.zero,
+        itemBuilder: (context, index) {
+          final episode = episodes[index];
+          return Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: SizedBox(
+              width: _cardWidth,
+              child: EpisodeCard(
+                key: ValueKey(episode.url),
+                episode: episode,
+                parentItem: parentItem,
+                vertical: true,
+                plain: true,
+                showDescription: false,
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }
