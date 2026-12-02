@@ -22,6 +22,7 @@ import '../../library/presentation/downloads_provider.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/episode_sort_provider.dart';
 import '../../../core/services/anizip_service.dart';
+import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import 'downloaded_file_provider.dart';
 import 'details_episode_artwork.dart';
@@ -42,15 +43,35 @@ Set<String> activeVideoDownloadUrlsForItem(
 ) {
   final urls = <String>{};
   final seriesUrl = details.url.trim();
+  final owner = details.provider;
+  String? ownerScope;
+  Map<String?, bool>? otherProviders;
   for (final download in downloads) {
     // Drop terminal or other-title rows before resolving provider aliases.
     // Extension provider scopes compute a digest on each comparison.
     if (download.mediaKind != DownloadMediaKind.videoEpisode ||
         download.status == TaskStatus.complete ||
         download.status == TaskStatus.canceled ||
-        download.item.url.trim() != seriesUrl ||
-        !sameDownloadProvider(download.item, details)) {
+        download.item.url.trim() != seriesUrl) {
       continue;
+    }
+    final provider = download.item.provider;
+    if (provider != owner) {
+      // Keep exact IDs on the allocation-free fast path. Resolve the common
+      // aliases and foreign IDs only once per snapshot, without retaining its
+      // rows or allowing a malformed catalog to grow an unbounded cache.
+      if (otherProviders == null) {
+        ownerScope = downloadProviderScopeV2(owner);
+        otherProviders = <String?, bool>{};
+      }
+      var matches = otherProviders[provider];
+      if (matches == null) {
+        matches = downloadProviderScopeV2(provider) == ownerScope;
+        if (otherProviders.length < 4) {
+          otherProviders[provider] = matches;
+        }
+      }
+      if (!matches) continue;
     }
     final trackingUrl = download.trackingUrl.trim();
     if (trackingUrl.isNotEmpty) urls.add(trackingUrl);

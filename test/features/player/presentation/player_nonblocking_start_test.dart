@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -104,19 +105,54 @@ class _ProbeClient extends http.BaseClient {
   }
 }
 
+class _MeteredSourceAttempts extends UnmodifiableListView<SourceAttemptEntry> {
+  _MeteredSourceAttempts(super.source, this.onAnyRow);
+
+  final VoidCallback onAnyRow;
+
+  @override
+  bool any(bool Function(SourceAttemptEntry) test) => super.any((entry) {
+    onAnyRow();
+    return test(entry);
+  });
+}
+
 class _CountedNavigationController extends PlayerController {
   int nextReads = 0;
+  int failoverAnyRows = 0;
+  bool _measureSourceAttemptScans = false;
 
-  void seedSourceCatalogue(List<StreamResult> streams) {
-    // The health check already approved the second source. Seed that exact
-    // state so the normal backend error/failover runs with no network probe.
+  @override
+  set state(PlayerState value) {
+    final attempts = value.sourceAttempts;
+    super.state =
+        _measureSourceAttemptScans &&
+            attempts.isNotEmpty &&
+            attempts is! _MeteredSourceAttempts
+        ? value.copyWith(
+            sourceAttempts: _MeteredSourceAttempts(attempts, () {
+              failoverAnyRows++;
+            }),
+          )
+        : value;
+  }
+
+  void seedSourceCatalogue(
+    List<StreamResult> streams, {
+    Set<int> tried = const {0, 1},
+  }) {
+    // Begin a normal failover with the same statuses a prior checked batch
+    // published. Keep measuring after the failed current row is replaced.
+    _measureSourceAttemptScans = true;
     state = state.copyWith(
       streams: streams,
       sourceAttempts: [
         for (var i = 0; i < streams.length; i++)
           SourceAttemptEntry(
             index: i,
-            status: i < 2 ? SourceAttemptStatus.trying : SourceAttemptStatus.pending,
+            status: tried.contains(i)
+                ? SourceAttemptStatus.trying
+                : SourceAttemptStatus.pending,
           ),
       ],
     );
@@ -751,10 +787,72 @@ void main() {
       ]);
       debugPrintSynchronously('PLAYBACK0896_DUPLICATE_SOURCE_ATTEMPTS $duplicate');
       expect(duplicate, 0);
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME03_BASELINE');
+      debugPrintSynchronously(
+        'PLAYBACK_RESUME03 checked rows=${controller.failoverAnyRows}',
+      );
+      expect(controller.failoverAnyRows, stock ? 30 : 0);
     } finally {
       watch.close();
     }
   });
+
+  for (final (caseName, count, tried, expectedRows, probes) in [
+    ('last candidate', 2, const {0}, 0, false),
+    ('nonadjacent previous check', 8, const {0, 3}, 4, false),
+    ('new unchecked batch', 8, const {0}, 8, true),
+  ]) {
+    test('failover retains probe policy for $caseName', () async {
+      final probe = _ProbeFixture();
+      addTearDown(probe.close);
+      final episode = _episode(1);
+      final paths = [for (var i = 0; i < count; i++) '/failover-$i.mp4'];
+      final sources = [
+        for (final path in paths)
+          StreamResult(url: 'https://video.test$path', source: path),
+      ];
+      await http.runWithClient(() async {
+        await controller.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: sources.first.url,
+          episode: episode,
+          selectedSource: sources.first,
+        );
+        controller.seedSourceCatalogue(sources, tried: tried);
+        player.errors.add('Connection reset by peer');
+        await flush();
+        if (probes) {
+          expect(probe.heads.keys, paths.skip(1).take(3));
+          expect(player.opened, [sources.first.url]);
+          probe.completeHead(paths[1], 200, 'video/mp4');
+          await flush();
+          expect(
+            probe.methods,
+            paths.skip(1).take(3).map((path) => 'HEAD $path'),
+          );
+        } else {
+          expect(probe.methods, isEmpty);
+        }
+        expect(player.opened, sources.take(2).map((source) => source.url));
+        expect(container.read(playerControllerProvider).currentStreamIndex, 1);
+        player.advance(const Duration(seconds: 5));
+        await flush();
+        expect(
+          container.read(playerControllerProvider).sourceAttempts[1].status,
+          SourceAttemptStatus.playing,
+        );
+        const stock = bool.fromEnvironment('PLAYBACK_RESUME03_BASELINE');
+        debugPrintSynchronously(
+          'PLAYBACK_RESUME03 $caseName rows=${controller.failoverAnyRows} heads=${probe.heads.length}',
+        );
+        expect(
+          controller.failoverAnyRows,
+          stock && count == 2 ? 2 : expectedRows,
+        );
+      }, probe.create);
+    });
+  }
 
   test('priority winner stops two losing health probes', () async {
     final probe = _ProbeFixture();

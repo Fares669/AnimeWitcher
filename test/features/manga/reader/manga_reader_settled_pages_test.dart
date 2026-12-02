@@ -36,6 +36,35 @@ void main() {
     expect(actual.contains(30000), isFalse);
   });
 
+  test('late history replays earlier bytes after a backwards move', () {
+    final history = MangaReaderSettledPages();
+    final replayed = <int>[];
+    void check(List<int> expected) {
+      replayed.clear();
+      history.visitAscending(replayed.add);
+      expect(replayed, expected);
+      for (final page in [0, 7, 8, 178, 191, 192, 400, 799, 800]) {
+        expect(history.contains(page), expected.contains(page));
+      }
+    }
+
+    check([]);
+    history
+      ..add(-1)
+      ..add(191)
+      ..add(178)
+      ..add(192)
+      ..add(800)
+      ..add(191);
+    check([178, 191, 192, 800]);
+    history.add(8);
+    check([8, 178, 191, 192, 800]);
+    history
+      ..add(7)
+      ..add(0);
+    check([0, 7, 8, 178, 191, 192, 800]);
+  });
+
   test(
     'replay keeps the old admission order and notifications across resets',
     () {

@@ -97,6 +97,9 @@ class _DelayedArtwork implements ArtworkFallbackService {
   bool hasResolvedTitle(String title) => false;
 
   @override
+  String? cachedTitleResolution(String title) => null;
+
+  @override
   Future<String?> posterForTitle(String title) {
     lookups.add(title);
     return pending[title]?.future ?? Future<String?>.value();

@@ -1704,12 +1704,14 @@ class StorageService {
     }
 
     final newestByAnime = <String, Map<String, dynamic>>{};
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      // Filter out episode-specific entries from the main history list
+    // Hive exposes keys in the same order used by getAt. Walk them once
+    // and only look up values for the main history rows.
+    var index = -1;
+    for (final key in _historyBox.keys) {
+      index++;
       if (key is String && key.startsWith('EP_')) continue;
 
-      final raw = _historyBox.getAt(i);
+      final raw = _historyBox.getAt(index);
       if (raw is! Map) continue;
       final map = Map<String, dynamic>.from(raw);
       final rawUrl = (map['url'] ?? '').toString();

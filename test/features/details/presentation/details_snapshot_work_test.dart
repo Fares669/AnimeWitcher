@@ -322,6 +322,122 @@ void main() {
   });
 
   test(
+    'Details progress preserves alias ownership and completion order',
+    () async {
+      const count = 96;
+      final downloads = _Downloads();
+      final files = _Files();
+      final container = _container(downloads, _Watch(), files);
+      final episodes = [
+        for (var i = 1; i <= count; i++)
+          Episode(
+            name: 'Episode $i',
+            url: 'episode://$i',
+            season: 1,
+            episode: i,
+          ),
+      ];
+      final item = _title(episodes);
+      final controller = detailsControllerProvider(item.url);
+      addTearDown(container.listen(controller, (_, _) {}).close);
+      await container.read(controller.notifier).loadDetails(item);
+      await container.read(downloadsProvider.future);
+
+      final legacy = item.copyWith(provider: 'AnimeWitcher');
+      final whitespace = item.copyWith(provider: ' Local ');
+      final foreign = item.copyWith(provider: 'details.fixture.extId');
+      List<DownloadItem> snapshot(double progress, {bool finish = false}) => [
+        for (var i = 0; i < count; i++) ...[
+          _download(
+            i.isEven ? legacy : whitespace,
+            i,
+            finish && i == count - 2
+                ? TaskStatus.complete
+                : finish && i == count - 1
+                ? TaskStatus.canceled
+                : TaskStatus.running,
+            episode: episodes[i],
+            alias: i == count - 2 ? '  ${episodes[i - 1].url}  ' : null,
+            progress: progress,
+          ),
+          _download(
+            foreign,
+            count + i,
+            TaskStatus.running,
+            episode: episodes[i],
+            progress: progress,
+          ),
+        ],
+        _download(
+          item,
+          3 * count,
+          finish ? TaskStatus.complete : TaskStatus.running,
+          alias: item.url,
+        ),
+      ];
+
+      downloads.publish(snapshot(0));
+      // Measure real listener notifications, not the initial unscoped load.
+      for (var step = 1; step <= 8; step++) {
+        downloads.publish(snapshot(step / 10));
+      }
+      expect(files.checked, isEmpty);
+      downloads.publish(snapshot(1, finish: true));
+      expect(files.checked, [
+        item.url,
+        episodes[count - 2].url,
+        episodes.last.url,
+      ]);
+      downloads.publish(snapshot(1, finish: true));
+      expect(files.checked, [
+        item.url,
+        episodes[count - 2].url,
+        episodes.last.url,
+      ]);
+    },
+  );
+
+  test('Details scope matching preserves native and extension aliases', () {
+    final episode = Episode(name: 'One', url: 'episode://1');
+    const provider = 'details.fixture.extensionId';
+    final item = _title([episode]).copyWith(provider: provider);
+    final rows = [
+      for (var i = 0; i < 10; i++)
+        _download(
+          item.copyWith(provider: 'details.wrong.$i'),
+          i,
+          TaskStatus.running,
+          alias: 'unrelated-$i',
+        ),
+      _download(
+        item.copyWith(provider: ' $provider '),
+        110,
+        TaskStatus.running,
+        alias: ' checked-tracking ',
+        episode: episode,
+      ),
+      _download(item, 111, TaskStatus.running, alias: 'exact'),
+      _download(
+        item.copyWith(provider: 'Remote'),
+        112,
+        TaskStatus.running,
+        alias: 'native',
+      ),
+      _download(
+        item.copyWith(provider: ' $provider '),
+        113,
+        TaskStatus.canceled,
+        alias: 'canceled',
+      ),
+    ];
+    expect(activeVideoDownloadUrlsForItem(rows, item).toList(), [
+      'checked-tracking',
+      episode.url,
+      'exact',
+    ]);
+  });
+
+  test(
     'Details playback verifies canonical episode order only at publication',
     () async {
       final probe = _Reads();
@@ -387,9 +503,9 @@ void main() {
       });
       debugPrint('DETAILS0180 extension provider getter reads=${probe.count}');
       const stock = bool.fromEnvironment('AW_CYCLE0180_STOCK');
-      // sameDownloadProvider first compares the raw ID, then reads it again
-      // for the equivalence scope. Each such pair computes one SHA digest.
-      expect(probe.count, stock ? 3202 : 2);
+      // Drop terminal/foreign-title rows before reading provider. The
+      // current projection checks the one eligible foreign provider once.
+      expect(probe.count, stock ? 3202 : 1);
     },
   );
   test(

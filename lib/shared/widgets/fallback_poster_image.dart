@@ -358,9 +358,9 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     if (malId != null && malId > 0 && service.hasResolved(malId)) {
       cached = service.cached(malId);
       _lookedUp = true;
-    } else if (title.isNotEmpty && service.hasResolvedTitle(title)) {
-      cached = service.cachedForTitle(title);
-      _lookedUp = true;
+    } else if (title.isNotEmpty) {
+      cached = service.cachedTitleResolution(title);
+      if (cached != null) _lookedUp = true;
     }
     if (cached == null || cached.isEmpty) return;
     _fallbackUrl = cached;

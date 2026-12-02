@@ -116,8 +116,9 @@ class ArtworkFallbackService {
   static const int _cacheMax = 600;
   static final LinkedHashMap<int, String?> _cache =
       LinkedHashMap<int, String?>();
-  static final LinkedHashMap<String, String?> _titleCache =
-      LinkedHashMap<String, String?>();
+  // An empty string represents a resolved title with no poster. That keeps
+  // a warmed title lookup to one normalized key and one map read.
+  static final _titleCache = LinkedHashMap<String, String>();
 
   static bool _restored = false;
 
@@ -166,9 +167,7 @@ class ArtworkFallbackService {
       }
       for (final entry in _titleCache.entries) {
         final url = entry.value;
-        if (url != null && url.isNotEmpty) {
-          hits['$_titleKeyPrefix${entry.key}'] = url;
-        }
+        if (url.isNotEmpty) hits['$_titleKeyPrefix${entry.key}'] = url;
       }
       unawaited(_storage.setFallbackPosters(hits));
     });
@@ -190,7 +189,7 @@ class ArtworkFallbackService {
 
   static void _rememberTitle(String key, String? url) {
     _titleCache.remove(key);
-    _titleCache[key] = url;
+    _titleCache[key] = url ?? '';
     while (_titleCache.length > _cacheMax) {
       _titleCache.remove(_titleCache.keys.first);
     }
@@ -221,7 +220,13 @@ class ArtworkFallbackService {
 
   bool hasResolved(int malId) => _cache.containsKey(malId);
 
-  String? cachedForTitle(String title) => _titleCache[_titleKey(title)];
+  /// Null means unresolved and an empty string means a known miss.
+  String? cachedTitleResolution(String title) => _titleCache[_titleKey(title)];
+
+  String? cachedForTitle(String title) {
+    final cached = cachedTitleResolution(title);
+    return cached == '' ? null : cached;
+  }
 
   bool hasResolvedTitle(String title) =>
       _titleCache.containsKey(_titleKey(title));
@@ -301,9 +306,9 @@ class ArtworkFallbackService {
   Future<String?> posterForTitle(String title) {
     final key = _titleKey(title);
     if (key.isEmpty || _disposed) return Future<String?>.value();
-    if (_titleCache.containsKey(key)) {
-      return Future<String?>.value(_titleCache[key]);
-    }
+    final cached = _titleCache[key];
+    if (cached != null)
+      return Future<String?>.value(cached.isEmpty ? null : cached);
     final pending = _titleFlights.pending(key);
     if (pending != null) return pending;
 

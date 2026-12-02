@@ -7,6 +7,7 @@ import 'dart:typed_data';
 /// a rebuilt scheduler still starts at the lowest completed page.
 final class MangaReaderSettledPages {
   Uint8List _bits = Uint8List(0);
+  int _firstByte = 0;
   int _lastByte = -1;
 
   bool contains(int index) {
@@ -23,7 +24,10 @@ final class MangaReaderSettledPages {
       final size = doubled > byte ? doubled : byte + 1;
       final resized = Uint8List(size);
       resized.setRange(0, _bits.length, _bits);
+      if (_lastByte == -1) _firstByte = byte;
       _bits = resized;
+    } else if (byte < _firstByte) {
+      _firstByte = byte;
     }
     _bits[byte] |= 1 << (index & 7);
     if (byte > _lastByte) _lastByte = byte;
@@ -33,9 +37,19 @@ final class MangaReaderSettledPages {
   void visitAscending(void Function(int pageIndex) onPage) {
     final bits = _bits;
     final lastByte = _lastByte;
-    for (var byte = 0; byte <= lastByte; byte++) {
+    // A resumed chapter may not have settled any of its earlier pages.
+    for (var byte = _firstByte; byte <= lastByte; byte++) {
       var pending = bits[byte];
-      for (var page = byte << 3; pending != 0; page++, pending >>= 1) {
+      final first = byte << 3;
+      // A fully settled byte needs no per-page bit tests.
+      if (pending == 0xff) {
+        final end = first + 8;
+        for (var page = first; page < end; page++) {
+          onPage(page);
+        }
+        continue;
+      }
+      for (var page = first; pending != 0; page++, pending >>= 1) {
         if (pending & 1 != 0) onPage(page);
       }
     }

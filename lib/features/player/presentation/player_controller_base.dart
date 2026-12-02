@@ -3918,17 +3918,16 @@ class PlayerController extends Notifier<PlayerState> {
       final alreadyHealthChecked =
           nextAttempt?.status == SourceAttemptStatus.trying;
 
-      // Whether any candidate beyond nextIndex has already been health-checked.
-      final hasNextChecked = state.sourceAttempts.any(
-        (e) => e.index > nextIndex && e.status != SourceAttemptStatus.pending,
-      );
-
       int targetIndex = nextIndex;
 
       if (alreadyHealthChecked) {
         // Fast path: nextIndex was already confirmed healthy in the previous batch.
         _enterStartupPhase(kind: PlaybackUiPhaseKind.checkingSources);
-      } else if (!hasNextChecked && state.streams.length > nextIndex + 1) {
+      } else if (state.streams.length > nextIndex + 1 &&
+          !state.sourceAttempts.any(
+            (e) =>
+                e.index > nextIndex && e.status != SourceAttemptStatus.pending,
+          )) {
         // Batch path: entering a new, unchecked window — run parallel health check.
         final checkCount = (state.streams.length - nextIndex) > 3
             ? 3
