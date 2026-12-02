@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:dio/dio.dart';
@@ -13,12 +18,105 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_my_comments_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:crypto/crypto.dart';
+import 'package:file/file.dart' as package_file;
+import 'package:file/local.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:image/image.dart' as img;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+
+final class _AvatarFixturePaths extends PathProviderPlatform {
+  _AvatarFixturePaths(this.root);
+  final String root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+}
+
+final class _AvatarDiskFile implements package_file.File {
+  _AvatarDiskFile(this.source);
+  final package_file.File source;
+  int dartReadBytes = 0;
+
+  @override
+  String get path => source.path;
+
+  @override
+  package_file.FileSystem get fileSystem => source.fileSystem;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await source.readAsBytes();
+    dartReadBytes += bytes.length;
+    return bytes;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _CommentAvatarFiles extends BaseCacheManager {
+  _CommentAvatarFiles(this.first, this.newer);
+  final _AvatarDiskFile first;
+  final _AvatarDiskFile newer;
+  final requests = <String>[];
+  final releaseRefresh = Completer<void>();
+
+  @override
+  Stream<FileResponse> getFileStream(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+  }) async* {
+    requests.add(url);
+    final refresh = url.endsWith('/0.jpg');
+    yield FileInfo(
+      first,
+      FileSource.Cache,
+      DateTime.utc(refresh ? 2000 : 2045),
+      url,
+    );
+    if (refresh) {
+      await releaseRefresh.future;
+      yield FileInfo(newer, FileSource.Online, DateTime.utc(2045), url);
+    }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Uint8List _avatarJpeg({required bool fresh}) {
+  const width = 512;
+  const height = 768;
+  final random = math.Random(456212);
+  final bytes = Uint8List(width * height * 3);
+  for (var i = 0; i < bytes.length; i += 3) {
+    bytes[i] = fresh ? random.nextInt(105) : 150 + random.nextInt(105);
+    bytes[i + 1] = fresh ? 150 + random.nextInt(105) : random.nextInt(105);
+    bytes[i + 2] = random.nextInt(256);
+  }
+  return img.encodeJpg(
+    img.Image.fromBytes(
+      width: width,
+      height: height,
+      bytes: bytes.buffer,
+      order: img.ChannelOrder.rgb,
+    ),
+    quality: 87,
+  );
+}
 
 class _NativeSelection extends ActiveProvider {
   @override
@@ -158,6 +256,173 @@ Future<void> _openOwnEditor(WidgetTester tester) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory avatarCacheRoot;
+  setUpAll(() async {
+    avatarCacheRoot = await Directory.systemTemp.createTemp('aw-avatar-cache');
+    final beforePaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _AvatarFixturePaths(avatarCacheRoot.path);
+    try {
+      await CachedNetworkImageProvider.defaultCacheManager.getFileFromCache(
+        'aw-avatar-cache-setup',
+      );
+    } finally {
+      PathProviderPlatform.instance = beforePaths;
+    }
+  });
+  tearDownAll(() => avatarCacheRoot.delete(recursive: true));
+
+  for (final variant in [TargetPlatform.linux, TargetPlatform.windows]) {
+    testWidgets(
+      'file-backed avatars preserve refresh pixels on ${variant.name}',
+      (tester) async {
+        const stock = bool.fromEnvironment('STOCK_COMMENT_AVATAR_FILE');
+        const fs = LocalFileSystem();
+        final temp = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('aw-comment-avatars'),
+        ))!;
+        final files = (await tester.runAsync(() async {
+          final first = fs.file('${temp.path}/first.jpg');
+          final newer = fs.file('${temp.path}/newer.jpg');
+          await first.writeAsBytes(_avatarJpeg(fresh: false), flush: true);
+          await newer.writeAsBytes(_avatarJpeg(fresh: true), flush: true);
+          return _CommentAvatarFiles(
+            _AvatarDiskFile(first),
+            _AvatarDiskFile(newer),
+          );
+        }))!;
+        final original = CachedNetworkImageProvider.defaultCacheManager;
+        final cache = PaintingBinding.instance.imageCache;
+        cache
+          ..clear()
+          ..clearLiveImages();
+        CachedNetworkImageProvider.defaultCacheManager = files;
+        tester.view.physicalSize = const Size(780, 2400);
+        tester.view.devicePixelRatio = 2;
+        addTearDown(() async {
+          if (!files.releaseRefresh.isCompleted)
+            files.releaseRefresh.complete();
+          tester.view.reset();
+          CachedNetworkImageProvider.defaultCacheManager = original;
+          cache
+            ..clear()
+            ..clearLiveImages();
+          await temp.delete(recursive: true);
+        });
+        final boundary = GlobalKey();
+        const base = 'https://comment-avatar.fixture.invalid/';
+        final rows = [
+          for (var i = 0; i < 6; i++)
+            AnimeWitcherComment(
+              id: 'avatar-$i',
+              path: 'anime_list/jigokuraku/comments/avatar-$i',
+              text: 'تعليق ${i + 1}',
+              userId: 'other-$i',
+              userName: 'قارئ ${i + 1}',
+              userPhotoUrl: '$base$i.jpg',
+              likes: 0,
+              replies: 0,
+              spoiler: false,
+              date: DateTime.utc(2025, 1, 1),
+            ),
+        ];
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: boundary,
+            child: _app(
+              service: _FakeAccountService(comments: rows),
+              home: const AnimeWitcherCommentsScreen(target: _target),
+            ),
+          ),
+        );
+        final avatars = find.byWidgetPredicate(
+          (w) => w is CircleAvatar && w.backgroundImage != null,
+        );
+        Future<void> waitFor(bool Function() ready) async {
+          for (var i = 0; i < 180 && !ready(); i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 8)),
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          expect(ready(), isTrue);
+        }
+
+        await waitFor(() => avatars.evaluate().length == rows.length);
+        final owners = avatars.evaluate().toList();
+        final providers = [
+          for (final owner in owners)
+            (owner.widget as CircleAvatar).backgroundImage!,
+        ];
+        final keys = [
+          for (var i = 0; i < owners.length; i++)
+            await providers[i].obtainKey(
+              createLocalImageConfiguration(owners[i]),
+            ),
+        ];
+        await waitFor(
+          () => keys.every((key) => cache.statusForKey(key).keepAlive),
+        );
+        await tester.pumpAndSettle();
+        final initialBytes = files.first.dartReadBytes;
+        final copy = stock || variant == TargetPlatform.windows;
+        expect(
+          initialBytes,
+          copy ? rows.length * files.first.source.lengthSync() : 0,
+        );
+        expect(
+          files.requests,
+          unorderedEquals(rows.map((row) => row.userPhotoUrl)),
+        );
+        final decoded = <(int, int)>[];
+        final observed = providers.first.resolve(
+          createLocalImageConfiguration(owners.first),
+        );
+        final listener = ImageStreamListener((info, _) {
+          decoded.add((info.image.width, info.image.height));
+          info.dispose();
+        });
+        observed.addListener(listener);
+        addTearDown(() => observed.removeListener(listener));
+        final render =
+            boundary.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        Future<String> viewportDigest() async =>
+            (await tester.runAsync(() async {
+              final image = await render.toImage();
+              try {
+                return sha256
+                    .convert(Uint8List.sublistView((await image.toByteData())!))
+                    .toString();
+              } finally {
+                image.dispose();
+              }
+            }))!;
+        expect(decoded, [(80, 120)]);
+        final initialPixels = await viewportDigest();
+        files.releaseRefresh.complete();
+        await waitFor(() => decoded.length == 2);
+        await tester.pumpAndSettle();
+        expect(decoded, [(80, 120), (80, 120)]);
+        final refreshedPixels = await viewportDigest();
+        expect(refreshedPixels, isNot(initialPixels));
+        expect(files.requests, hasLength(rows.length));
+        final refreshedBytes = files.newer.dartReadBytes;
+        expect(refreshedBytes, copy ? files.newer.source.lengthSync() : 0);
+        debugPrint(
+          'ARTWORK10_BYTES ${variant.name} initial=$initialBytes '
+          'refreshed=$refreshedBytes source=${files.first.source.lengthSync()} '
+          'new_source=${files.newer.source.lengthSync()}',
+        );
+        debugPrint(
+          'ARTWORK10_PIXELS ${variant.name} $initialPixels $refreshedPixels',
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(variant),
+    );
+  }
 
   for (final fromMyComments in [false, true]) {
     testWidgets(

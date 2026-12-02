@@ -1,5 +1,9 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/widgets.dart';
+
+import '../network/queued_poster_image_provider.dart';
 
 /// A profile photo, decoded for the circle it is actually painted in.
 ///
@@ -20,8 +24,17 @@ ImageProvider<Object>? avatarImage(
   final source = url?.trim() ?? '';
   if (source.isEmpty) return null;
   final pixels = radius * 2 * MediaQuery.devicePixelRatioOf(context);
+  // These small avatars share the regular disk cache and decode size. On
+  // native platforms that use the local-file loader, open the archived bytes
+  // through the engine rather than making an extra encoded Dart byte list.
+  final provider = !kIsWeb && defaultTargetPlatform != TargetPlatform.windows
+      ? QueuedPosterImageProvider.defaultCacheDisk(
+          source,
+          reportProgress: false,
+        )
+      : CachedNetworkImageProvider(source);
   return ResizeImage(
-    CachedNetworkImageProvider(source),
+    provider,
     width: pixels.ceil(),
     // A small avatar is left at its own size rather than blown up to fill the
     // request: upscaling would spend memory to arrive at a blurrier picture.

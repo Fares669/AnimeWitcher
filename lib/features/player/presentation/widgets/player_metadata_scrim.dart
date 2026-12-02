@@ -150,17 +150,25 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
         if (_isVisible) {
           _hideScrim();
         }
-        _slideController.animateTo(
-          1.0,
-          curve: Curves.easeOut,
-        ); // slide down (off)
+        _moveForChrome(1.0); // slide down (off)
       } else {
         // Controls just became hidden:
         // Reschedule the pause timer (will show scrim after 8s).
         _scheduleMetadataVisibility();
-        _slideController.animateTo(0.0, curve: Curves.easeOut); // slide up (on)
+        _moveForChrome(0.0); // slide up (on)
       }
     }
+  }
+
+  void _moveForChrome(double target) {
+    // While playing, a settled hidden panel cannot paint this slide or
+    // enter partway through it. Keep the final geometry without a ticker.
+    // A visible fade or an eligible pause still follows the original path.
+    if (!widget.isPaused && !_isVisible && !_fadeController.isAnimating) {
+      _slideController.value = target;
+      return;
+    }
+    _slideController.animateTo(target, curve: Curves.easeOut);
   }
 
   @override

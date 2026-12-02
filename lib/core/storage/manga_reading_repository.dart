@@ -161,7 +161,38 @@ class MangaReadingRepository {
   /// membership already confirms completion.
   bool isChapterRead(String mangaId, String chapterId) =>
       (_isCloudRead?.call(mangaId, chapterId) ?? false) ||
-      (_local(mangaId, chapterId)?.isRead ?? false);
+      _localReadFlag(mangaId, chapterId);
+
+  bool _localReadFlag(String mangaId, String chapterId) {
+    final raw = _storage.getString(_key(mangaId, chapterId));
+    if (raw == null || raw.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['isRead'] != true) return false;
+
+      // Range badges and the unread filter do not need a page position,
+      // timestamp or bookmark. For our own stored shape, validate the ID
+      // fields without copying the map or constructing a progress record.
+      final storedMangaId = decoded['mangaId'];
+      final storedChapterId = decoded['chapterId'];
+      if (storedMangaId is String &&
+          storedChapterId is String &&
+          decoded['pageIndex'] is int &&
+          decoded['pageCount'] is int &&
+          decoded['updatedAt'] is int) {
+        return storedMangaId.trim().isNotEmpty &&
+            storedChapterId.trim().isNotEmpty;
+      }
+
+      // Legacy values still use the full decoder's coercion and validation.
+      final progress = MangaReadingProgress.fromJson(
+        Map<String, Object?>.from(decoded),
+      );
+      return progress.mangaId.isNotEmpty && progress.chapterId.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// The Details button only needs to know whether a chapter is done or
   /// part-read. A current cloud completion needs no local lookup or merge.

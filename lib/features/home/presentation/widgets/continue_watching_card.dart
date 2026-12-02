@@ -49,6 +49,31 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   _artworkInputs;
   Widget? _artwork;
 
+  EpisodeLabel? _labels;
+
+  @override
+  void didUpdateWidget(covariant ContinueWatchingCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final prior = oldWidget.historyItem;
+    final history = widget.historyItem;
+    // History publishes new values for progress without changing the label.
+    // Invalidate only when one of the formatter's inputs has changed.
+    if (prior.episode != history.episode ||
+        prior.episodeTitle != history.episodeTitle ||
+        prior.episodeServerName != history.episodeServerName ||
+        prior.episodeServerNumber != history.episodeServerNumber) {
+      _labels = null;
+    }
+  }
+
+  EpisodeLabel _labelsFor(HistoryItem history) =>
+      _labels ??= continueWatchingLabels(
+        episode: history.episode,
+        episodeTitle: history.episodeTitle,
+        episodeServerName: history.episodeServerName,
+        episodeServerNumber: history.episodeServerNumber,
+      );
+
   Widget? _artworkFor(HistoryItem history, {required bool hasEpisodes}) {
     final inputs = (
       width: widget.width,
@@ -160,15 +185,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
 
     final artwork = _artworkFor(widget.historyItem, hasEpisodes: hasEpisodes);
 
-    final episodeNumber = widget.historyItem.episode;
-    final episodeTitleRaw = widget.historyItem.episodeTitle ?? '';
-    final episodeServerName = widget.historyItem.episodeServerName ?? '';
-    final labels = continueWatchingLabels(
-      episode: episodeNumber,
-      episodeTitle: episodeTitleRaw,
-      episodeServerName: episodeServerName,
-      episodeServerNumber: widget.historyItem.episodeServerNumber,
-    );
+    final labels = _labelsFor(widget.historyItem);
     final primaryLabel = labels.primary;
     final secondaryTitle = labels.secondary;
     final hasPrimaryLabel = primaryLabel.isNotEmpty;

@@ -8,9 +8,123 @@ import 'package:animewitcher/core/services/download_v2/download_source_resolver_
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
+import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('held admission reservations skip worker reads and preserve FIFO', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-held-slot-');
+    addTearDown(() => directory.delete(recursive: true));
+    final worker = DownloadPersistenceWorker.forDirectory(directory.path);
+    addTearDown(worker.close);
+    final store = _AdmissionReadStore(
+      HiveLogicalDownloadStoreV2(worker: worker),
+    );
+    final gateway = _ConcurrencyGateway();
+    final arrived = Completer<void>();
+    final allowSource = Completer<void>();
+    final resolver = _Resolver()
+      ..beforeResolve = (descriptor) async {
+        if (descriptor['episode'] != 'owner') return;
+        arrived.complete();
+        await allowSource.future;
+      };
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: resolver,
+      maxConcurrentDownloads: () => 1,
+    );
+    addTearDown(manager.dispose);
+    await manager.initialize();
+
+    for (var index = 0; index < 180; index++) {
+      final label = 'paused-$index';
+      final request = _request(episode: label, chunks: 1);
+      await store.put(
+        LogicalDownloadRecordV2(
+          schemaVersion: kLogicalDownloadSchemaVersionV2,
+          logicalId: request.logicalId,
+          mediaId: request.mediaId,
+          unitKey: request.unitKey,
+          variantKey: request.variantKey,
+          generation: 1,
+          taskId: taskIdForGeneration(request.logicalId, 1),
+          destinationPath: '${directory.path}/$label.mp4',
+          sourceDescriptor: request.sourceDescriptor,
+          intent: DownloadUserIntent.paused,
+          updatedAtMillis: 100,
+        ),
+      );
+    }
+    DownloadStartRequestV2 episode(String key) => _request(
+      episode: key,
+      chunks: 1,
+      destinationPath: '${directory.path}/$key.mp4',
+    );
+    final owner = episode('owner');
+    final queued = [
+      for (var index = 0; index < 4; index++) episode('wait-$index'),
+    ];
+    final starting = manager.start(owner);
+    addTearDown(() async {
+      if (!allowSource.isCompleted) allowSource.complete();
+      await starting;
+    });
+    await arrived.future.timeout(const Duration(seconds: 8));
+    store.measuring = true;
+    final startWatch = Stopwatch()..start();
+    for (final request in queued) {
+      final result = await manager.start(request);
+      final durable = await store.get(request.logicalId);
+      expect(result.status, DownloadTransportStatus.queued);
+      expect(durable?.awaitingAdmission, isTrue);
+      expect(result.taskId, taskIdForGeneration(request.logicalId, 1));
+    }
+    await manager.reconcileAdmission();
+    startWatch.stop();
+    store.measuring = false;
+    expect(gateway.startedSpecs, isEmpty);
+    expect(resolver.calls, 1);
+    print(
+      'DL06_ADMISSION reads=${store.admissionReads} rows=${store.admissionRows} '
+      'elapsed_us=${startWatch.elapsedMicroseconds}',
+    );
+    const baseline = bool.fromEnvironment('DL06_STOCK');
+    if (baseline) {
+      expect(store.admissionReads, greaterThanOrEqualTo(4));
+      expect(store.admissionRows, greaterThanOrEqualTo(720));
+    } else {
+      expect(store.admissionReads, 0);
+      expect(store.admissionRows, 0);
+    }
+
+    allowSource.complete();
+    await starting;
+    await manager.reconcileAdmission();
+    expect(gateway.startedSpecs.map((item) => item.taskId), [
+      taskIdForGeneration(owner.logicalId, 1),
+    ]);
+    for (final (index, request) in queued.indexed) {
+      gateway.emit(
+        gateway.startedSpecs.last.taskId,
+        DownloadTransportStatus.failed,
+      );
+      await gateway.waitForStarts(
+        index + 2,
+        timeout: const Duration(seconds: 12),
+      );
+      await manager.reconcileAdmission();
+      expect(
+        gateway.startedSpecs.last.taskId,
+        taskIdForGeneration(request.logicalId, 1),
+      );
+      expect(await store.get(request.logicalId), isNotNull);
+      expect((await store.get(request.logicalId))?.awaitingAdmission, isFalse);
+    }
+    expect(resolver.calls, 5);
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
   test('a saturated admission pass does not scan parked owners', () async {
     final directory = await Directory.systemTemp.createTemp('aw-v2-full-slot-');
     addTearDown(() => directory.delete(recursive: true));
@@ -637,6 +751,44 @@ final class _Resolver implements DownloadSourceResolverV2 {
       expectedBytes: 100,
     );
   }
+}
+
+final class _AdmissionReadStore implements LogicalDownloadStoreV2 {
+  _AdmissionReadStore(this.inner);
+  final LogicalDownloadStoreV2 inner;
+  bool measuring = false;
+  int admissionReads = 0;
+  int admissionRows = 0;
+
+  @override
+  Future<LogicalDownloadRecordV2?> get(DownloadLogicalId id) => inner.get(id);
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> all() async {
+    final fromAdmission =
+        measuring &&
+        StackTrace.current.toString().contains(
+          'DownloadManagerV2._hasAdmissionSlot',
+        );
+    final rows = await inner.all();
+    if (fromAdmission) {
+      admissionReads++;
+      admissionRows += rows.length;
+    }
+    return rows;
+  }
+
+  @override
+  Future<void> put(LogicalDownloadRecordV2 record) => inner.put(record);
+
+  @override
+  Future<void> remove(DownloadLogicalId id) => inner.remove(id);
+
+  @override
+  Future<LogicalDownloadRecordV2?> mutate(
+    DownloadLogicalId id,
+    LogicalDownloadRecordV2? Function(LogicalDownloadRecordV2?) change,
+  ) => inner.mutate(id, change);
 }
 
 final class _CompletionBlockedStore implements LogicalDownloadStoreV2 {

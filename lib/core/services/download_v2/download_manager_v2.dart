@@ -2098,6 +2098,9 @@ final class DownloadManagerV2 {
     final occupied = _admissionReservations
         .where((id) => id != excluding)
         .toSet();
+    // The durable scan can only add to this reservation snapshot. A
+    // batch waiting on source resolution already fills every slot.
+    if (occupied.length >= limit) return false;
     for (final record in await _store.all()) {
       if (record.logicalId == excluding || record.completedAtMillis != null) {
         continue;

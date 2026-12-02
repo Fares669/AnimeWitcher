@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -26,6 +27,66 @@ final class _MemoryStorage extends StorageService {
 }
 
 void main() {
+  test(
+    'read-only manga flag keeps legacy validation and reads mutations',
+    () async {
+      final storage = _MemoryStorage();
+      var cloudRead = false;
+      final repository = MangaReadingRepository(
+        storage,
+        isCloudRead: (_, _) => cloudRead,
+      );
+      const progress = MangaReadingProgress(
+        mangaId: 'مانغا',
+        chapterId: 'الفصل ١',
+        pageIndex: 7,
+        pageCount: 15,
+        updatedAt: 123,
+        isRead: true,
+        isBookmarked: true,
+      );
+      await repository.save(progress);
+      final key = storage.values.keys.single;
+      final own = progress.toJson();
+      final corrupt = [
+        null,
+        '',
+        '   ',
+        '{invalid',
+        '[]',
+        'true',
+        jsonEncode({...own, 'mangaId': '   '}),
+        jsonEncode({...own, 'chapterId': null}),
+        jsonEncode({...own, 'isRead': 'true'}),
+        jsonEncode({...own, 'isRead': 1}),
+        jsonEncode({...own, 'isRead': false}),
+      ];
+      final readable = [
+        jsonEncode(own),
+        jsonEncode({...own, 'mangaId': ' مانغا ', 'chapterId': ' الفصل ١ '}),
+        jsonEncode({...own, 'mangaId': 12, 'chapterId': 34}),
+        jsonEncode({
+          ...own,
+          'pageIndex': '7',
+          'pageCount': null,
+          'updatedAt': '123',
+        }),
+      ];
+      for (final (raw, expected) in [
+        for (final raw in corrupt) (raw, false),
+        for (final raw in readable) (raw, true),
+        (null, false),
+      ]) {
+        await storage.setString(key, raw);
+        expect(repository.isChapterRead('مانغا', 'الفصل ١'), expected);
+        expect(repository.get('مانغا', 'الفصل ١')?.isRead ?? false, expected);
+      }
+      cloudRead = true;
+      expect(repository.isChapterRead('مانغا', 'الفصل ١'), isTrue);
+      cloudRead = false;
+      expect(repository.isChapterRead('مانغا', 'الفصل ١'), isFalse);
+    },
+  );
   test('visible Manga progress decodes the same stored data only once', () async {
     final storage = _MemoryStorage();
     var cloudRead = false;

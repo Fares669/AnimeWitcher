@@ -76,6 +76,7 @@ Widget _app(
   MangaReadingRepository repository, {
   List<MangaChapter>? chapters,
   AnimeWitcherAccountService? account,
+  TextDirection direction = TextDirection.ltr,
 }) => ProviderScope(
   overrides: [
     storageServiceProvider.overrideWithValue(_Storage()),
@@ -84,6 +85,10 @@ Widget _app(
     mangaReadingRepositoryProvider.overrideWithValue(repository),
   ],
   child: MaterialApp(
+    builder: (_, child) => Directionality(
+      textDirection: direction,
+      child: child!,
+    ),
     home: Scaffold(body: MangaChapterList(chapters: chapters ?? _many)),
   ),
 );
@@ -306,6 +311,93 @@ void main() {
         await tester.pumpAndSettle();
       },
     );
+
+    testWidgets('RTL range badges and unread rows use live progress flags', (
+      tester,
+    ) async {
+      final storage = _Storage();
+      var extraCloudRead = false;
+      final repository = MangaReadingRepository(
+        storage,
+        isCloudRead: (_, id) {
+          final chapter = int.parse(id.substring(1));
+          return chapter % 10 == 0 || (chapter == 2 && extraCloudRead);
+        },
+      );
+      for (var n = 1; n <= 120; n++) {
+        if (n % 4 != 1 && n % 4 != 2) continue;
+        await repository.save(
+          MangaReadingProgress(
+            mangaId: 'm1',
+            chapterId: 'c$n',
+            pageIndex: 3,
+            pageCount: 9,
+            updatedAt: n,
+            isRead: n % 4 == 1,
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        _app(
+          repository,
+          account: _RestorableAccount(storage),
+          direction: TextDirection.rtl,
+        ),
+      );
+      final list = tester.element(find.byType(MangaChapterList));
+      final menu = find.byKey(
+        const ValueKey<String>('manga-chapter-range-menu'),
+      );
+      final calls = <String>[];
+      Future<void> openAndExpect(String firstRange) async {
+        storage.progressReads = 0;
+        calls.clear();
+        // Keep the tap synchronous with the test zone so the real range-menu
+        // builder's temporary-model instrumentation can be observed.
+        await runZoned(
+          () => tester.tap(menu),
+          zoneSpecification: ZoneSpecification(
+            print: (_, __, ___, line) {
+              if (line == 'DETAILS04_PROGRESS_MODEL') calls.add(line);
+            },
+          ),
+        );
+        final menuReads = storage.progressReads;
+        await tester.pumpAndSettle();
+        expect(find.text(firstRange), findsOneWidget);
+        expect(
+          Directionality.of(tester.element(find.text(firstRange))),
+          TextDirection.rtl,
+        );
+        expect(find.text('17/50'), findsOneWidget);
+        expect(find.text('7/20'), findsOneWidget);
+        // Settling the overlay also lays out visible reading rows. The
+        // synchronous menu open (above) is the scoped projection workload.
+        expect(menuReads, 120 - (extraCloudRead ? 13 : 12));
+        if (const bool.fromEnvironment('AW_DETAILS04_INSTRUMENTED')) {
+          const stock = bool.fromEnvironment('AW_DETAILS04_STOCK');
+          print('DETAILS04_MANGA_MENU stock=$stock models=${calls.length}');
+          expect(calls, hasLength(stock ? (extraCloudRead ? 53 : 54) : 0));
+        }
+      }
+
+      await openAndExpect('18/50');
+      Navigator.of(list).pop();
+      await tester.pumpAndSettle();
+      extraCloudRead = true;
+      await openAndExpect('19/50');
+      await tester.tap(find.text('الفصول 1–50'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('manga-chapter-filter-unread')),
+      );
+      await tester.pumpAndSettle();
+      // The newest two stored/cloud rows in the selected range do not
+      // return when applying the unread filter to the same catalog.
+      expect(find.text('Chapter 50'), findsNothing);
+      expect(find.text('Chapter 49'), findsNothing);
+      expect(find.text('Chapter 48'), findsOneWidget);
+    });
 
     testWidgets('a range narrows the list to its fifty', (tester) async {
       await tester.pumpWidget(_app(await _readUpTo(0)));

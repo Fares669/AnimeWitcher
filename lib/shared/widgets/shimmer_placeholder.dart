@@ -42,6 +42,8 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
   bool _motionFinished = false;
   late bool _reduceMotion;
   Container? _cachedSurface;
+  Shimmer? _cachedMotion;
+  Color? _motionAccent;
 
   @override
   void didChangeDependencies() {
@@ -102,12 +104,24 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder> {
     // Long waits keep the same skeleton geometry but stop asking the engine
     // to repaint every frame. Removing Shimmer also drops its shader layer.
     if (_motionFinished || _reduceMotion) {
+      _cachedMotion = null;
+      _motionAccent = null;
       return placeholder;
     }
-    return Shimmer.fromColors(
+    final accent = colors.primary;
+    final cached = _cachedMotion;
+    // The animation's own ticker still updates its shader; a parent refresh
+    // with an unchanged surface and palette need not rebuild the wrapper.
+    if (cached != null &&
+        identical(cached.child, placeholder) &&
+        _motionAccent == accent) {
+      return cached;
+    }
+    _motionAccent = accent;
+    return _cachedMotion = Shimmer.fromColors(
       baseColor: baseColor,
       highlightColor: Color.alphaBlend(
-        colors.primary.withValues(alpha: 0.16),
+        accent.withValues(alpha: 0.16),
         baseColor,
       ),
       child: placeholder,
