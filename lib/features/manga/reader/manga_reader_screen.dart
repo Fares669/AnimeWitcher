@@ -39,6 +39,20 @@ import 'widgets/manga_paged_reader.dart';
 import 'widgets/manga_webtoon_reader.dart';
 import 'widgets/manga_zoomable_page.dart';
 
+typedef _DockControlsKey = ({
+  MangaReaderMode mode,
+  bool vertical,
+  bool canPrevious,
+  bool canNext,
+  MangaReaderOrientation? orientation,
+  bool cropBorders,
+  bool settingsOpen,
+  Color chapterBackground,
+  Color foreground,
+  Color selectedForeground,
+});
+typedef _DockControls = ({Widget previous, Widget next, List<Widget> actions});
+
 /// One chapter inside the connected stream of the vertical scrolling
 /// readers: its pages follow the chapter before it in the same scroll,
 /// so chapters read as one long chapter.
@@ -102,6 +116,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     SliderThemeData resolved,
   })?
   _pageSliderTheme;
+
+  ({_DockControlsKey key, _DockControls controls})? _dockControlsProjection;
 
   bool _readerScrolling = false;
   int _scrollStateGeneration = 0;
@@ -1571,6 +1587,117 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     return SliderTheme(data: resolved, child: slider);
   }
 
+  /// Keep progress and the slider live without rebuilding the chapter and
+  /// settings buttons on every reported page. A changed action input still
+  /// invalidates the dock controls; its callbacks read live reader state.
+  _DockControls _dockControls(BuildContext context, _DockControlsKey key) {
+    final cached = _dockControlsProjection;
+    if (cached != null && cached.key == key) return cached.controls;
+
+    // Mihon's chapter buttons are round, at either end of the slider.
+    final round = IconButton.styleFrom(
+      backgroundColor: key.chapterBackground,
+      foregroundColor: key.foreground,
+    );
+
+    final previous = IconButton(
+      key: const ValueKey<String>('manga-reader-previous-chapter'),
+      style: round,
+      tooltip: 'الفصل السابق',
+      onPressed: key.canPrevious
+          ? () async {
+              await _controller.previousChapter();
+              if (mounted) setState(() => _readerEpoch++);
+            }
+          : null,
+      icon: Icon(
+        key.vertical
+            ? Icons.keyboard_double_arrow_up_rounded
+            : Icons.skip_previous_rounded,
+      ),
+    );
+    final next = IconButton(
+      key: const ValueKey<String>('manga-reader-next-chapter'),
+      style: round,
+      tooltip: 'الفصل التالي',
+      onPressed: key.canNext
+          ? () async {
+              await _controller.nextChapter();
+              if (mounted) setState(() => _readerEpoch++);
+            }
+          : null,
+      icon: Icon(
+        key.vertical
+            ? Icons.keyboard_double_arrow_down_rounded
+            : Icons.skip_next_rounded,
+      ),
+    );
+    // One button for every reader setting, as Harbor has it: the mode,
+    // direction, fit and background are in the panel it opens rather than in
+    // a row of icons of their own.
+    final settingsButton = IconButton(
+      key: const ValueKey<String>('manga-reader-settings-button'),
+      tooltip: 'إعدادات القارئ',
+      isSelected: key.settingsOpen,
+      onPressed: () => _toggleSettingsPanel(),
+      icon: const Icon(Icons.settings_outlined),
+      selectedIcon: Icon(Icons.settings_rounded, color: key.selectedForeground),
+    );
+
+    final orientation = key.orientation;
+    // Mihon's row under the slider: the mode, the screen's turning, borders
+    // cropped or not, and the rest of the settings.
+    final actions = <Widget>[
+      PopupMenuButton<MangaReaderMode>(
+        key: const ValueKey<String>('manga-reader-bar-mode'),
+        tooltip: 'وضع القراءة',
+        icon: const Icon(Icons.auto_stories_outlined),
+        initialValue: key.mode,
+        onSelected: (mode) {
+          if (mode != _controller.mode) {
+            _setMode(mode, ref.read(mangaReaderSettingsProvider));
+          }
+        },
+        itemBuilder: (context) => <PopupMenuEntry<MangaReaderMode>>[
+          for (final mode in MangaReaderMode.values)
+            CheckedPopupMenuItem<MangaReaderMode>(
+              key: ValueKey<String>('manga-reader-bar-mode-${mode.name}'),
+              value: mode,
+              checked: mode == _controller.mode,
+              child: Text(_readerModeLabel(context, mode)),
+            ),
+        ],
+      ),
+      if (orientation != null)
+        IconButton(
+          key: const ValueKey<String>('manga-reader-bar-rotate'),
+          tooltip: _orientationLabel(context, orientation),
+          onPressed: () =>
+              _cycleOrientation(ref.read(mangaReaderSettingsProvider)),
+          icon: Icon(_orientationIcon(orientation)),
+        ),
+      IconButton(
+        key: const ValueKey<String>('manga-reader-bar-crop'),
+        tooltip: 'قص الحواف',
+        isSelected: key.cropBorders,
+        onPressed: () => ref
+            .read(mangaReaderSettingsProvider.notifier)
+            .update((s) => s.copyWith(cropBorders: !s.cropBorders)),
+        icon: const Icon(Icons.crop_rounded),
+        selectedIcon: Icon(Icons.crop_rounded, color: key.selectedForeground),
+      ),
+      settingsButton,
+    ];
+
+    final _DockControls controls = (
+      previous: previous,
+      next: next,
+      actions: actions,
+    );
+    _dockControlsProjection = (key: key, controls: controls);
+    return controls;
+  }
+
   /// The bars at the foot, and Mihon's vertical navigator down the side in
   /// the modes that use it.
   List<Widget> _bottomBars(BuildContext context, MangaReaderSettings settings) {
@@ -1592,44 +1719,24 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         : TextDirection.ltr;
     final colors = Theme.of(context).colorScheme;
     final vertical = settings.usesVerticalBar(_controller.mode);
-    // Mihon's chapter buttons are round, at either end of the slider.
-    final round = IconButton.styleFrom(
-      backgroundColor: colors.surfaceContainerHighest,
-      foregroundColor: colors.onSurface,
-    );
-
-    final previous = IconButton(
-      key: const ValueKey<String>('manga-reader-previous-chapter'),
-      style: round,
-      tooltip: 'الفصل السابق',
-      onPressed: _controller.canPrevious
-          ? () async {
-              await _controller.previousChapter();
-              if (mounted) setState(() => _readerEpoch++);
-            }
-          : null,
-      icon: Icon(
-        vertical
-            ? Icons.keyboard_double_arrow_up_rounded
-            : Icons.skip_previous_rounded,
+    final (previous: previous, next: next, actions: actions) = _dockControls(
+      context,
+      (
+        mode: _controller.mode,
+        vertical: vertical,
+        canPrevious: _controller.canPrevious,
+        canNext: _controller.canNext,
+        orientation: _canRotate
+            ? settings.orientationForManga(_readerMangaId)
+            : null,
+        cropBorders: settings.cropBorders,
+        settingsOpen: _settingsPanelOpen,
+        chapterBackground: colors.surfaceContainerHighest,
+        foreground: colors.onSurface,
+        selectedForeground: colors.primary,
       ),
     );
-    final next = IconButton(
-      key: const ValueKey<String>('manga-reader-next-chapter'),
-      style: round,
-      tooltip: 'الفصل التالي',
-      onPressed: _controller.canNext
-          ? () async {
-              await _controller.nextChapter();
-              if (mounted) setState(() => _readerEpoch++);
-            }
-          : null,
-      icon: Icon(
-        vertical
-            ? Icons.keyboard_double_arrow_down_rounded
-            : Icons.skip_next_rounded,
-      ),
-    );
+    final labelStyle = TextStyle(color: colors.onSurface, fontSize: 13);
     final slider = _themedSlider(
       context,
       Slider(
@@ -1641,63 +1748,6 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         onChanged: max <= 0 ? null : (value) => _jumpToPage(value.toInt()),
       ),
     );
-    // One button for every reader setting, as Harbor has it: the mode,
-    // direction, fit and background are in the panel it opens rather than in
-    // a row of icons of their own.
-    final settingsButton = IconButton(
-      key: const ValueKey<String>('manga-reader-settings-button'),
-      tooltip: 'إعدادات القارئ',
-      isSelected: _settingsPanelOpen,
-      onPressed: () => _toggleSettingsPanel(),
-      icon: const Icon(Icons.settings_outlined),
-      selectedIcon: Icon(Icons.settings_rounded, color: colors.primary),
-    );
-    final labelStyle = TextStyle(color: colors.onSurface, fontSize: 13);
-
-    final orientation = settings.orientationForManga(_readerMangaId);
-    // Mihon's row under the slider: the mode, the screen's turning, borders
-    // cropped or not, and the rest of the settings.
-    final actions = <Widget>[
-      PopupMenuButton<MangaReaderMode>(
-        key: const ValueKey<String>('manga-reader-bar-mode'),
-        tooltip: 'وضع القراءة',
-        icon: const Icon(Icons.auto_stories_outlined),
-        initialValue: _controller.mode,
-        onSelected: (mode) {
-          if (mode != _controller.mode) {
-            _setMode(mode, ref.read(mangaReaderSettingsProvider));
-          }
-        },
-        itemBuilder: (context) => <PopupMenuEntry<MangaReaderMode>>[
-          for (final mode in MangaReaderMode.values)
-            CheckedPopupMenuItem<MangaReaderMode>(
-              key: ValueKey<String>('manga-reader-bar-mode-${mode.name}'),
-              value: mode,
-              checked: mode == _controller.mode,
-              child: Text(_readerModeLabel(context, mode)),
-            ),
-        ],
-      ),
-      if (_canRotate)
-        IconButton(
-          key: const ValueKey<String>('manga-reader-bar-rotate'),
-          tooltip: _orientationLabel(context, orientation),
-          onPressed: () => _cycleOrientation(settings),
-          icon: Icon(_orientationIcon(orientation)),
-        ),
-      IconButton(
-        key: const ValueKey<String>('manga-reader-bar-crop'),
-        tooltip: 'قص الحواف',
-        isSelected: settings.cropBorders,
-        onPressed: () => ref
-            .read(mangaReaderSettingsProvider.notifier)
-            .update((s) => s.copyWith(cropBorders: !s.cropBorders)),
-        icon: const Icon(Icons.crop_rounded),
-        selectedIcon: Icon(Icons.crop_rounded, color: colors.primary),
-      ),
-      settingsButton,
-    ];
-
     final media = MediaQuery.of(context);
     final pageSlider = Row(
       key: const ValueKey<String>('manga-reader-page-pill'),

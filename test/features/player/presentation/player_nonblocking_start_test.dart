@@ -809,6 +809,72 @@ void main() {
     }, probe.create);
   });
 
+  for (final count in [7, 8, 32]) {
+    test(
+      'parallel startup preserves ordered $count-mirror snapshots',
+      () async {
+        final probe = _ProbeFixture();
+        addTearDown(probe.close);
+        final episode = _episode(1);
+        final paths = [for (var i = 0; i < count; i++) '/batch-$i.mp4'];
+        final sources = [
+          for (final path in paths)
+            StreamResult(url: 'https://video.test$path', source: path),
+        ];
+        final snapshots = <List<SourceAttemptEntry>>[];
+        final watch = container.listen(playerControllerProvider, (
+          before,
+          next,
+        ) {
+          final attempts = next.sourceAttempts;
+          if (attempts.length == count &&
+              !identical(before?.sourceAttempts, attempts)) {
+            snapshots.add(attempts);
+          }
+        });
+        addTearDown(watch.close);
+
+        await http.runWithClient(() async {
+          final startup = controller.init(
+            player: player,
+            item: _item([episode]),
+            videoUrl: episode.url,
+            episode: episode,
+            sourceResolution: Future.value(sources),
+          );
+          await flush();
+          expect(probe.heads.keys, paths.take(3));
+          expect(player.opened, isEmpty);
+          expect(snapshots, hasLength(2));
+          final (pending, checking) = (snapshots[0], snapshots[1]);
+          for (var i = 0; i < count; i++) {
+            expect(pending[i].index, i);
+            expect(checking[i].index, i);
+            expect(pending[i].status, SourceAttemptStatus.pending);
+            expect(
+              checking[i].status,
+              i < 3 ? SourceAttemptStatus.trying : SourceAttemptStatus.pending,
+            );
+            if (i >= 3) expect(checking[i], same(pending[i]));
+          }
+
+          probe.completeHead(paths.first, 200, 'video/mp4');
+          await startup.timeout(const Duration(seconds: 2));
+          player.advance(const Duration(seconds: 1));
+          await flush();
+          expect(player.opened, [sources.first.url]);
+          expect(probe.methods, paths.take(3).map((path) => 'HEAD $path'));
+          final playing = container
+              .read(playerControllerProvider)
+              .sourceAttempts;
+          expect(playing.first.status, SourceAttemptStatus.playing);
+          expect(checking.first.status, SourceAttemptStatus.trying);
+          expect(pending.first.status, SourceAttemptStatus.pending);
+        }, probe.create);
+      },
+    );
+  }
+
   test(
     'an early lower health success still waits for the preferred failure',
     () async {

@@ -1361,6 +1361,30 @@ void main() {
       const tail = 33;
       reader.onPageChanged(tail + 1);
       reader = await webtoonWhen(tester, (r) => r.initialPage == tail + 1);
+      const controlKeys = [
+        'manga-reader-previous-chapter',
+        'manga-reader-next-chapter',
+        'manga-reader-bar-mode',
+        'manga-reader-bar-rotate',
+        'manga-reader-bar-crop',
+        'manga-reader-settings-button',
+      ];
+      final controls = {
+        for (final key in controlKeys) key: Set<Widget>.identity(),
+      };
+      void sampleDock(double pageValue) {
+        expect(tester.widget<Slider>(find.byType(Slider)).value, pageValue);
+        for (final entry in controls.entries) {
+          entry.value.add(tester.widget(find.byKey(ValueKey(entry.key))));
+        }
+      }
+
+      IconButton chapterButton(String direction) => tester.widget<IconButton>(
+        find.byKey(ValueKey('manga-reader-$direction-chapter')),
+      );
+      sampleDock(1);
+      expect(chapterButton('previous').onPressed, isNotNull);
+      expect(chapterButton('next').onPressed, isNull);
       debugPrintSynchronously('READER0607 HOT_BEGIN');
       for (var cycle = 0; cycle < 20; cycle++) {
         final page = tail + (cycle % 2);
@@ -1369,19 +1393,30 @@ void main() {
         expect(reader.pages, same(pages));
         expect(reader.sectionDividers.keys, seams);
         expect(tester.state(find.byType(MangaWebtoonReader)), same(state));
+        sampleDock((page - tail).toDouble());
       }
       debugPrintSynchronously('READER0607 HOT_END');
+      final dockConfigCount = controls.values.fold(
+        0,
+        (total, observed) => total + observed.length,
+      );
+      debugPrintSynchronously(
+        'READER_RESUME_01 dock_configs=$dockConfigCount over 21 samples',
+      );
 
       for (final page in [3, 18, 35, 0, 34]) {
         reader.onPageChanged(page);
         reader = await webtoonWhen(tester, (r) => r.initialPage == page);
         expect(reader.pages, same(pages));
         expect(reader.controller, same(controller));
+        expect(chapterButton('previous').onPressed != null, page >= 3);
+        expect(chapterButton('next').onPressed != null, page < tail);
       }
       expect(pages.map((p) => p.index), [for (var i = 0; i < 12; i++) ...[0, 1, 2]]);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 35)));
+      expect(dockConfigCount, controlKeys.length);
     }, timeout: const Timeout(Duration(seconds: 85)));
 
     testWidgets('mock remote Webtoon paints and reopens with a warm disk cache', (
@@ -2298,6 +2333,14 @@ void main() {
       );
       await tester.pump();
       expect(container.read(mangaReaderSettingsProvider).cropBorders, isTrue);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey<String>('manga-reader-bar-crop')),
+            )
+            .isSelected,
+        isTrue,
+      );
 
       // The screen's turning, for this manga, named as it changes.
       await tester.tap(
@@ -2309,6 +2352,14 @@ void main() {
         MangaReaderOrientation.portrait,
       );
       expect(find.text('الشاشة طولية'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey<String>('manga-reader-bar-rotate')),
+            )
+            .tooltip,
+        'الشاشة طولية',
+      );
 
       await tester.tap(
         find.byKey(const ValueKey<String>('manga-reader-bar-mode')),

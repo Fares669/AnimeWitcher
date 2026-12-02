@@ -114,6 +114,18 @@ final class _DenseSourceAttempts
     copy[index] = entry;
     return _DenseSourceAttempts(copy);
   }
+
+  _DenseSourceAttempts markTrying(Set<int> indices) {
+    final copy = List<SourceAttemptEntry>.of(_entries, growable: false);
+    // Dense entries are indexed by source. Copy the snapshot once, then
+    // touch only the candidates being probed (normally two or three).
+    for (final index in indices) {
+      if (index >= 0 && index < copy.length) {
+        copy[index] = copy[index].copyWith(status: SourceAttemptStatus.trying);
+      }
+    }
+    return _DenseSourceAttempts(copy);
+  }
 }
 
 class PlaybackUiPhase {
@@ -703,18 +715,16 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _markParallelSourceAttempts(Set<int> indices) {
     final attempts = state.sourceAttempts;
-    final updated = attempts
-        .map(
-          (entry) => indices.contains(entry.index)
-              ? entry.copyWith(status: SourceAttemptStatus.trying)
-              : entry,
-        )
-        .toList();
-    state = state.copyWith(
-      sourceAttempts: attempts is _DenseSourceAttempts
-          ? _DenseSourceAttempts(updated)
-          : updated,
-    );
+    final updated = attempts is _DenseSourceAttempts
+        ? attempts.markTrying(indices)
+        : attempts
+              .map(
+                (entry) => indices.contains(entry.index)
+                    ? entry.copyWith(status: SourceAttemptStatus.trying)
+                    : entry,
+              )
+              .toList();
+    state = state.copyWith(sourceAttempts: updated);
   }
 
   SourceAttemptEntry? _sourceAttemptAt(int index) {
