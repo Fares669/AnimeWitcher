@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/utils/account_profile_avatar.dart';
+import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
@@ -181,12 +182,15 @@ class _AnimeWitcherProfileEditScreenState
     } else if (coverUrl.isNotEmpty) {
       cover = ArtworkDecode(
         paintedWidth: MediaQuery.sizeOf(context).width,
-        builder: (context, decodeWidth) => Image.network(
-          coverUrl,
+        builder: (context, decodeWidth) => Image(
+          image: ResizeImage.resizeIfNeeded(
+            decodeWidth,
+            null,
+            accountProfileCover(widget.profile.uid, coverUrl),
+          ),
           fit: BoxFit.cover,
           width: double.infinity,
           height: double.infinity,
-          cacheWidth: decodeWidth,
           errorBuilder: (_, _, _) => _coverPlaceholder(colors),
         ),
       );

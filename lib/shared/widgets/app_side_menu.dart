@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/account/account_providers.dart';
 import '../../core/navigation/taskbar_destination.dart';
+import '../../core/utils/account_profile_cover.dart';
 import '../../l10n/generated/app_localizations.dart';
 import 'account_avatar_button.dart';
 import 'account_notifications_button.dart';
@@ -20,14 +21,16 @@ const _sideMenuAccountInset = EdgeInsets.fromLTRB(8, 8, 12, 8);
 /// physical pixels needed for the drawer. The drawer's closed/Offstage state
 /// still lays out (and warms) this image before its opening animation.
 class _SideMenuCover extends StatelessWidget {
-  const _SideMenuCover({required this.url});
+  const _SideMenuCover({required this.uid, required this.url});
+
+  final String uid;
 
   final String url;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final source = NetworkImage(url);
+      final source = accountProfileCover(uid, url);
       final dpr = MediaQuery.devicePixelRatioOf(context);
       final layout = constraints.biggest;
       // The ordinary drawer keeps its cover decode across window resizes and
@@ -65,7 +68,8 @@ class _SideMenuCover extends StatelessWidget {
 class _SideMenuCoverImage extends ImageProvider<_SideMenuCoverImage> {
   const _SideMenuCoverImage(this.source, this.width, this.height);
 
-  final NetworkImage source;
+  // Both sources returned by accountProfileCover use themselves as keys.
+  final ImageProvider<Object> source;
   final int width;
   final int height;
 
@@ -78,8 +82,9 @@ class _SideMenuCoverImage extends ImageProvider<_SideMenuCoverImage> {
     _SideMenuCoverImage key,
     ImageDecoderCallback decode,
   ) {
-    final stream = key.source.loadImage(
-      key.source,
+    final source = key.source;
+    final stream = source.loadImage(
+      source,
       (buffer, {getTargetSize}) => decode(
         buffer,
         getTargetSize: (sourceWidth, sourceHeight) =>
@@ -517,13 +522,15 @@ class AppSideMenuPanel extends ConsumerWidget {
     final colors = theme.colorScheme;
     final l10n = AppLocalizations.of(context)!;
 
-    final (:signedIn, :userName, :cover) = ref.watch(
+    final (:signedIn, :uid, :userName, :cover) = ref.watch(
       animeWitcherAccountControllerProvider.select((account) {
         final profile = account.asData?.value.profile;
+        final cover = profile?.coverUrl?.trim() ?? '';
         return (
           signedIn: profile != null,
+          uid: cover.isEmpty ? '' : profile!.uid,
           userName: profile?.userName?.trim() ?? '',
-          cover: profile?.coverUrl?.trim() ?? '',
+          cover: cover,
         );
       }),
     );
@@ -560,7 +567,8 @@ class AppSideMenuPanel extends ConsumerWidget {
                             fit: StackFit.expand,
                             children: [
                               ColoredBox(color: colors.surfaceContainerHighest),
-                              if (cover.isNotEmpty) _SideMenuCover(url: cover),
+                              if (cover.isNotEmpty)
+                                _SideMenuCover(uid: uid, url: cover),
                               if (cover.isNotEmpty)
                                 ColoredBox(
                                   color: Colors.black.withValues(alpha: 0.38),
