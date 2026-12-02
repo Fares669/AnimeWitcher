@@ -147,6 +147,12 @@ final class DownloadPersistentStorageV2 implements PersistentStorage {
     return rows.map((row) => TaskRecord.fromJson(_workerRow(row))).toList();
   }
 
+  /// Revalidate the scoped durable rows but return no raw task credentials
+  /// across the worker port when the caller only needs a presence decision.
+  Future<bool> hasDurableChildRecord(String parentTaskId) async =>
+      await _run('local.hasDurableChildRecord', [taskRecordsPath, parentTaskId])
+          as bool;
+
   @override
   Future<void> removeTaskRecord(String? taskId) =>
       _remove(taskRecordsPath, taskId);

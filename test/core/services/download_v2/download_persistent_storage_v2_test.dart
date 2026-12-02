@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_persistent_storage_v2.dart';
+import 'package:animewitcher/core/services/download_parallel.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -57,6 +58,43 @@ void main() {
   tearDown(() async {
     await worker.close();
     await root.delete(recursive: true);
+  });
+
+  test('durable presence matches full rows and rejects malformed warm entries', () async {
+    const parent = 'exact-durable-parent';
+    const other = 'independent-durable-parent';
+    final children = [
+      for (var i = 0; i < 24; i++)
+        DownloadTask(
+          taskId: '$parent.part.$i',
+          url: 'https://example.invalid/video',
+          group: kPersistentDownloadChunkGroup,
+          metaData: jsonEncode({'parentTaskId': ' $parent '}),
+        ),
+    ];
+    for (final child in children) {
+      await storage.storeTaskRecord(TaskRecord(child, TaskStatus.complete, 1, 4));
+    }
+    expect(await storage.hasDurableChildRecord(parent), isTrue);
+    expect(await storage.hasDurableChildRecord(other), isFalse);
+    final rows = await storage.retrieveDurableChildRecords(parent);
+    expect(rows, hasLength(children.length));
+    expect(rows.any((row) => isDurableChildRecordForParentV2(row, parent)), isTrue);
+
+    // Keep the indexed filename but tear its TaskRecord shape after warmup.
+    // An earlier valid record must not hide this still-selected row.
+    final malformed = File(p.join(
+      support.path,
+      DownloadPersistentStorageV2.taskRecordsPath,
+      children.last.taskId,
+    ));
+    await malformed.writeAsString(jsonEncode({
+      ...rows.first.toJson(),
+      'taskId': children.last.taskId,
+      'status': 'bad package enum',
+    }));
+    await expectLater(storage.retrieveDurableChildRecords(parent), throwsA(isA<TypeError>()));
+    await expectLater(storage.hasDurableChildRecord(parent), throwsA(isA<TypeError>()));
   });
 
   test('discarded task rejects late native resume and paused writes', () async {

@@ -323,15 +323,11 @@ List<String> durableChildTaskIdsForParentV2(
 ) {
   final ids = <String>[
     for (final record in records)
-      if (_isDurableChildForParent(record, parentTaskId)) record.taskId,
+      if (isDurableChildRecordForParentV2(record, parentTaskId)) record.taskId,
   ];
   ids.sort();
   return ids;
 }
-
-bool _isDurableChildForParent(TaskRecord record, String parentTaskId) =>
-    record.task.group == kPersistentDownloadChunkGroup &&
-    downloadInternalParentTaskId(record.task) == parentTaskId;
 
 ({DownloadLogicalId logicalId, int generation, int? pageIndex})?
 _mangaParentIdentity(String taskId) {
@@ -990,10 +986,15 @@ final class PackageBackgroundDownloaderGateway
         parent?.task.group == kDownloadV2DurableParallelGroup ||
         _pendingDurableStarts.keys.any((id) => id.startsWith('$parentTaskId.part.'));
     if (!durable) {
-      final records = await _durableTrackingRecords(parentTaskId);
-      // Only ownership presence matters here. Cleanup still uses the full
-      // sorted list after the native writer fence has been established.
-      durable = records.any((record) => _isDurableChildForParent(record, parentTaskId));
+      // Only ownership presence matters here. Cleanup still reads a fresh
+      // full list after the native writer fence has been established.
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
+      durable = storage is DownloadPersistentStorageV2
+          ? await storage.hasDurableChildRecord(parentTaskId)
+          : (await _durableTrackingRecords(parentTaskId)).any(
+              (record) => isDurableChildRecordForParentV2(record, parentTaskId),
+            );
     }
     // Already-cleaned ordinary tracking must stay locally idempotent; its
     // logical completed artifact remains independently verified by the manager.

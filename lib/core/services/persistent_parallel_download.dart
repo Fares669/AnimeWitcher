@@ -70,6 +70,10 @@ class ParallelAssemblyFailure {
 /// presentation/history only and is never recovery byte authority.
 const int kParallelManifestSchemaVersion = 7;
 
+// For wider manifests, encode directly into UTF-8 chunks instead of creating
+// an entire JSON String and then a second byte representation for the file.
+final _wideParallelCheckpointEncoder = JsonUtf8Encoder(null, null, 8 * 1024);
+
 typedef ParallelManifestFileResolver = Future<File> Function(DownloadTask task);
 
 class ParallelManifestRecoveryEvidence {
@@ -4569,7 +4573,7 @@ class PersistentParallelDownload {
     }
     await session.manifest.parent.create(recursive: true);
     session.checkpointSequence++;
-    final payload = jsonEncode({
+    final checkpoint = {
       'schemaVersion': kParallelManifestSchemaVersion,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
@@ -4584,8 +4588,15 @@ class PersistentParallelDownload {
       if (session.readyToPublish != null)
         'readyToPublish': session.readyToPublish!.toJson(session),
       'parts': session.parts.map((part) => part.toJson()).toList(),
-    });
-    await temp.writeAsString(payload, flush: true);
+    };
+    if (session.parts.length >= 16) {
+      await temp.writeAsBytes(
+        _wideParallelCheckpointEncoder.convert(checkpoint),
+        flush: true,
+      );
+    } else {
+      await temp.writeAsString(jsonEncode(checkpoint), flush: true);
+    }
     await temp.rename(session.manifest.path);
     for (final part in session.parts) {
       part.retryCheckpointPending = false;

@@ -359,6 +359,22 @@ Future<dynamic> _dispatch(
           throw StateError('Durable lookup requires task records');
         }
         return durableRecords.read(directory, args[1] as String);
+      case 'local.hasDurableChildRecord':
+        if (collection != LocalStorePersistentStorage.taskRecordsPath) {
+          throw StateError('Durable lookup requires task records');
+        }
+        final parent = args[1] as String;
+        final rows = durableRecords.read(directory, parent);
+        var found = false;
+        for (final row in rows) {
+          // The list API decoded every row before its caller asked .any().
+          // Even after a match, surface a malformed later task as before.
+          final record = TaskRecord.fromJson(row);
+          if (!found && isDurableChildRecordForParentV2(record, parent)) {
+            found = true;
+          }
+        }
+        return found;
       case 'local.put':
         final id = args[1] as String;
         _atomicWrite(

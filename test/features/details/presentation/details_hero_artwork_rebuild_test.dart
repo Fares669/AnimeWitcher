@@ -34,6 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/memory_storage_service.dart';
@@ -46,6 +47,10 @@ const _banner = 'https://fixture.invalid/c14-hero-banner.png';
 const _alternateBanner = 'https://fixture.invalid/c14-hero-banner-fresh.png';
 const _viewer = 'https://fixture.invalid/c14-hero-viewer-old.png';
 const _freshViewer = 'https://fixture.invalid/c14-hero-viewer-fresh.png';
+const _logo = 'https://fixture.invalid/0099-hero-logo.png';
+const _revisedLogo = 'https://fixture.invalid/0099-revised-logo.png';
+const _badLogo = 'https://fixture.invalid/0099-unusable-logo.png';
+const _stockLogo = bool.fromEnvironment('STOCK_HERO_LOGO');
 const _background = Color(0xff365aa4);
 const _foreground = Color(0xffb75c27);
 const _revised = Color(0xff298443);
@@ -229,6 +234,38 @@ Future<int> _decodedColor(WidgetTester tester, String url) async {
   }))!;
 }
 
+bool _hasLogo(Widget widget, String url) {
+  if (widget is! OctoImage) return false;
+  final image = widget.image;
+  final source = image is ResizeImage ? image.imageProvider : image;
+  return source is CachedNetworkImageProvider && source.url == url;
+}
+
+Finder _logoWidget(String url) =>
+    find.byWidgetPredicate((widget) => _hasLogo(widget, url));
+
+Future<RawImage> _waitForLogo(
+  WidgetTester tester,
+  String url,
+  int height,
+) async {
+  final decoded = find.descendant(
+    of: _logoWidget(url),
+    matching: find.byWidgetPredicate(
+      (widget) => widget is RawImage && widget.image?.height == height,
+    ),
+  );
+  for (var i = 0; i < 100 && decoded.evaluate().isEmpty; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  expect(decoded, findsOneWidget);
+  await tester.pumpAndSettle();
+  return tester.widget<RawImage>(decoded);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
@@ -270,6 +307,23 @@ void main() {
         maxAge: const Duration(hours: 1),
       );
     }
+    for (final (url, color) in [
+      (_logo, const Color(0xffc77243)),
+      (_revisedLogo, const Color(0xff08a484)),
+    ]) {
+      await fullCache.putFile(
+        url,
+        await _png(600, 250, color),
+        fileExtension: 'png',
+        maxAge: const Duration(hours: 1),
+      );
+    }
+    await fullCache.putFile(
+      _badLogo,
+      Uint8List.fromList([0, 1, 2, 3]),
+      fileExtension: 'png',
+      maxAge: const Duration(hours: 1),
+    );
     for (final url in [_viewer, _freshViewer, _cover]) {
       await fullCache.putFile(
         url,
@@ -325,6 +379,7 @@ void main() {
           title: _item,
           posterUrl: _cover,
           bannerUrl: _banner,
+          logoUrl: _logo,
           fullPosterUrl: _viewer,
           provider: 'Local',
           contentType: MultimediaContentType.anime,
@@ -383,6 +438,10 @@ void main() {
         );
         await tester.tap(find.text(_open));
         await _pumpDecoded(tester, [_banner, _cover]);
+        final logoHeight = compact ? 70 : 120;
+        final initialLogo = await _waitForLogo(tester, _logo, logoHeight);
+        final initialImage = initialLogo.image!.clone();
+        addTearDown(initialImage.dispose);
         final route = find.byType(DetailsScreen);
         expect(route, findsOneWidget);
         expect(Directionality.of(tester.element(route)), TextDirection.rtl);
@@ -403,9 +462,11 @@ void main() {
         var routeBuilds = 0;
         var bannerBuilds = 0;
         var coverBuilds = 0;
+        var logoBuilds = 0;
         debugOnRebuildDirtyWidget = (element, _) {
           final widget = element.widget;
           if (widget is DetailsScreen) routeBuilds++;
+          if (_hasLogo(widget, _logo)) logoBuilds++;
           if (widget is FallbackPosterImage) {
             if (widget.imageUrl == _banner) bannerBuilds++;
             if (widget.imageUrl == _cover) coverBuilds++;
@@ -422,6 +483,9 @@ void main() {
         expect(coverBuilds, 0); // measured branch expectation
         final after = await _frameHash(tester);
         expect(after, before);
+        expect(logoBuilds, _stockLogo ? greaterThan(0) : 0);
+        final unchangedLogo = await _waitForLogo(tester, _logo, logoHeight);
+        expect(unchangedLogo.image!.isCloneOf(initialImage), isTrue);
 
         final selectionController = container.read(provider.notifier);
         final hero = find.byType(DetailsDesktopHero);
@@ -487,10 +551,18 @@ void main() {
         controller.publishArtwork(
           source.copyWith(
             bannerUrl: _alternateBanner,
+            logoUrl: _revisedLogo,
             fullPosterUrl: _freshViewer,
           ),
         );
         await _pumpDecoded(tester, [_alternateBanner, _cover]);
+        final updatedLogo = await _waitForLogo(
+          tester,
+          _revisedLogo,
+          logoHeight * 2,
+        );
+        expect(updatedLogo.image!.isCloneOf(initialImage), isFalse);
+        expect(_logoWidget(_logo), findsNothing);
         expect(_art(_banner), findsNothing);
         expect(await _decodedColor(tester, _alternateBanner), 0x298443ff);
         expect(await _decodedColor(tester, _cover), 0xb75c27ff);
@@ -511,6 +583,44 @@ void main() {
         navigation.pop();
         await tester.pumpAndSettle();
         expect(await _frameHash(tester), updated);
+
+        const fallbackTitle = 'اسم جديد عند فشل صورة الشعار';
+        controller.publishArtwork(
+          source.copyWith(
+            title: fallbackTitle,
+            bannerUrl: _alternateBanner,
+            logoUrl: _badLogo,
+          ),
+        );
+        await _pumpDecoded(tester, [_alternateBanner, _cover]);
+        final broken = _logoWidget(_badLogo);
+        final title = find.descendant(
+          of: broken,
+          matching: find.text(fallbackTitle),
+        );
+        for (var i = 0; i < 60 && title.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pumpAndSettle();
+        expect(title, findsOneWidget);
+        expect(_logoWidget(_revisedLogo), findsNothing);
+        expect(
+          find.descendant(
+            of: broken,
+            matching: find.byWidgetPredicate(
+              (w) => w is RawImage && w.image != null,
+            ),
+          ),
+          findsNothing,
+        );
+        final fallbackFrame = await _frameHash(tester);
+        debugPrint(
+          'art0099 width=${size.width} logo_builds=$logoBuilds '
+          'frames=$before,$updated,$fallbackFrame',
+        );
         navigation.pop();
         await tester.pumpAndSettle();
         expect(find.text(_open), findsOneWidget);

@@ -210,6 +210,11 @@ bool isInternalDownloaderChunk(Task task) =>
     task.group == FileDownloader.chunkGroup ||
     task.group == kPersistentDownloadChunkGroup;
 
+/// True only for an exact locally owned durable range record of this parent.
+bool isDurableChildRecordForParentV2(TaskRecord record, String parentTaskId) =>
+    record.task.group == kPersistentDownloadChunkGroup &&
+    downloadInternalParentTaskId(record.task) == parentTaskId;
+
 /// Persistent multipart children store only their logical parent identity in
 /// JSON metadata. Keep this parsing centralized so retry/source-refresh code
 /// never mistakes a child for an independent logical download.

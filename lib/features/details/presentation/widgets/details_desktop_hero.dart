@@ -384,7 +384,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                                 onLongPress: () => _copyAnimeTitle(context),
                                 child: logoUrl == null
                                     ? _buildTitle(textColor)
-                                    : _buildLogo(context, logoUrl, textColor),
+                                    : _stableLogo(logoUrl, textColor),
                               ),
                               SizedBox(height: compact ? 8 : 16),
                               // The scores ride with the metadata, in the same
@@ -571,10 +571,25 @@ class DetailsDesktopHero extends ConsumerWidget {
     );
   }
 
-  Widget _buildLogo(BuildContext context, String url, Color textColor) {
+  Widget _stableLogo(String url, Color textColor) => HookBuilder(
+    builder: (context) {
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      // Metadata, sync events and synopsis layout need not recreate OctoImage
+      // or its image handler. Retain every input used by its text fallback.
+      return useMemoized(() => _buildLogo(url, textColor, dpr), [
+        url,
+        textColor,
+        compact,
+        displayItem.title,
+        _rightAlignedHeader,
+        dpr,
+      ]);
+    },
+  );
+
+  Widget _buildLogo(String url, Color textColor, double dpr) {
     final height = compact ? 56.0 : 96.0;
-    final decodeHeight =
-        (height * MediaQuery.devicePixelRatioOf(context) * 1.25).ceil();
+    final decodeHeight = (height * dpr * 1.25).ceil();
     return OctoImage(
       image: CachedNetworkImageProvider(url),
       // A contain-fit logo cannot paint taller than this. Keep 25% physical
