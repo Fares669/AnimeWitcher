@@ -33,19 +33,22 @@ class CharacterPortraitImage extends StatelessWidget {
   final double standardWidth;
   final ui.FilterQuality filterQuality;
 
-  // The hero and cast cards use the same desktop viewport budget. Retain
-  // only its latest column count across simultaneous mounts.
+  // Desktop landscape uses the fixed reference grid padding and spacing.
+  // Cache only its last logical track width, not DPR or slot constraints.
   static double? _desktopWidth;
-  static int _desktopColumns = ResponsiveBreakpoints.desktopAnimeMinColumns;
+  static double _desktopCardWidth = 0;
 
-  static int _desktopColumnsFor(double width) {
-    if (_desktopWidth == width) return _desktopColumns;
+  static double _desktopCardWidthFor(double width) {
+    if (_desktopWidth == width) return _desktopCardWidth;
+    const padding = ResponsiveBreakpoints.desktopReferenceHorizontalPadding;
+    const spacing = ResponsiveBreakpoints.desktopReferenceSpacing;
+    final innerWidth = width - 2 * padding;
     final columns = ResponsiveBreakpoints.desktopLandscapeColumnsFor(
-      width - ResponsiveBreakpoints.desktopReferenceHorizontalPadding * 2,
-      spacing: ResponsiveBreakpoints.desktopReferenceSpacing,
+      innerWidth,
+      spacing: spacing,
     );
     _desktopWidth = width;
-    return _desktopColumns = columns;
+    return _desktopCardWidth = (innerWidth - (columns - 1) * spacing) / columns;
   }
 
   @override
@@ -92,28 +95,30 @@ class CharacterPortraitImage extends StatelessWidget {
         // can give a card more room than the hero on wide displays, so using
         // only each slot's own size would decode the same file twice.
         final view = MediaQuery.maybeSizeOf(context);
-        final columns = view == null
-            ? null
-            : ResponsiveBreakpoints.isDesktopLandscape(context)
-            ? _desktopColumnsFor(view.width)
-            : ResponsiveBreakpoints.isHandsetLandscape(context)
-            ? ResponsiveBreakpoints.handsetLandscapeAnimeColumns
-            : ResponsiveBreakpoints.isHandset(context)
-            ? MultimediaCardLayout.handsetPortraitGridColumns
-            : null;
         final double maxCardWidth;
-        if (view != null && columns != null) {
-          final padding = MultimediaCardLayout.catalogGridHorizontalPadding(
-            context,
-          );
-          final spacing = MultimediaCardLayout.catalogGridCrossAxisSpacing(
-            context,
-            fallback: 12,
-          );
-          maxCardWidth =
-              (view.width - 2 * padding - (columns - 1) * spacing) / columns;
-        } else {
+        if (view == null) {
           maxCardWidth = 0;
+        } else if (ResponsiveBreakpoints.isDesktopLandscape(context)) {
+          maxCardWidth = _desktopCardWidthFor(view.width);
+        } else {
+          final columns = ResponsiveBreakpoints.isHandsetLandscape(context)
+              ? ResponsiveBreakpoints.handsetLandscapeAnimeColumns
+              : ResponsiveBreakpoints.isHandset(context)
+              ? MultimediaCardLayout.handsetPortraitGridColumns
+              : null;
+          if (columns == null) {
+            maxCardWidth = 0;
+          } else {
+            final padding = MultimediaCardLayout.catalogGridHorizontalPadding(
+              context,
+            );
+            final spacing = MultimediaCardLayout.catalogGridCrossAxisSpacing(
+              context,
+              fallback: 12,
+            );
+            maxCardWidth =
+                (view.width - 2 * padding - (columns - 1) * spacing) / columns;
+          }
         }
         final sharedWidth = math.max(168.0, maxCardWidth);
         final sharedHeight = math.max(

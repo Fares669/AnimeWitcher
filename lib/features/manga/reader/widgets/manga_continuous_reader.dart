@@ -11,6 +11,7 @@ import '../manga_reader_settings.dart';
 import 'manga_page_image.dart';
 import 'manga_reader_load_scheduler.dart';
 import 'manga_reader_page_loading.dart';
+import 'manga_reader_retention_window.dart';
 import 'manga_reader_settled_pages.dart';
 import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
@@ -169,6 +170,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   final _visiblePages = MangaReaderVisiblePages();
   final Map<int, Size> _wideImageSizes = <int, Size>{};
   final _settledPages = MangaReaderSettledPages();
+  MangaReaderRetentionWindow? _offlineTileWindow;
   late final int _sessionInitialPage;
   late int _lastReported;
   late bool _initialJumpPending;
@@ -190,6 +192,16 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   bool get _doublePageActive =>
       widget.doublePage && widget.scrollDirection == Axis.vertical;
+
+  // Restrict retention changes to vertical single pages. Horizontal pages
+  // and split/double layouts keep their existing decoded-tile behavior.
+  bool get _canWindowOfflineTiles =>
+      widget.scrollDirection == Axis.vertical &&
+      !_doublePageActive &&
+      !widget.settings.splitWidePages;
+
+  int get _offlineTileWindowRadius =>
+      8 + widget.settings.pagePreloadAmount.clamp(1, 20);
 
   List<_ContinuousEntry> get _entries {
     final doublePage = _doublePageActive;
@@ -370,6 +382,13 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   @override
   void didUpdateWidget(covariant MangaContinuousReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final tileWindow = _offlineTileWindow;
+    if (!_canWindowOfflineTiles || widget.pageBuilder != null) {
+      _offlineTileWindow = null;
+    } else if (tileWindow != null &&
+        _offlineTileWindowRadius != tileWindow.radius) {
+      tileWindow.move(_lastReported, _offlineTileWindowRadius);
+    }
     if (oldWidget.pages.length != widget.pages.length ||
         oldWidget.settings.pagePreloadAmount !=
             widget.settings.pagePreloadAmount) {
@@ -386,6 +405,16 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   }
 
   void _changed(int pageIndex, VisibilityInfo info) {
+    if (!mounted) return;
+    final tileWindow = _offlineTileWindow;
+    if (tileWindow != null) {
+      final visible = info.visibleFraction > 0;
+      if (!visible ||
+          (pageIndex < widget.pages.length &&
+              widget.pages[pageIndex].imageUrl.startsWith('file:'))) {
+        tileWindow.setVisible(pageIndex, info.key, visible);
+      }
+    }
     _visiblePages.record(pageIndex, info.visibleFraction);
     if (_scheduled) return;
     _scheduled = true;
@@ -411,6 +440,10 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
       final best = _visiblePages.advanceRoundAndPick();
       if (best != null && best != _lastReported) {
         _lastReported = best;
+        final activeTileWindow = _offlineTileWindow;
+        if (activeTileWindow != null) {
+          activeTileWindow.move(best, activeTileWindow.radius);
+        }
         widget.onPageChanged(best);
       }
     });
@@ -467,9 +500,31 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         !batches.canLoad(part.pageIndex)) {
       return const MangaReaderPageLoadingPlaceholder();
     }
+    // Remote cache files are transient. Only explicit offline files can
+    // retire decoded tiles and reread them on return without a new request.
+    if (!page.imageUrl.startsWith('file:') || !_canWindowOfflineTiles) {
+      return _pageImage(page, part);
+    }
+    final tileWindow = _offlineTileWindow ??= MangaReaderRetentionWindow(
+      _lastReported,
+      _offlineTileWindowRadius,
+    );
+    return MangaReaderRetainedPage(
+      window: tileWindow,
+      page: part.pageIndex,
+      builder: (retain) => _pageImage(page, part, retainDecodedTiles: retain),
+    );
+  }
+
+  Widget _pageImage(
+    MangaPage page,
+    _ContinuousPagePart part, {
+    bool retainDecodedTiles = true,
+  }) {
     return MangaPageImage(
       page: page,
       settings: widget.settings,
+      retainDecodedTiles: retainDecodedTiles,
       fit: widget.scrollDirection == Axis.horizontal ? BoxFit.contain : null,
       sourceRect: _sourceRectFor(part),
       onLoadSettled: () {

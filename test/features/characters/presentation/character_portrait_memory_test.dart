@@ -857,20 +857,23 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: Wrap(
-              children: [
-                for (var i = 0; i < 24; i++)
-                  SizedBox(
-                    width: 84,
-                    height: 120,
-                    child: CharacterPortraitImage(
-                      url: url,
-                      name: 'Character $i',
-                      radius: 8,
-                      standardWidth: 84,
+            body: RepaintBoundary(
+              key: _boundary,
+              child: Wrap(
+                children: [
+                  for (var i = 0; i < 24; i++)
+                    SizedBox(
+                      width: 84,
+                      height: 120,
+                      child: CharacterPortraitImage(
+                        url: url,
+                        name: 'Character $i',
+                        radius: 8,
+                        standardWidth: 84,
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -883,12 +886,50 @@ void main() {
             );
       }
 
-      await _waitFor(tester, () => allExactly(598, 896));
+      Future<void> capture(String phase, int width, int height) async {
+        await _waitFor(tester, () => allExactly(width, height));
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(_boundary),
+        );
+        final digest = (await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          try {
+            final bytes = (await image.toByteData())!;
+            return sha256.convert(Uint8List.sublistView(bytes)).toString();
+          } finally {
+            image.dispose();
+          }
+        }))!;
+        debugPrint('ARTWORK_PORTRAIT_BUDGET $phase ${width}x$height $digest');
+      }
+
+      await capture('wide', 598, 896);
+      expect(cache.currentSize, 1);
+
+      // A height-only resize within desktop landscape changes no decode key.
+      tester.view.physicalSize = const Size(2560, 1600);
+      await capture('height-only', 598, 896);
       expect(cache.currentSize, 1);
 
       tester.view.physicalSize = const Size(1960, 1440);
-      await _waitFor(tester, () => allExactly(512, 768));
+      await capture('narrow', 512, 768);
       expect(cache.currentSize, 2);
+
+      // The same logical width in portrait must use the portrait floor and
+      // not the former landscape budget. A later visit reuses the earlier key.
+      tester.view.physicalSize = const Size(2560, 2800);
+      await capture('portrait', 448, 672);
+      expect(cache.currentSize, 3);
+      tester.view.physicalSize = const Size(2560, 1440);
+      await capture('wide-return', 598, 896);
+      expect(cache.currentSize, 3);
+
+      // Different DPR at the same logical viewport still sizes the decode
+      // independently; the memo stores only the shared logical dimensions.
+      tester.view.devicePixelRatio = 1.5;
+      tester.view.physicalSize = const Size(1920, 1080);
+      await capture('dpr-only', 427, 640);
+      expect(cache.currentSize, 4);
       debugPrint('ARTWORK_0026_TEST_END');
       expect(tester.takeException(), isNull);
     },
