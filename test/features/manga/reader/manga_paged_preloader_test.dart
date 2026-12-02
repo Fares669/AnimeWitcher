@@ -92,6 +92,51 @@ void main() {
     },
   );
 
+  test('a moved window reuses an in-flight overlapping page', () async {
+    final requested = <int>[];
+    final first = Completer<void>();
+    final loader = MangaPagedPreloader(
+      fetch: (page) {
+        requested.add(page.index);
+        return requested.length == 1 ? first.future : Future<void>.value();
+      },
+    );
+    addTearDown(loader.dispose);
+    final chapter = _chapter(12);
+    loader.update(chapter, firstVisible: 4, lastVisible: 4, distance: 2);
+    expect(requested, [5]);
+    loader.update(chapter, firstVisible: 6, lastVisible: 6, distance: 2);
+    expect(requested, [5]);
+    first.complete();
+    await _yield();
+    expect(requested, [5, 7, 8, 4]);
+
+    loader.update(chapter, firstVisible: 7, lastVisible: 7, distance: 2);
+    await _yield();
+    expect(requested, [5, 7, 8, 4, 6, 9]);
+  });
+
+  test(
+    'a speculative failure still lets the rest of the window load',
+    () async {
+      final requested = <int>[];
+      final loader = MangaPagedPreloader(
+        fetch: (page) async {
+          requested.add(page.index);
+          if (page.index == 2) throw StateError('speculative miss');
+        },
+      );
+      addTearDown(loader.dispose);
+      final chapter = _chapter(5);
+      loader.update(chapter, firstVisible: 1, lastVisible: 1, distance: 2);
+      await _yield();
+      expect(requested, [2, 0, 3]);
+      loader.update(chapter, firstVisible: 1, lastVisible: 1, distance: 2);
+      await _yield();
+      expect(requested, [2, 0, 3]);
+    },
+  );
+
   test(
     'local files do not hit network and disposal drops pending work',
     () async {

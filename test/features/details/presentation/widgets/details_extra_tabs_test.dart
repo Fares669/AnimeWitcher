@@ -9,6 +9,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_poste
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -159,6 +160,141 @@ final class _CountedActor extends Actor {
 }
 
 void main() {
+  testWidgets('character tab remeasures height for changed text layout', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(_loadWalkthroughFonts);
+    final update = ValueNotifier(-1);
+    addTearDown(update.dispose);
+    final main = _mainActors(11);
+    final both = [
+      ...main,
+      _actor(id: 's0', name: 'Supporting actor', role: 'شخصية مساعدة'),
+    ];
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<int>(
+          valueListenable: update,
+          builder: (context, revision, _) {
+            final theme = Theme.of(context);
+            return Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: revision >= 21 ? 305 : 390,
+                child: Theme(
+                  data: theme.copyWith(
+                    textTheme: theme.textTheme.copyWith(
+                      titleLarge: theme.textTheme.titleLarge?.copyWith(
+                        fontSize: revision >= 22 ? 32 : 20,
+                      ),
+                    ),
+                  ),
+                  child: MediaQuery(
+                    data: MediaQuery.of(context).copyWith(
+                      textScaler: TextScaler.linear(revision >= 23 ? 1.2 : 1),
+                    ),
+                    child: Localizations.override(
+                      context: context,
+                      locale: revision >= 24
+                          ? const Locale('ar', 'JO')
+                          : const Locale('ar'),
+                      child: Directionality(
+                        textDirection: revision >= 25
+                            ? TextDirection.ltr
+                            : TextDirection.rtl,
+                        child: DetailsExtraTabs(
+                          similar: const AsyncData(<MultimediaItem>[]),
+                          related: const AsyncData(<MultimediaItem>[]),
+                          relatedHasMore: revision.isOdd,
+                          cast: revision < 0
+                              ? const AsyncData(<Actor>[])
+                              : AsyncData(revision == 26 ? main : both),
+                          onTabBecameVisible: (_) {},
+                          onAnimeTap: (_) {},
+                          onCharacterTap: (_) {},
+                          onShowMoreCharacters: (_) {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Cast arrives after the characters tab becomes visible.
+    update.value = 0;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final body = find.byKey(const ValueKey('details-extra-tab-view'));
+    final mainRail = find.byKey(const ValueKey('details-character-rail-Main'));
+    final supportingRail = find.byKey(
+      const ValueKey('details-character-rail-Supporting'),
+    );
+    final firstActor = find.byKey(const ValueKey('details-character-Main-0'));
+    final originalSize = tester.getSize(body);
+    expect(mainRail, findsOneWidget);
+    expect(supportingRail, findsOneWidget);
+    expect(
+      tester.getRect(firstActor).right,
+      closeTo(tester.getRect(mainRail).right, 2),
+    );
+
+    const benchmark = bool.fromEnvironment('AW_DETAILS_RESUME_BENCH');
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_STEADY_START');
+    for (var revision = 1; revision <= 20; revision++) {
+      update.value = revision;
+      await tester.pump();
+      expect(tester.getSize(body), originalSize);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getRect(firstActor).right,
+        closeTo(tester.getRect(mainRail).right, 2),
+      );
+    }
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_STEADY_END');
+
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_FONTS_START');
+    await tester.binding.handleSystemMessage({'type': 'fontsChange'});
+    await tester.pumpAndSettle();
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_FONTS_END');
+    expect(tester.getSize(body), originalSize);
+
+    var previousHeight = originalSize.height;
+    for (var revision = 21; revision <= 26; revision++) {
+      if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_REV=$revision');
+      update.value = revision;
+      await tester.pumpAndSettle();
+      final size = tester.getSize(body);
+      expect(size.width, lessThan(originalSize.width));
+      if (revision == 22 || revision == 23) {
+        expect(size.height, greaterThan(previousHeight));
+      }
+      if (revision == 26) {
+        expect(size.height, lessThan(previousHeight));
+        expect(supportingRail, findsNothing);
+      } else {
+        expect(supportingRail, findsOneWidget);
+        expect(
+          tester.getRect(supportingRail).bottom,
+          lessThanOrEqualTo(tester.getRect(body).bottom),
+        );
+      }
+      expect(mainRail, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_SIZE=$size');
+      previousHeight = size.height;
+    }
+  });
+
   testWidgets('character role previews reuse the same published cast', (
     tester,
   ) async {

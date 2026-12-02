@@ -283,15 +283,7 @@ class _AnimeWitcherAccountImageCropScreenState
                     value: _cropScale,
                     onChanged: _saving
                         ? null
-                        : (value) {
-                            setState(() {
-                              _cropScale = value;
-                              _cropCenter = _clampCropCenter(
-                                _cropCenter,
-                                value,
-                              );
-                            });
-                          },
+                        : (value) => _updateCrop(_cropCenter, value),
                   ),
                 ),
                 const Icon(Icons.add_rounded, color: Colors.white70),
@@ -421,9 +413,16 @@ class _AnimeWitcherAccountImageCropScreenState
                 focalDelta.dx / imageRect.width,
                 focalDelta.dy / imageRect.height,
               );
+    _updateCrop(nextCenter, nextScale);
+  }
+
+  void _updateCrop(Offset center, double scale) {
+    final clampedCenter = _clampCropCenter(center, scale);
+    // Pointer updates can continue once the crop has reached its limit.
+    if (scale == _cropScale && clampedCenter == _cropCenter) return;
     setState(() {
-      _cropScale = nextScale;
-      _cropCenter = _clampCropCenter(nextCenter, nextScale);
+      _cropScale = scale;
+      _cropCenter = clampedCenter;
     });
   }
 

@@ -1771,6 +1771,16 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   _RenderPlayheadOffset(this._extent);
 
   _TrackExtentCache _extent;
+  double? _paintedEdge;
+
+  void _onPositionChanged() {
+    // Outside the timeline the thumb is already clamped. Avoid requesting a
+    // frame for another sample that cannot change its painted offset. Leave
+    // the in-range path free of extra normalization work.
+    final edge = _paintedEdge;
+    if (edge != null && edge == _extent.value(buffered: false)) return;
+    markNeedsPaint();
+  }
 
   set extent(_TrackExtentCache value) {
     if (identical(value, _extent)) return;
@@ -1780,8 +1790,8 @@ class _RenderPlayheadOffset extends RenderProxyBox {
     final previous = oldMotion.livePlayhead;
     final next = value.motion.livePlayhead;
     if (attached && previous != next) {
-      previous?.removeListener(markNeedsPaint);
-      next?.addListener(markNeedsPaint);
+      previous?.removeListener(_onPositionChanged);
+      next?.addListener(_onPositionChanged);
     }
     markNeedsPaint();
   }
@@ -1789,12 +1799,13 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _extent.motion.livePlayhead?.addListener(markNeedsPaint);
+    _extent.motion.livePlayhead?.addListener(_onPositionChanged);
   }
 
   @override
   void detach() {
-    _extent.motion.livePlayhead?.removeListener(markNeedsPaint);
+    _extent.motion.livePlayhead?.removeListener(_onPositionChanged);
+    _paintedEdge = null;
     super.detach();
   }
 
@@ -1802,10 +1813,9 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     final thumb = child;
     if (thumb == null) return;
-    context.paintChild(
-      thumb,
-      offset + Offset(_extent.value(buffered: false), 0),
-    );
+    final dx = _extent.value(buffered: false);
+    _paintedEdge = dx == 0.0 || dx == _extent.motion.width ? dx : null;
+    context.paintChild(thumb, offset + Offset(dx, 0));
   }
 }
 

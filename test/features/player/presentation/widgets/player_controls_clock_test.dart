@@ -2289,6 +2289,60 @@ void main() {
         expect(skipFocus.hasFocus, isFalse);
         hashes.add(await shot());
 
+        // The native engine can keep reporting wall-clock samples after the seek
+        // track has reached its current duration. Within the same text second, no
+        // playhead, fill, or readout pixels change until the clock re-enters range.
+        const lowerBound = 0;
+        const upperBound = 121000;
+        final thumb = tester.renderObject<RenderBox>(
+          find.descendant(
+            of: _seekBar,
+            matching: find.byWidgetPredicate(
+              (widget) => widget.runtimeType.toString() == '_PlayheadOffset',
+            ),
+          ),
+        );
+        final endpointFrames = <(int, int)>[];
+        for (final (endpoint, delta, label, retreat) in [
+          (lowerBound, -24, '0:00 / 2:01', 600),
+          (upperBound, 24, '2:01 / 2:01', upperBound - 420),
+        ]) {
+          tick(endpoint);
+          await tester.idle();
+          await tester.pumpAndSettle();
+          expect(find.text(label), findsOneWidget);
+          final unchangedFrame = await shot();
+          var thumbDirty = 0;
+          var scheduled = 0;
+          for (var i = 1; i <= 18; i++) {
+            expect(thumb.debugNeedsPaint, isFalse);
+            expect(tester.binding.hasScheduledFrame, isFalse);
+            tick(endpoint + i * delta);
+            await tester.idle();
+            if (thumb.debugNeedsPaint) thumbDirty++;
+            if (tester.binding.hasScheduledFrame) scheduled++;
+            await tester.pump();
+          }
+          expect(find.text(label), findsOneWidget);
+          expect(await shot(), unchangedFrame);
+          endpointFrames.add((thumbDirty, scheduled));
+
+          tick(retreat);
+          await tester.idle();
+          expect(thumb.debugNeedsPaint, isTrue);
+          await tester.pumpAndSettle();
+          expect(await shot(), isNot(unchangedFrame));
+        }
+        const stock = bool.fromEnvironment('PLAYBACK_RESUME02_BASELINE');
+        debugPrintSynchronously(
+          'PLAYBACK_RESUME02 $backend endpointFrames=$endpointFrames',
+        );
+        expect(endpointFrames, List.filled(2, stock ? (18, 18) : (0, 0)));
+        // Restore the normal seek fixture state before its tap/back assertions.
+        tick(46017, bufferMs: 72781);
+        await tester.idle();
+        await tester.pumpAndSettle();
+
         final track = tester.getRect(_seekTrack);
         await tester.tapAt(
           Offset(track.left + track.width * .55, track.center.dy),

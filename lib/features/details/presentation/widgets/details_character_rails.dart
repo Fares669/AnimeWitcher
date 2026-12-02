@@ -24,19 +24,21 @@ double detailsCharacterRailTitleBlockHeight(
 }) {
   final style = Theme.of(context).textTheme.titleLarge
       ?.copyWith(fontWeight: FontWeight.w800);
-  final painter =
-      TextPainter(
-        text: TextSpan(text: title, style: style),
-        textDirection: Directionality.maybeOf(context) ?? TextDirection.rtl,
-        textScaler: MediaQuery.textScalerOf(context),
-        locale: Localizations.maybeLocaleOf(context),
-        maxLines: 2,
-      )..layout(
-        maxWidth: maxWidth.isFinite && maxWidth > 0
-            ? maxWidth
-            : double.infinity,
-      );
-  return detailsCharacterRailTitleVerticalPadding * 2 + painter.height;
+  final painter = TextPainter(
+    text: TextSpan(text: title, style: style),
+    textDirection: Directionality.maybeOf(context) ?? TextDirection.rtl,
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+    maxLines: 2,
+  );
+  try {
+    painter.layout(
+      maxWidth: maxWidth.isFinite && maxWidth > 0 ? maxWidth : double.infinity,
+    );
+    return detailsCharacterRailTitleVerticalPadding * 2 + painter.height;
+  } finally {
+    painter.dispose();
+  }
 }
 
 /// Intrinsic height of [DetailsCharacterRails] so extra-tabs can size the

@@ -13,6 +13,7 @@ class MangaPagedPreloader {
   List<MangaPage> _pages = const [];
   final _ready = <int>{};
   List<int> _wanted = const [];
+  int _wantedVersion = 0;
   bool _running = false;
   bool _disposed = false;
 
@@ -43,6 +44,7 @@ class MangaPagedPreloader {
       if (backward >= 0) wanted.add(backward);
     }
     _wanted = wanted;
+    _wantedVersion++;
     _ready.removeWhere((index) {
       final forward = index - lastVisible;
       final backward = firstVisible - index;
@@ -55,10 +57,20 @@ class MangaPagedPreloader {
   Future<void> _drain() async {
     _running = true;
     try {
+      var version = _wantedVersion;
+      var cursor = 0;
       while (!_disposed) {
-        final index = _wanted.indexWhere((index) => !_ready.contains(index));
-        if (index < 0) return;
-        final pageIndex = _wanted[index];
+        if (version != _wantedVersion) {
+          version = _wantedVersion;
+          cursor = 0;
+        }
+        // Finished entries remain ready until update changes the window.
+        // Continue through this version instead of rescanning its prefix.
+        while (cursor < _wanted.length && _ready.contains(_wanted[cursor])) {
+          cursor++;
+        }
+        if (cursor == _wanted.length) return;
+        final pageIndex = _wanted[cursor++];
         final pages = _pages;
         final page = pages[pageIndex];
         final scheme = Uri.tryParse(page.imageUrl)?.scheme;
@@ -72,7 +84,7 @@ class MangaPagedPreloader {
         }
         if (!_disposed &&
             identical(_pages, pages) &&
-            _wanted.contains(pageIndex)) {
+            (version == _wantedVersion || _wanted.contains(pageIndex))) {
           _ready.add(pageIndex);
         }
       }
