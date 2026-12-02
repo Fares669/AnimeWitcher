@@ -743,10 +743,10 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
         return;
       }
       final clamped = level.clamp(0.0, _maxVolume);
-      setState(() {
-        _volume = clamped;
-        if (clamped > 0) _lastNonZero = clamped;
-      });
+      if (clamped > 0) _lastNonZero = clamped;
+      // The tap or drag release already drew its optimistic value. Only a
+      // different device reading (for example a coarse step) needs a redraw.
+      if (_volume != clamped) setState(() => _volume = clamped);
     } catch (_) {
       if (!mounted || serial != _refreshSerial) return;
       ref

@@ -220,6 +220,19 @@ Future<dynamic> _dispatch(
           if (record != null) records.add(record);
         }
         return records;
+      case 'hive.admissionRecords':
+        // Preserve the full logical decoder (including legacy fields and
+        // errors), but keep rows that cannot enter the queue on this isolate.
+        final waiting = <LogicalDownloadRecordV2>[];
+        for (final raw in box.values) {
+          final record = LogicalDownloadRecordV2.fromJson(raw);
+          if (record != null &&
+              record.intent == DownloadUserIntent.active &&
+              record.awaitingAdmission) {
+            waiting.add(record);
+          }
+        }
+        return waiting;
       case 'hive.put':
         return box.put(args[1], args[2]);
       case 'hive.delete':

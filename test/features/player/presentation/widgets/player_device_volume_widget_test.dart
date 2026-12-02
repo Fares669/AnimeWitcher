@@ -13,6 +13,7 @@ class _DeviceVolume extends PlayerController {
   bool fail = false;
   Completer<double>? readGate;
   final writes = <double>[];
+  int readCount = 0;
 
   @override
   PlayerState build() => const PlayerState();
@@ -22,8 +23,10 @@ class _DeviceVolume extends PlayerController {
   }
 
   @override
-  Future<double> getVolumeLevel() async =>
-      readGate == null ? device : await readGate!.future;
+  Future<double> getVolumeLevel() async {
+    readCount++;
+    return readGate == null ? device : await readGate!.future;
+  }
 
   @override
   Future<double> setVolumeLevel(double value) async {
@@ -122,6 +125,65 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
     expect(replacements, 0);
+  });
+
+  testWidgets('volume readback only redraws the slider when it differs', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('PLAYBACK_RESUME07_BASELINE');
+    final controller = _DeviceVolume();
+    await mount(tester, controller);
+    expect(find.byTooltip('20%'), findsOneWidget);
+    var replacements = 0;
+    for (var i = 0; i < 24; i++) {
+      final level = i.isEven ? 0.7 : 0.3;
+      final gate = Completer<double>();
+      controller.readGate = gate;
+      final previousReadCount = controller.readCount;
+      await tapLevel(tester, level);
+      expect(controller.readCount, previousReadCount + 1);
+      final slider = find.byTooltip(i.isEven ? '70%' : '30%');
+      expect(slider, findsOneWidget);
+      final optimistic = tester.widget(slider);
+      final bounds = tester.getRect(slider);
+      expect(controller.writes.length, i + 1);
+      expect(controller.writes.last, closeTo(level, 0.001));
+
+      controller.readGate = null;
+      gate.complete(controller.device);
+      // A quiet test binding can flush an acknowledgement after it has
+      // already decided not to draw. Flush it before observing the frame.
+      await tester.idle();
+      await tester.pump();
+      if (!identical(optimistic, tester.widget(slider))) replacements++;
+      expect(tester.getRect(slider), bounds);
+    }
+    debugPrint('PLAYBACK_RESUME07_ACK_SLIDER_REPLACEMENTS $replacements/24');
+    expect(replacements, baseline ? 24 : 0);
+
+    // Keep an actual correction visible and remember it for keyboard unmute.
+    final coarseRead = Completer<double>();
+    controller.readGate = coarseRead;
+    await tapLevel(tester, 0.63);
+    expect(find.byTooltip('63%'), findsOneWidget);
+    controller.readGate = null;
+    controller.device = 0.6;
+    coarseRead.complete(controller.device);
+    await tester.idle();
+    await tester.pump();
+    expect(find.byTooltip('63%'), findsNothing);
+    expect(find.byTooltip('60%'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('0%'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(controller.writes.skip(25), [0.0, 0.6]);
+    expect(find.byTooltip('60%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('failed device write restores the actual slider level', (

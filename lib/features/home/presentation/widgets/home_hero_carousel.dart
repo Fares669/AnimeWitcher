@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'home_hero_layout.dart';
 
 import 'package:flutter/material.dart';
@@ -1065,18 +1067,8 @@ class _ProgressDotState extends State<_ProgressDot>
           child: widget.isActive
               ? ClipRRect(
                   borderRadius: BorderRadius.circular(2),
-                  child: AnimatedBuilder(
-                    animation: widget.fillController,
-                    builder: (context, _) {
-                      return Align(
-                        alignment: Alignment.centerLeft,
-                        child: Container(
-                          width: _activeWidth * widget.fillController.value,
-                          height: _height,
-                          color: Colors.white.withValues(alpha: 0.9),
-                        ),
-                      );
-                    },
+                  child: CustomPaint(
+                    painter: _ProgressDotFill(widget.fillController),
                   ),
                 )
               : null,
@@ -1084,6 +1076,28 @@ class _ProgressDotState extends State<_ProgressDot>
       },
     );
   }
+}
+
+/// The dot's outer width can still animate on slide changes; its continuing
+/// fill only changes pixels, not the size or layout of any child.
+class _ProgressDotFill extends CustomPainter {
+  _ProgressDotFill(this.progress) : super(repaint: progress);
+
+  final Animation<double> progress;
+  static final _paint = Paint()..color = Colors.white.withValues(alpha: 0.9);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final width = math.min(
+      size.width,
+      _ProgressDotState._activeWidth * progress.value,
+    );
+    canvas.drawRect(Rect.fromLTWH(0, 0, width, size.height), _paint);
+  }
+
+  @override
+  bool shouldRepaint(_ProgressDotFill oldDelegate) =>
+      oldDelegate.progress != progress;
 }
 
 /// One of the two ways through the hero, at the edge of the artwork.

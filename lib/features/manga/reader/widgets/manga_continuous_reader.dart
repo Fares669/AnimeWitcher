@@ -339,15 +339,20 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   void _resetLoadBatches() {
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
-    _loadBatches = MangaReaderLoadBatchController(
+    final batches = MangaReaderLoadBatchController(
       pageCount: widget.pages.length,
       initialPage: _sessionInitialPage,
       batchSize: widget.settings.pagePreloadAmount,
-    )..addListener(_onLoadBatchChanged);
+    );
 
-    // Re-seed a rebuilt scheduler with pages already completed in this reader
-    // session so a settings rebuild can never relock or stall them.
-    _settledPages.visitAscending(_loadBatches!.markSettled);
+    // A rebuild is already scheduled. Replay prior completions before the
+    // listener is attached so intermediate batches don't need a tail check.
+    final admittedBeforeReplay = batches.admittedPageCount;
+    _settledPages.visitAscending(batches.markSettled);
+    _loadBatches = batches..addListener(_onLoadBatchChanged);
+    if (batches.admittedPageCount != admittedBeforeReplay) {
+      checkTrailingProximitySoon();
+    }
   }
 
   void _onLoadBatchChanged() {

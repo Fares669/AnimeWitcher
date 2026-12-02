@@ -22,6 +22,13 @@ abstract interface class LogicalDownloadStoreV2 {
   );
 }
 
+/// Optional fresh projection for admission scans. Only persisted intent
+/// and admission state are filtered; live ownership and source checks stay
+/// with the manager. Preserve the same record decoding and read errors as all().
+abstract interface class LogicalDownloadAdmissionReaderV2 {
+  Future<List<LogicalDownloadRecordV2>> admissionRecords();
+}
+
 /// Test store that persists the same serialized payload shape used by Hive.
 ///
 /// Supplying a shared [backend] lets tests model manager/store recreation
@@ -84,7 +91,8 @@ final class InMemoryLogicalDownloadStoreV2 implements LogicalDownloadStoreV2 {
 /// This box is intentionally independent from transport persistence and
 /// from background_downloader's database. Values contain only
 /// [LogicalDownloadRecordV2.toJson] application metadata.
-final class HiveLogicalDownloadStoreV2 implements LogicalDownloadStoreV2 {
+final class HiveLogicalDownloadStoreV2
+    implements LogicalDownloadStoreV2, LogicalDownloadAdmissionReaderV2 {
   HiveLogicalDownloadStoreV2({
     this.boxName = kLogicalDownloadStoreV2Box,
     DownloadPersistenceWorker? worker,
@@ -109,6 +117,12 @@ final class HiveLogicalDownloadStoreV2 implements LogicalDownloadStoreV2 {
   @override
   Future<List<LogicalDownloadRecordV2>> all() async {
     return await _run('hive.logicalRecords', [])
+        as List<LogicalDownloadRecordV2>;
+  }
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> admissionRecords() async {
+    return await _run('hive.admissionRecords', [])
         as List<LogicalDownloadRecordV2>;
   }
 

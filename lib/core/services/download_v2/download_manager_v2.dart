@@ -2278,13 +2278,20 @@ final class DownloadManagerV2 {
     return first?.logicalId;
   }
 
+  Future<List<LogicalDownloadRecordV2>> _readAdmissionCandidates() {
+    final store = _store;
+    return store is LogicalDownloadAdmissionReaderV2
+        ? (store as LogicalDownloadAdmissionReaderV2).admissionRecords()
+        : store.all();
+  }
+
   Future<void> _promoteAdmissionsPass() async {
     // Candidates whose destination is owned by another download stay
     // skipped for the rest of this pass only, so one stuck destination
     // cannot block the whole queue.
     final skipped = <DownloadLogicalId>{};
     while (true) {
-      final waiting = _queueOrder(await _store.all());
+      final waiting = _queueOrder(await _readAdmissionCandidates());
       if (waiting.isEmpty) return;
 
       var promoted = false;
@@ -2327,7 +2334,10 @@ final class DownloadManagerV2 {
             // order on device.
             // Only the first eligible row is needed; keep this fresh read
             // and find its head without sorting or copying all waiters again.
-            final head = _currentAdmissionHead(await _store.all(), skipped);
+            final head = _currentAdmissionHead(
+              await _readAdmissionCandidates(),
+              skipped,
+            );
             if (head != null && head != latest.logicalId) {
               return _AdmissionAttempt.superseded;
             }
