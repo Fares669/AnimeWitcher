@@ -9,6 +9,19 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+class _PaintProbe implements Canvas {
+  final paints = Set<Paint>.identity();
+  int draws = 0;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    for (final paint in invocation.positionalArguments.whereType<Paint>()) {
+      paints.add(paint);
+      draws++;
+    }
+  }
+}
+
 void main() {
   for (final kind in AnimeWitcherProfileImageKind.values) {
     _registerCropPaintFixture(kind);
@@ -43,6 +56,11 @@ void _registerCropPaintFixture(AnimeWitcherProfileImageKind kind) {
         RepaintBoundary(
           key: boundary,
           child: MaterialApp(
+            theme: ThemeData(
+              colorSchemeSeed: kind == AnimeWitcherProfileImageKind.avatar
+                  ? Colors.blue
+                  : Colors.orange,
+            ),
             home: Scaffold(
               body: Builder(
                 builder: (context) => TextButton(
@@ -83,17 +101,39 @@ void _registerCropPaintFixture(AnimeWitcherProfileImageKind kind) {
       }))!;
 
       final frames = <String>[await digest()];
+      final canvas = find.byWidgetPredicate(
+        (w) => w is GestureDetector && w.onScaleUpdate != null,
+      );
+      final layers = find.descendant(
+        of: canvas,
+        matching: find.byType(CustomPaint),
+      );
+      expect(layers, findsNWidgets(2));
+      // Probe the same overlay painter built by each live slider sample. The
+      // real painted Flutter frame below remains the visual parity control.
+      final probe = _PaintProbe();
       debugPrint('ARTWORK_0059_SLIDER_BEGIN');
       for (final scale in [0.76, 0.62, 0.48, 0.33, 0.22, 0.55]) {
         // The callback is the same one invoked by a drag, without changing
         // pointer-dependent Ink effects between separate A/B processes.
         tester.widget<Slider>(slider).onChanged!(scale);
         await tester.pump(const Duration(milliseconds: 16));
+        final overlay = tester.widget<CustomPaint>(layers.last);
+        overlay.painter!.paint(probe, tester.getSize(layers.last));
         frames.add(await digest());
       }
       debugPrint('ARTWORK_0059_SLIDER_END');
       debugPrint('ARTWORK_0070_GEOMETRY_END');
       expect(frames.toSet(), hasLength(7));
+      const stock = bool.fromEnvironment('STOCK_CROP_OVERLAY_PAINT');
+      expect(probe.paints.length, stock ? 24 : 4);
+      expect(
+        probe.draws,
+        kind == AnimeWitcherProfileImageKind.avatar ? 60 : 84,
+      );
+      debugPrint(
+        'ARTWORK05_PAINT ${kind.name} handles=${probe.paints.length} draws=${probe.draws}',
+      );
       debugPrint('ARTWORK_0059_PIXELS ${kind.name} ${frames.join(' ')}');
       expect(tester.takeException(), isNull);
     },

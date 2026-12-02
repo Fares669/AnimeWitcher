@@ -41,9 +41,20 @@ class PlaybackExternalSubtitleInventory {
   }
 
   List<SubtitleFile> project(List<SubtitleFile>? input) {
-    if (input == null || input.length <= 1) {
+    if (input == null || input.isEmpty) {
       clear();
-      return deduplicateExternalSubtitles(input);
+      return const [];
+    }
+    if (input.length == 1) {
+      final subtitle = input.single;
+      if (_snapshot.length == 1 && identical(_snapshot.single, subtitle)) {
+        return _projected;
+      }
+      // A repeated source switch with one subtitle needs neither a retained
+      // input list nor a second copy: the immutable output is the snapshot.
+      _input = null;
+      _snapshot = _projected = List<SubtitleFile>.unmodifiable([subtitle]);
+      return _projected;
     }
 
     if (identical(input, _input) && input.length == _snapshot.length) {

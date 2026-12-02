@@ -8,23 +8,50 @@ final class MangaWebtoonDoubleLayout {
     required Iterable<int> dividerPages,
   }) {
     if (pageCount <= 0) return;
-    final dividers = dividerPages.where((i) => i >= 0 && i < pageCount).toSet();
-    final starts = <int>{0, ...dividers, pageCount}.toList()..sort();
-    for (var i = 0; i + 1 < starts.length; i++) {
-      final first = starts[i];
-      final end = starts[i + 1];
-      final hasDivider = dividers.contains(first);
-      _sections.add((
-        first: first,
-        end: end,
-        firstRow: _rowCount,
-        hasDivider: hasDivider,
-      ));
-      final pages = end - first;
-      _rowCount +=
-          (hasDivider ? 1 : 0) +
-          (singleFirst ? 1 + pages ~/ 2 : (pages + 1) ~/ 2);
+    final starts = <int>[];
+    Set<int>? unordered;
+    var previous = -1;
+    for (final page in dividerPages) {
+      if (page < 0 || page >= pageCount) continue;
+      if (unordered != null) {
+        unordered.add(page);
+      } else if (page < previous) {
+        // Connected chapters provide monotonically increasing boundaries.
+        // Keep arbitrary callers' unsorted input bounded by distinct pages.
+        unordered = {...starts, page};
+      } else if (page != previous) {
+        starts.add(page);
+        previous = page;
+      }
     }
+    if (unordered != null) {
+      starts
+        ..clear()
+        ..addAll(unordered)
+        ..sort();
+    }
+
+    var first = 0;
+    var hasDivider = false;
+    for (final end in starts) {
+      if (end > first) _appendSection(first, end, hasDivider);
+      first = end;
+      hasDivider = true;
+    }
+    _appendSection(first, pageCount, hasDivider);
+  }
+
+  void _appendSection(int first, int end, bool hasDivider) {
+    _sections.add((
+      first: first,
+      end: end,
+      firstRow: _rowCount,
+      hasDivider: hasDivider,
+    ));
+    final pages = end - first;
+    _rowCount +=
+        (hasDivider ? 1 : 0) +
+        (singleFirst ? 1 + pages ~/ 2 : (pages + 1) ~/ 2);
   }
 
   final int pageCount;

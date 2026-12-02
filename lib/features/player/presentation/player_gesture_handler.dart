@@ -259,7 +259,10 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     }
   }
 
-  void _hideOsd() => state = state.copyWith(showOSD: false);
+  void _hideOsd() {
+    if (!state.showOSD) return;
+    state = state.copyWith(showOSD: false);
+  }
 
   void _cancelOsdTimers() {
     _toastTimer?.cancel();
@@ -279,7 +282,9 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   }
 
   void dismissOSD() {
-    state = state.copyWith(showOSD: false);
+    // The tap already hid the overlay; its old deadline has no work left.
+    _cancelOsdTimers();
+    _hideOsd();
   }
 
   void showToast(String message, IconData icon) {

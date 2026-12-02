@@ -1111,6 +1111,72 @@ void main() {
     }
   });
 
+  testWidgets('manual OSD dismissal does not publish an idle timeout', (
+    tester,
+  ) async {
+    final native = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: native);
+    ProviderSubscription<PlayerGestureState>? watch;
+    try {
+      await _mount(tester, player, _Controller());
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AnimeWitcherPlayerControls)),
+      );
+      final gestures = container.read(playerGestureHandlerProvider.notifier);
+      bool shown() => container.read(playerGestureHandlerProvider).showOSD;
+      var hiddenEchoes = 0;
+      var transitions = 0;
+      watch = container.listen(playerGestureHandlerProvider, (previous, next) {
+        if (previous?.showOSD == false && !next.showOSD) hiddenEchoes++;
+        if (previous?.showOSD != next.showOSD) transitions++;
+      });
+
+      for (var i = 0; i < 24; i++) {
+        if (i.isEven) {
+          gestures.syncDeviceVolume(.45);
+        } else {
+          gestures.showToast('Playback notice', Icons.info_outline);
+        }
+        await tester.pump();
+        expect(shown(), isTrue);
+        if (i.isOdd) expect(find.text('Playback notice'), findsOneWidget);
+        await tester.tapAt(i.isEven ? _showPoint : _hidePoint);
+        await tester.pump();
+        expect(shown(), isFalse);
+        expect(find.text('Playback notice'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 2200));
+        await tester.pumpAndSettle();
+        expect(shown(), isFalse);
+      }
+      debugPrintSynchronously(
+        'PLAYBACK_RESUME05_OSD_HIDDEN_ECHOES $hiddenEchoes transitions=$transitions',
+      );
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME05_BASELINE');
+      expect(hiddenEchoes, stock ? 24 : 0);
+      expect(transitions, 48);
+      watch.close();
+      watch = null;
+
+      // A new volume rail still lasts one second, and a new toast lasts two.
+      gestures.syncDeviceVolume(.65);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 950));
+      expect(shown(), isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(shown(), isFalse);
+      gestures.showToast('New playback notice', Icons.info_outline);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1950));
+      expect(find.text('New playback notice'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('New playback notice'), findsNothing);
+    } finally {
+      watch?.close();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('desktop hover extends chrome inactivity and restores root focus', (
     tester,
   ) async {

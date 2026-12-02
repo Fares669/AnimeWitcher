@@ -141,12 +141,9 @@ class HomeData extends _$HomeData {
   ) {
     if (rows.isEmpty) return;
     try {
-      final encoded = jsonEncode(<String, dynamic>{
-        'rows': <String, dynamic>{
-          for (final entry in rows.entries)
-            entry.key: entry.value.map((item) => item.toJson()).toList(),
-        },
-      });
+      // The encoder calls each item's toJson while walking its shelf.
+      // Avoid retaining a second catalogue of serialized rows in memory.
+      final encoded = jsonEncode(<String, dynamic>{'rows': rows});
       final storage = ref.read(storageServiceProvider);
       final key = _snapshotKey(packageName);
       try {

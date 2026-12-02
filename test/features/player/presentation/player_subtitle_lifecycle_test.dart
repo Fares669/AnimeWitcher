@@ -356,6 +356,101 @@ void main() {
     }
   });
 
+  testWidgets('repeat source switches retain the single subtitle publication', (
+    tester,
+  ) async {
+    const url = 'https://video.test/original.mp4';
+    final subtitle = SubtitleFile(
+      url: 'https://caption.test/only.vtt',
+      label: 'Arabic',
+      lang: 'ar',
+    );
+    final rows = [subtitle];
+    final player = await start(subtitles: rows);
+    Future<void> reopen(List<SubtitleFile> input) async {
+      player.value = player.value.copyWith(position: Duration.zero);
+      expect(
+        await controller.switchToSource(
+          StreamResult(url: url, source: 'Selected', subtitles: input),
+        ),
+        isTrue,
+      );
+    }
+
+    ProviderSubscription<List<SubtitleFile>>? watch;
+    try {
+      // Ordinary startup retains the same one-shot cost. Warm via the actual
+      // source switch path before counting like-for-like reopen publications.
+      expect(container.read(playerControllerProvider).externalSubtitles, [
+        subtitle,
+      ]);
+      await reopen(rows);
+      final previous = container
+          .read(playerControllerProvider)
+          .externalSubtitles;
+      final opens = player.opens.length;
+      var updates = 0;
+      watch = container.listen(
+        playerControllerProvider.select((value) => value.externalSubtitles),
+        (_, _) => updates++,
+      );
+      for (var i = 0; i < 24; i++) {
+        await reopen(i.isEven ? rows : [subtitle]);
+        expect(container.read(playerControllerProvider).externalSubtitles, [
+          subtitle,
+        ]);
+      }
+      expect(player.opens.length, opens + 24);
+      debugPrintSynchronously(
+        'PLAYBACK_RESUME04_SINGLE_SUBTITLE_PUBLICATIONS $updates',
+      );
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME04_BASELINE');
+      expect(updates, stock ? 24 : 0);
+      watch.close();
+      watch = null;
+
+      // Replace the same URL with a new label/language, resize the original
+      // caller-owned list in both directions, and finally empty it.
+      final revised = SubtitleFile(
+        url: subtitle.url,
+        label: 'Revised',
+        lang: 'en',
+      );
+      rows[0] = revised;
+      await reopen(rows);
+      expect(
+        container.read(playerControllerProvider).externalSubtitles.single,
+        same(revised),
+      );
+      expect(previous.single, same(subtitle));
+      final extra = SubtitleFile(
+        url: 'https://caption.test/extra.srt',
+        label: 'Extra',
+      );
+      rows.add(extra);
+      await reopen(rows);
+      expect(container.read(playerControllerProvider).externalSubtitles, [
+        revised,
+        extra,
+      ]);
+      rows.removeLast();
+      await reopen(rows);
+      expect(container.read(playerControllerProvider).externalSubtitles, [
+        revised,
+      ]);
+      rows.clear();
+      await reopen(rows);
+      expect(
+        container.read(playerControllerProvider).externalSubtitles,
+        isEmpty,
+      );
+      expect(previous.single, same(subtitle));
+    } finally {
+      watch?.close();
+      controller.disposeController(player: player);
+    }
+  });
+
   testWidgets('audio failover keeps rendition order and source', (
     tester,
   ) async {

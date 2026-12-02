@@ -592,6 +592,22 @@ class _AccountImageCropPainter extends CustomPainter {
   final bool isCircle;
   final Color accentColor;
 
+  // Canvas records each paint synchronously. Reuse the stroke/handle styles
+  // across crop frames; set the current theme colour just before drawing.
+  static final _dimmingPaint = Paint()
+    ..color = Colors.black.withValues(alpha: 0.68);
+  static final _gridPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.38)
+    ..strokeWidth = 1;
+  static final _borderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3;
+  static final _circleHandlePaint = Paint();
+  static final _cornerHandlePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 5
+    ..strokeCap = StrokeCap.square;
+
   @override
   void paint(Canvas canvas, Size size) {
     final cropMask = isCircle
@@ -603,7 +619,7 @@ class _AccountImageCropPainter extends CustomPainter {
     canvas.drawDRRect(
       RRect.fromRectAndRadius(Offset.zero & size, Radius.zero),
       cropMask,
-      Paint()..color = Colors.black.withValues(alpha: 0.68),
+      _dimmingPaint,
     );
 
     canvas.save();
@@ -612,31 +628,25 @@ class _AccountImageCropPainter extends CustomPainter {
     } else {
       canvas.clipRect(cropRect);
     }
-    final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.38)
-      ..strokeWidth = 1;
     for (var index = 1; index < 3; index++) {
       final fraction = index / 3;
       canvas.drawLine(
         Offset(cropRect.left + cropRect.width * fraction, cropRect.top),
         Offset(cropRect.left + cropRect.width * fraction, cropRect.bottom),
-        gridPaint,
+        _gridPaint,
       );
       canvas.drawLine(
         Offset(cropRect.left, cropRect.top + cropRect.height * fraction),
         Offset(cropRect.right, cropRect.top + cropRect.height * fraction),
-        gridPaint,
+        _gridPaint,
       );
     }
     canvas.restore();
 
-    final borderPaint = Paint()
-      ..color = accentColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3;
+    final borderPaint = _borderPaint..color = accentColor;
     if (isCircle) {
       canvas.drawOval(cropRect, borderPaint);
-      final handlePaint = Paint()..color = accentColor;
+      final handlePaint = _circleHandlePaint..color = accentColor;
       for (final point in <Offset>[
         Offset(cropRect.center.dx, cropRect.top),
         Offset(cropRect.right, cropRect.center.dy),
@@ -647,17 +657,16 @@ class _AccountImageCropPainter extends CustomPainter {
       }
     } else {
       canvas.drawRect(cropRect, borderPaint);
-      _drawCornerHandles(canvas, cropRect, borderPaint);
+      _drawCornerHandles(
+        canvas,
+        cropRect,
+        _cornerHandlePaint..color = accentColor,
+      );
     }
   }
 
-  void _drawCornerHandles(Canvas canvas, Rect rect, Paint paint) {
+  void _drawCornerHandles(Canvas canvas, Rect rect, Paint handlePaint) {
     const length = 20.0;
-    final handlePaint = Paint()
-      ..color = paint.color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5
-      ..strokeCap = StrokeCap.square;
     canvas
       ..drawLine(
         rect.topLeft,

@@ -22,7 +22,7 @@ const Key kNextAiringChipKey = Key('next-airing-chip');
 ///
 /// Arabic counts in more than two forms — one thing, two things, a few, many
 /// — so the unit is chosen by the count rather than by adding an 's'.
-String formatNextAiringWait(BuildContext context, Duration remaining) {
+String formatNextAiringWait(Duration remaining) {
   if (remaining <= Duration.zero) {
     return 'الآن';
   }
@@ -74,7 +74,7 @@ class NextAiringChip extends StatefulWidget {
 
 class _NextAiringChipState extends State<NextAiringChip> {
   Timer? _timer;
-  late Duration _remaining;
+  String? _visibleWait;
 
   DateTime get _airingDate => DateTime.fromMillisecondsSinceEpoch(
     widget.nextAiring.unixTime * 1000,
@@ -98,27 +98,30 @@ class _NextAiringChipState extends State<NextAiringChip> {
     return difference.isNegative ? Duration.zero : difference;
   }
 
+  static String? _waitFor(Duration remaining) =>
+      remaining == Duration.zero ? null : formatNextAiringWait(remaining);
+
   void _start() {
     _timer?.cancel();
-    _remaining = _calculateRemaining();
-    if (_remaining == Duration.zero) return;
+    final remaining = _calculateRemaining();
+    _visibleWait = _waitFor(remaining);
+    _schedule(remaining);
+  }
 
-    // A line that says "six days" has nothing to show a second later. It is
-    // read once a minute, and only in the last minute is there a second hand
-    // worth following.
-    void schedule() {
-      final interval = _remaining.inMinutes >= 1
-          ? const Duration(seconds: 30)
-          : const Duration(seconds: 1);
-      _timer = Timer(interval, () {
-        if (!mounted) return;
-        setState(() => _remaining = _calculateRemaining());
-        if (_remaining == Duration.zero) return;
-        schedule();
-      });
-    }
-
-    schedule();
+  void _schedule(Duration remaining) {
+    if (remaining == Duration.zero) return;
+    final interval = remaining.inMinutes >= 1
+        ? const Duration(seconds: 30)
+        : const Duration(seconds: 1);
+    _timer = Timer(interval, () {
+      if (!mounted) return;
+      final remaining = _calculateRemaining();
+      final wait = _waitFor(remaining);
+      // Keep polling on the same cadence for the release transition, but
+      // don't rebuild the glass chip for a label that hasn't changed.
+      if (wait != _visibleWait) setState(() => _visibleWait = wait);
+      _schedule(remaining);
+    });
   }
 
   @override
@@ -132,12 +135,12 @@ class _NextAiringChipState extends State<NextAiringChip> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    final wait = formatNextAiringWait(context, _remaining);
+    final wait = _visibleWait;
 
     // The episode number is left out: the catalog does not always carry one
     // for the episode still to come, and "الحلقة 0" is worse than saying
     // plainly that the next one is on its way.
-    final label = _remaining == Duration.zero
+    final label = wait == null
         ? appText(
             context,
             english: 'Next episode is out',

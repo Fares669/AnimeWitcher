@@ -77,6 +77,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+  test('sorted and shuffled chapter boundaries are consumed once', () {
+    for (final singleFirst in [false, true]) {
+      final expected = MangaWebtoonDoubleLayout(
+        pageCount: 12,
+        singleFirst: singleFirst,
+        dividerPages: const [0, 3, 7],
+      );
+      for (final boundaries in [
+        [-1, 0, 0, 3, 3, 7, 7, 12, 15],
+        [12, 7, 3, -1, 7, 0, 3, 0, 15],
+      ]) {
+        var reads = 0;
+        Iterable<int> seamSource() sync* {
+          reads++;
+          yield* boundaries;
+        }
+
+        final layout = MangaWebtoonDoubleLayout(
+          pageCount: 12,
+          singleFirst: singleFirst,
+          dividerPages: seamSource(),
+        );
+        expect(reads, 1);
+        expect(layout.rowCount, expected.rowCount);
+        for (var row = 0; row < layout.rowCount; row++) {
+          expect(layout.rowAt(row), expected.rowAt(row));
+        }
+        for (var page = 0; page < 12; page++) {
+          expect(layout.rowForPage(page), expected.rowForPage(page));
+        }
+      }
+    }
+  });
+
   test('paired Webtoon section math keeps every old row and resume anchor', () {
     for (final pageCount in [0, 1, 2, 3, 8, 24, 155, 2400]) {
       for (final singleFirst in [false, true]) {

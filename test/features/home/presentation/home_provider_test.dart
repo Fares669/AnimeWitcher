@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
@@ -414,6 +415,82 @@ void main() {
       contains('"year":2026'),
     );
   });
+
+  test(
+    'Home snapshot keeps exact legacy JSON and warm restored rows',
+    () async {
+      final source = _DeferredHomeSource();
+      final storage = _SnapshotCountingStorage();
+      ProviderContainer makeContainer(AnimeWitcherProvider active) =>
+          ProviderContainer(
+            overrides: [
+              activeProviderProvider.overrideWithValue(active),
+              extensionManagerProvider.overrideWith(_EmptyManager.new),
+              storageServiceProvider.overrideWithValue(storage),
+            ],
+          );
+      final rows = <String, List<MultimediaItem>>{
+        'الحلقات الجديدة': List.unmodifiable([
+          MultimediaItem(
+            title: 'جديد "新" 🎬',
+            url: 'https://example.test/first?from=%2F',
+            posterUrl: 'https://example.test/poster.png',
+            year: 2026,
+            syncData: {'external': 'fixture', 'اسم': 'اسم آخر'},
+            tags: ['خيال', '冒険'],
+            cast: [
+              Actor(
+                name: 'الممثل',
+                voiceActor: Actor(name: 'الصوت'),
+              ),
+            ],
+            nextAiring: NextAiring(episode: 12, unixTime: 1750000000),
+            publishedAt: DateTime.utc(2025, 5, 5),
+          ),
+        ]),
+        'قسم فارغ': const [],
+        'اختيارات': [
+          MultimediaItem(
+            title: 'ترشيح',
+            url: 'https://example.test/second',
+            posterUrl: '',
+            score: 7.5,
+          ),
+        ],
+      };
+      final legacy = jsonEncode(<String, dynamic>{
+        'rows': <String, dynamic>{
+          for (final entry in rows.entries)
+            entry.key: entry.value.map((item) => item.toJson()).toList(),
+        },
+      });
+
+      final initial = makeContainer(source);
+      addTearDown(initial.dispose);
+      initial.listen(homeDataProvider, (_, _) {});
+      source.home.complete(rows);
+      await _flush();
+      final key = 'home_snapshot_${source.packageName}';
+      expect(storage.getString(key), legacy);
+      expect(storage.snapshotWrites, 1);
+
+      // Re-open with the same storage and a provider whose network page has
+      // not returned. Persisted shelf order and rich card data are still ready.
+      final waiting = _DeferredHomeSource();
+      final restarted = makeContainer(waiting);
+      addTearDown(restarted.dispose);
+      final restored = restarted.read(homeDataProvider) as HomeSuccess;
+      expect(restored.data.keys, orderedEquals(rows.keys));
+      expect(restored.data['قسم فارغ'], isEmpty);
+      final card = restored.data['الحلقات الجديدة']!.single;
+      expect(card.title, rows.values.first.single.title);
+      expect(card.syncData, rows.values.first.single.syncData);
+      expect(card.cast!.single.voiceActor!.name, 'الصوت');
+      expect(card.nextAiring!.episode, 12);
+      expect(restored.data['اختيارات']!.single.score, 7.5);
+      expect(storage.snapshotWrites, 1);
+    },
+  );
 
   test('empty Home news does not publish an identical visible state', () async {
     final source = _SteppedNewsSource();
