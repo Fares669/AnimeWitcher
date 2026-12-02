@@ -82,6 +82,18 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   Timer? _autoScrollTimer;
   Timer? _flashTimer;
   bool _controlsVisible = true;
+  ({
+    ({
+      String mangaTitle,
+      String chapterName,
+      Color background,
+      Color foreground,
+      Color secondaryForeground,
+    })
+    key,
+    Widget contents,
+  })?
+  _topChromeProjection;
   bool _readerScrolling = false;
   int _scrollStateGeneration = 0;
   bool _tapBeganWhileScrolling = false;
@@ -1378,7 +1390,6 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// the chapter list and refresh in another, clear of the window's own
   /// buttons in whichever corner they are.
   Widget _topBar(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final top = MediaQuery.paddingOf(context).top + 8;
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 300),
@@ -1389,89 +1400,107 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       child: AnimatedOpacity(
         duration: const Duration(milliseconds: 200),
         opacity: _controlsVisible ? 1 : 0,
-        child: IconTheme(
-          data: IconThemeData(color: colors.onSurface),
-          child: Row(
-            key: const ValueKey<String>('manga-reader-top-bar'),
-            // The title on the left with its back arrow, the tools on the
-            // right, in every language: the arrow points the way it leads.
-            textDirection: TextDirection.ltr,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Flexible(
-                child: Row(
-                  textDirection: TextDirection.ltr,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    AppBackButton(
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      color: colors.onSurface,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: _pill(
-                        context,
-                        key: const ValueKey<String>('manga-reader-top-chrome'),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 7,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                widget.manga.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: colors.onSurface,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                _controller.currentChapter.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: colors.onSurfaceVariant,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              _pill(
-                context,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    IconButton(
-                      tooltip: 'Chapters',
-                      onPressed: _showChapterList,
-                      icon: const Icon(Icons.format_list_numbered_rounded),
-                    ),
-                    IconButton(
-                      tooltip: 'Refresh',
-                      onPressed: _controller.load,
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+        child: _topChrome(context),
       ),
     );
+  }
+
+  /// Page-number ticks update the slider and fade/position above, but do
+  /// not change this subtree. Its buttons still read the live controller.
+  Widget _topChrome(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final key = (
+      mangaTitle: widget.manga.title,
+      chapterName: _controller.currentChapter.name,
+      background: colors.surfaceContainerLow,
+      foreground: colors.onSurface,
+      secondaryForeground: colors.onSurfaceVariant,
+    );
+    final cached = _topChromeProjection;
+    if (cached != null && cached.key == key) return cached.contents;
+    final contents = IconTheme(
+      data: IconThemeData(color: colors.onSurface),
+      child: Row(
+        key: const ValueKey<String>('manga-reader-top-bar'),
+        // The title on the left with its back arrow, the tools on the
+        // right, in every language: the arrow points the way it leads.
+        textDirection: TextDirection.ltr,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Flexible(
+            child: Row(
+              textDirection: TextDirection.ltr,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                AppBackButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  color: colors.onSurface,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: _pill(
+                    context,
+                    key: const ValueKey<String>('manga-reader-top-chrome'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 7,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            key.mangaTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.onSurface,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            key.chapterName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.onSurfaceVariant,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          _pill(
+            context,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IconButton(
+                  tooltip: 'Chapters',
+                  onPressed: _showChapterList,
+                  icon: const Icon(Icons.format_list_numbered_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Refresh',
+                  onPressed: _controller.load,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    _topChromeProjection = (key: key, contents: contents);
+    return contents;
   }
 
   /// The bars' colours, from the theme rather than a fixed black, so they

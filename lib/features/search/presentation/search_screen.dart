@@ -42,6 +42,32 @@ import 'widgets/search_instant_results.dart';
 import 'widgets/phone_suggestion_box.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 
+// Selection order is visible in the chips and in the provider payload.
+bool _sameOrderedFilters(ProviderSearchFilters a, ProviderSearchFilters b) {
+  bool sameValues(Set<String> first, Set<String> second) {
+    if (identical(first, second)) return true;
+    if (first.length != second.length) return false;
+    final next = second.iterator;
+    for (final value in first) {
+      if (!next.moveNext() || next.current != value) return false;
+    }
+    return true;
+  }
+
+  return a.sort == b.sort &&
+      sameValues(a.statuses, b.statuses) &&
+      sameValues(a.types, b.types) &&
+      sameValues(a.ageRatings, b.ageRatings) &&
+      sameValues(a.countries, b.countries) &&
+      sameValues(a.years, b.years) &&
+      sameValues(a.seasons, b.seasons) &&
+      sameValues(a.genres, b.genres) &&
+      sameValues(a.tags, b.tags) &&
+      sameValues(a.studios, b.studios) &&
+      sameValues(a.sources, b.sources) &&
+      sameValues(a.versions, b.versions);
+}
+
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
 
@@ -277,9 +303,30 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         )) {
       return;
     }
+    if (appliedDomain == initialDomain &&
+        appliedDomain == ref.read(searchDomainProvider) &&
+        appliedDomain.capabilities.showFilter &&
+        _canReuseFilterResults(selected)) {
+      return;
+    }
     if (pickedDomain != null) _selectSearchDomain(pickedDomain!);
     _resetResultsScrollPosition();
     ref.read(searchProviderFiltersProvider.notifier).set(selected);
+  }
+
+  bool _canReuseFilterResults(ProviderSearchFilters selected) {
+    final committedQuery = ref.read(searchQueryProvider).trim();
+    if (_controller.text.trim() != committedQuery) return false;
+    final suggestion = ref.read(searchSuggestionControllerProvider);
+    final suggestionQuery = suggestion.query.trim();
+    if (suggestion.isLoading ||
+        (suggestionQuery.length >= 2 && suggestionQuery != committedQuery)) {
+      return false;
+    }
+    return ref
+            .read(searchPagedResultsProvider.notifier)
+            .canKeepCommittedResultsOnFilterApply &&
+        _sameOrderedFilters(ref.read(searchProviderFiltersProvider), selected);
   }
 
   void _removeSearchFilter(String group, String value) {

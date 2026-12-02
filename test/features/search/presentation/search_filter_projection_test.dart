@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
@@ -62,6 +63,65 @@ class _LocalAnime extends WitanimeProvider {
   }
 }
 
+const _genreA = 'أكشن تجريبي';
+const _genreB = 'مغامرة تجريبية';
+const _genreC = 'غموض تجريبي';
+
+class _ApplySelection extends ActiveProvider {
+  _ApplySelection(this.initial);
+
+  final AnimeWitcherProvider initial;
+
+  @override
+  AnimeWitcherProvider build() => initial;
+
+  void replace(AnimeWitcherProvider provider) => state = provider;
+}
+
+class _ApplyAnime extends _LocalAnime {
+  final requests = <({int offset, List<String> genres, String query})>[];
+
+  @override
+  Future<ProviderSearchFilterOptions> getSearchFilterOptions() async =>
+      const ProviderSearchFilterOptions(genres: [_genreA, _genreB, _genreC]);
+
+  final rows = [
+    for (var index = 0; index < 72; index++)
+      MultimediaItem(
+        title: 'نتيجة $index',
+        url: 'https://fixture.invalid/title/$index',
+        posterUrl: '',
+      ),
+  ];
+  bool more = false;
+
+  @override
+  Future<List<MultimediaItem>> search(
+    String query, {
+    CancelToken? cancelToken,
+  }) async => rows.take(3).toList(growable: false);
+
+  @override
+  Future<ProviderMediaPage> searchPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) async {
+    requests.add((
+      offset: offset,
+      genres: filters.genres.toList(),
+      query: query,
+    ));
+    final pending = holdNextPage;
+    holdNextPage = null;
+    return pending == null
+        ? ProviderMediaPage(items: rows, nextOffset: 72, hasMore: more)
+        : await pending.future;
+  }
+}
+
 class _LocalManga extends _LocalAnime {
   final availableOptions = Completer<ProviderSearchFilterOptions>();
   int mangaOptionsLoads = 0;
@@ -96,6 +156,196 @@ class _Extensions extends ExtensionManager {
 }
 
 void main() {
+  testWidgets(
+    'unchanged healthy Arabic filter Apply retains the committed grid',
+    (tester) async {
+      final oldPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(() {
+        tester.view.reset();
+        debugDefaultTargetPlatformOverride = oldPlatform;
+      });
+      final anime = _ApplyAnime();
+      final selection = _ApplySelection(anime);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+          extensionManagerProvider.overrideWith(() => _Extensions([anime])),
+          activeProviderProvider.overrideWith(() => selection),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container
+          .read(searchProviderFiltersProvider.notifier)
+          .set(
+            const ProviderSearchFilters(
+              genres: {_genreA, _genreB},
+              sort: 'name_asc',
+            ),
+          );
+      final router = GoRouter(
+        routes: [GoRoute(path: '/', builder: (_, _) => const SearchScreen())],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(anime.requests.single.genres, [_genreA, _genreB]);
+      final controller = tester
+          .widgetList<CustomScrollView>(find.byType(CustomScrollView))
+          .singleWhere((view) => view.controller != null)
+          .controller!;
+      expect(controller.position.maxScrollExtent, greaterThan(1500));
+      const startingScroll = 720.0;
+      controller.jumpTo(startingScroll);
+      await tester.pumpAndSettle();
+      final filter = find.byTooltip('الفلاتر');
+      final button = find.byKey(const ValueKey('filterApply'));
+      final dialog = find.byType(ProviderSearchFilterDialog);
+
+      Future<void> fixedFrames() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pump();
+      }
+
+      Future<void> open() async {
+        await tester.tap(filter);
+        await fixedFrames();
+        expect(dialog, findsOneWidget);
+      }
+
+      Future<void> apply() async {
+        await tester.tap(button);
+        await fixedFrames();
+        expect(dialog, findsNothing);
+      }
+
+      Future<void> toggle(String label) async {
+        final chip = find.descendant(
+          of: find.byKey(const ValueKey('filterCard-genres')),
+          matching: find.text(label),
+        );
+        await tester.ensureVisible(chip);
+        await tester.pump();
+        await tester.tap(chip);
+        await tester.pump();
+      }
+
+      final baseline = anime.requests.length;
+      final initialResults = container.read(searchPagedResultsProvider);
+      for (var tap = 0; tap < 6; tap++) {
+        await open();
+        await apply();
+      }
+      final duplicateRequests = anime.requests.length - baseline;
+      final retainedScroll = controller.offset;
+      const stock = bool.fromEnvironment('NAV0782_STOCK');
+      debugPrint(
+        'NAV0782 healthy_unchanged_requests=$duplicateRequests scroll_before=$startingScroll scroll_after=$retainedScroll',
+      );
+      expect(duplicateRequests, stock ? 6 : 0);
+      expect(retainedScroll, stock ? 0.0 : startingScroll);
+      if (!stock) {
+        expect(
+          container.read(searchPagedResultsProvider),
+          same(initialResults),
+        );
+      }
+
+      // Same membership but a new selected order is a real wire/UI change.
+      final beforeOrder = anime.requests.length;
+      await open();
+      await toggle(_genreA);
+      await toggle(_genreA);
+      await apply();
+      expect(anime.requests.length, beforeOrder + 1);
+      expect(anime.requests.last.genres, [_genreB, _genreA]);
+      expect(controller.offset, 0.0);
+
+      // Failing a real filter change keeps the old visible posters and clears
+      // the UI error string. This is not a healthy successful request.
+      final heldFirst = Completer<ProviderMediaPage>();
+      anime.holdNextPage = heldFirst;
+      await open();
+      await toggle(_genreC);
+      await apply();
+      expect(anime.requests.last.genres, [_genreB, _genreA, _genreC]);
+      heldFirst.completeError(StateError('held first page failed'));
+      await tester.pumpAndSettle();
+      final stale = container.read(searchPagedResultsProvider);
+      expect(stale.errorMessage, isNull);
+      expect(stale.results.single.results, same(anime.rows));
+      final beforeRetry = anime.requests.length;
+      anime.more = true;
+      await open();
+      await apply();
+      expect(anime.requests.length, beforeRetry + 1);
+      expect(anime.requests.last.offset, 0);
+      expect(anime.requests.last.genres, [_genreB, _genreA, _genreC]);
+
+      // An append's transient error is also deliberately not a reusable page.
+      final heldMore = Completer<ProviderMediaPage>();
+      anime.holdNextPage = heldMore;
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await fixedFrames();
+      expect(anime.requests.last.offset, 72);
+      heldMore.completeError(StateError('held append failed'));
+      await tester.pumpAndSettle();
+      final beforeAppendRetry = anime.requests.length;
+      anime.more = false;
+      await open();
+      await apply();
+      expect(anime.requests.length, beforeAppendRetry + 1);
+      expect(anime.requests.last.offset, 0);
+
+      // An unsubmitted raw input owns the instant panel, not the committed
+      // result projection. Apply still follows the prior path in this case.
+      final text = find.byType(TextField).first;
+      await tester.enterText(text, 'عنوان غير مرسل');
+      await fixedFrames();
+      final suggestions = container.read(searchSuggestionControllerProvider);
+      expect(suggestions.query, 'عنوان غير مرسل');
+      expect(suggestions.hasResults, isTrue);
+      expect(container.read(searchQueryProvider), '');
+      final beforeTyping = anime.requests.length;
+      await open();
+      await apply();
+      expect(anime.requests.length, beforeTyping + 1);
+      expect(anime.requests.last.query, '');
+      expect(tester.widget<TextField>(text).controller!.text, 'عنوان غير مرسل');
+      // A replacement may carry the same package name. Its old results
+      // still cannot make an otherwise unchanged filter Apply reusable.
+      await tester.enterText(text, '');
+      await fixedFrames();
+      final replacement = _ApplyAnime();
+      expect(replacement.packageName, anime.packageName);
+      await open();
+      selection.replace(replacement);
+      await fixedFrames();
+      expect(replacement.requests, isEmpty);
+      await apply();
+      expect(replacement.requests.single.offset, 0);
+      expect(replacement.requests.single.genres, [_genreB, _genreA, _genreC]);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'phone filter selections keep the AppBar and badge when unchanged',
     (tester) async {

@@ -208,6 +208,20 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   ProviderSearchFilters _filters = const ProviderSearchFilters();
   Future<void>? _scheduledReload;
   CancelToken? _nativePage;
+  WeakReference<AnimeWitcherProvider>? _settledCommittedProvider;
+
+  /// A failed reply can leave cards visible with no UI error. Only reuse
+  /// results from the current catalog that stayed healthy since page zero.
+  bool get canKeepCommittedResultsOnFilterApply {
+    final settled = _settledCommittedProvider?.target;
+    return settled != null &&
+        _scheduledReload == null &&
+        !state.isLoading &&
+        !state.isLoadingMore &&
+        state.errorMessage == null &&
+        state.results.any((entry) => entry.results.isNotEmpty) &&
+        identical(settled, _provider());
+  }
 
   @override
   SearchAggregateState build() {
@@ -444,6 +458,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     // the selected ones in the same turn. Invalidate old results immediately
     // but start the first page only after those inputs have settled.
     final generation = ++_generation;
+    _settledCommittedProvider = null;
     _cancelNativePage();
     _mediaIndex.reset();
     _characterIndex.reset();
@@ -505,6 +520,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
 
       final page = await _loadCommittedPage(provider, 0, requestDomain);
       if (!_isCurrent(generation, requestDomain)) return;
+      _settledCommittedProvider = WeakReference(provider);
       state = SearchAggregateState(
         results: page.items.isEmpty
             ? const <ProviderSearchResult>[]
@@ -581,6 +597,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
         _mediaPageKey,
         hasMore: page.hasMore,
       );
+      if (!identical(_settledCommittedProvider?.target, provider)) {
+        _settledCommittedProvider = null;
+      }
       state = SearchAggregateState(
         results: merged.isEmpty
             ? const <ProviderSearchResult>[]
@@ -599,6 +618,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     } catch (e) {
       if (_isCurrent(generation, requestDomain)) {
         debugPrint('[SEARCH PAGE] load more failed: $e');
+        _settledCommittedProvider = null;
         state = state.copyWith(isLoadingMore: false);
       }
     }
