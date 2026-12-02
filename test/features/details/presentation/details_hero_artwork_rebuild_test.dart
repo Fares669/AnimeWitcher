@@ -84,6 +84,10 @@ class _DeferredArtwork extends ArtworkFallbackService {
   String? cachedBanner(int malId) => null;
 
   @override
+  String? cachedAnimeResolution(int malId, {required bool preferBanner}) =>
+      preferBanner ? '' : resolved[malId];
+
+  @override
   bool hasResolvedTitle(String title) => false;
 
   @override

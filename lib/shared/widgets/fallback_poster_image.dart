@@ -346,24 +346,18 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       _fallbackUrl = cached;
       return;
     }
-    if (widget.preferBanner) {
-      if (malId != null && malId > 0 && service.hasResolvedBanner(malId)) {
-        cached = service.cachedBanner(malId);
-        _lookedUp = true;
-      }
-      if (cached == null || cached.isEmpty) return;
-      _fallbackUrl = cached;
-      return;
+    if (malId != null && malId > 0) {
+      cached = service.cachedAnimeResolution(
+        malId,
+        preferBanner: widget.preferBanner,
+      );
     }
-    if (malId != null && malId > 0 && service.hasResolved(malId)) {
-      cached = service.cached(malId);
-      _lookedUp = true;
-    } else if (title.isNotEmpty) {
+    if (cached == null && !widget.preferBanner && title.isNotEmpty) {
       cached = service.cachedTitleResolution(title);
-      if (cached != null) _lookedUp = true;
     }
-    if (cached == null || cached.isEmpty) return;
-    _fallbackUrl = cached;
+    if (cached == null) return;
+    _lookedUp = true;
+    if (cached.isNotEmpty) _fallbackUrl = cached;
   }
 
   /// Starts the lookup without waiting for a load to fail, when there is

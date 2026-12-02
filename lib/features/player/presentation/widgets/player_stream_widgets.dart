@@ -1213,6 +1213,72 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     return visualIntervals;
   }
 
+  _SeekTrackLayers? _lastTrackLayers;
+
+  _SeekTrackLayers _trackLayers(
+    List<_TrackInterval> intervals,
+    _TrackMotion motion,
+    int hoveredIndex,
+    Color accent,
+  ) {
+    final previous = _lastTrackLayers;
+    // Moving the marker inside one interval does not change any track layer.
+    // The same cached extent still reads live positions from its signals.
+    if (previous != null &&
+        previous.extent.motion == motion &&
+        identical(previous.intervals, intervals) &&
+        previous.hoveredIndex == hoveredIndex &&
+        previous.accent == accent) {
+      return previous;
+    }
+
+    final extent = previous != null && previous.extent.motion == motion
+        ? previous.extent
+        : _TrackExtentCache(motion);
+    double height(int i) => i == hoveredIndex ? 7.0 : 5.0;
+    final children = [
+      for (var i = 0; i < intervals.length; i++)
+        _buildIntervalBackground(intervals[i], height(i)),
+      for (final buffered in const [true, false])
+        for (var i = 0; i < intervals.length; i++)
+          _buildIntervalFill(
+            intervals[i],
+            extent,
+            height(i),
+            accent,
+            buffered: buffered,
+          ),
+    ];
+    return _lastTrackLayers = (
+      extent: extent,
+      intervals: intervals,
+      hoveredIndex: hoveredIndex,
+      accent: accent,
+      children: children,
+    );
+  }
+
+  Widget _buildIntervalBackground(_TrackInterval interval, double height) =>
+      Positioned(
+        left: interval.start,
+        width: interval.end - interval.start,
+        child: Align(
+          alignment: Alignment.center,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+            height: height,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4.0),
+              color: interval.isSkipSegment
+                  ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
+                  : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
+            ),
+          ),
+        ),
+      );
+
   ({int second, Text child})? _tooltipLabel;
 
   Text _tooltipTime(double ms) {
@@ -1317,20 +1383,20 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final trackWidth = constraints.maxWidth;
-            final extent = _TrackExtentCache(widget.motion(trackWidth));
-            final progressWidth = extent.value(buffered: false);
-
             final visualIntervals = _visualIntervals(trackWidth);
-
-            // Precompute heights for each interval depending on hover position
-            final List<double> intervalHeights = [];
-            for (final interval in visualIntervals) {
-              final bool isIntervalHovered =
-                  (_isTrackHovered || _isDragging) &&
-                  _hoverX >= interval.start &&
-                  _hoverX <= interval.end;
-              intervalHeights.add(isIntervalHovered ? 7.0 : 5.0);
-            }
+            final hoveredIntervalIndex = _isTrackHovered || _isDragging
+                ? visualIntervals.indexWhere(
+                    (interval) =>
+                        _hoverX >= interval.start && _hoverX <= interval.end,
+                  )
+                : -1;
+            final layers = _trackLayers(
+              visualIntervals,
+              widget.motion(trackWidth),
+              hoveredIntervalIndex,
+              Theme.of(context).colorScheme.primary,
+            );
+            final extent = layers.extent;
 
             // Thumb grows (but stays a round handle) while hovering anywhere
             // on the track or actively dragging — always visible at rest so
@@ -1439,56 +1505,14 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     alignment: Alignment.centerLeft,
                     clipBehavior: Clip.none,
                     children: [
-                      // 1. Track Background segments
-                      for (int i = 0; i < visualIntervals.length; i++)
-                        Positioned(
-                          left: visualIntervals[i].start,
-                          width:
-                              visualIntervals[i].end - visualIntervals[i].start,
-                          child: Align(
-                            alignment: Alignment.center,
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 150),
-                              curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-                              height: intervalHeights[i],
-                              width: double.infinity,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(4.0),
-                                color: visualIntervals[i].isSkipSegment
-                                    ? HotstarPlayerStyle.skipSegment.withValues(
-                                        alpha: 0.35,
-                                      )
-                                    : const Color(
-                                        0x4DCFDEF6,
-                                      ), // rgba(207, 222, 246, 0.30)
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // These fills keep their layout. Only their clip changes
-                      // on a position/buffer event.
-                      for (final buffered in const [true, false])
-                        for (var i = 0; i < visualIntervals.length; i++)
-                          _buildIntervalFill(
-                            visualIntervals[i],
-                            extent,
-                            intervalHeights[i],
-                            buffered: buffered,
-                          ),
+                      ...layers.children,
 
                       // 3.5 Hover Vertical Line (only when hovered and not dragging)
                       if (_isTrackHovered && !_isDragging)
                         (() {
-                          final int hoveredIntervalIndex = visualIntervals
-                              .indexWhere(
-                                (interval) =>
-                                    _hoverX >= interval.start &&
-                                    _hoverX <= interval.end,
-                              );
-                          final double height = hoveredIntervalIndex != -1
-                              ? intervalHeights[hoveredIntervalIndex]
-                              : 8.0;
+                          final height = hoveredIntervalIndex == -1
+                              ? 8.0
+                              : 7.0;
 
                           return Positioned(
                             left: _hoverX,
@@ -1511,7 +1535,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         (() {
                           final double tooltipPositionX =
                               (_isDragging && _hoverX == 0.0)
-                              ? progressWidth
+                              ? extent.value(buffered: false)
                               : _hoverX;
 
                           return Positioned(
@@ -1600,7 +1624,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   Widget _buildIntervalFill(
     _TrackInterval interval,
     _TrackExtentCache extent,
-    double height, {
+    double height,
+    Color accent, {
     required bool buffered,
   }) {
     return Positioned(
@@ -1624,7 +1649,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                   ? Colors.white.withValues(alpha: 0.25)
                   : interval.isSkipSegment
                   ? HotstarPlayerStyle.skipSegment
-                  : Theme.of(context).colorScheme.primary,
+                  : accent,
             ),
           ),
         ),
@@ -1632,6 +1657,14 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     );
   }
 }
+
+typedef _SeekTrackLayers = ({
+  _TrackExtentCache extent,
+  List<_TrackInterval> intervals,
+  int hoveredIndex,
+  Color accent,
+  List<Widget> children,
+});
 
 /// Stable seek geometry; its signals change paint, not widget layout.
 typedef _TrackMotion = ({

@@ -111,11 +111,10 @@ class ArtworkFallbackService {
 
   // ---------------------------------------------------------------- caching
 
-  /// Resolved posters, including misses (stored as null) so a title without
-  /// artwork anywhere is not looked up again for every card that shows it.
+  /// Resolved posters, including misses, so a title without artwork is not
+  /// looked up again for every card. An empty string marks a known miss.
   static const int _cacheMax = 600;
-  static final LinkedHashMap<int, String?> _cache =
-      LinkedHashMap<int, String?>();
+  static final _cache = LinkedHashMap<int, String>();
   // An empty string represents a resolved title with no poster. That keeps
   // a warmed title lookup to one normalized key and one map read.
   static final _titleCache = LinkedHashMap<String, String>();
@@ -163,7 +162,7 @@ class ArtworkFallbackService {
       final hits = <String, String>{};
       for (final entry in _cache.entries) {
         final url = entry.value;
-        if (url != null && url.isNotEmpty) hits['${entry.key}'] = url;
+        if (url.isNotEmpty) hits['${entry.key}'] = url;
       }
       for (final entry in _titleCache.entries) {
         final url = entry.value;
@@ -181,7 +180,7 @@ class ArtworkFallbackService {
 
   static void _remember(int malId, String? url) {
     _cache.remove(malId);
-    _cache[malId] = url;
+    _cache[malId] = url ?? '';
     while (_cache.length > _cacheMax) {
       _cache.remove(_cache.keys.first);
     }
@@ -202,19 +201,25 @@ class ArtworkFallbackService {
   /// A banner is a different picture with a different shape, and an entry
   /// that has one may still want a poster looked up, or the other way round.
   /// Static like the others, so the answers outlive one screen.
-  static final Map<int, String?> _bannerCache = <int, String?>{};
+  static final _bannerCache = <int, String>{};
 
   static void _rememberBanner(int malId, String? url) {
     _bannerCache.remove(malId);
-    _bannerCache[malId] = url;
+    _bannerCache[malId] = url ?? '';
     while (_bannerCache.length > _cacheMax) {
       _bannerCache.remove(_bannerCache.keys.first);
     }
   }
 
-  String? cached(int malId) => _cache[malId];
+  String? cached(int malId) => _cachedUrl(_cache[malId]);
 
-  String? cachedBanner(int malId) => _bannerCache[malId];
+  String? cachedBanner(int malId) => _cachedUrl(_bannerCache[malId]);
+
+  static String? _cachedUrl(String? value) => value == '' ? null : value;
+
+  /// A single cache read: null is unresolved, an empty string is a known miss.
+  String? cachedAnimeResolution(int malId, {required bool preferBanner}) =>
+      (preferBanner ? _bannerCache : _cache)[malId];
 
   bool hasResolvedBanner(int malId) => _bannerCache.containsKey(malId);
 
@@ -245,10 +250,10 @@ class ArtworkFallbackService {
 
   Future<String?> posterFor(int malId) {
     if (malId <= 0 || _disposed) return Future<String?>.value();
-    if (_cache.containsKey(malId)) {
-      final value = _cache.remove(malId);
-      _cache[malId] = value; // LRU touch
-      return Future<String?>.value(value);
+    final cached = _cache.remove(malId);
+    if (cached != null) {
+      _cache[malId] = cached; // LRU touch
+      return Future<String?>.value(_cachedUrl(cached));
     }
     final pending = _idFlights.pending(malId);
     if (pending != null) return pending;
@@ -286,10 +291,10 @@ class ArtworkFallbackService {
   /// both costs one request rather than two.
   Future<String?> bannerFor(int malId) {
     if (malId <= 0 || _disposed) return Future<String?>.value();
-    if (_bannerCache.containsKey(malId)) {
-      final value = _bannerCache.remove(malId);
-      _bannerCache[malId] = value; // LRU touch
-      return Future<String?>.value(value);
+    final cached = _bannerCache.remove(malId);
+    if (cached != null) {
+      _bannerCache[malId] = cached; // LRU touch
+      return Future<String?>.value(_cachedUrl(cached));
     }
     final pending = _bannerFlights.pending(malId);
     if (pending != null) return pending;

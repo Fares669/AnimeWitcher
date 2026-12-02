@@ -143,7 +143,15 @@ List<HistoryItem> sortLibrarySearchHistory(
   if (!strictlyLatestFirst) {
     rows.sort((a, b) => b.timestamp.compareTo(a.timestamp));
   }
-  return sortLibraryHistory(rows, sort);
+  // The search owns this list. Keep the two default sorts on tied input
+  // (the sort is not stable), but avoid copying it for the second pass.
+  return switch (sort) {
+    LibrarySort.added =>
+      rows..sort((a, b) => b.timestamp.compareTo(a.timestamp)),
+    LibrarySort.name => sortLibraryHistory(rows, sort),
+    LibrarySort.year =>
+      rows..sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0)),
+  };
 }
 
 /// Search all shelf titles with the same case-insensitive query words.

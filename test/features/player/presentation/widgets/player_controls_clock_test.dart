@@ -398,6 +398,7 @@ Future<void> _mount(
   bool tv = false,
   PlayerPlatformService? platformService,
   LocalizationsDelegate<AppLocalizations>? translations,
+  ValueNotifier<Color>? previewAccent,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
@@ -414,6 +415,21 @@ Future<void> _mount(
   final surface = paintBoundaryKey == null
       ? controls
       : RepaintBoundary(key: paintBoundaryKey, child: controls);
+  final themedSurface = previewAccent == null
+      ? surface
+      : ValueListenableBuilder<Color>(
+          valueListenable: previewAccent,
+          child: surface,
+          builder: (context, accent, child) {
+            final theme = Theme.of(context);
+            return Theme(
+              data: theme.copyWith(
+                colorScheme: theme.colorScheme.copyWith(primary: accent),
+              ),
+              child: child!,
+            );
+          },
+        );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -433,8 +449,8 @@ Future<void> _mount(
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: rootFocus == null
-              ? surface
-              : Focus(focusNode: rootFocus, child: surface),
+              ? themedSurface
+              : Focus(focusNode: rootFocus, child: themedSurface),
         ),
       ),
     ),
@@ -1378,6 +1394,161 @@ void main() {
     }
   });
 
+  for (final segmented in [false, true]) {
+    testWidgets('seek hover reuses static layers segmented=$segmented', (
+      tester,
+    ) async {
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME09_BASELINE');
+      final source = _FixtureMediaKit()
+        ..tick(3000, durationMs: 120000, bufferMs: 42000);
+      final player = mk.Player(platformPlayer: source);
+      final controller = _Controller(
+        segments: segmented
+            ? [
+                SkipSegment(startTime: 15, endTime: 27, type: SkipType.intro),
+                SkipSegment(
+                  startTime: 31.5,
+                  endTime: 35.8,
+                  type: SkipType.recap,
+                ),
+                SkipSegment(startTime: 100, endTime: 120, type: SkipType.outro),
+              ]
+            : const [],
+      );
+      final pointer = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      final key = GlobalKey();
+      final accent = ValueNotifier(Colors.indigo);
+      final hashes = <String>[];
+      List<Widget> trackLayers() => tester
+          .widget<Stack>(
+            find.descendant(of: _seekBar, matching: find.byType(Stack)),
+          )
+          .children
+          .where((layer) => layer is Positioned && layer.width != null)
+          .toList();
+      int replacements(List<Widget> previous, List<Widget> next) {
+        expect(next.length, previous.length);
+        return [
+          for (var i = 0; i < next.length; i++)
+            if (!identical(previous[i], next[i])) next[i],
+        ].length;
+      }
+
+      Future<void> capture() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        final image = boundary.toImageSync();
+        try {
+          final data = (await tester.runAsync(
+            () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+          ))!;
+          hashes.add(
+            sha256
+                .convert(
+                  data.buffer.asUint8List(
+                    data.offsetInBytes,
+                    data.lengthInBytes,
+                  ),
+                )
+                .toString(),
+          );
+        } finally {
+          image.dispose();
+        }
+      }
+
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          paintBoundaryKey: key,
+          previewAccent: accent,
+        );
+        final controls = find.byType(AnimeWitcherPlayerControls);
+        tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+        await tester.pumpAndSettle();
+        final track = tester.getRect(_seekTrack);
+        Offset at(double ratio) =>
+            Offset(track.left + track.width * ratio, track.center.dy);
+        await pointer.addPointer(location: at(.39));
+        await pointer.moveTo(at(.40));
+        await tester.pumpAndSettle();
+        expect(find.text('0:48'), findsOneWidget);
+        await capture();
+
+        final expectedLayers = segmented ? 18 : 3;
+        var previous = trackLayers();
+        expect(previous.length, expectedLayers);
+        var replaced = 0;
+        for (var i = 1; i <= 24; i++) {
+          await pointer.moveTo(at(.40 + i * .004));
+          await tester.pump();
+          final next = trackLayers();
+          replaced += replacements(previous, next);
+          previous = next;
+        }
+        expect(find.text('0:59'), findsOneWidget);
+        expect(replaced, stock ? expectedLayers * 24 : 0);
+        await capture();
+        expect(hashes[1], isNot(hashes[0]));
+
+        // Reused clips must still paint a changing played/buffered extent.
+        source.tick(28000, bufferMs: 83000);
+        await tester.pumpAndSettle();
+        expect(find.text('0:28 / 2:00'), findsOneWidget);
+        await capture();
+        expect(hashes[2], isNot(hashes[1]));
+
+        // Crossing into another segment updates its animated height. A single
+        // interval stays reused until the pointer actually leaves the track.
+        await pointer.moveTo(at(.18));
+        await tester.pumpAndSettle();
+        expect(find.text('0:21'), findsOneWidget);
+        final crossed = replacements(previous, trackLayers());
+        expect(crossed, segmented || stock ? expectedLayers : 0);
+        previous = trackLayers();
+        await capture();
+
+        accent.value = Colors.orange;
+        await tester.pumpAndSettle();
+        expect(replacements(previous, trackLayers()), expectedLayers);
+        final fill = find.descendant(
+          of: _seekBar,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is ColoredBox && widget.color == Colors.orange,
+          ),
+        );
+        expect(fill, findsWidgets);
+        previous = trackLayers();
+        await capture();
+
+        await pointer.removePointer();
+        await tester.pumpAndSettle();
+        expect(find.text('0:21'), findsNothing);
+        final exited = replacements(previous, trackLayers());
+        expect(exited, expectedLayers);
+        await tester.tapAt(at(.35));
+        await tester.pumpAndSettle();
+        expect(controller.seeks.single.inMilliseconds, closeTo(42000, 3));
+        expect(tester.getRect(_seekTrack), track);
+        expect(tester.takeException(), isNull);
+        await capture();
+        debugPrint(
+          'PLAYBACK_RESUME09 segmented=$segmented replaced=$replaced '
+          'crossed=$crossed exited=$exited rgba=${hashes.join(',')}',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        accent.dispose();
+        await player.dispose();
+      }
+    });
+  }
+
   testWidgets('hidden VideoView clock catches up and switches to MediaKit', (
     tester,
   ) async {
@@ -2049,6 +2220,7 @@ void main() {
   testWidgets('position and buffer invalidate only their played track parts', (
     tester,
   ) async {
+    const stock = bool.fromEnvironment('PLAYBACK_RESUME09_BASELINE');
     final source = _FixtureMediaKit()
       ..tick(3000, durationMs: 120000, bufferMs: 42000);
     final player = mk.Player(platformPlayer: source);
@@ -2073,8 +2245,10 @@ void main() {
       final theme = Theme.of(tester.element(_seekBar)).colorScheme;
 
       Future<({int played, int buffered, int thumb, int frames})> measure(
-        void Function(int) tick,
-      ) async {
+        void Function(int) tick, {
+        List<int>? bufferedCounts,
+        List<String>? frameHashes,
+      }) async {
         final played = <RenderClipRRect>[];
         final buffered = <RenderClipRRect>[];
         final clips = find.descendant(
@@ -2117,12 +2291,33 @@ void main() {
           tick(i);
           await tester.idle();
           playedDirty += played.where((part) => part.debugNeedsPaint).length;
-          bufferedDirty += buffered
-              .where((part) => part.debugNeedsPaint)
-              .length;
+          final dirtyBufferClips =
+              buffered.where((part) => part.debugNeedsPaint).length;
+          bufferedDirty += dirtyBufferClips;
+          bufferedCounts?.add(dirtyBufferClips);
           if (playheadOffset.debugNeedsPaint) thumbDirty++;
           if (tester.binding.hasScheduledFrame) frames++;
           await tester.pump();
+          if (frameHashes != null) {
+            final shot = boundary.toImageSync();
+            try {
+              final bytes = (await tester.runAsync(
+                () => shot.toByteData(format: ui.ImageByteFormat.rawRgba),
+              ))!;
+              frameHashes.add(
+                sha256
+                    .convert(
+                      bytes.buffer.asUint8List(
+                        bytes.offsetInBytes,
+                        bytes.lengthInBytes,
+                      ),
+                    )
+                    .toString(),
+              );
+            } finally {
+              shot.dispose();
+            }
+          }
         }
         return (
           played: playedDirty,
@@ -2183,9 +2378,15 @@ void main() {
       expect(controller.seeks, isEmpty);
 
       // Buffer progress keeps invalidating only its own track during a scrub.
+      final heldBufferCounts = <int>[];
+      final heldBufferHashes = <String>[];
       final scrubBufferWork = await measure(
         (i) => source.tick(46080, bufferMs: 70000 + i * 50),
+        bufferedCounts: heldBufferCounts,
+        frameHashes: heldBufferHashes,
       );
+      expect(heldBufferHashes, hasLength(18));
+      expect(heldBufferHashes.first, isNot(heldBufferHashes.last));
       expect(tester.widget<Text>(labels).data, heldLabel);
       await drag.up();
       await tester.pumpAndSettle();
@@ -2202,9 +2403,19 @@ void main() {
       expect(positionWork, (played: 22, buffered: 0, thumb: 18, frames: 18));
       expect(bufferWork, (played: 0, buffered: 18, thumb: 0, frames: 18));
       expect(scrubWork, (played: 0, buffered: 0, thumb: 0, frames: 0));
-      // After rebuilding for a held scrub, a clip may conservatively
-      // initialize on its first sample before stable widths are suppressed.
-      expect(scrubBufferWork, (played: 0, buffered: 23, thumb: 0, frames: 18));
+      // Stock recreates the clip widgets but retains their RenderObjects.
+      // Their cold clippers conservatively invalidate all six parts on the
+      // first sample. Reuse preserves known widths, so only the moving clip
+      // is dirty for every sample; every changing buffer frame still paints.
+      expect(heldBufferCounts, [stock ? 6 : 1, ...List.filled(17, 1)]);
+      expect(
+        scrubBufferWork,
+        (played: 0, buffered: stock ? 23 : 18, thumb: 0, frames: 18),
+      );
+      debugPrint(
+        'PLAYBACK_RESUME09_HELD buffered=${heldBufferCounts.join(',')} '
+        'rgba=${heldBufferHashes.join(',')}',
+      );
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();

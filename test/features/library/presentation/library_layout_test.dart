@@ -1085,6 +1085,49 @@ void main() {
     expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
   });
 
+  testWidgets('phone: history search keeps exact ties in Latest and Year', (
+    tester,
+  ) async {
+    final history = List<HistoryItem>.unmodifiable([
+      for (var i = 0; i < 347; i++)
+        HistoryItem(
+          item: _item('ذاكرة $i', year: i.isEven ? 2000 + i % 12 : null),
+          timestamp: (i * 193) % 67,
+          position: 3,
+          duration: 100,
+        ),
+    ]);
+    final input = List<HistoryItem>.of(history);
+    final chronology = List<HistoryItem>.of(history)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final latest = List<HistoryItem>.of(chronology)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final year = List<HistoryItem>.of(chronology)
+      ..sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0));
+    await _pump(
+      tester,
+      size: const Size(390, 825),
+      kind: 'anime',
+      history: history,
+    );
+    final field = find.byKey(const ValueKey('library-search'));
+    expect(Directionality.of(tester.element(field)), TextDirection.rtl);
+    await tester.enterText(field, 'ذاكرة');
+    await tester.pump(const Duration(milliseconds: 501));
+    await tester.pump();
+    final grid = find.byKey(const ValueKey('library-grid-anime-search'));
+    List<MultimediaItem> shown() => tester.widget<LibraryItemsGrid>(grid).items;
+    expect(shown(), orderedEquals(latest.map((row) => row.item)));
+    await tester.tap(find.byKey(const ValueKey('library-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'السنة'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 40));
+    await tester.pumpAndSettle();
+    expect(shown(), orderedEquals(year.map((row) => row.item)));
+    expect(history, orderedEquals(input));
+  });
+
   testWidgets('phone: active search follows changed shelf sources and kind', (
     tester,
   ) async {
