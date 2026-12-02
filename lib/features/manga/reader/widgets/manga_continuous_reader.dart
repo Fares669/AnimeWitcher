@@ -220,7 +220,12 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
     _entryDividers = dividers.isEmpty
         ? const {}
         : Map<int, Widget>.of(dividers);
-    return _projectedEntries = key.pageCount >= 128 && !doublePage && !splits
+    // Until a wide image reports its dimensions, split mode still has one
+    // full row per page. Keep long chapters lazy for that entire period.
+    return _projectedEntries =
+        key.pageCount >= 128 &&
+            !doublePage &&
+            (!splits || _wideImageSizes.isEmpty)
         ? _PlainContinuousEntries(key.pageCount, _entryDividers!)
         : _buildEntries();
   }
