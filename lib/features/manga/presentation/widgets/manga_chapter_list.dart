@@ -233,6 +233,33 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   late MangaChapterDownloadIndex _completedIndex = MangaChapterDownloadIndex(
     _completedRows,
   );
+  static const _publishedDaySlots = 24;
+  List<(int, String)?>? _recentPublishedDays;
+
+  String? _publishedDayLabel(DateTime? publishedAt) {
+    if (publishedAt == null) return null;
+    // Use the supplied civil fields, not the epoch or local time zone.
+    final year = publishedAt.year;
+    final month = publishedAt.month;
+    final day = publishedAt.day;
+    final key = year * 372 + (month - 1) * 31 + day - 1;
+    // Direct slots avoid map churn when scrolling new days. A collision can
+    // only replace a label, not give a different date's answer.
+    final recent =
+        _recentPublishedDays ??= List<(int, String)?>.filled(
+          _publishedDaySlots,
+          null,
+        );
+    final slot = key % _publishedDaySlots;
+    final previous = recent[slot];
+    if (previous != null && previous.$1 == key) return previous.$2;
+    final label = '${year.toString().padLeft(4, '0')}-'
+        '${month.toString().padLeft(2, '0')}-'
+        '${day.toString().padLeft(2, '0')}';
+    recent[slot] = (key, label);
+    return label;
+  }
+
   List<List<MangaChapter>>? _ranges;
   ({MangaReadingRepository repository, int revision, List<int> counts})?
   _rangeReadCache;
@@ -1239,12 +1266,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
 
     Widget row(MangaChapter chapter) {
-      final publishedAt = chapter.publishedAt;
-      final publishedLabel = publishedAt == null
-          ? null
-          : '${publishedAt.year.toString().padLeft(4, '0')}-'
-                '${publishedAt.month.toString().padLeft(2, '0')}-'
-                '${publishedAt.day.toString().padLeft(2, '0')}';
+      final publishedLabel = _publishedDayLabel(chapter.publishedAt);
       final progress = repository.get(chapter.mangaId, chapter.id);
       final selecting = _selecting;
       final action = _chapterDownloadAction(context, chapter);

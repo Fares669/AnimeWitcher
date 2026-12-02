@@ -417,6 +417,8 @@ Widget _app(
   _MangaDetailsReadingStorage? readingStorage,
   _MangaDetailsDownloadFeed? downloadFeed,
   ValueChanged<MangaChapter>? onOpenChapter,
+  Locale locale = const Locale('ar'),
+  double? textScale,
   ValueNotifier<int>? rebuild,
   _MangaDetailsEmptyCoverNotifier? covers,
 }) {
@@ -455,9 +457,22 @@ Widget _app(
       ),
   ],
   child: MaterialApp(
-    locale: const Locale('ar'),
+    locale: locale,
+    builder: textScale == null
+        ? null
+        : (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: child!,
+          ),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
+    supportedLocales: [
+      ...AppLocalizations.supportedLocales,
+      // The app ships Arabic only; let this fixture exercise an Arabic
+      // region change without pretending an English delegate exists.
+      if (locale.countryCode != null) locale,
+    ],
     home: rebuild == null
         ? screen()
         : ValueListenableBuilder<int>(
@@ -1129,6 +1144,97 @@ void main() {
     expect(source.chaptersCalls, 2);
   });
 
+  testWidgets('Manga Details reuses civil date labels for mounted revisions', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    MangaChapter chapter(int index, DateTime? publishedAt) => MangaChapter(
+      id: 'day-$index',
+      mangaId: 'm1',
+      url: 'chapter://day-$index',
+      name: 'Dated chapter $index',
+      number: index.toDouble(),
+      publishedAt: publishedAt,
+    );
+    final chapters = [
+      chapter(1, DateTime.utc(2026, 12, 1, 2)),
+      chapter(2, DateTime(2026, 12, 1, 23, 59)),
+      chapter(3, DateTime.utc(-1, 2, 3)),
+      chapter(4, null),
+    ];
+    final source = _MangaProvider().._replacementChapters = chapters;
+    final storage = _MangaDetailsReadingStorage();
+    final downloads = _MangaDetailsDownloadFeed();
+    Widget route({Locale locale = const Locale('ar'), double? scale}) => _app(
+      source,
+      readingStorage: storage,
+      downloadFeed: downloads,
+      locale: locale,
+      textScale: scale,
+    );
+    await tester.pumpWidget(route());
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final readPill = find.byKey(const ValueKey('manga-read-pill'));
+    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(readPill), alignment: .15);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('2026-12-01'), findsNWidgets(2));
+    expect(find.text('00-1-02-03'), findsOneWidget);
+    expect(find.byType(MangaChapterRow), findsNWidgets(4));
+    final scope = ProviderScope.containerOf(tester.element(readPill));
+    final revision = scope.read(mangaReadingRevisionProvider.notifier);
+    var formats = 0;
+    final oldDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0251_FORMAT_DAY') formats++;
+    };
+    try {
+      for (var i = 0; i < 8; i++) {
+        revision.bump();
+        await tester.pump();
+        expect(find.text('2026-12-01'), findsNWidgets(2));
+      }
+    } finally {
+      debugPrint = oldDebugPrint;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0251_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0251_STOCK');
+      debugPrint('DETAILS0251 steady day formats=$formats');
+      expect(formats, stock ? 24 : 0);
+    }
+
+    const regionalArabic = Locale('ar', 'JO');
+    await tester.pumpWidget(route(locale: regionalArabic, scale: 1.2));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-01'), findsNWidgets(2));
+    expect(find.text('00-1-02-03'), findsOneWidget);
+    final row = find.byKey(const ValueKey('manga-chapter-row-day-1'));
+    final now = tester.element(row);
+    expect(Localizations.localeOf(now), regionalArabic);
+    expect(MediaQuery.textScalerOf(now).scale(10), 12);
+
+    source._replacementChapters = [
+      chapter(1, DateTime.utc(2030, 4, 7, 23)),
+      ...chapters.skip(1),
+    ];
+    await scope
+        .read(
+          mangaDetailsControllerProvider('https://animewitcher.com/manga/m1')
+              .notifier,
+        )
+        .loadChaptersOnDemand(forceReload: true);
+    await tester.pumpAndSettle();
+    expect(find.text('2030-04-07'), findsOneWidget);
+    expect(find.text('2026-12-01'), findsOneWidget);
+    expect(find.text('00-1-02-03'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Manga resume skips loading cloud-completed local progress', (
     tester,
   ) async {
@@ -1480,6 +1586,93 @@ void main() {
       expect(provider.chaptersCalls, 1);
     },
   );
+
+  testWidgets('Manga Details shares current pages across fraction and bar', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final source = _MangaProvider();
+    final storage = _MangaDetailsReadingStorage();
+    final downloads = _MangaDetailsDownloadFeed();
+    await tester.pumpWidget(
+      _app(source, readingStorage: storage, downloadFeed: downloads),
+    );
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final row = find.byKey(const ValueKey('manga-chapter-row-12.5'));
+    await _pumpUntil(tester, () => row.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(row), alignment: .2);
+    await tester.pump(const Duration(milliseconds: 300));
+    final scope = ProviderScope.containerOf(tester.element(row));
+    final repository = scope.read(mangaReadingRepositoryProvider);
+
+    Future<void> publish(int index, {int count = 16, bool read = false}) =>
+        repository.save(MangaReadingProgress(
+          mangaId: 'm1',
+          chapterId: '12.5',
+          pageIndex: index,
+          pageCount: count,
+          updatedAt: index,
+          isRead: read,
+        ));
+
+    final bar = find.descendant(
+      of: row,
+      matching: find.byKey(
+        const ValueKey<String>('manga-chapter-current-progress'),
+      ),
+    );
+    String renderedChapter() => tester
+        .widgetList<Text>(find.descendant(of: row, matching: find.byType(Text)))
+        .singleWhere((text) => text.textSpan != null)
+        .textSpan!
+        .toPlainText();
+
+    await publish(0);
+    await tester.pump();
+    var pageReads = 0;
+    final oldDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0253_ROW_PAGES_READ') pageReads++;
+    };
+    try {
+      for (var index = 1; index <= 8; index++) {
+        await publish(index);
+        await tester.pump();
+        expect(renderedChapter(), endsWith(' • ${index + 1}/16'));
+        expect(
+          tester.widget<LinearProgressIndicator>(bar).value,
+          (index + 1) / 16,
+        );
+      }
+    } finally {
+      debugPrint = oldDebugPrint;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0253_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0253_STOCK');
+      debugPrint('DETAILS0253 mounted page-count reads=$pageReads');
+      expect(pageReads, stock ? 64 : 8);
+    }
+
+    // The fraction is hidden once the final page is reached, but the bar
+    // keeps its full value until the chapter is actually marked read.
+    await publish(15);
+    await tester.pump();
+    expect(renderedChapter(), 'الفصل 12.5');
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 1);
+    await publish(15, read: true);
+    await tester.pump();
+    expect(renderedChapter(), 'الفصل 12.5');
+    expect(bar, findsNothing);
+    await publish(0, count: 0);
+    await tester.pump();
+    expect(renderedChapter(), 'الفصل 12.5');
+    expect(bar, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   test('completed chapter opens the same local directory as Downloads', () {
     final source = File(
