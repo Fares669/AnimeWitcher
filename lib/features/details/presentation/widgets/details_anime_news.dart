@@ -70,16 +70,19 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     final position = Scrollable.maybeOf(context)?.position;
     if (identical(_position, position)) return;
     _position?.removeListener(_scheduleVisibilityCheck);
-    _position = position?..addListener(_scheduleVisibilityCheck);
+    _position = position;
+    if (_request == null) _position?.addListener(_scheduleVisibilityCheck);
   }
 
   @override
   void didUpdateWidget(covariant DetailsAnimeNewsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.animeId != widget.animeId) {
+      final needsListener = _request != null;
       _request = null;
       _preview = null;
       _visibleRail = null;
+      if (needsListener) _position?.addListener(_scheduleVisibilityCheck);
     }
   }
 
@@ -115,6 +118,8 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
 
   Future<void> _loadPreview() async {
     final token = _request = Object();
+    // Visibility matters only until the first request for this anime.
+    _position?.removeListener(_scheduleVisibilityCheck);
     final load = widget.loadPage;
     final articles = <String, NewsItem>{};
     var offset = 0;

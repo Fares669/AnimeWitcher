@@ -73,7 +73,181 @@ class _FixtureCatalog extends AnimeWitcherNativeProvider {
   }
 }
 
+class _NewsTraceController extends ScrollController {
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _NewsTracePosition(
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+  );
+}
+
+class _NewsTracePosition extends ScrollPositionWithSingleContext {
+  _NewsTracePosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  });
+
+  final _newsCallbacks = <VoidCallback, VoidCallback>{};
+  int newsDispatches = 0;
+
+  int get newsListeners => _newsCallbacks.length;
+
+  @override
+  void addListener(VoidCallback listener) {
+    if (!listener.toString().contains('_scheduleVisibilityCheck')) {
+      super.addListener(listener);
+      return;
+    }
+    final wrapped = () {
+      newsDispatches++;
+      listener();
+    };
+    assert(!_newsCallbacks.containsKey(listener));
+    _newsCallbacks[listener] = wrapped;
+    super.addListener(wrapped);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(_newsCallbacks.remove(listener) ?? listener);
+  }
+}
+
 void main() {
+  testWidgets('news preview only listens while waiting for visibility', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final scroller = _NewsTraceController();
+    addTearDown(scroller.dispose);
+    final mode = ValueNotifier((id: 'a', bounce: false));
+    addTearDown(mode.dispose);
+    final pending = {
+      for (final id in ['a', 'b', 'c']) id: Completer<ProviderNewsPage>(),
+    };
+    final requests = <(String, int)>[];
+    const stock = bool.fromEnvironment('AW_DETAILS06_STOCK');
+    _NewsTracePosition active() => scroller.position as _NewsTracePosition;
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder(
+          valueListenable: mode,
+          builder: (_, value, _) => SingleChildScrollView(
+            controller: scroller,
+            physics: value.bounce
+                ? const BouncingScrollPhysics()
+                : const ClampingScrollPhysics(),
+            child: Column(
+              children: [
+                const SizedBox(height: 1600),
+                DetailsAnimeNewsSection(
+                  animeId: value.id,
+                  animeTitle: value.id,
+                  loadPage: (offset) {
+                    requests.add((value.id, offset));
+                    return pending[value.id]!.future;
+                  },
+                ),
+                const SizedBox(height: 800),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(active().newsListeners, 1);
+    expect(requests, isEmpty);
+    final offscreen = active().newsDispatches;
+    for (var n = 1; n <= 8; n++) {
+      scroller.jumpTo(n.toDouble());
+      await tester.pump();
+    }
+    expect(active().newsDispatches - offscreen, 8);
+    expect(requests, isEmpty);
+
+    scroller.jumpTo(1000);
+    await tester.pump();
+    expect(requests, [('a', 0)]);
+    expect(active().newsListeners, stock ? 1 : 0);
+
+    Future<int> storm(double start) async {
+      final position = active();
+      final before = position.newsDispatches;
+      for (var n = 1; n <= 24; n++) {
+        scroller.jumpTo(start + n);
+        await tester.pump();
+      }
+      return position.newsDispatches - before;
+    }
+
+    final pendingDispatches = await storm(1000);
+    expect(pendingDispatches, stock ? 24 : 0);
+    expect(requests, [('a', 0)]);
+    scroller.jumpTo(0);
+    await tester.pump();
+    mode.value = (id: 'b', bounce: false);
+    await tester.pumpAndSettle();
+    expect(active().newsListeners, 1);
+    final previous = active();
+    mode.value = (id: 'b', bounce: true);
+    await tester.pumpAndSettle();
+    expect(active(), isNot(same(previous)));
+    expect(active().newsListeners, 1);
+    expect(requests, [('a', 0)]);
+    pending['a']!.complete(_page('stale'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NewsSection), findsNothing);
+
+    scroller.jumpTo(1000);
+    await tester.pump();
+    expect(requests, [('a', 0), ('b', 0)]);
+    pending['b']!.complete(_page('fresh'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NewsSection>(find.byType(NewsSection)).items.single.id,
+      'fresh-0',
+    );
+    final ready = active();
+    mode.value = (id: 'b', bounce: false);
+    await tester.pumpAndSettle();
+    expect(active(), isNot(same(ready)));
+    expect(active().newsListeners, stock ? 1 : 0);
+    final readyDispatches = await storm(1000);
+    expect(readyDispatches, stock ? 24 : 0);
+    expect(requests, [('a', 0), ('b', 0)]);
+
+    scroller.jumpTo(0);
+    await tester.pumpAndSettle();
+    mode.value = (id: 'c', bounce: false);
+    await tester.pumpAndSettle();
+    expect(active().newsListeners, 1);
+    scroller.jumpTo(1000);
+    await tester.pump();
+    expect(requests, [('a', 0), ('b', 0), ('c', 0)]);
+    pending['c']!.completeError(StateError('fixture failure'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NewsSection), findsNothing);
+    final failedDispatches = await storm(1000);
+    expect(failedDispatches, stock ? 24 : 0);
+    expect(requests, [('a', 0), ('b', 0), ('c', 0)]);
+    final mounted = active();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(mounted.newsListeners, 0);
+    debugPrint(
+      'DETAILS06_NEWS pending=$pendingDispatches '
+      'ready=$readyDispatches failed=$failedDispatches',
+    );
+  });
   testWidgets('stable Details news avoids heading-only rail rebuilds', (
     tester,
   ) async {
