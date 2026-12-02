@@ -10,6 +10,7 @@ import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/core/services/anilist_franchise_service.dart';
+import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -137,6 +138,28 @@ final class _FranchiseProbe extends AniListFranchiseService {
   Future<AniListFranchiseNode?> fetchByMalId(int malId) async {
     requests.add(malId);
     return nodes[malId];
+  }
+}
+
+final class _SeasonMappingProbe extends AniZipService {
+  _SeasonMappingProbe(this.immediate, {required this.unmapped})
+    : super(dio: Dio());
+
+  final Map<int, AniZipMapping> immediate;
+  final int unmapped;
+  final requests = <int>[];
+
+  @override
+  Future<AniZipMapping?> fetchSeasonMapping(int aniListId) {
+    requests.add(aniListId);
+    if (aniListId == unmapped) return Future.value();
+    final mapped = immediate[aniListId];
+    if (mapped != null) return Future.value(mapped);
+    // Irrelevant TV-format extras have a slow but successful response.
+    return Future.delayed(
+      const Duration(milliseconds: 600),
+      () => const AniZipMapping(seasonNumber: 99),
+    );
   }
 }
 
@@ -494,6 +517,123 @@ void main() {
       },
     );
   }
+
+  testWidgets('Details season numbers do not wait for named TV side cards', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1180, 980));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = _Storage();
+    storage.settings[SeasonsBarStyleNotifier.storageKey] =
+        SeasonsBarStyle.pills.name;
+    const root = 181;
+    const next = 182;
+    const side = 183;
+    const spin = 184;
+    const film = 185;
+    const unmapped = 186;
+    const mappingOffset = 1000;
+    MultimediaItem row(
+      int id,
+      String? relation, {
+      String format = 'TV',
+      String key = 'anilistId',
+    }) => _franchiseFixture(id, relation: relation).copyWith(
+      syncData: {
+        'malId': '$id',
+        'anilistFormat': format,
+        key: '${id + mappingOffset}',
+      },
+    );
+
+    final first = row(root, null, key: 'anilist_id');
+    final sequel = row(next, 'SEQUEL');
+    final namedSide = row(side, 'SIDE_STORY');
+    final namedSpinOff = row(spin, 'SPIN_OFF');
+    final movie = row(
+      film,
+      'SIDE_STORY',
+      format: 'MOVIE',
+    ).copyWith(catalogType: 'فيلم');
+    final withoutMapping = row(unmapped, 'SEQUEL');
+    final franchise = _FranchiseProbe({
+      root: AniListFranchiseNode(
+        item: first,
+        related: [sequel, namedSide, namedSpinOff, movie],
+      ),
+      next: AniListFranchiseNode(item: sequel, related: [withoutMapping]),
+      unmapped: AniListFranchiseNode(item: withoutMapping, related: []),
+      spin: AniListFranchiseNode(item: namedSpinOff, related: []),
+    });
+    final native = _CatalogueProbe(storage, {
+      for (final id in [next, side, spin, film, unmapped])
+        id: _franchiseFixture(id, provider: 'probe'),
+    });
+    final mappings = _SeasonMappingProbe({
+      root + mappingOffset: const AniZipMapping(seasonNumber: 4),
+      next + mappingOffset: const AniZipMapping(seasonNumber: 5),
+    }, unmapped: unmapped + mappingOffset);
+    final item = _franchiseFixture(root, provider: 'probe');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          detailsControllerProvider(item.url)
+              .overrideWith(() => _NoEpisodeDetailsController(item)),
+          itemSourceProvider(item.provider).overrideWithValue(native),
+          aniListFranchiseServiceProvider.overrideWithValue(franchise),
+          seasonsBarAniZipProvider.overrideWithValue(mappings),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData.dark(),
+          home: DetailsScreen(item: item),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const stock = bool.fromEnvironment('AW_DETAILS10_STOCK');
+    expect(find.byType(DetailsSeasonsBar), findsOneWidget);
+    expect(
+      find.text('الموسم 4'),
+      stock ? findsNothing : findsOneWidget,
+      reason: 'unused named TV entries must not delay the mapped season cards',
+    );
+
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pumpAndSettle();
+    expect(
+      mappings.requests,
+      unorderedEquals([
+        root + mappingOffset,
+        next + mappingOffset,
+        unmapped + mappingOffset,
+        if (stock) ...[side + mappingOffset, spin + mappingOffset],
+      ]),
+    );
+    for (final season in [4, 5, 6]) {
+      expect(find.text('الموسم $season'), findsOneWidget);
+    }
+    expect(find.text('الموسم 99'), findsNothing);
+    expect(find.text('6 أجزاء'), findsOneWidget);
+    final labels = tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byType(DetailsSeasonsBar),
+            matching: find.byType(Text),
+          ),
+        )
+        .map((text) => text.data)
+        .whereType<String>()
+        .toList();
+    expect(labels, hasLength(7));
+    expect(tester.takeException(), isNull);
+    debugPrint('DETAILS10_REQUESTS ${mappings.requests.length}');
+    debugPrint('DETAILS10_PARITY ${labels.join('|')}');
+  });
 
   testWidgets('opens an anime and resolves its server list without the shelf', (
     tester,
