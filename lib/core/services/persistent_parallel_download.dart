@@ -928,11 +928,13 @@ class PersistentParallelDownload {
   int get _occupiedConnectionCount =>
       _activeConnectionIds.length + _verificationConnections.length;
 
-  int _occupiedConnectionsForSession(_ParallelSession session) =>
-      _activeConnectionsForSession(session) +
-      _verificationConnections.values
-          .where((owner) => identical(owner, session))
-          .length;
+  int _occupiedConnectionsForSession(_ParallelSession session) {
+    var count = _activeConnectionsForSession(session);
+    for (final owner in _verificationConnections.values) {
+      if (identical(owner, session)) count++;
+    }
+    return count;
+  }
 
   void _releaseVerificationConnection(_PartSourceVerification pending) {
     if (_verificationConnections.remove(pending) == null) return;
@@ -1688,8 +1690,16 @@ class PersistentParallelDownload {
       !part.complete &&
       _activeConnectionIds.contains(part.task.taskId);
 
-  int _activeConnectionsForSession(_ParallelSession session) =>
-      session.parts.where(_ownsActiveConnection).length;
+  int _activeConnectionsForSession(_ParallelSession session) {
+    // A verification reservation can exist while no native writer exists.
+    // The global writer set is still the authoritative membership test.
+    if (_activeConnectionIds.isEmpty) return 0;
+    var count = 0;
+    for (final part in session.parts) {
+      if (_ownsActiveConnection(part)) count++;
+    }
+    return count;
+  }
 
   bool _hasActiveNativeClaimOffer(_DownloadPart part) {
     final offer = _nativeClaimOffers[part.task.taskId];

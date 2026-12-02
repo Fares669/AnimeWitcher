@@ -1275,14 +1275,18 @@ final class PackageBackgroundDownloaderGateway
 
   Future<void> _afterDurablePause(String parentTaskId) async {
     await _waitForDurablePauseCheckpoints(_durablePauseIdsForParent(parentTaskId));
-    final rejected = _rejectedDurablePauses.entries
-        .where((entry) => entry.key.startsWith('$parentTaskId.part.')).toList();
+    if (_rejectedDurablePauses.isEmpty) return;
+    final parentPrefix = '$parentTaskId.part.';
+    final rejected = [
+      for (final entry in _rejectedDurablePauses.entries)
+        if (entry.key.startsWith(parentPrefix)) entry,
+    ];
     if (rejected.isEmpty) return;
     // iOS cancelByProducingResumeData may stop the writer but return no blob.
     // That is a recoverable pause, not a failed user command. Never infer this
     // from the negative ACK alone: require fresh, successful native inventory.
     final live = await _durablePartOwnershipIds();
-    if (live.any((id) => id.startsWith('$parentTaskId.part.'))) {
+    if (live.any((id) => id.startsWith(parentPrefix))) {
       throw StateError('Native range writer has not stopped');
     }
     final durableBytes = <String, int>{};

@@ -97,6 +97,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   int? _previousSlide;
   bool _isTransitioning = false;
 
+  // The incoming slide moves out of the animation wrappers when it settles.
+  // Retain only that slide's outer controls; do not keep an idle opacity layer.
+  GlobalKey<State<CardsWrapper>>? _settlingSlideKey;
+
   // A slide's animation wrappers change when it enters or exits. Reparent
   // only its still-visible artwork, not the slide's gesture/focus controls.
   // The exiting key is released when that slide leaves the stack.
@@ -171,6 +175,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     setState(() {
       _previousSlide = _currentSlide;
       _currentSlide = nextIndex;
+      _settlingSlideKey = GlobalKey<State<CardsWrapper>>();
       _isTransitioning = true;
     });
     _currentIndexNotifier.value = nextIndex;
@@ -430,6 +435,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
                   height,
                   _currentSlide,
                   isDesktop: isDesktop,
+                  slideKey: _settlingSlideKey,
                 ),
                 builder: (context, slide) {
                   final t = _transitionAnimation.value;
@@ -439,7 +445,12 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
                   );
                 },
               )
-            : _buildSlideForIndex(height, _currentSlide, isDesktop: isDesktop),
+            : _buildSlideForIndex(
+                height,
+                _currentSlide,
+                isDesktop: isDesktop,
+                slideKey: _settlingSlideKey,
+              ),
 
         // Progress bar indicators
         if (widget.movies.length > 1)
@@ -479,6 +490,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     double height,
     int index, {
     required bool isDesktop,
+    Key? slideKey,
   }) {
     final movie = widget.movies[index];
     final artworkKey = _slideArtworkKeys.putIfAbsent(index, GlobalKey.new);
@@ -488,6 +500,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         movie,
         height,
         artworkKey: artworkKey,
+        slideKey: slideKey,
         isDesktop: isDesktop,
       );
     }
@@ -496,6 +509,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       movie,
       height,
       artworkKey: artworkKey,
+      slideKey: slideKey,
       isDesktop: isDesktop,
     );
   }
@@ -509,12 +523,14 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     MultimediaItem movie,
     double height, {
     required Key artworkKey,
+    Key? slideKey,
     bool isDesktop = false,
   }) {
     final theme = Theme.of(context);
     final scaffoldColor = theme.scaffoldBackgroundColor;
 
     return CardsWrapper(
+      key: slideKey,
       scaleFactor: 1.0,
       onTap: () {
         if (widget.onTap != null) {
@@ -546,10 +562,12 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     MultimediaItem movie,
     double height, {
     required Key artworkKey,
+    Key? slideKey,
     bool isDesktop = false,
   }) {
     final theme = Theme.of(context);
     return CardsWrapper(
+      key: slideKey,
       scaleFactor: 1.0,
       onTap: () {
         if (widget.onTap != null) {

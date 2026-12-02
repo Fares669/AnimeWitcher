@@ -81,6 +81,8 @@ void main() {
       await started.future.timeout(const Duration(seconds: 2));
       expect(statuses.last, TaskStatus.running);
       expect(coordinator.activeConnectionCount, 0);
+      expect(coordinator.activeConnectionCountFor(fixture.parent.taskId), 0);
+      expect(coordinator.activeConnectionCountFor('unknown-parent'), isNull);
     } finally {
       await coordinator.pause(fixture.parent);
       probe.complete((matches: false, validator: null));

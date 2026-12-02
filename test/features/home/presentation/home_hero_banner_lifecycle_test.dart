@@ -21,9 +21,11 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -289,6 +291,21 @@ void main() {
       final seen = Set<State<FallbackPosterImage>>.identity();
       final seenRenders = Set<RenderImage>.identity();
       final frames = <String, String>{};
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0094_BASELINE');
+      var settledSlideRemounts = 0;
+      State<CardsWrapper> outerSlide(int index) {
+        final banner = tester.element(_raw(_banners[index]));
+        State<CardsWrapper>? slide;
+        banner.visitAncestorElements((element) {
+          if (element is StatefulElement && element.widget is CardsWrapper) {
+            slide = element.state as State<CardsWrapper>;
+            return false;
+          }
+          return true;
+        });
+        return slide!;
+      }
+
       Future<void> sample(String phase, List<int> order, int width) async {
         expect(
           tester
@@ -317,11 +334,18 @@ void main() {
         await tester.fling(hero, Offset(forward ? -220 : 220, 0), 1000);
         await tester.pump();
         await _readImages(tester, [from, to]);
+        final entering = outerSlide(to);
+        await sample('$label-first', [from, to], 768);
         await tester.pump(const Duration(milliseconds: 176));
         await sample('$label-crossfade', [from, to], 768);
+        expect(outerSlide(to), same(entering));
         await tester.pump(const Duration(milliseconds: 256));
         await tester.pump();
         await sample('$label-settled', [to], 768);
+        final replaced = !identical(outerSlide(to), entering);
+        if (replaced) settledSlideRemounts++;
+        expect(replaced, baseline);
+        expect(entering.mounted, !baseline);
       }
 
       await tester.pump();
@@ -370,6 +394,12 @@ void main() {
       expect(frames['cold-next-crossfade'], isNot(frames['cold-next-settled']));
       expect(frames['cold-start'], isNot(frames['cold-next-settled']));
       expect(frames['route-return'], frames['warm-previous-settled']);
+      debugPrint('ARTWORK_0094_SETTLE_REMOUNTS $settledSlideRemounts');
+      for (final (phase, hash) in frames.entries.map(
+        (entry) => (entry.key, entry.value),
+      )) {
+        debugPrint('ARTWORK_0094_RGBA $phase $hash');
+      }
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
