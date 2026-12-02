@@ -793,7 +793,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
                   cancelToken: token,
                 ),
               )
-            : Future.value(const <MultimediaItem>[]);
+            : null;
         final mangaFuture = mangaProvider != null
             ? quiet(
                 () => mangaProvider.searchMangaPage(
@@ -804,24 +804,34 @@ class SearchSuggestionController extends _$SearchSuggestionController {
                   cancelToken: token,
                 ),
               )
-            : Future.value(const <MultimediaItem>[]);
+            : null;
         final charactersFuture = charactersProvider?.supportsCharacters == true
             ? charactersProvider!
                   .searchCharacterPage(query)
                   .then((page) => page.items)
                   .catchError((Object _) => const <Actor>[])
-            : Future.value(const <Actor>[]);
+            : null;
         final animeFuture =
             animeProvider != null &&
                 (everything || domain == SearchDomain.anime)
             ? animeProvider
                   .search(query, cancelToken: token)
                   .catchError((Object _) => const <MultimediaItem>[])
-            : Future.value(const <MultimediaItem>[]);
-        final anime = await animeFuture;
-        final animation = await animationFuture;
-        final mangaItems = await mangaFuture;
-        final characters = await charactersFuture;
+            : null;
+        // Unavailable categories have no async work to await. Start all
+        // applicable transports above, then join only the active futures.
+        final anime = animeFuture == null
+            ? const <MultimediaItem>[]
+            : await animeFuture;
+        final animation = animationFuture == null
+            ? const <MultimediaItem>[]
+            : await animationFuture;
+        final mangaItems = mangaFuture == null
+            ? const <MultimediaItem>[]
+            : await mangaFuture;
+        final characters = charactersFuture == null
+            ? const <Actor>[]
+            : await charactersFuture;
         // A committed search or newer query may have invalidated this reply.
         // Do not walk either suggestion projection for an abandoned result.
         if (!ref.mounted || generation != _generation || state.query != query) {

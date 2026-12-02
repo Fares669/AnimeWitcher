@@ -272,7 +272,79 @@ MultimediaItem _manga(String id) => MultimediaItem(
   contentType: MultimediaContentType.manga,
 );
 
+final class _CountedShelfItem extends MultimediaItem {
+  _CountedShelfItem(int index)
+    : super(
+        title: 'Visible shelf title $index',
+        url: 'https://www.animewitcher.com/watch/visible-$index?source=library',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+
+  int identityReads = 0;
+
+  @override
+  String get url {
+    identityReads++;
+    return super.url;
+  }
+}
+
 void main() {
+  test('Native move scans loaded destination identities only once', () async {
+    final storage = _InMemoryLibraryStorage();
+    final account = _FakeNativeAccount(storage);
+    final moved = _anime('visible-new', title: 'عنوان منقول');
+    const before = LibraryCategory.planToWatch;
+    const after = LibraryCategory.watching;
+    const kind = LibraryMediaKind.anime;
+    final destination = [
+      for (var index = 0; index < 90; index++) _CountedShelfItem(index),
+    ];
+    await storage.addToLibrary(moved, category: before.storageKey);
+    account.remoteAnime[before] = [moved];
+    account.remoteAnime[after] = destination.take(30).toList();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+      ],
+    );
+    addTearDown(container.dispose);
+    final library = container.read(libraryProvider.notifier);
+    await library.refreshVisibleFromServer(category: before, mediaKind: kind);
+    account.nextAnimePage = destination.skip(30).toList();
+    await library.refreshVisibleFromServer(category: after, mediaKind: kind);
+    await library.loadNextPage(category: after, mediaKind: kind);
+    final previous = library.itemsForCategory(kind, after);
+    expect(previous, orderedEquals(destination));
+    for (final row in destination) {
+      row.identityReads = 0;
+    }
+    final save = Completer<void>();
+    account.saveWriteGate = save;
+    addTearDown(() {
+      if (!save.isCompleted) save.complete();
+    });
+    await library.addItem(moved, category: after);
+    final identityReads = destination.fold<int>(
+      0,
+      (total, row) => total + row.identityReads,
+    );
+    print(
+      'NAV0783 native_destination_rows=${destination.length} identity_reads=$identityReads',
+    );
+    expect(library.itemsForCategory(kind, before), isEmpty);
+    expect(
+      library.itemsForCategory(kind, after),
+      orderedEquals([moved, ...destination]),
+    );
+    expect(previous, orderedEquals(destination));
+    expect(library.categoryCount(kind, before), 0);
+    expect(library.categoryCount(kind, after), 91);
+    save.complete();
+  });
+
   test(
     'Native visible snapshot survives read-only updates, not page edits',
     () async {

@@ -985,11 +985,12 @@ class Library extends _$Library {
   ) {
     final page = _page(kind, category);
     final id = _mediaIdentity(item.url);
-    final hadItem = page.items.any((row) => _mediaIdentity(row.url) == id);
+    final previousLength = page.items.length;
     _invalidateVisibleSnapshot(page);
     _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
+    final hadItem = page.items.length != previousLength;
     page.items.insert(0, item);
     if (page.receivedRemotePage &&
         !hadItem &&
