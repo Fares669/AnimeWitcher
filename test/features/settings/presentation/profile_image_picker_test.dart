@@ -6,9 +6,11 @@ import 'package:animewitcher/core/utils/account_profile_avatar.dart';
 import 'package:animewitcher/features/settings/presentation/account_management_screens.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -134,8 +136,8 @@ void main() {
   });
   tearDown(() => FilePickerPlatform.instance = originalPicker);
 
-  Future<void> showProfile(WidgetTester tester) => tester.pumpWidget(
-    const ProviderScope(
+  Future<void> showProfile(WidgetTester tester, {GlobalKey? viewport}) {
+    const app = ProviderScope(
       child: MaterialApp(
         locale: Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -149,8 +151,11 @@ void main() {
           ),
         ),
       ),
-    ),
-  );
+    );
+    return tester.pumpWidget(
+      viewport == null ? app : RepaintBoundary(key: viewport, child: app),
+    );
+  }
 
   testWidgets(
     'cancelling a single profile image pick leaves editing available',
@@ -182,7 +187,22 @@ void main() {
         ..clear()
         ..clearLiveImages(),
     );
-    await showProfile(tester);
+    final viewport = GlobalKey();
+    await showProfile(tester, viewport: viewport);
+    Future<String> viewportDigest() async {
+      final render =
+          viewport.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      return (await tester.runAsync(() async {
+        final screenshot = await render.toImage();
+        try {
+          return sha256
+              .convert(Uint8List.sublistView((await screenshot.toByteData())!))
+              .toString();
+        } finally {
+          screenshot.dispose();
+        }
+      }))!;
+    }
 
     Future<void> waitFor(bool Function() ready) async {
       for (var i = 0; i < 500 && !ready(); i++) {
@@ -240,6 +260,75 @@ void main() {
       expect(imageCache.statusForKey(key).keepAlive, isTrue);
       for (final old in keys.take(keys.length - 1)) {
         expect(imageCache.statusForKey(old).keepAlive, baseline);
+      }
+      if (red == 37) {
+        const stockReuse = bool.fromEnvironment('STOCK_LOCAL_AVATAR_REUSE');
+        final photoButton = find.byWidgetPredicate(
+          (w) => w is IconButton && w.tooltip == 'تغيير صورة الحساب',
+        );
+        var last = provider;
+        var replacements = 0;
+        void countProvider() {
+          final thisFrame =
+              tester.widget<CircleAvatar>(avatar).foregroundImage!
+                  as AccountProfileAvatar;
+          expect(thisFrame, provider);
+          if (!identical(thisFrame, last)) replacements++;
+          last = thisFrame;
+        }
+
+        for (var visit = 0; visit < 6; visit++) {
+          final holdingPicker = Completer<PlatformFile?>();
+          picker.pending = holdingPicker;
+          await tester.tap(photoButton);
+          await tester.pump();
+          expect(tester.widget<IconButton>(photoButton).onPressed, isNull);
+          countProvider();
+          holdingPicker.complete(null);
+          picker.pending = null;
+          await tester.pumpAndSettle();
+          expect(tester.widget<IconButton>(photoButton).onPressed, isNotNull);
+          countProvider();
+        }
+        expect(replacements, stockReuse ? 12 : 0);
+        final initialPixels = await viewportDigest();
+
+        // Density changes get a new decode key even when the editor bytes
+        // and provider stay the same. Prior keys retire without leaking.
+        Object? highDensityKey;
+        for (final dpr in [2.0, 1.0]) {
+          tester.view.devicePixelRatio = dpr;
+          tester.view.physicalSize = Size(800 * dpr, 700 * dpr);
+          await tester.pump();
+          final current =
+              tester.widget<CircleAvatar>(avatar).foregroundImage!
+                  as AccountProfileAvatar;
+          expect(current, provider);
+          final target = await current.obtainKey(
+            createLocalImageConfiguration(tester.element(avatar)),
+          );
+          expect(target.diameter, (116 * dpr).ceil());
+          expect(target.source, key.source);
+          await tester.runAsync(
+            () => precacheImage(
+              current,
+              tester.element(avatar),
+            ).timeout(const Duration(seconds: 9)),
+          );
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pumpAndSettle();
+          expect(imageCache.statusForKey(target).keepAlive, isTrue);
+          if (dpr == 2) {
+            highDensityKey = target;
+            expect(imageCache.statusForKey(key).keepAlive, isFalse);
+          } else {
+            expect(imageCache.statusForKey(highDensityKey!).keepAlive, isFalse);
+          }
+        }
+        debugPrint(
+          'ARTWORK06_LOCAL_AVATAR provider_replacements=$replacements',
+        );
+        debugPrint('ARTWORK06_PIXELS $initialPixels ${await viewportDigest()}');
       }
     }
     await tester.pumpWidget(const SizedBox());

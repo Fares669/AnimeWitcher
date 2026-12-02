@@ -36,6 +36,8 @@ class _AnimeWitcherProfileEditScreenState
   late final TextEditingController _countryController;
   late final TextEditingController _birthYearController;
   Uint8List? _avatarBytes;
+  AccountProfileAvatar? _localAvatarProvider;
+  double? _localAvatarDevicePixelRatio;
   Object? _currentLocalAvatarKey;
   final _retiredLocalAvatars = <Object, Timer>{};
   Uint8List? _coverBytes;
@@ -297,13 +299,23 @@ class _AnimeWitcherProfileEditScreenState
     BuildContext context,
     Uint8List bytes,
   ) {
-    final image = AccountProfileAvatar(MemoryImage(bytes));
-    // MemoryImage supplies a synchronous, configuration-independent source
-    // key. The avatar wrapper adds the local display density to that key.
+    final cached = _localAvatarProvider;
+    final source = cached?.source;
+    final sameBytes = source is MemoryImage && identical(source.bytes, bytes);
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    if (sameBytes && dpr == _localAvatarDevicePixelRatio) return cached!;
+
+    final image = sameBytes
+        ? cached!
+        : AccountProfileAvatar(MemoryImage(bytes));
+    _localAvatarProvider = image;
+    _localAvatarDevicePixelRatio = dpr;
+    // A MemoryImage key is configuration-independent; only the wrapper's
+    // density can change the private key that this editor needs to retire.
     unawaited(
-      image.obtainKey(createLocalImageConfiguration(context)).then((key) {
+      image.obtainKey(ImageConfiguration(devicePixelRatio: dpr)).then((key) {
         if (!mounted) return;
-      final previous = _currentLocalAvatarKey;
+        final previous = _currentLocalAvatarKey;
         if (previous == key) return;
         _retiredLocalAvatars.remove(key)?.cancel();
         _currentLocalAvatarKey = key;
@@ -488,10 +500,8 @@ class _AnimeWitcherChangeEmailScreenState
           icon: Icons.mark_email_read_rounded,
           text: appText(
             context,
-            english:
-                'Enter your current password. We will send a verification link to the new address, then sign you out.',
-            arabic:
-                'أدخل كلمة المرور الحالية. سنرسل رابط تحقق إلى البريد الجديد ثم نسجل خروجك.',
+            english: 'Enter your current password. We will send a verification link to the new address, then sign you out.',
+            arabic: 'أدخل كلمة المرور الحالية. سنرسل رابط تحقق إلى البريد الجديد ثم نسجل خروجك.',
           ),
         ),
         const SizedBox(height: LayoutConstants.spacingLg),
@@ -657,9 +667,8 @@ class _AnimeWitcherChangePasswordScreenState
             english: 'Use at least 6 characters.',
             arabic: 'استخدم 6 أحرف على الأقل.',
           ),
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: LayoutConstants.spacingLg),
         FilledButton.icon(

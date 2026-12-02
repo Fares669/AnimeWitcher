@@ -648,9 +648,9 @@ class Anime3rbLibraryService extends ChangeNotifier {
     Map<LibraryCategory, List<Map<String, dynamic>>> shelves,
   })>();
 
-  List<MultimediaItem> itemsForCategory(LibraryCategory category) {
+  List<Map<String, dynamic>>? _rowsForCategory(LibraryCategory category) {
     final accountId = _activeAccountId;
-    if (accountId == null) return const <MultimediaItem>[];
+    if (accountId == null) return null;
     final session = _accountService.session;
     final owner = session?.accountId == accountId ? session : null;
     final raw = _storage.getString(_entriesKey(accountId));
@@ -675,17 +675,23 @@ class Anime3rbLibraryService extends ChangeNotifier {
       snapshot = (raw: raw, shelves: shelves);
       if (owner != null) _shelfProjections[owner] = snapshot;
     }
+    return snapshot.shelves[category] ?? const [];
+  }
+
+  List<MultimediaItem> itemsForCategory(LibraryCategory category) {
+    final rows = _rowsForCategory(category);
+    if (rows == null) return const <MultimediaItem>[];
     // Never hand out cached models: nested item collections remain independent
     // of both this read projection and the mutable merge/write path.
     return <MultimediaItem>[
-      for (final row
-          in snapshot.shelves[category] ?? const <Map<String, dynamic>>[])
-        MultimediaItem.fromJson(row),
+      for (final row in rows) MultimediaItem.fromJson(row),
     ];
   }
 
   int countForCategory(LibraryCategory category) {
-    final localCount = itemsForCategory(category).length;
+    // These shelf rows were validated when loading the snapshot. Badges
+    // need only their count, not freshly hydrated cards.
+    final localCount = _rowsForCategory(category)?.length ?? 0;
     if (localCount > 0) return localCount;
     return _accountService.profile?.counts.countFor(category) ?? 0;
   }

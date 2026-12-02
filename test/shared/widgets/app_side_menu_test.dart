@@ -13,6 +13,7 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -396,6 +397,38 @@ void main() {
         );
         expect(client.requests, [url]);
         if (layout == 'phone') {
+          const stock = bool.fromEnvironment('STOCK_DRAWER_COVER_PROVIDER');
+          final frame = tester.renderObject<RenderRepaintBoundary>(
+            find.byKey(const ValueKey<String>('side-menu-test-frame')),
+          );
+          Future<String> viewportDigest() async => (await tester.runAsync(
+            () async {
+              final image = await frame.toImage();
+              try {
+                return sha256
+                    .convert(Uint8List.sublistView((await image.toByteData())!))
+                    .toString();
+              } finally {
+                image.dispose();
+              }
+            },
+          ))!;
+          final pixels = <String>[await viewportDigest()];
+          var now = tester.widget<Image>(find.byKey(_coverKey)).image;
+          var replacements = 0;
+          for (var sample = 1; sample <= 15; sample++) {
+            tester.view.physicalSize = Size(390 - 4.0 * sample, 844);
+            await tester.pumpAndSettle();
+            final next = tester.widget<Image>(find.byKey(_coverKey)).image;
+            expect(next, now, reason: 'effective decode target did not change');
+            if (!identical(next, now)) replacements++;
+            now = next;
+            if (sample % 5 == 0) pixels.add(await viewportDigest());
+          }
+          expect(replacements, stock ? 15 : 0);
+          expect(pixels.toSet(), hasLength(4));
+          debugPrint('ARTWORK07_COVER providers=$replacements');
+          debugPrint('ARTWORK07_PIXELS ${pixels.join(' ')}');
           tester.view.physicalSize = const Size(320, 844);
           await tester.pumpAndSettle();
           expect(tester.getSize(cover), const Size(236, 156));

@@ -20,7 +20,7 @@ const _sideMenuAccountInset = EdgeInsets.fromLTRB(8, 8, 12, 8);
 /// A cover photo keeps its fetch and error behavior, but only decodes the
 /// physical pixels needed for the drawer. The drawer's closed/Offstage state
 /// still lays out (and warms) this image before its opening animation.
-class _SideMenuCover extends StatelessWidget {
+class _SideMenuCover extends StatefulWidget {
   const _SideMenuCover({required this.uid, required this.url});
 
   final String uid;
@@ -28,9 +28,38 @@ class _SideMenuCover extends StatelessWidget {
   final String url;
 
   @override
+  State<_SideMenuCover> createState() => _SideMenuCoverState();
+}
+
+class _SideMenuCoverState extends State<_SideMenuCover> {
+  late ImageProvider<Object> _source = accountProfileCover(
+    widget.uid,
+    widget.url,
+  );
+  _SideMenuCoverImage? _sized;
+
+  @override
+  void didUpdateWidget(_SideMenuCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.uid != oldWidget.uid || widget.url != oldWidget.url) {
+      _source = accountProfileCover(widget.uid, widget.url);
+      _sized = null;
+    }
+  }
+
+  ImageProvider<Object> _sizedFor(Size target) {
+    final width = target.width.ceil();
+    final height = target.height.ceil();
+    final cached = _sized;
+    if (cached != null && cached.width == width && cached.height == height) {
+      return cached;
+    }
+    return _sized = _SideMenuCoverImage(_source, width, height);
+  }
+
+  @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final source = accountProfileCover(uid, url);
       final dpr = MediaQuery.devicePixelRatioOf(context);
       final layout = constraints.biggest;
       // The ordinary drawer keeps its cover decode across window resizes and
@@ -48,12 +77,8 @@ class _SideMenuCover extends StatelessWidget {
         key: const ValueKey<String>('app-side-menu-account-cover'),
         image:
             !kIsWeb && layout.isFinite && !layout.isEmpty && coverSize.isFinite
-            ? _SideMenuCoverImage(
-                source,
-                coverSize.width.ceil(),
-                coverSize.height.ceil(),
-              )
-            : source,
+            ? _sizedFor(coverSize)
+            : _source,
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => const SizedBox.shrink(),
       );
