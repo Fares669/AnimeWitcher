@@ -521,7 +521,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
 
 /// The menu: the account across the top with ✕ in its left corner, then the
 /// pages, the one showing marked.
-class AppSideMenuPanel extends ConsumerWidget {
+class AppSideMenuPanel extends StatelessWidget {
   const AppSideMenuPanel({
     super.key,
     required this.destinations,
@@ -541,12 +541,9 @@ class AppSideMenuPanel extends ConsumerWidget {
   final VoidCallback onAccount;
   final VoidCallback onClose;
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget _buildAccount(BuildContext context, WidgetRef ref, Widget? child) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final l10n = AppLocalizations.of(context)!;
-
     final (:signedIn, :uid, :userName, :cover) = ref.watch(
       animeWitcherAccountControllerProvider.select((account) {
         final profile = account.asData?.value.profile;
@@ -564,6 +561,107 @@ class AppSideMenuPanel extends ConsumerWidget {
         : 'تسجيل الدخول';
     final subtitle = signedIn ? '' : 'مزامنة القوائم والتقدم';
 
+    return Padding(
+      padding: _sideMenuAccountInset,
+      child: InkWell(
+        key: const ValueKey<String>('app-side-menu-account'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: onAccount,
+        child: ClipRRect(
+          key: const ValueKey<String>('app-side-menu-account-banner'),
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox(
+            height: 156,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: colors.surfaceContainerHighest),
+                if (cover.isNotEmpty) _SideMenuCover(uid: uid, url: cover),
+                if (cover.isNotEmpty)
+                  ColoredBox(color: Colors.black.withValues(alpha: 0.38)),
+                if (signedIn)
+                  Positioned(
+                    top: 4,
+                    right: 12,
+                    child: AccountNotificationsButton(
+                      beforeOpen: onClose,
+                      foregroundColor: cover.isNotEmpty ? Colors.white : null,
+                    ),
+                  ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(56, signedIn ? 56 : 10, 12, 10),
+                  child: Row(
+                    children: [
+                      AccountAvatarButton(onTap: onAccount, size: 80),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                color: cover.isNotEmpty
+                                    ? Colors.white
+                                    : colors.onSurface,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            if (subtitle.isNotEmpty)
+                              Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: cover.isNotEmpty
+                                      ? Colors.white70
+                                      : colors.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClose(BuildContext context, WidgetRef ref, Widget? child) {
+    final hasCover = ref.watch(
+      animeWitcherAccountControllerProvider.select(
+        (account) =>
+            account.asData?.value.profile?.coverUrl?.trim().isNotEmpty ?? false,
+      ),
+    );
+    return IconButton(
+      key: const ValueKey<String>('app-side-menu-close'),
+      tooltip: 'إغلاق',
+      onPressed: onClose,
+      icon: Icon(
+        Icons.close_rounded,
+        color: hasCover
+            ? Colors.white
+            : Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final l10n = AppLocalizations.of(context)!;
+
     return Material(
       key: const ValueKey<String>('app-side-menu'),
       color: colors.surfaceContainerLow,
@@ -575,98 +673,9 @@ class AppSideMenuPanel extends ConsumerWidget {
               child: ListView(
                 padding: EdgeInsets.zero,
                 children: [
-                  Padding(
-                    padding: _sideMenuAccountInset,
-                    child: InkWell(
-                      key: const ValueKey<String>('app-side-menu-account'),
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: onAccount,
-                      child: ClipRRect(
-                        key: const ValueKey<String>(
-                          'app-side-menu-account-banner',
-                        ),
-                        borderRadius: BorderRadius.circular(16),
-                        child: SizedBox(
-                          height: 156,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              ColoredBox(color: colors.surfaceContainerHighest),
-                              if (cover.isNotEmpty)
-                                _SideMenuCover(uid: uid, url: cover),
-                              if (cover.isNotEmpty)
-                                ColoredBox(
-                                  color: Colors.black.withValues(alpha: 0.38),
-                                ),
-                              if (signedIn)
-                                Positioned(
-                                  top: 4,
-                                  right: 12,
-                                  child: AccountNotificationsButton(
-                                    beforeOpen: onClose,
-                                    foregroundColor: cover.isNotEmpty
-                                        ? Colors.white
-                                        : null,
-                                  ),
-                                ),
-                              Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  56,
-                                  signedIn ? 56 : 10,
-                                  12,
-                                  10,
-                                ),
-                                child: Row(
-                                  children: [
-                                    AccountAvatarButton(
-                                      onTap: onAccount,
-                                      size: 80,
-                                    ),
-                                    const SizedBox(width: 14),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: theme.textTheme.titleLarge
-                                                ?.copyWith(
-                                                  color: cover.isNotEmpty
-                                                      ? Colors.white
-                                                      : colors.onSurface,
-                                                  fontSize: 22,
-                                                  fontWeight: FontWeight.w800,
-                                                ),
-                                          ),
-                                          if (subtitle.isNotEmpty)
-                                            Text(
-                                              subtitle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: theme.textTheme.bodySmall
-                                                  ?.copyWith(
-                                                    color: cover.isNotEmpty
-                                                        ? Colors.white70
-                                                        : colors
-                                                              .onSurfaceVariant,
-                                                  ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  // Keep account changes from replacing the retained drawer's
+                  // scroll view and navigation rows, including while closed.
+                  Consumer(builder: _buildAccount),
                   Divider(
                     height: 1,
                     indent: 16,
@@ -731,17 +740,7 @@ class AppSideMenuPanel extends ConsumerWidget {
             Positioned(
               left: 12,
               top: 12,
-              child: IconButton(
-                key: const ValueKey<String>('app-side-menu-close'),
-                tooltip: 'إغلاق',
-                onPressed: onClose,
-                icon: Icon(
-                  Icons.close_rounded,
-                  color: cover.isNotEmpty
-                      ? Colors.white
-                      : colors.onSurfaceVariant,
-                ),
-              ),
+              child: Consumer(builder: _buildClose),
             ),
           ],
         ),

@@ -71,6 +71,13 @@ final class _SignedInAccount extends AnimeWitcherAccountController {
     );
   }
 
+  void publishName(String name) {
+    final snapshot = state.requireValue;
+    state = AsyncData(
+      snapshot.copyWith(profile: snapshot.profile!.copyWith(userName: name)),
+    );
+  }
+
   void publishSignedOut() =>
       state = const AsyncData(AnimeWitcherAccountSnapshot());
 
@@ -522,12 +529,114 @@ void main() {
       expect(drawerBuilds, 0);
       account.publishSignedOut();
       await tester.pump();
-      expect(drawerBuilds, 1);
+      expect(drawerBuilds, 0);
       expect(find.text('تسجيل الدخول'), findsOneWidget);
     } finally {
       debugOnRebuildDirtyWidget = previous;
     }
   });
+
+  testWidgets(
+    'drawer profile updates preserve navigation rows, scroll, and actions',
+    (tester) async {
+      final harness = await _pump(
+        tester,
+        signedIn: true,
+        fixtureCover: '',
+        size: const Size(400, 620),
+        fillerEntries: 18,
+      );
+      final open = find.byKey(const ValueKey('app-side-menu-button'));
+      final close = find.byKey(const ValueKey('app-side-menu-close'));
+      final panel = find.byType(AppSideMenuPanel, skipOffstage: false);
+      final list = find.descendant(
+        of: panel,
+        matching: find.byType(ListView, skipOffstage: false),
+        skipOffstage: false,
+      );
+      final scroll = find.descendant(
+        of: list,
+        matching: find.byType(Scrollable, skipOffstage: false),
+        skipOffstage: false,
+      );
+      final container = ProviderScope.containerOf(tester.element(panel));
+      final account = container.read(
+        animeWitcherAccountControllerProvider.notifier,
+      ) as _SignedInAccount;
+      final nav = find.byKey(
+        const ValueKey('app-side-menu-library'),
+        skipOffstage: false,
+      );
+      final navPage = tester.element(_page);
+      final position = tester.state<ScrollableState>(scroll).position;
+
+      final previous = debugOnRebuildDirtyWidget;
+      var listBuilds = 0;
+      var rowBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        final widget = element.widget;
+        if (widget is ListView) listBuilds++;
+        if (widget.key case ValueKey<String>(value: final key)) {
+          if (key == 'app-side-menu-library') rowBuilds++;
+        }
+        previous?.call(element, builtOnce);
+      };
+
+      Future<void> rename(String phase, {int count = 12}) async {
+        final startList = listBuilds;
+        final startRow = rowBuilds;
+        for (var tick = 1; tick <= count; tick++) {
+          account.publishName('  $phase $tick  ');
+          await tester.pump();
+        }
+        final measured = (listBuilds - startList, rowBuilds - startRow);
+        debugPrint('Drawer $phase $count profile updates: list/row $measured');
+        expect(measured, (0, 0));
+      }
+
+      try {
+        expect(_menuShowing(tester), isFalse);
+        await rename('Closed');
+        expect(_menuShowing(tester), isFalse);
+        await tester.tap(open);
+        await tester.pumpAndSettle();
+        expect(find.text('Closed 12'), findsOneWidget);
+
+        final visibleNav = tester.element(nav);
+        await rename('Open');
+        expect(find.text('Open 12'), findsOneWidget);
+        expect(tester.element(nav), same(visibleNav));
+
+        await tester.timedDrag(
+          list,
+          const Offset(0, -180),
+          const Duration(seconds: 1),
+        );
+        await tester.pumpAndSettle();
+        final offset = position.pixels;
+        expect(offset, greaterThan(100));
+        await tester.tap(close);
+        await tester.pumpAndSettle();
+        await rename('Scrolled', count: 4);
+        await tester.tap(open);
+        await tester.pumpAndSettle();
+        expect(tester.state<ScrollableState>(scroll).position, same(position));
+        expect(position.pixels, offset);
+        expect(tester.element(_page), same(navPage));
+
+        position.jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(find.text('Scrolled 4'), findsOneWidget);
+        await tester.tap(nav);
+        await tester.pumpAndSettle();
+        expect(harness.picked, [TaskbarDestination.library]);
+        expect(_menuShowing(tester), isFalse);
+        expect(tester.takeException(), isNull);
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+    },
+  );
 
   testWidgets('a short drawer lays out only the nearby menu entries', (
     tester,
