@@ -32,6 +32,7 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
   final String sortTooltip;
   final int activeFilterCount;
   final bool isFilterLoading;
+  final ValueListenable<bool>? filterLoading;
   final bool showSort;
   final bool showFilter;
   final bool isCompact;
@@ -52,7 +53,8 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
     required this.sortSystemImage,
     required this.sortTooltip,
     required this.activeFilterCount,
-    required this.isFilterLoading,
+    this.isFilterLoading = false,
+    this.filterLoading,
     required this.showSort,
     required this.showFilter,
     this.isCompact = false,
@@ -158,6 +160,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
                           ? widget.activeFilterCount
                           : 0,
                       isFilterLoading: widget.isFilterLoading,
+                      filterLoading: widget.filterLoading,
                       sortValue: widget.sortValue,
                       sortItems: widget.sortItems,
                       onSortSelected: widget.onSortSelected,

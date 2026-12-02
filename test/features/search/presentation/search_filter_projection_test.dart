@@ -11,6 +11,8 @@ import 'package:animewitcher/features/search/presentation/search_domain.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
 import 'package:animewitcher/features/search/presentation/search_screen.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_action_buttons.dart';
+import 'package:animewitcher/features/search/presentation/widgets/search_result_section.dart';
+import 'package:animewitcher/shared/widgets/animated_sort_menu_button.dart';
 import 'package:animewitcher/shared/widgets/app_search_field.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
@@ -81,9 +83,17 @@ class _ApplySelection extends ActiveProvider {
 class _ApplyAnime extends _LocalAnime {
   final requests = <({int offset, List<String> genres, String query})>[];
 
+  Completer<ProviderSearchFilterOptions>? holdOptions;
+
   @override
-  Future<ProviderSearchFilterOptions> getSearchFilterOptions() async =>
-      const ProviderSearchFilterOptions(genres: [_genreA, _genreB, _genreC]);
+  Future<ProviderSearchFilterOptions> getSearchFilterOptions() async {
+    optionsLoads++;
+    final pending = holdOptions;
+    holdOptions = null;
+    return pending == null
+        ? const ProviderSearchFilterOptions(genres: [_genreA, _genreB, _genreC])
+        : await pending.future;
+  }
 
   final rows = [
     for (var index = 0; index < 72; index++)
@@ -156,6 +166,123 @@ class _Extensions extends ExtensionManager {
 }
 
 void main() {
+  for (final size in [const Size(390, 844), const Size(1260, 900)]) {
+    testWidgets(
+      'opening filter options affects only its action at ${size.width}',
+      (tester) async {
+        final oldPlatform = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(() {
+          tester.view.reset();
+          debugDefaultTargetPlatformOverride = oldPlatform;
+        });
+        final anime = _ApplyAnime();
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(MemoryStorageService()),
+            extensionManagerProvider.overrideWith(() => _Extensions([anime])),
+            activeProviderProvider.overrideWithValue(anime),
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final router = GoRouter(
+          routes: [GoRoute(path: '/', builder: (_, _) => const SearchScreen())],
+        );
+        addTearDown(router.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp.router(
+              routerConfig: router,
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final filter = find.byTooltip('الفلاتر');
+        final sort = find.byType(AnimatedSortMenuButton);
+        final field = find.byType(AppSearchField);
+        final section = find.byType(SearchResultSection);
+        final options = Completer<ProviderSearchFilterOptions>();
+        anime.holdOptions = options;
+        final initial = (
+          tester.widget<AppSearchField>(field),
+          tester.widget<AnimatedSortMenuButton>(sort),
+          tester.widget<SearchResultSection>(section),
+        );
+        final results = container.read(searchPagedResultsProvider);
+        await tester.tap(filter);
+        await tester.pump();
+        final busy = (
+          tester.widget<AppSearchField>(field),
+          tester.widget<AnimatedSortMenuButton>(sort),
+          tester.widget<SearchResultSection>(section),
+        );
+        expect(
+          find.descendant(
+            of: filter,
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsOneWidget,
+        );
+        // Hit the actual disabled square while the options are held.
+        await tester.tap(filter);
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(anime.optionsLoads, 1);
+        options.complete(const ProviderSearchFilterOptions(genres: [_genreA]));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(find.byType(ProviderSearchFilterDialog), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey<String>('filterBack')));
+        await tester.pumpAndSettle();
+        expect(find.byType(ProviderSearchFilterDialog), findsNothing);
+        final ended = (
+          tester.widget<AppSearchField>(field),
+          tester.widget<AnimatedSortMenuButton>(sort),
+          tester.widget<SearchResultSection>(section),
+        );
+        int replacements(Widget first, Widget second, Widget third) =>
+            (identical(first, second) ? 0 : 1) +
+            (identical(second, third) ? 0 : 1);
+        final changes = (
+          replacements(initial.$1, busy.$1, ended.$1),
+          replacements(initial.$2, busy.$2, ended.$2),
+          replacements(initial.$3, busy.$3, ended.$3),
+        );
+        expect(ended.$1.controller, same(initial.$1.controller));
+        expect(ended.$1.focusNode, same(initial.$1.focusNode));
+        expect(anime.requests, hasLength(1));
+        expect(container.read(searchPagedResultsProvider), same(results));
+        expect(anime.optionsLoads, 1);
+        expect(
+          find.descendant(
+            of: filter,
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsNothing,
+        );
+        debugPrint(
+          'NAV0786 width=${size.width} field=${changes.$1} sort=${changes.$2} results=${changes.$3} option_calls=${anime.optionsLoads}',
+        );
+        const stock = bool.fromEnvironment('NAV0786_0787_STOCK');
+        if (stock) {
+          expect(changes.$1 + changes.$2 + changes.$3, greaterThan(0));
+        } else {
+          expect(changes, (0, 0, 0));
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets(
     'unchanged healthy Arabic filter Apply retains the committed grid',
     (tester) async {

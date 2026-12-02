@@ -200,6 +200,105 @@ Future<String> _rgba(
 const _stock = bool.fromEnvironment('AW_C27_NOTIFICATIONS_STOCK');
 
 void main() {
+  testWidgets(
+    'Arabic inbox requests only the final owner published before a frame',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 850);
+      addTearDown(tester.view.reset);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.runAsync(
+        () => TestFonts.loadFamily('Readex Pro', [
+          'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+          'assets/fonts/readex_pro/ReadexPro-Bold.ttf',
+        ]),
+      );
+      final memory = MemoryStorageService();
+      final secure = _Secure(memory);
+      final account = _Controller();
+      final service = _Service(memory, secure);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(memory),
+            secureTokenStorageProvider.overrideWithValue(secure),
+            animeWitcherAccountControllerProvider.overrideWith(() => account),
+            animeWitcherAccountServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: ThemeData.dark().copyWith(
+              textTheme: ThemeData.dark().textTheme.apply(
+                fontFamily: 'Readex Pro',
+              ),
+            ),
+            home: const MoreScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_signedIn.userName!));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(_bell));
+      await tester.pumpAndSettle();
+      final inbox = find.byType(AnimeWitcherNotificationsScreen);
+      Finder inside(Finder item) => find.descendant(of: inbox, matching: item);
+      expect(inbox, findsOneWidget);
+      expect(inside(find.textContaining(_name(0))), findsOneWidget);
+      expect(service.calls, [(_signedIn.uid, null)]);
+      final stale = Completer<AnimeWitcherNotificationPage>();
+      service.delayInitial = stale;
+      await tester.tap(inside(find.byTooltip('تحديث')));
+      await tester.pump();
+      expect(service.calls.last, (_signedIn.uid, null));
+      final prior = service.calls.length;
+      for (var index = 0; index < 3; index++) {
+        final transient = _signedIn.copyWith(
+          documentId: 'transient-document-$index',
+          uid: 'transient-owner-$index',
+        );
+        service.owner = transient;
+        account.publish(AnimeWitcherAccountSnapshot(profile: transient));
+      }
+      service.owner = _replacement;
+      account.publish(const AnimeWitcherAccountSnapshot(profile: _replacement));
+      await tester.pumpAndSettle();
+      final requests = service.calls.skip(prior).toList();
+      const stock = bool.fromEnvironment('NAV0786_0787_STOCK');
+      expect(requests, List.filled(stock ? 4 : 1, (_replacement.uid, null)));
+      expect(inside(find.textContaining(_newName)), findsOneWidget);
+      expect(inside(find.textContaining(_name(0))), findsNothing);
+      stale.complete(
+        AnimeWitcherNotificationPage(
+          items: [_row(666, _staleName)],
+          cursor: null,
+          hasMore: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(inside(find.textContaining(_staleName)), findsNothing);
+      expect(inside(find.textContaining(_newName)), findsOneWidget);
+      expect(service.seen, [
+        (_signedIn.uid, _signedIn.documentId),
+        (_replacement.uid, _replacement.documentId),
+      ]);
+      debugPrint(
+        'NAV0787 owner_publications=4 final_owner_requests=${requests.length}',
+      );
+      // A replacement in a subsequent real frame must still fetch normally.
+      service.owner = _signedIn;
+      account.publish(const AnimeWitcherAccountSnapshot(profile: _signedIn));
+      await tester.pumpAndSettle();
+      expect(service.calls.length, prior + requests.length + 1);
+      expect(service.calls.last, (_signedIn.uid, null));
+      expect(inside(find.textContaining(_name(0))), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('Arabic More opens a stable paged notification inbox', (
     tester,
   ) async {

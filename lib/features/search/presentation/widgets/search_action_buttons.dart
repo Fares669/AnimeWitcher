@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import 'search_glass_surface.dart';
@@ -22,6 +23,7 @@ class SearchActionButtons extends StatefulWidget {
     this.showFilter = true,
     this.filterCount = 0,
     this.isFilterLoading = false,
+    this.filterLoading,
     this.height = SearchGlassSurface.height,
     this.tintColor,
   });
@@ -38,6 +40,7 @@ class SearchActionButtons extends StatefulWidget {
   final bool showFilter;
   final int filterCount;
   final bool isFilterLoading;
+  final ValueListenable<bool>? filterLoading;
   final double height;
   final Color? tintColor;
 
@@ -60,6 +63,19 @@ class _SearchActionButtonsState extends State<SearchActionButtons> {
     final width = SearchActionButtons.groupWidthForHeight(
       height,
       visibleControls: visibleControls,
+    );
+
+    final loading = widget.filterLoading;
+    // Scope the request spinner to its button; the sort control, query
+    // field and committed grid have no dependency on option loading.
+    Widget filterButton(bool busy) => _ActionIcon(
+      tooltip: widget.filterTooltip,
+      icon: Icons.tune_rounded,
+      color: tint,
+      size: height,
+      onPressed: busy ? null : widget.onFilterPressed,
+      isLoading: busy,
+      badgeCount: widget.filterCount,
     );
 
     // AppBar leading slots impose a 48/56pt minimum height. Keep the slot's
@@ -92,17 +108,12 @@ class _SearchActionButtonsState extends State<SearchActionButtons> {
                 ),
               if (widget.showFilter)
                 Expanded(
-                  child: _ActionIcon(
-                    tooltip: widget.filterTooltip,
-                    icon: Icons.tune_rounded,
-                    color: tint,
-                    size: height,
-                    onPressed: widget.isFilterLoading
-                        ? null
-                        : widget.onFilterPressed,
-                    isLoading: widget.isFilterLoading,
-                    badgeCount: widget.filterCount,
-                  ),
+                  child: loading == null
+                      ? filterButton(widget.isFilterLoading)
+                      : ValueListenableBuilder<bool>(
+                          valueListenable: loading,
+                          builder: (_, busy, _) => filterButton(busy),
+                        ),
                 ),
             ],
           ),

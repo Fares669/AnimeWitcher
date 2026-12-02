@@ -84,7 +84,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final ScrollController _resultsScrollController = ScrollController();
   ProviderSubscription<int>? _clearRequestSub;
   ProviderSubscription<int>? _focusRequestSub;
-  bool _isLoadingProviderFilters = false;
+  final _filterLoading = ValueNotifier<bool>(false);
   final _fieldText = ValueNotifier<String>('');
 
   @override
@@ -207,6 +207,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _resultsScrollController.dispose();
     _controller.dispose();
     _fieldText.dispose();
+    _filterLoading.dispose();
     _focusNode.dispose();
     _clearButtonFocusNode.dispose();
     _firstSuggestionFocusNode.dispose();
@@ -215,13 +216,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Future<void> _showSearchFilters() async {
-    if (_isLoadingProviderFilters) return;
+    if (_filterLoading.value) return;
     final providers = ref
         .read(extensionManagerProvider.notifier)
         .getAllProviders();
     if (providers.isEmpty) return;
 
-    setState(() => _isLoadingProviderFilters = true);
+    _filterLoading.value = true;
     ProviderSearchFilters? selected;
     SearchDomain? pickedDomain;
     final animeProvider = ref.read(activeProviderProvider);
@@ -290,7 +291,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               builder: filters,
             );
     } finally {
-      if (mounted) setState(() => _isLoadingProviderFilters = false);
+      if (mounted) _filterLoading.value = false;
     }
 
     final appliedDomain = pickedDomain ?? initialDomain;
@@ -518,7 +519,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         activeFilterCount: domainCapabilities.showFilter
                             ? ref.watch(searchProviderFiltersProvider).count
                             : 0,
-                        isFilterLoading: _isLoadingProviderFilters,
+                        filterLoading: _filterLoading,
                         showSort: domainCapabilities.showSort,
                         // Always there: the filter sheet is also where the category is
                         // picked, anime or manga, so every category needs a way in.
@@ -568,7 +569,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       // The sheet also picks the category, so it is always there.
       showFilter: true,
       filterCount: settings.count,
-      isFilterLoading: _isLoadingProviderFilters,
+      filterLoading: _filterLoading,
       sortValue: settings.sort,
       sortItems: _searchSortMenuItems(context),
       onSortSelected: _setSearchSort,

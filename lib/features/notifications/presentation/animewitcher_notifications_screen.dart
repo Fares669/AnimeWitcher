@@ -38,6 +38,7 @@ class _NotificationsState
   List<AnimeWitcherNotification> _items = [];
   FirestoreDocument? _cursor;
   bool _loading = true;
+  bool _initialLoadScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = false;
   Object? _error;
@@ -49,7 +50,17 @@ class _NotificationsState
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _scheduleInitialLoad();
+  }
+
+  void _scheduleInitialLoad() {
+    // Authentication can publish multiple owners before the next frame.
+    // Clear each retired owner's rows immediately, but fetch only the
+    // owner still current when this callback runs.
+    if (_initialLoadScheduled) return;
+    _initialLoadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initialLoadScheduled = false;
       if (mounted) _load();
     });
   }
@@ -249,9 +260,7 @@ class _NotificationsState
         _pending.clear();
         _items = [];
         _loading = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _load();
-        });
+        _scheduleInitialLoad();
       }
     });
     // A filled, completed inbox only needs its trailing space. Leave status
