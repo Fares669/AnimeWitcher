@@ -51,10 +51,14 @@ class _Player extends Fake implements media.Player {
     tracks: media.Tracks(subtitle: [media.SubtitleTrack('1', 'Arabic', 'ar')]),
   );
   bool disposed = false;
+  int stateReads = 0;
   Completer<void>? pendingSelection;
 
   @override
-  media.PlayerState get state => value;
+  media.PlayerState get state {
+    stateReads++;
+    return value;
+  }
   @override
   media.PlatformPlayer? get platform => null;
   @override
@@ -452,6 +456,48 @@ void main() {
     final player = await start();
     await tester.pump(const Duration(seconds: 2));
     expect(player.selections.map((track) => track.id), ['1']);
+  });
+
+  for (final fromTrack in [false, true]) {
+    testWidgets(
+      'auto embedded subtitle uses one track snapshot from ${fromTrack ? 'track' : 'timer'}',
+      (tester) async {
+        final player = await start();
+        const first = media.SubtitleTrack('2', 'Arabic', 'ar');
+        const next = media.SubtitleTrack('3', 'English', 'en');
+        player.value = player.value.copyWith(
+          tracks: const media.Tracks(subtitle: [first, next]),
+        );
+        player.stateReads = 0;
+        if (fromTrack) {
+          player.tracks.add(player.value.track);
+          await tester.pump();
+        } else {
+          await tester.pump(const Duration(seconds: 2));
+        }
+        expect(player.selections, hasLength(1));
+        expect(player.selections.single, same(first));
+        final reads = player.stateReads;
+        debugPrint('PLAYBACK0935_EMBEDDED_SNAPSHOT track=$fromTrack reads=$reads');
+        expect(reads, const bool.fromEnvironment('AW0935_STOCK') ? 3 : 1);
+        await tester.pump(const Duration(seconds: 2));
+        expect(player.selections, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets('auto embedded subtitle keeps legacy prefixed identifiers', (
+    tester,
+  ) async {
+    final player = await start();
+    const aliased = media.SubtitleTrack('embedded:2', 'Fixture alias', 'ar');
+    const resolved = media.SubtitleTrack('2', 'Actual track', 'ar');
+    player.value = player.value.copyWith(
+      tracks: const media.Tracks(subtitle: [aliased, resolved]),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(player.selections, hasLength(1));
+    expect(player.selections.single, same(resolved));
   });
 
   testWidgets(

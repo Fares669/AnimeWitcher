@@ -3534,9 +3534,11 @@ class PlayerController extends Notifier<PlayerState> {
   }) async {
     if (!isActive()) return;
     try {
-      final currentId = state.useExoPlayer
+      final adaptive = state.useExoPlayer;
+      final mediaKitState = adaptive ? null : player.state;
+      final currentId = adaptive
           ? _videoViewController?.overrideSubtitle.value
-          : player.state.track.subtitle.id;
+          : mediaKitState!.track.subtitle.id;
       final hasSelection =
           currentId != null && currentId != 'no' && currentId != 'auto';
       if (hasSelection) return;
@@ -3544,7 +3546,7 @@ class PlayerController extends Notifier<PlayerState> {
       final external = state.externalSubtitles;
       if (external.isNotEmpty) {
         final subtitle = external.first;
-        if (state.useExoPlayer) {
+        if (adaptive) {
           await _selectSubtitleTrack('external:${subtitle.url}', player);
         } else {
           // The first track is already known. Avoid encoding and looking it up
@@ -3554,10 +3556,18 @@ class PlayerController extends Notifier<PlayerState> {
         return;
       }
 
-      if (!state.useExoPlayer) {
-        final embedded = player.state.tracks.subtitle;
+      if (mediaKitState != null) {
+        final embedded = mediaKitState.tracks.subtitle;
         if (embedded.isNotEmpty) {
-          await _selectSubtitleTrack(embedded.first.id, player);
+          final first = embedded.first;
+          final id = first.id;
+          // Native IDs already identify this track. Keep the existing selector
+          // rules for synthetic or prefixed IDs.
+          if (id.startsWith('embedded:') || id.startsWith('external:')) {
+            await _selectSubtitleTrack(id, player);
+          } else {
+            await player.setSubtitleTrack(first);
+          }
         }
       }
     } catch (error) {
@@ -3771,11 +3781,11 @@ class PlayerController extends Notifier<PlayerState> {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
-    final matchingIndex = state.streams.indexWhere(
-      (candidate) =>
-          candidate.url == stream.url && candidate.source == stream.source,
-    );
     if (!isRevert) {
+      final matchingIndex = state.streams.indexWhere(
+        (candidate) =>
+            candidate.url == stream.url && candidate.source == stream.source,
+      );
       state = state.copyWith(
         previousStream: state.currentStream,
         currentStreamIndex: matchingIndex == -1

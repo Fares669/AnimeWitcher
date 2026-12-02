@@ -58,6 +58,18 @@ class _ReadCountEpisode extends Episode {
   }
 }
 
+class _ReadCountStream extends StreamResult {
+  _ReadCountStream(String url) : super(url: url, source: 'Fixture');
+
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
 class _Player extends Fake implements media.Player {
   final positions = StreamController<Duration>.broadcast(sync: true);
   final durations = StreamController<Duration>.broadcast(sync: true);
@@ -71,6 +83,7 @@ class _Player extends Fake implements media.Player {
   final openingHeaders = <Map<String, String>?>[];
   Completer<void>? pendingPause;
   Completer<void>? pendingOpen;
+  void Function(String)? beforeOpen;
   _ReadinessNative? native;
   final seeks = <Duration>[];
   final openEnteredSignal = Completer<void>();
@@ -99,6 +112,7 @@ class _Player extends Fake implements media.Player {
     final mediaFile = playable as media.Media;
     opened.add(mediaFile.uri);
     openingHeaders.add(mediaFile.httpHeaders);
+    beforeOpen?.call(mediaFile.uri);
     await native?.open(playable, play: play);
     if (!openEnteredSignal.isCompleted) openEnteredSignal.complete();
     await pendingOpen?.future;
@@ -1122,6 +1136,58 @@ void main() {
       },
     );
   }
+
+  test('a failed manual source reverts without rescanning the catalogue', () async {
+    await startSource();
+    const heldPosition = Duration(seconds: 75);
+    player.value = player.value.copyWith(
+      position: heldPosition,
+      duration: const Duration(minutes: 24),
+    );
+    final original = controller.currentState.currentStream!;
+    const failing = StreamResult(
+      url: 'https://video.test/broken-mirror.mp4',
+      source: 'Manual mirror',
+    );
+    final mirrors = [
+      for (var i = 0; i < 48; i++)
+        _ReadCountStream('https://video.test/fixture-$i.mp4'),
+    ];
+    controller.state = controller.currentState.copyWith(
+      streams: [...mirrors, original, failing],
+      currentStreamIndex: mirrors.length,
+    );
+    var normalReads = 0;
+    player.beforeOpen = (url) {
+      if (url != failing.url) return;
+      for (final mirror in mirrors) {
+        normalReads += mirror.urlReads;
+        mirror.urlReads = 0;
+      }
+      throw StateError('Local fake rejects the selected mirror');
+    };
+    try {
+      expect(await controller.switchToSource(failing), isTrue);
+      await flush();
+      final revertReads = mirrors.fold(0, (sum, row) => sum + row.urlReads);
+      expect(normalReads, 48);
+      expect(player.opened, [original.url, failing.url, original.url]);
+      expect(player.seeks, [heldPosition]);
+      expect(player.value.position, heldPosition);
+      expect(player.value.playing, isTrue);
+      expect(controller.currentState.currentStream, same(original));
+      expect(controller.currentState.currentStreamIndex, mirrors.length + 1);
+      expect(controller.currentState.errorMessage, isNull);
+      debugPrint('PLAYBACK0934_REVERT_CATALOGUE_READS $revertReads');
+      expect(
+        revertReads,
+        const bool.fromEnvironment('AW0934_STOCK') ? 48 : 0,
+      );
+    } finally {
+      controller.disposeController(player: player);
+      await flush();
+    }
+  });
 
   test('source discovery publishes fetching phase once while provider waits', () async {
     final pending = Completer<List<StreamResult>>();
