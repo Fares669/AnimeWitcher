@@ -446,6 +446,17 @@ class _OtherSeasonsList extends StatelessWidget {
       return Center(child: Text('لا توجد مواسم أخرى'));
     }
 
+    // Archive buttons differ in label and availability, not styling. One
+    // theme-bound style also serves rows that mount later during scrolling.
+    final colors = Theme.of(context).colorScheme;
+    final buttonStyle = FilledButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 13),
+      backgroundColor: colors.primary,
+      disabledBackgroundColor: colors.surfaceContainerHighest,
+      disabledForegroundColor: colors.onSurfaceVariant.withValues(alpha: 0.35),
+      shape: const StadiumBorder(),
+    );
+
     return ListView.separated(
       key: const PageStorageKey<String>('other-seasons'),
       physics: const AlwaysScrollableScrollPhysics(),
@@ -481,6 +492,7 @@ class _OtherSeasonsList extends StatelessWidget {
                       child: _SeasonYearButton(
                         label: _archiveSeasonNames[i],
                         enabled: group.seasonAt(i) != null,
+                        style: buttonStyle,
                         onTap: () {
                           final fullSeason = group.seasonAt(i);
                           if (fullSeason == null) return;
@@ -511,28 +523,21 @@ class _OtherSeasonsList extends StatelessWidget {
 class _SeasonYearButton extends StatelessWidget {
   final String label;
   final bool enabled;
+  final ButtonStyle style;
   final VoidCallback onTap;
 
   const _SeasonYearButton({
     required this.label,
     required this.enabled,
+    required this.style,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return FilledButton(
       onPressed: enabled ? onTap : null,
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 13),
-        backgroundColor: colors.primary,
-        disabledBackgroundColor: colors.surfaceContainerHighest,
-        disabledForegroundColor: colors.onSurfaceVariant.withValues(
-          alpha: 0.35,
-        ),
-        shape: const StadiumBorder(),
-      ),
+      style: style,
       child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
     );
   }
