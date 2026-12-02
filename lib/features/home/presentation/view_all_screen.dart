@@ -69,7 +69,7 @@ class ViewAllScreen extends StatefulWidget {
 class _ViewAllScreenState extends State<ViewAllScreen> {
   final ScrollController _scrollController = ScrollController();
   final List<MultimediaItem> _providerItems = <MultimediaItem>[];
-  final Set<String> _providerSeen = <String>{};
+  Set<String>? _providerSeen;
 
   bool _isPortrait = true;
   bool _providerLoading = false;
@@ -116,7 +116,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
 
   void _resetSource() {
     _providerItems.clear();
-    _providerSeen.clear();
+    _providerSeen = null;
     _providerLoading = false;
     _providerLoadError = null;
     _emptyProviderPages = 0;
@@ -124,10 +124,12 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     _providerHasMore = widget.loadPage != null && widget.initialHasMore;
 
     if (_isProvider) {
+      final seen = <String>{};
       for (final item in widget.initialMediaList) {
         final key = _itemKey(item);
-        if (_providerSeen.add(key)) _providerItems.add(item);
+        if (seen.add(key)) _providerItems.add(item);
       }
+      if (_providerHasMore) _providerSeen = seen;
     }
 
     _resetAspectRatio();
@@ -230,8 +232,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       }
 
       final previousCount = _providerItems.length;
+      final seen = _providerSeen!;
       for (final item in page.items) {
-        if (_providerSeen.add(_itemKey(item))) {
+        if (seen.add(_itemKey(item))) {
           _providerItems.add(item);
         }
       }
@@ -241,6 +244,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
           _providerOffset = page.nextOffset;
         }
         _providerHasMore = page.hasMore;
+        // Keep all cards, but release their pagination index once the source
+        // has no more pages. A source change builds a fresh index.
+        if (!_providerHasMore) _providerSeen = null;
         _providerLoading = false;
         _emptyProviderPages = _providerItems.length == previousCount
             ? _emptyProviderPages + 1

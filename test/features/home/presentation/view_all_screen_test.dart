@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -8,7 +9,9 @@ import 'package:animewitcher/features/home/presentation/widgets/media_horizontal
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
@@ -400,6 +403,167 @@ void main() {
             .estimatedChildCount,
         20,
       );
+    },
+  );
+
+  testWidgets(
+    'terminal View All keeps deep card order across retry and reset',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const boundaryKey = ValueKey('view-all-index-pixels');
+      final rows = [for (var i = 0; i < 1500; i++) _item('Rank $i', '$i')];
+      final seed = rows.take(1200).toList(growable: false);
+      final offsets = <int>[];
+      MultimediaItem? opened;
+      Future<ProviderMediaPage> load(int offset) async {
+        offsets.add(offset);
+        switch (offset) {
+          case 1200:
+            return ProviderMediaPage(
+              items: const [],
+              nextOffset: 1210,
+              hasMore: true,
+            );
+          case 1210:
+            if (offsets.length == 2) throw StateError('offline fixture');
+            return ProviderMediaPage(
+              items: [
+                MultimediaItem(
+                  title: 'Terminal duplicate',
+                  url: 'https://www.animewitcher.com/watch/%31',
+                  posterUrl: '',
+                ),
+                ...rows.skip(1200),
+              ],
+              nextOffset: 1511,
+              hasMore: false,
+            );
+          default:
+            throw StateError('Unexpected page $offset');
+        }
+      }
+
+      Widget source(
+        List<MultimediaItem> seed,
+        Future<ProviderMediaPage> Function(int) loader, {
+        required int initialOffset,
+      }) => MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: RepaintBoundary(
+          key: boundaryKey,
+          child: ViewAllScreen(
+            title: 'أعمال طويلة',
+            initialMediaList: seed,
+            category: ViewAllCategory.providerContent,
+            initialOffset: initialOffset,
+            loadPage: loader,
+            forcePortrait: true,
+            onTap: (item) => opened = item,
+          ),
+        ),
+      );
+      Future<String> pixels() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(boundaryKey),
+        );
+        final result = await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          try {
+            final bytes = await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            );
+            return sha256.convert(bytes!.buffer.asUint8List()).toString();
+          } finally {
+            image.dispose();
+          }
+        });
+        return result!;
+      }
+
+      final grid = find.byType(GridView);
+      ScrollPosition position() =>
+          tester.widget<GridView>(grid).controller!.position;
+      void assertOrder(List<MultimediaItem> expected) {
+        final children =
+            tester.widget<GridView>(grid).childrenDelegate
+                as SliverChildBuilderDelegate;
+        expect(children.estimatedChildCount, expected.length);
+        final gridContext = tester.element(grid);
+        for (var i = 0; i < expected.length; i++) {
+          final card = children.builder(gridContext, i)! as MultimediaCard;
+          expect(card.title, expected[i].title);
+          expect(
+            card.key,
+            ValueKey('animewitcher:watch:${expected[i].url.split('/').last}'),
+          );
+        }
+      }
+
+      await tester.pumpWidget(source(seed, load, initialOffset: seed.length));
+      await tester.pumpAndSettle();
+      expect(Directionality.of(tester.element(grid)), TextDirection.rtl);
+      expect(offsets, isEmpty);
+      await scrollToBottom(tester);
+      await tester.pumpAndSettle();
+      expect(offsets, [1200, 1210]);
+      // The retry footer adds a row after the first bottom jump.
+      await scrollToBottom(tester);
+      await tester.pumpAndSettle();
+      final retry = find.text('إعادة المحاولة').hitTestable();
+      expect(retry, findsOneWidget);
+      final errorPixels = await pixels();
+      final oldPosition = position().pixels;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(offsets, [1200, 1210, 1210]);
+      expect(position().pixels, closeTo(oldPosition, 0.5));
+      assertOrder(rows);
+      await scrollToBottom(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Terminal duplicate'), findsNothing);
+      final terminalPixels = await pixels();
+      final lastCard = find
+          .byKey(const ValueKey('animewitcher:watch:1499'))
+          .hitTestable();
+      expect(lastCard, findsOneWidget);
+      await tester.tap(lastCard);
+      expect(opened, same(rows.last));
+      expect(offsets, [1200, 1210, 1210]);
+
+      // Same route/source after resizing remains exhausted and keeps its rows.
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+      await scrollToBottom(tester);
+      await tester.pumpAndSettle();
+      assertOrder(rows);
+      expect(offsets, [1200, 1210, 1210]);
+
+      // A genuine reset starts fresh, then dedupes within its own generation.
+      final replacementOffsets = <int>[];
+      final replacement = _item('Replacement Rank 1', '1');
+      final fresh = _item('New Rank 2', '2');
+      Future<ProviderMediaPage> loadReplacement(int offset) async {
+        replacementOffsets.add(offset);
+        return ProviderMediaPage(
+          items: [replacement, _item('Reset duplicate', '1'), fresh],
+          nextOffset: 3,
+          hasMore: false,
+        );
+      }
+
+      await tester.pumpWidget(
+        source(const [], loadReplacement, initialOffset: 0),
+      );
+      await tester.pumpAndSettle();
+      assertOrder([replacement, fresh]);
+      expect(replacementOffsets, [0]);
+      expect(find.text('Reset duplicate'), findsNothing);
+      expect(find.text('Rank 1499'), findsNothing);
+      debugPrint('NAV_VIEWALL_TERMINAL_RGBA $errorPixels $terminalPixels');
     },
   );
 
