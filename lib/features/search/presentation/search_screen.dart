@@ -761,117 +761,79 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   /// starts below this and scrolls up under it.
   static const double _floatingHeaderExtent = 56;
 
-  // Cursor advances, append indicators and suggestion responses belong to
-  // the body. Let their watches update that subtree without rebuilding the
-  // search controls (which already observe their own inputs).
+  // The committed catalogue and the typing overlay have separate inputs.
+  // Reuse the catalogue child even when the overlay opens or dismisses, so
+  // keystrokes do not reconfigure the underlying grids and their scroll view.
   Widget _searchBody({
     bool withFilterChips = false,
     required double topInset,
   }) => ValueListenableBuilder<String>(
     valueListenable: _fieldText,
-    builder: (context, fieldText, _) {
-      final trimmedInput = fieldText.trim();
-      return Consumer(
-        builder: (context, bodyRef, _) => _buildBody(
-          context,
-          bodyRef,
-          trimmedInput: trimmedInput,
-          withFilterChips: withFilterChips,
-          topInset: topInset,
-        ),
-      );
-    },
+    child: Consumer(
+      builder: (context, bodyRef, _) => _buildBody(
+        context,
+        bodyRef,
+        withFilterChips: withFilterChips,
+        topInset: topInset,
+      ),
+    ),
+    builder: (context, fieldText, base) => Consumer(
+      builder: (context, overlayRef, _) => _buildSuggestionsOverlay(
+        context,
+        overlayRef,
+        base: base!,
+        fieldText: fieldText,
+        topInset: topInset,
+      ),
+    ),
   );
 
-  Widget _buildBody(
+  Widget _buildSuggestionsOverlay(
     BuildContext context,
-    WidgetRef bodyRef, {
-    required String trimmedInput,
-    bool withFilterChips = false,
-    double topInset = 0,
-    bool behindPanel = false,
+    WidgetRef overlayRef, {
+    required Widget base,
+    required String fieldText,
+    required double topInset,
   }) {
-    final state = bodyRef.watch(searchPagedResultsProvider);
-    final domain = bodyRef.watch(searchDomainProvider);
-    // Characters never renders the instant preview. Keep its controller
-    // observed for existing focus/typing behavior, not its body updates.
-    final suggestionState = domain == SearchDomain.characters
-        ? bodyRef.watch(
+    final domain = overlayRef.watch(searchDomainProvider);
+    // Keep observing the controller for character focus/typing without
+    // rebuilding on changes to suggestions that cannot be displayed here.
+    final suggestions = domain == SearchDomain.characters
+        ? overlayRef.watch(
             searchSuggestionControllerProvider.select(
               (_) => const SearchSuggestionState(),
             ),
           )
-        : bodyRef.watch(searchSuggestionControllerProvider);
-    final typedLongEnough = suggestionState.query.trim().length >= 2;
-    // Typed but not yet searched: the floating results, in every category
-    // but characters — with "no results" in them rather than the catalogue
-    // that an empty search browses.
+        : overlayRef.watch(searchSuggestionControllerProvider);
     final phone = _isPhone(context);
-    final showSuggestions =
-        !behindPanel &&
-        !phone &&
-        domain != SearchDomain.characters &&
-        typedLongEnough &&
-        bodyRef.watch(searchQueryProvider).trim() !=
-            suggestionState.query.trim();
-
-    // Only the results scroll, so every other state is simply held clear of
-    // the floating controls rather than passing under them.
-    final chips = withFilterChips && domain.capabilities.showFilter
-        ? _ActiveSearchFilterChips(
-            filters: bodyRef.watch(searchProviderFiltersProvider),
-            onRemove: _removeSearchFilter,
-          )
-        : const SizedBox.shrink();
-
-    Widget belowHeader(Widget child) {
-      final body = Padding(
-        padding: EdgeInsets.only(top: topInset),
-        child: Column(
-          children: [
-            if (withFilterChips) chips,
-            _buildRecentSearches(context, bodyRef),
-            Expanded(child: child),
-          ],
-        ),
-      );
-      return body;
+    final suggestionQuery = suggestions.query.trim();
+    var visible = false;
+    if (suggestionQuery.length >= 2) {
+      final committedQuery = overlayRef.watch(searchQueryProvider).trim();
+      if (phone) {
+        final typed = fieldText.trim();
+        visible = typed.isNotEmpty && typed != committedQuery;
+      } else {
+        visible = suggestionQuery != committedQuery;
+      }
     }
-
-    // Typed but not searched — one letter, or anything on a phone, which
-    // searches on Enter: the search page stays.
-    if (!showSuggestions &&
-        !behindPanel &&
-        domain != SearchDomain.characters &&
-        trimmedInput.isNotEmpty &&
-        (phone
-            ? bodyRef.watch(searchQueryProvider).trim() != trimmedInput
-            : bodyRef.watch(searchQueryProvider).isEmpty)) {
-      final base = _buildBody(
-        context,
-        bodyRef,
-        trimmedInput: trimmedInput,
-        withFilterChips: withFilterChips,
-        topInset: topInset,
-        behindPanel: true,
-      );
-      // On a phone, a box of the first results drops under the field; the
-      // page stays in view below it.
-      if (!phone || suggestionState.query.trim().length < 2) return base;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          base,
+    // Keep the first child mounted in the same slot when adding/removing
+    // the overlay. The base has the same full-screen constraints as before.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        base,
+        if (visible && phone)
           Positioned(
             top: topInset - 4,
             left: 12,
             right: 12,
             child: PhoneSuggestionBox(
-              query: suggestionState.query.trim(),
-              items: suggestionState.items,
-              animation: suggestionState.animation,
-              manga: suggestionState.manga,
-              loading: suggestionState.isLoading,
+              query: suggestionQuery,
+              items: suggestions.items,
+              animation: suggestions.animation,
+              manga: suggestions.manga,
+              loading: suggestions.isLoading,
               onOpen: (item) => item.contentType == MultimediaContentType.manga
                   ? MangaDetailsRoute(
                       $extra: MangaDetailsRouteExtra(item: item),
@@ -880,25 +842,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               onSeeAll: () => _submitSearch(_controller.text),
             ),
           ),
-        ],
-      );
-    }
-
-    if (showSuggestions) {
-      // The results float over the search page, which stays behind them
-      // dimmed; a click outside or Esc closes them.
-      // Behind the panel: the search page, or what was last searched.
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          _buildBody(
-            context,
-            bodyRef,
-            trimmedInput: trimmedInput,
-            withFilterChips: withFilterChips,
-            topInset: topInset,
-            behindPanel: true,
-          ),
+        if (visible && !phone) ...[
           GestureDetector(
             key: const ValueKey<String>('search-results-barrier'),
             onTap: _closeResultsPanel,
@@ -932,15 +876,43 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     shadowColor: Colors.black,
                     borderRadius: BorderRadius.circular(18),
                     clipBehavior: Clip.antiAlias,
-                    child: _buildSuggestionsView(context, suggestionState),
+                    child: _buildSuggestionsView(context, suggestions),
                   ),
                 ),
               ),
             ),
           ),
         ],
-      );
-    }
+      ],
+    );
+  }
+
+  Widget _buildBody(
+    BuildContext context,
+    WidgetRef bodyRef, {
+    required bool withFilterChips,
+    required double topInset,
+  }) {
+    final state = bodyRef.watch(searchPagedResultsProvider);
+    final domain = bodyRef.watch(searchDomainProvider);
+    final chips = withFilterChips && domain.capabilities.showFilter
+        ? _ActiveSearchFilterChips(
+            filters: bodyRef.watch(searchProviderFiltersProvider),
+            onRemove: _removeSearchFilter,
+          )
+        : const SizedBox.shrink();
+
+    // Only the results scroll; hold other states below the controls.
+    Widget belowHeader(Widget child) => Padding(
+      padding: EdgeInsets.only(top: topInset),
+      child: Column(
+        children: [
+          if (withFilterChips) chips,
+          _buildRecentSearches(context, bodyRef),
+          Expanded(child: child),
+        ],
+      ),
+    );
 
     if (domain == SearchDomain.characters) {
       if (state.characters.isEmpty && state.isLoading) {
@@ -952,7 +924,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         return belowHeader(_buildSearchError(context));
       }
       if (state.characters.isEmpty) {
-        return belowHeader(_buildEmptyState(context, bodyRef, trimmedInput));
+        return belowHeader(_buildEmptyState(context, bodyRef));
       }
 
       return _buildResultsScroll([
@@ -967,13 +939,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     if (domain == SearchDomain.all) {
-      return _buildAllBody(
-        context,
-        bodyRef,
-        state,
-        trimmedInput: trimmedInput,
-        topInset: topInset,
-      );
+      return _buildAllBody(context, bodyRef, state, topInset: topInset);
     }
 
     final hasResults = state.results.any((entry) => entry.results.isNotEmpty);
@@ -984,7 +950,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return belowHeader(_buildSearchError(context));
     }
     if (!hasResults) {
-      return belowHeader(_buildEmptyState(context, bodyRef, trimmedInput));
+      return belowHeader(_buildEmptyState(context, bodyRef));
     }
 
     return _buildResultsScroll([
@@ -1047,7 +1013,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     BuildContext context,
     WidgetRef bodyRef,
     SearchAggregateState state, {
-    required String trimmedInput,
     required double topInset,
   }) {
     final hasAny =
@@ -1068,8 +1033,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (!hasAny && state.errorMessage != null) {
       return clearOfHeader(_buildSearchError(context));
     }
-    if (!hasAny)
-      return clearOfHeader(_buildEmptyState(context, bodyRef, trimmedInput));
+    if (!hasAny) return clearOfHeader(_buildEmptyState(context, bodyRef));
 
     final limit = _allSectionLimit(context);
     // The results are laid out left to right, the way posters read; the
@@ -1261,25 +1225,24 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildEmptyState(
-    BuildContext context,
-    WidgetRef bodyRef,
-    String trimmedInput,
-  ) {
+  Widget _buildEmptyState(BuildContext context, WidgetRef bodyRef) {
     final query = bodyRef.watch(searchQueryProvider);
-    if (query.isEmpty || trimmedInput.isEmpty) {
-      return _buildSearchInvitation(context);
-    }
-    return Center(
-      child: Text(
-        appText(
-          context,
-          english: 'No Results Found',
-          arabic: 'لم يتم العثور على نتائج',
+    if (query.isEmpty) return _buildSearchInvitation(context);
+    return ValueListenableBuilder<String>(
+      valueListenable: _fieldText,
+      child: Center(
+        child: Text(
+          appText(
+            context,
+            english: 'No Results Found',
+            arabic: 'لم يتم العثور على نتائج',
+          ),
+          style: Theme.of(context).textTheme.bodyLarge
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
-        style: Theme.of(context).textTheme.bodyLarge
-            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
+      builder: (context, text, noResults) =>
+          text.trim().isEmpty ? _buildSearchInvitation(context) : noResults!,
     );
   }
 
