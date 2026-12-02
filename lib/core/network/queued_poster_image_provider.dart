@@ -34,9 +34,10 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 
   /// The same native disk loader for artwork already using the package's
   /// default cache. No poster queue, storage namespace, or resize policy.
-  const QueuedPosterImageProvider.defaultCacheDisk(super.url)
-    : reportProgress = true,
-      _queueFreshFirstFrame = false;
+  const QueuedPosterImageProvider.defaultCacheDisk(
+    super.url, {
+    this.reportProgress = true,
+  }) : _queueFreshFirstFrame = false;
 
   final bool _queueFreshFirstFrame;
 

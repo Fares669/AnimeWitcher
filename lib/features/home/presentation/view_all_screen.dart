@@ -169,6 +169,13 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
           _hasPlainWatchId(url, nativeWatch.length)) {
         return 'animewitcher:watch:${url.substring(nativeWatch.length)}';
       }
+      // These catalogue adapters supply URLs on their own exact origin.
+      // Only AnimeWitcher watch links have a normalized key here; the
+      // external URL, including its original spelling, is already the key.
+      if (url.startsWith('https://witanime.site/') ||
+          url.startsWith('https://anime3rb.com/')) {
+        return url;
+      }
       final uri = Uri.tryParse(url);
       if (uri != null &&
           (uri.host == 'animewitcher.com' ||

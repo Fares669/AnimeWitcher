@@ -73,6 +73,19 @@ class _CastFiles extends BaseCacheManager {
   final _ObservedPortraitFile refresh;
   final releaseRefresh = Completer<void>();
   final requests = <String>[];
+  final progressRequests = <bool>[];
+  int progressEvents = 0;
+
+  Iterable<DownloadProgress> _progress(
+    String url,
+    int total,
+    int chunks,
+  ) sync* {
+    for (var i = 1; i <= chunks; i++) {
+      progressEvents++;
+      yield DownloadProgress(url, total, total * i ~/ (chunks + 1));
+    }
+  }
 
   @override
   Stream<FileResponse> getFileStream(
@@ -82,15 +95,27 @@ class _CastFiles extends BaseCacheManager {
     bool withProgress = false,
   }) async* {
     requests.add(url);
+    progressRequests.add(withProgress);
     final refreshable = url.endsWith('/0.png');
+    final cold = url.endsWith('/5.png');
+    if (withProgress && cold) {
+      for (final event in _progress(url, portrait.source.lengthSync(), 4)) {
+        yield event;
+      }
+    }
     yield FileInfo(
       portrait,
-      FileSource.Cache,
+      cold ? FileSource.Online : FileSource.Cache,
       DateTime.utc(refreshable ? 2000 : 2045),
       url,
     );
     if (refreshable) {
       await releaseRefresh.future;
+      if (withProgress) {
+        for (final event in _progress(url, refresh.source.lengthSync(), 8)) {
+          yield event;
+        }
+      }
       yield FileInfo(refresh, FileSource.Online, DateTime.utc(2045), url);
     }
   }
@@ -208,6 +233,7 @@ void main() {
   tearDownAll(() => temp.delete(recursive: true));
 
   const stockFileLoad = bool.fromEnvironment('STOCK_CHARACTER_FILE_LOAD');
+  const stockProgress = bool.fromEnvironment('STOCK_CHARACTER_PROGRESS');
   for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
     testWidgets(
       'real cast retains file decode size, refresh and navigation on ${platform.name}',
@@ -285,6 +311,16 @@ void main() {
         final before = tester.widget<RawImage>(firstPhoto).image!;
         final beforeShape = (before.width, before.height);
         expect(beforeShape, (598, 896));
+        final expectProgress =
+            stockProgress ||
+            stockFileLoad ||
+            platform == TargetPlatform.windows;
+        expect(
+          files.progressRequests,
+          List.filled(actors.length, expectProgress),
+        );
+        final coldProgress = files.progressEvents;
+        expect(coldProgress, expectProgress ? 4 : 0);
         expect(await _paintedColors(tester, firstPhoto), (_top, _bottom));
         final initialReads = files.portrait.bytesThroughDart;
         final expectCopy = stockFileLoad || platform == TargetPlatform.windows;
@@ -324,6 +360,13 @@ void main() {
         expect((updated.width, updated.height), beforeShape);
         final freshRead = files.refresh.bytesThroughDart;
         expect(freshRead, expectCopy ? refreshed.lengthSync() : 0);
+        final refreshProgress = files.progressEvents - coldProgress;
+        expect(refreshProgress, expectProgress ? 8 : 0);
+        debugPrint(
+          'art-resume-02 ${platform.name}: progress_requests='
+          '${files.progressRequests.where((value) => value).length} '
+          'cold=$coldProgress refresh=$refreshProgress',
+        );
         expect(files.requests, hasLength(actors.length));
         final freshFrame = await digest();
         debugPrint(

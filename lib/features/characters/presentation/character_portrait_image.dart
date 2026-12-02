@@ -55,9 +55,13 @@ class CharacterPortraitImage extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: highQualityArtwork,
       builder: (context, highQuality, _) {
+        // The native route only shows a shimmer, never byte progress.
         final source = kIsWeb || defaultTargetPlatform == TargetPlatform.windows
             ? CachedNetworkImageProvider(url)
-            : QueuedPosterImageProvider.defaultCacheDisk(url);
+            : QueuedPosterImageProvider.defaultCacheDisk(
+                url,
+                reportProgress: false,
+              );
         Widget buildImage(
           ImageProvider<Object> provider, {
           int? standardDecodeWidth,
