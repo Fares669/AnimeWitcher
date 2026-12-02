@@ -1506,6 +1506,24 @@ void main() {
       await tester.tap(find.text('افتح التفاصيل'));
       await tester.pumpAndSettle();
       await _tapProjection(tester, _projectionKey('details-episodes-toggle'));
+      final ranges = tester
+          .widget<EpisodeBrowseBar>(find.byType(EpisodeBrowseBar))
+          .ranges!;
+      expect(ranges, hasLength(12));
+      expect(ranges.map(episodeRangeLabel), [
+        for (var start = 1; start <= 1200; start += 100) '$start–${start + 99}',
+      ]);
+      // The same real Details route supplies either a detached range index
+      // containing every episode reference or one borrowed view index.
+      if (!kIsWeb) {
+        final usesView = ranges.runtimeType.toString() == '_EpisodeRangeViews';
+        final extraSlots = usesView
+            ? 0
+            : ranges.fold<int>(0, (sum, range) => sum + range.length);
+        debugPrint('DETAILS08_RANGE_STORAGE extraEpisodeSlots=$extraSlots');
+        const stock = bool.fromEnvironment('AW_DETAILS08_STOCK');
+        expect(extraSlots, stock ? 1200 : 0);
+      }
       await _tapProjection(tester, _projectionKey('episode-range-menu'));
       // The menu shows up to the visible options; reveal range 8 if needed.
       final range = _projectionKey('episode-range-8');

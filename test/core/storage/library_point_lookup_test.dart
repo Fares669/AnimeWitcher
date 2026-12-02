@@ -119,6 +119,120 @@ void main() {
   );
 
   test(
+    'large local shelf returns the exact legacy visible prefix and count',
+    () async {
+      const length = 3200;
+      final rows = {
+        for (var i = 0; i < length; i++)
+          i: {
+            ..._row(
+              'https://animewitcher.com/watch/shelf-$i',
+              updatedAt: (i * 73) % 3203,
+              category: 'watching',
+              favorite: i % 2 == 0,
+            ),
+            'title': i.isEven ? 'عنوان $i' : 'TITLE $i',
+            'type': i % 4 == 0 ? 'manga' : 'anime',
+            'year': 2000 + i % 22,
+          },
+      };
+      await box.putAll({
+        ...rows,
+        // The earlier Manga row must win before filtering by media kind.
+        length + 1: {
+          ..._row(
+            ' HTTP://WWW.ANIMEWITCHER.COM/watch/shelf-0/extra?p=1 ',
+            updatedAt: 9000,
+            category: 'watching',
+            favorite: true,
+          ),
+          'title': 'wrong later anime alias',
+          'type': 'anime',
+        },
+      });
+
+      void verify(String category, bool manga, int limit) {
+        final legacy = storage
+            .getLibraryItems(category: category)
+            .where(
+              (item) =>
+                  (item.contentType == MultimediaContentType.manga) == manga,
+            )
+            .toList();
+        final actual = storage.getLocalLibraryShelf(
+          category: category,
+          manga: manga,
+          limit: limit,
+        );
+        expect(actual.total, legacy.length);
+        expect(
+          actual.items.map((item) => item.toJson()).toList(),
+          equals(legacy.take(limit).map((item) => item.toJson()).toList()),
+        );
+      }
+
+      for (final manga in [false, true]) {
+        for (final limit in [0, 1, 30, 120, 121, 4000]) {
+          verify('watching', manga, limit);
+        }
+        verify('favorite', manga, 30);
+      }
+
+      // The visible order must match Dart's existing unstable full sort when
+      // exact timestamp/title ranks tie, including a tie across rank 30.
+      final animeBeforeTie = storage
+          .getLibraryItems(category: 'watching')
+          .where((item) => item.contentType != MultimediaContentType.manga)
+          .toList();
+      final boundary = animeBeforeTie[29];
+      await box.put(length + 2, {
+        ..._row(
+          'https://animewitcher.com/watch/shelf-boundary-tie',
+          updatedAt: storage.getLibraryItemUpdatedAt(boundary.url),
+          category: 'watching',
+        ),
+        'title': boundary.title.toLowerCase(),
+        'type': 'anime',
+      });
+      verify('watching', false, 30);
+
+      // No retained index or sort snapshot can hide live Hive updates.
+      await box.put(3, {
+        ...rows[3]!,
+        'updatedAt': 20000,
+        'title': 'محدّث للتو',
+      });
+      verify('watching', false, 30);
+      expect(
+        storage
+            .getLocalLibraryShelf(category: 'watching', manga: false, limit: 30)
+            .items
+            .first
+            .title,
+        'محدّث للتو',
+      );
+
+      // Unhydrated malformed row error behavior stays observable.
+      await box.put(length + 3, {
+        ..._row(
+          'https://animewitcher.com/watch/invalid-type',
+          updatedAt: -1,
+          category: 'watching',
+        ),
+        'type': 7,
+      });
+      expect(
+        () => storage.getLocalLibraryShelf(
+          category: 'watching',
+          manga: false,
+          limit: 30,
+        ),
+        throwsA(isA<TypeError>()),
+      );
+    },
+  );
+
+  test(
     'exact item lookup matches the projected URL and first canonical row',
     () async {
       const canonical = 'https://animewitcher.com/watch/duplicate';

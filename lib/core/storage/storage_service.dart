@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart' show HeapPriorityQueue;
 import 'package:crypto/crypto.dart';
 
 import '../network/poster_cache.dart';
@@ -588,11 +589,75 @@ class StorageService {
     required String category,
     required bool manga,
     required int limit,
-  }) => _hydrateLocalShelf(
-    _orderedLibraryRows(category),
-    manga: manga,
-    limit: limit,
-  );
+  }) {
+    if (limit > 0 &&
+        limit <= 120 &&
+        _libraryBox.length >= 240 &&
+        _libraryBox.length >= limit * 8) {
+      final rows = _orderedLibraryRows(category, sort: false);
+      if (rows.length >= 240 && rows.length >= limit * 8) {
+        final prefix = _boundedLocalShelf(rows, manga: manga, limit: limit);
+        if (prefix != null) return prefix;
+      }
+      rows.sort(_compareLibraryRows);
+      return _hydrateLocalShelf(rows, manga: manga, limit: limit);
+    }
+    return _hydrateLocalShelf(
+      _orderedLibraryRows(category),
+      manga: manga,
+      limit: limit,
+    );
+  }
+
+  ({List<MultimediaItem> items, int total})? _boundedLocalShelf(
+    List<_StoredLibraryCard> rows, {
+    required bool manga,
+    required int limit,
+  }) {
+    final winners = HeapPriorityQueue<_StoredLibraryCard>(
+      (a, b) => _compareLibraryRows(b, a),
+    );
+    var total = 0;
+    for (final card in rows) {
+      final rawType = card.row['type'] ?? card.row['contentType'];
+      if (rawType is! String?) return null; // Keep legacy failure ordering.
+      final type = MultimediaItem.parseContentType(rawType);
+      if ((type == MultimediaContentType.manga) != manga) continue;
+      total++;
+      if (winners.length < limit) {
+        // Saturated exact ties can keep the legacy sort without first
+        // filling a heap that would not be used.
+        if (winners.isNotEmpty &&
+            _compareLibraryRows(card, winners.first) == 0) {
+          return null;
+        }
+        winners.add(card);
+        continue;
+      }
+      final worst = winners.first;
+      final rank = _compareLibraryRows(card, worst);
+      if (rank == 0) return null;
+      if (rank > 0) continue;
+      winners
+        ..removeFirst()
+        ..add(card);
+      // A discarded equal-rank row may still tie at the visible boundary.
+      if (_compareLibraryRows(worst, winners.first) == 0) return null;
+    }
+    final visible = winners.toUnorderedList()..sort(_compareLibraryRows);
+    for (var i = 1; i < visible.length; i++) {
+      // Dart's full sort may order equal comparator results differently;
+      // only use the prefix when its visible order is fully determined.
+      if (_compareLibraryRows(visible[i - 1], visible[i]) == 0) return null;
+    }
+    return (
+      items: [
+        for (final card in visible)
+          _hydrateLibraryCard(card, _storedLibraryContentType(card.row)),
+      ],
+      total: total,
+    );
+  }
 
   /// Search can read several unmounted local shelves together. Bucket raw
   /// row references in Hive order, then use the same per-shelf winners and
@@ -646,6 +711,7 @@ class StorageService {
   List<_StoredLibraryCard> _orderedLibraryRows(
     String? category, {
     Iterable<dynamic>? rows,
+    bool sort = true,
   }) {
     final entries = <_StoredLibraryCard>[];
     final seen = <String>{};
@@ -671,12 +737,21 @@ class StorageService {
         updatedAt: (raw['updatedAt'] as num?)?.toInt() ?? 0,
       ));
     }
-    entries.sort((a, b) {
-      final cmp = b.updatedAt.compareTo(a.updatedAt);
-      if (cmp != 0) return cmp;
-      return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-    });
+    if (sort) {
+      entries.sort((a, b) {
+        final cmp = b.updatedAt.compareTo(a.updatedAt);
+        if (cmp != 0) return cmp;
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      });
+    }
     return entries;
+  }
+
+  // Exact same ranking as the direct legacy path above.
+  static int _compareLibraryRows(_StoredLibraryCard a, _StoredLibraryCard b) {
+    final cmp = b.updatedAt.compareTo(a.updatedAt);
+    if (cmp != 0) return cmp;
+    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
   }
 
   MultimediaContentType _storedLibraryContentType(Map<dynamic, dynamic> row) =>

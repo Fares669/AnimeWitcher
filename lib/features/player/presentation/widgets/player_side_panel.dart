@@ -788,11 +788,28 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   Widget build(BuildContext context) {
     final ep = widget.episode;
     final parentItem = widget.parentItem;
+    // The paint selector and the completion listener both inspect the same
+    // provider update. Share their active-row lookup for that exact snapshot
+    // without losing the listener's synchronous active→inactive edge.
+    AsyncValue<List<DownloadItem>>? activeSnapshot;
+    DownloadItem? activeForSnapshot;
+    DownloadItem? findActive(AsyncValue<List<DownloadItem>> snapshot) {
+      if (!identical(activeSnapshot, snapshot)) {
+        activeForSnapshot = _activeEpisodeDownload(
+          snapshot.value ?? const <DownloadItem>[],
+          ep.url,
+          parentItem,
+        );
+        activeSnapshot = snapshot;
+      }
+      return activeForSnapshot;
+    }
+
     final (completedDownload, activeDownload, progressKey) = ref.watch(
       downloadsProvider.select((snapshot) {
         final downloads = snapshot.value ?? const <DownloadItem>[];
         final completed = completedEpisodeDownload(downloads, parentItem, ep);
-        final active = _activeEpisodeDownload(downloads, ep.url, parentItem);
+        final active = findActive(snapshot);
         final logicalId = active?.logicalId?.trim();
         if (active == null || (logicalId != null && logicalId.isNotEmpty)) {
           return (completed, active, logicalId);
@@ -829,15 +846,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       downloadedFilesProvider.select((files) => files[fileKey]),
     );
     ref.listen(
-      downloadsProvider.select(
-        (snapshot) =>
-            _activeEpisodeDownload(
-              snapshot.value ?? const <DownloadItem>[],
-              ep.url,
-              parentItem,
-            ) !=
-            null,
-      ),
+      downloadsProvider.select((snapshot) => findActive(snapshot) != null),
       (wasDownloading, isStillDownloading) {
         if (wasDownloading == true && !isStillDownloading) {
           _queueDownloadedFileCheck();

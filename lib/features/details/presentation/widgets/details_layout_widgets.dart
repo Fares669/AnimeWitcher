@@ -138,7 +138,7 @@ class _EpisodePresentation {
   late final bool showLanguageToggle;
   late final List<Episode> ordered;
   late final List<List<Episode>> ranges = episodeRangesApply(ordered.length)
-      ? episodeRanges(ordered)
+      ? episodeRanges(ordered, borrowUnchangedRows: true)
       : const <List<Episode>>[];
 
   ({List<Episode> source, EpisodeSearchQuery query, List<Episode> rows})?

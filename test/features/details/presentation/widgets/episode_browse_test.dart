@@ -53,6 +53,50 @@ void main() {
       }
     });
 
+    test(
+      'owned monotonic range views preserve all row identities and bounds',
+      () {
+        for (final descending in [false, true]) {
+          final source = _episodes(1122, newestFirst: descending);
+          final expected = episodeRanges(source);
+          final views = episodeRanges(source, borrowUnchangedRows: true);
+          expect(views, hasLength(12));
+          for (var i = 0; i < views.length; i++) {
+            final view = views[i];
+            expect(view, hasLength(expected[i].length));
+            expect(episodeRangeLabel(view), episodeRangeLabel(expected[i]));
+            for (var j = 0; j < view.length; j++) {
+              expect(identical(view[j], expected[i][j]), isTrue);
+            }
+            expect(() => view[-1], throwsRangeError);
+            expect(() => view[view.length], throwsRangeError);
+            expect(() => view[0] = source[0], throwsUnsupportedError);
+          }
+          expect(() => views[-1], throwsRangeError);
+          expect(() => views[views.length], throwsRangeError);
+          expect(() => views[0] = expected[0], throwsUnsupportedError);
+        }
+      },
+    );
+
+    test(
+      'borrowing does not change irregular sort order or default ownership',
+      () {
+        final source = _episodes(202);
+        source[201] = source[100].copyWith(url: 'ep://alias');
+        final snapshot = episodeRanges(source);
+        final guarded = episodeRanges(source, borrowUnchangedRows: true);
+        expect(
+          guarded.expand((range) => range),
+          orderedEquals(snapshot.expand((range) => range)),
+        );
+        final originalFirst = snapshot.first.first;
+        source[0] = source[1];
+        expect(identical(snapshot.first.first, originalFirst), isTrue);
+        expect(identical(guarded.first.first, originalFirst), isTrue);
+      },
+    );
+
     test('a block keeps the list in its own order', () {
       final ordered = _episodes(1122, newestFirst: true);
       final shown = browseEpisodes(
