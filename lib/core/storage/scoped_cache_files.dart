@@ -70,15 +70,32 @@ class ScopedCacheFiles {
   }
 
   Future<int> bytes() async {
+    final files = await _files();
     var total = 0;
-    for (final file in await _files()) {
-      try {
-        total += await file.length();
-      } on PathNotFoundException {
-        // Cache expiry may remove a file while measuring.
+    const batchSize = 8;
+    for (var start = 0; start < files.length; start += batchSize) {
+      final end = (start + batchSize).clamp(0, files.length);
+      final batch = await Future.wait([
+        for (var index = start; index < end; index++) _measure(files[index]),
+      ]);
+      // Surface the first error in directory encounter order even if reads
+      // complete out of order. Cache expiry continues to contribute zero.
+      for (final (length, error, stackTrace) in batch) {
+        if (error != null) Error.throwWithStackTrace(error, stackTrace!);
+        total += length;
       }
     }
     return total;
+  }
+
+  Future<(int, Object?, StackTrace?)> _measure(File file) async {
+    try {
+      return (await file.length(), null, null);
+    } on PathNotFoundException {
+      return (0, null, null);
+    } catch (error, stackTrace) {
+      return (0, error, stackTrace);
+    }
   }
 
   Future<void> clear() async {

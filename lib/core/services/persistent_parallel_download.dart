@@ -4078,20 +4078,19 @@ class PersistentParallelDownload {
     // width when other ranges are demonstrably receiving this same source.
     // A repeat refusal without new bytes still takes the signed-URL refresh
     // path; this must never become an unbounded authentication retry loop.
-    final receiving = session.parts
-        .where(
-          (sibling) =>
-              !identical(sibling, part) &&
-              sibling.launched &&
-              !sibling.complete &&
-              sibling.credibleProgress > 0,
-        )
-        .length;
+    var receiving = 0;
+    if (statusCode == 403 && part.recoveryAttempts == 0) {
+      for (final sibling in session.parts) {
+        if (!identical(sibling, part) &&
+            sibling.launched &&
+            !sibling.complete &&
+            sibling.credibleProgress > 0) {
+          receiving++;
+        }
+      }
+    }
     final connectionRefusal =
-        statusCode == 403 &&
-        part.recoveryAttempts == 0 &&
-        receiving > 0 &&
-        _activeConnectionsForSession(session) > receiving;
+        receiving > 0 && _activeConnectionsForSession(session) > receiving;
     if (connectionRefusal) {
       final learned = _connectionGovernor.learnTransferCeiling(
         session.task.url,
