@@ -40,6 +40,14 @@ class _PendingFirstNewsPage {
 
 class _NewsListScreenState extends State<NewsListScreen> {
   late final ScrollController _scrollController;
+  late AppPageAppBar _appBar = _makeAppBar();
+
+  // Feed page updates do not change the progressive header. Keep the same
+  // header widget so its theme-aware tree only rebuilds for its own inputs.
+  AppPageAppBar _makeAppBar() => AppPageAppBar(
+    title: widget.title,
+    onBack: () => Navigator.of(context).maybePop(),
+  );
   late List<NewsItem> _items;
   bool _canAppendInPlace = false;
   bool _hasMore = true;
@@ -63,6 +71,9 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void didUpdateWidget(NewsListScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.title != widget.title) {
+      _appBar = _makeAppBar();
+    }
     if (!identical(oldWidget.loadPage, widget.loadPage)) {
       _sourceGeneration++;
       _pendingFirstPage = null;
@@ -188,10 +199,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
-        title: widget.title,
-        onBack: () => Navigator.of(context).maybePop(),
-      ),
+      appBar: _appBar,
       body: MouseDragRefreshIndicator(
         onRefresh: _refresh,
         child: columns == 1
