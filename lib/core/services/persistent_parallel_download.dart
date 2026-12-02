@@ -2948,8 +2948,19 @@ class PersistentParallelDownload {
       }
       try {
         final file = File(await part.task.filePath());
-        if (!await file.exists()) continue;
-        final bytes = await file.length();
+        final int bytes;
+        if (part.durableBytes > 0) {
+          // A previously confirmed range normally still exists. One metadata
+          // query supplies both the live type and length.
+          final stat = await file.stat();
+          if (stat.type != FileSystemEntityType.file) continue;
+          bytes = stat.size;
+        } else {
+          // Missing is normal before the first durable sample. Keep that
+          // common path on the cheaper existence-only check.
+          if (!await file.exists()) continue;
+          bytes = await file.length();
+        }
         if (bytes <= 0 || bytes > part.size) continue;
 
         if (bytes == part.size &&
