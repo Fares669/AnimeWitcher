@@ -759,6 +759,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required String apiKey,
     required String path,
     Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
   }) async {
     if (!_validAlgoliaAppId.hasMatch(appId) || apiKey.trim().isEmpty) {
       return null;
@@ -769,6 +770,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         final response = await _dio.get<dynamic>(
           'https://$host$path',
           queryParameters: queryParameters,
+          cancelToken: cancelToken,
           options: _algoliaHttpOptions(headers),
         );
         final status = response.statusCode ?? 0;
@@ -777,7 +779,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           return json.isEmpty ? null : json;
         }
         if (_algoliaGiveUp(status)) return null;
-      } on DioException {
+      } on DioException catch (error) {
+        if (cancelToken != null && CancelToken.isCancel(error)) rethrow;
         continue;
       }
     }
@@ -873,11 +876,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     String filters = '',
     List<String>? attributes,
     bool throwOnFailure = false,
+    CancelToken? cancelToken,
   }) async {
     final payload = await _algoliaSdkGet(
       appId: appId,
       apiKey: apiKey,
       path: '/1/indexes/${Uri.encodeComponent(index)}/browse',
+      cancelToken: cancelToken,
       queryParameters: _algoliaParams(
         query: query,
         page: page,
@@ -1003,12 +1008,23 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return _characterPageFromAlgolia(payload, requestedPage: safePage);
   }
 
-  Future<AnimeWitcherCharacterPage> searchCharacters(String query) async {
+  Future<AnimeWitcherCharacterPage> searchCharacters(String query) =>
+      _searchCharacters(query);
+
+  Future<AnimeWitcherCharacterPage> _searchCharacters(
+    String query, {
+    CancelToken? cancelToken,
+  }) async {
     final text = query.trim();
     if (text.isEmpty) {
       return getCharactersPage();
     }
+    // The shared settings request serves independent consumers. Cancel only
+    // this typing request, not the configuration load or submitted search.
     await _refreshRemoteConstants();
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     if (!_isSearchActive) {
       throw const AnimeWitcherSearchDisabledException('لا يوجد بيانات');
     }
@@ -1024,6 +1040,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
             hitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             maxHitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             attributes: animeWitcherCharacterAlgoliaAttributes,
+            cancelToken: cancelToken,
             throwOnFailure: true,
           )
         : await _algoliaBrowseGet(
@@ -1035,8 +1052,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
             hitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             maxHitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             attributes: animeWitcherCharacterAlgoliaAttributes,
+            cancelToken: cancelToken,
             throwOnFailure: true,
           );
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     return _characterPageFromAlgolia(payload, requestedPage: 0, isSearch: true);
   }
 
@@ -1050,6 +1071,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) async {
     if (page > 0 && query.trim().isNotEmpty) {
       return ProviderCharacterPage(
@@ -1060,7 +1082,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
     final legacy = query.trim().isEmpty
         ? await getCharactersPage(page: page)
-        : await searchCharacters(query);
+        : cancelToken == null
+        ? await searchCharacters(query)
+        : await _searchCharacters(query, cancelToken: cancelToken);
     return _providerCharacterPage(legacy);
   }
 

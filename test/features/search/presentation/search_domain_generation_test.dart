@@ -92,6 +92,7 @@ class _DeferredSearchProvider extends AnimeWitcherNativeProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) {
     characterCalls++;
     return characters.future;

@@ -204,6 +204,7 @@ class _ActorPagingSource extends _Source {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) {
     final response = Completer<ProviderCharacterPage>();
     actorPages[(query, page)] = response;

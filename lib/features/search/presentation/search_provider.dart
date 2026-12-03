@@ -807,7 +807,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
             : null;
         final charactersFuture = charactersProvider?.supportsCharacters == true
             ? charactersProvider!
-                  .searchCharacterPage(query)
+                  .searchCharacterPage(query, cancelToken: token)
                   .then((page) => page.items)
                   .catchError((Object _) => const <Actor>[])
             : null;

@@ -204,6 +204,7 @@ class _Source extends AnimeWitcherNativeProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) async {
     requests.add(('characters', query, page, 0));
     return ProviderCharacterPage(items: [], page: page, hasMore: false);

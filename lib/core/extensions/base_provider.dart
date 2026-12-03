@@ -273,6 +273,7 @@ abstract class AnimeWitcherProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) {
     return getCharacterPage(page: page);
   }
