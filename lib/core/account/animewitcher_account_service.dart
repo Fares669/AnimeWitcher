@@ -2258,19 +2258,19 @@ class AnimeWitcherAccountService {
       0,
       total,
     );
-    final localItems = _storage.getLibraryItems();
-    final localById = <String, MultimediaItem>{};
-    for (final item in localItems) {
-      if (manga) {
-        if (item.contentType != MultimediaContentType.manga) continue;
-        final mangaId = _mangaIdFromItem(item);
-        if (mangaId.isNotEmpty) localById[mangaId] = item;
-      } else {
-        if (item.contentType == MultimediaContentType.manga) continue;
-        final animeId = AnimeWitcherSyncIds.animeIdFromUrl(item.url);
-        if (animeId != null) localById[animeId] = item;
-      }
-    }
+    final localById =
+        _storage.tryProjectLibraryFallbackCards(
+          neededIds: visibleDocs.map(mediaIdFromDocument),
+          idFor: (url, type) {
+            if ((type == MultimediaContentType.manga) != manga) return null;
+            // Persisted card hydration has no syncData; the legacy fallback below
+            // still reads that field for other StorageService implementations.
+            return manga
+                ? _mangaIdFromUrl(url)
+                : AnimeWitcherSyncIds.animeIdFromUrl(url);
+          },
+        ) ??
+        _fullLocalLibraryFallbacks(manga: manga);
     final hqPosters = !manga && _storage.isHighQualityPostersEnabled();
     final resolvedById = <String, MultimediaItem>{};
     final largePosters = <String, String>{};
@@ -2550,6 +2550,20 @@ class AnimeWitcherAccountService {
       catalog: batch.then((rows) => rows?[catalog]),
       membership: membership,
     );
+  }
+
+  Map<String, MultimediaItem> _fullLocalLibraryFallbacks({
+    required bool manga,
+  }) {
+    final result = <String, MultimediaItem>{};
+    for (final item in _storage.getLibraryItems()) {
+      if ((item.contentType == MultimediaContentType.manga) != manga) continue;
+      final id = manga
+          ? _mangaIdFromItem(item)
+          : AnimeWitcherSyncIds.animeIdFromUrl(item.url);
+      if (id != null && id.isNotEmpty) result[id] = item;
+    }
+    return result;
   }
 
   Future<LibraryMembership?> fetchAnimeLibraryMembership(String url) =>

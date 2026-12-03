@@ -582,6 +582,48 @@ class StorageService {
       _hydrateLibraryCard(card, _storedLibraryContentType(card.row)),
   ];
 
+  /// Project local fallback cards for one visible native shelf page.
+  ///
+  /// Keep the same canonical first-row dedup and full ordering as
+  /// [getLibraryItems]. When two different URLs decode to one media ID, the
+  /// last ordered matching row still wins. A short or unusual legacy snapshot
+  /// returns null so the caller can use the original hydration/error path.
+  Map<String, MultimediaItem>? tryProjectLibraryFallbackCards({
+    required Iterable<String?> neededIds,
+    required String? Function(String url, MultimediaContentType type) idFor,
+  }) {
+    final box = _openedLibraryBox;
+    if (box == null || !box.isOpen || box.length < 240) return null;
+    final needed = {
+      for (final id in neededIds)
+        if (id != null) id,
+    };
+    final winners = <String, (_StoredLibraryCard, MultimediaContentType)>{};
+    for (final card in _orderedLibraryRows(null)) {
+      final row = card.row;
+      final year = row['year'];
+      // A bad unrelated row used to fail during full hydration too. Fall
+      // back before projecting any cards so those errors retain their order.
+      if ((row['type'] ?? row['contentType']) is! String? ||
+          row['posterUrl'] is! String? ||
+          row['bannerUrl'] is! String? ||
+          row['description'] is! String? ||
+          row['catalogType'] is! String? ||
+          row['provider'] is! String? ||
+          row['status'] is! String? ||
+          (year != null && (year is! num || !year.isFinite))) {
+        return null;
+      }
+      final type = _storedLibraryContentType(row);
+      final id = idFor(card.url, type);
+      if (id != null && needed.contains(id)) winners[id] = (card, type);
+    }
+    return {
+      for (final entry in winners.entries)
+        entry.key: _hydrateLibraryCard(entry.value.$1, entry.value.$2),
+    };
+  }
+
   /// Page of the local shelf in the same order as [getLibraryItems], plus
   /// the full unpaginated count for this media kind. Off-page rows remain raw
   /// Hive metadata, not transient [MultimediaItem]s.
