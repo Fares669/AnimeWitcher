@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -29,7 +28,7 @@ class MangaReaderController extends ChangeNotifier {
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
   }) : _chapter = chapter,
-       chapters = UnmodifiableListView(mangaChaptersInReadingOrder(chapters)),
+       chapters = mangaChaptersForReader(chapters),
        _initialLocalChapter = chapter,
        _pageCache = pageCache ?? MangaReaderPageCache(),
        _mode = initialMode ?? preferredModeFor(manga);

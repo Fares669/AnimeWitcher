@@ -14,6 +14,7 @@ import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/storage_service.dart';
 import 'manga_details_state.dart';
+import 'widgets/manga_chapter_browse.dart';
 
 part 'manga_details_controller.g.dart';
 
@@ -331,7 +332,7 @@ class MangaDetailsController extends _$MangaDetailsController {
       // retaining its working list cannot mutate a visible chapter table.
       state = state.copyWith(
         chapters: AsyncData<List<MangaChapter>>(
-          List<MangaChapter>.unmodifiable(chapters),
+          freezeMangaChapterCatalog(chapters),
         ),
       );
     } catch (error, stackTrace) {

@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/utils/digit_normalization.dart';
 
@@ -8,6 +10,49 @@ enum MangaChapterFilter { all, unread, downloaded }
 const int mangaChapterRangeSize = 50;
 
 enum _ChapterOrder { source, reversed, reversedMixed, sorted }
+
+/// A catalog snapshot owned by Details, not by its provider's working list.
+/// Only this type guarantees that retaining a reader view cannot observe edits.
+final class _MangaChapterCatalogSnapshot
+    extends UnmodifiableListView<MangaChapter> {
+  factory _MangaChapterCatalogSnapshot(Iterable<MangaChapter> chapters) =>
+      _MangaChapterCatalogSnapshot._(List<MangaChapter>.unmodifiable(chapters));
+
+  _MangaChapterCatalogSnapshot._(this._frozen) : super(_frozen);
+
+  final List<MangaChapter> _frozen;
+  late final _readerOrder = _chapterOrder(_frozen, reverseMixedNumbering: true);
+  late final _reversed = _ReversedReaderCatalog(_frozen);
+
+  // Keep the original backing list's read path for Details' own row mapping.
+  @override
+  MangaChapter operator [](int index) => _frozen[index];
+
+  @override
+  Iterator<MangaChapter> get iterator => _frozen.iterator;
+
+  @override
+  List<MangaChapter> sublist(int start, [int? end]) =>
+      _frozen.sublist(start, end);
+}
+
+final class _ReversedReaderCatalog extends UnmodifiableListView<MangaChapter> {
+  _ReversedReaderCatalog(this._frozen) : super(_frozen.reversed);
+
+  final List<MangaChapter> _frozen;
+
+  @override
+  int get length => _frozen.length;
+
+  @override
+  MangaChapter operator [](int index) => _frozen[_frozen.length - 1 - index];
+}
+
+/// Small catalogs keep the plain list-and-copy path; there's little to save.
+List<MangaChapter> freezeMangaChapterCatalog(List<MangaChapter> chapters) =>
+    chapters.length < 96
+    ? List<MangaChapter>.unmodifiable(chapters)
+    : _MangaChapterCatalogSnapshot(chapters);
 
 _ChapterOrder _chapterOrder(
   List<MangaChapter> chapters, {
@@ -91,6 +136,22 @@ List<MangaChapter> mangaChaptersInReadingOrder(
     reverseMixedNumbering: reverseMixedNumbering,
   );
   return _detachedChapterOrder(chapters, order);
+}
+
+/// An indexable, immutable reader catalog. Preserve the detached copy for
+/// unknown callers and irregular numbering, including tied editions.
+List<MangaChapter> mangaChaptersForReader(List<MangaChapter> chapters) {
+  if (chapters is _MangaChapterCatalogSnapshot) {
+    return switch (chapters._readerOrder) {
+      _ChapterOrder.source => chapters._frozen,
+      _ChapterOrder.reversed ||
+      _ChapterOrder.reversedMixed => chapters._reversed,
+      _ChapterOrder.sorted => UnmodifiableListView(
+        _sortChapterCopy(chapters._frozen),
+      ),
+    };
+  }
+  return UnmodifiableListView(mangaChaptersInReadingOrder(chapters));
 }
 
 List<MangaChapter> _detachedChapterOrder(
