@@ -15,6 +15,15 @@ import 'anime3rb_playback.dart';
 import 'anime3rb_transport.dart';
 import 'show_json_ld.dart';
 
+typedef _BrowseTitleCardNodes = ({
+  Element? anchor,
+  Element? heading,
+  Element? image,
+  Element? synopsis,
+  List<Element> genres,
+  List<Element> badges,
+});
+
 /// Anime3rb (`https://anime3rb.com`) catalog, search, details, and playback provider.
 class Anime3rbProvider extends AnimeWitcherProvider {
   Anime3rbProvider(
@@ -464,7 +473,7 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       pagesFetched++;
 
       final grid = doc.querySelector('.titles-list') ?? doc.body;
-      final pageItems = _parseTitleCards(grid, pageUri);
+      final pageItems = _parseTitleCards(grid, pageUri, singleBrowseWalk: true);
       final sliced = pagesFetched == 1 && skipInFirstPage > 0
           ? (skipInFirstPage < pageItems.length
                 ? pageItems.sublist(skipInFirstPage)
@@ -826,27 +835,48 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     Element? scope,
     Uri base, {
     bool excludeClones = false,
+    bool singleBrowseWalk = false,
   }) {
     if (scope == null) return const <MultimediaItem>[];
     final items = <String, MultimediaItem>{};
     for (final card in scope.querySelectorAll('.title-card')) {
       if (excludeClones && _isInsideCloneSlide(card, scope)) continue;
-      final anchor = card.querySelector('a[href*="/titles/"]');
+      final nodes = singleBrowseWalk ? _browseTitleCardNodes(card) : null;
+      final anchor = nodes == null
+          ? card.querySelector('a[href*="/titles/"]')
+          : nodes.anchor;
       final link = _reference(anchor?.attributes['href'], base);
       if (link == null) continue;
       final title =
-          _text(card.querySelector('h2.title-name, h2, h3')) ??
-          _string(card.querySelector('img')?.attributes['alt']);
+          _text(
+            nodes == null
+                ? card.querySelector('h2.title-name, h2, h3')
+                : nodes.heading,
+          ) ??
+          _string(
+            (nodes == null ? card.querySelector('img') : nodes.image)
+                ?.attributes['alt'],
+          );
       if (title == null || title.isEmpty) continue;
-      final poster = _image(card.querySelector('img'), base) ?? '';
-      final synopsis = _text(card.querySelector('p.synopsis'));
+      final poster =
+          _image(
+            nodes == null ? card.querySelector('img') : nodes.image,
+            base,
+          ) ??
+          '';
+      final synopsis = _text(
+        nodes == null ? card.querySelector('p.synopsis') : nodes.synopsis,
+      );
       final genres = <String>[
-        for (final g in card.querySelectorAll('.genres span')) ?_text(g),
+        for (final g in nodes?.genres ?? card.querySelectorAll('.genres span'))
+          ?_text(g),
       ];
       double? score;
       String? badge;
       int? year;
-      for (final b in card.querySelectorAll('p span.badge, span.badge')) {
+      for (final b
+          in nodes?.badges ??
+              card.querySelectorAll('p span.badge, span.badge')) {
         final txt = normalizeLocalizedDigits(_text(b) ?? '');
         if (txt.contains('التقييم')) {
           final m = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(txt);
@@ -873,6 +903,64 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       );
     }
     return items.values.toList(growable: false);
+  }
+
+  // querySelector(All) reparses each selector and visits the descendants
+  // independently. The browse fields are fixed, so collect them in DOM order.
+  static _BrowseTitleCardNodes _browseTitleCardNodes(Element card) {
+    Element? anchor;
+    Element? heading;
+    Element? image;
+    Element? synopsis;
+    List<Element>? genres;
+    List<Element>? badges;
+    var inGenres = false;
+    // CSS descendants may have a matching ancestor at or above the card.
+    for (Element? node = card; node != null; node = node.parent) {
+      if (node.classes.contains('genres')) {
+        inGenres = true;
+        break;
+      }
+    }
+    void visit(Element parent, bool inGenres) {
+      for (final node in parent.nodes) {
+        if (node is! Element) continue;
+        final classes = node.attributes.containsKey('class')
+            ? node.classes
+            : null;
+        switch (node.localName) {
+          case 'a':
+            if (anchor == null &&
+                node.attributes['href']?.contains('/titles/') == true) {
+              anchor = node;
+            }
+          case 'h2' || 'h3':
+            heading ??= node;
+          case 'img':
+            image ??= node;
+          case 'p':
+            if (synopsis == null && classes?.contains('synopsis') == true) {
+              synopsis = node;
+            }
+          case 'span':
+            if (inGenres) (genres ??= []).add(node);
+            if (classes?.contains('badge') == true) (badges ??= []).add(node);
+        }
+        if (node.nodes.isNotEmpty) {
+          visit(node, inGenres || classes?.contains('genres') == true);
+        }
+      }
+    }
+
+    visit(card, inGenres);
+    return (
+      anchor: anchor,
+      heading: heading,
+      image: image,
+      synopsis: synopsis,
+      genres: genres ?? const [],
+      badges: badges ?? const [],
+    );
   }
 
   Future<List<MultimediaItem>?> _livewireSearch(
