@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:background_downloader/background_downloader.dart';
+import 'package:clock/clock.dart';
 import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -560,6 +561,67 @@ typedef _DownloadRemovalKey = (String, String?, int);
 _DownloadRemovalKey _removalKey(DownloadItem row) =>
     (row.id, row.logicalId, row.timestamp);
 
+/// Keep the original 30s phase without waking when there is no durable work.
+/// A new pending row halfway through the interval still gets the original
+/// next due time, not another full interval from the row event.
+final class _DurableRefreshCadence {
+  _DurableRefreshCadence(this.interval, this.reload)
+    : _elapsed =
+          (identical(clock, const Clock()) ? Stopwatch() : clock.stopwatch())
+            ..start();
+
+  final Duration interval;
+  final Future<void> Function() reload;
+  final Stopwatch _elapsed;
+  Timer? _timer;
+  int _pendingHint = -1;
+  bool _disposed = false;
+
+  static bool _isPending(LogicalDownloadRecordV2 record) =>
+      record.completedAtMillis == null &&
+      record.intent != DownloadUserIntent.canceled;
+
+  void accept(List<LogicalDownloadRecordV2> records) {
+    if (_disposed) return;
+    final hint = _pendingHint;
+    if (hint >= 0 && hint < records.length && _isPending(records[hint])) {
+      return;
+    }
+    // Manager publications order the latest record updates last. Looking
+    // there first and rechecking the hint bounds active snapshot scan work.
+    for (var i = records.length - 1; i >= 0; i--) {
+      if (_isPending(records[i])) {
+        _pendingHint = i;
+        if (_timer == null) _arm();
+        return;
+      }
+    }
+    _pendingHint = -1;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void _arm() {
+    final period = interval.inMilliseconds;
+    final elapsedInPeriod = _elapsed.elapsedMilliseconds.remainder(period);
+    _timer = Timer(Duration(milliseconds: period - elapsedInPeriod), () {
+      _timer = null;
+      if (_disposed || _pendingHint < 0) return;
+      // Arm before the async read. A slow/failed read must not shift the
+      // next due time; the notifier already single-flights durable reads.
+      _arm();
+      unawaited(reload());
+    });
+  }
+
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _timer = null;
+    _elapsed.stop();
+  }
+}
+
 @Riverpod(keepAlive: true)
 class DownloadsNotifier extends _$DownloadsNotifier {
   static const Duration _durableRefreshInterval = Duration(seconds: 30);
@@ -584,7 +646,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       Map<Map<String, dynamic>, _DownloadProjectionMetadata>.identity();
   StreamSubscription<List<LogicalDownloadRecordV2>>? _recordsSubscription;
   StreamSubscription<void>? _presentationSubscription;
-  Timer? _durableRefreshTimer;
+  _DurableRefreshCadence? _durableCadence;
   Timer? _connectionRefreshTimer;
   Future<void>? _durableReloadInFlight;
   _DownloadProjectionOrder? _projectionOrder;
@@ -594,13 +656,17 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async {
     ref.watch(accountDataRevisionProvider);
+    final buildRef = ref;
     final manager = ref.read(downloadManagerV2Provider);
     final store = ref.read(logicalDownloadStoreV2Provider);
     final storage = ref.read(storageServiceProvider);
     // Completed rows are local. Transport recovery may wait for the network.
-    _records = await store.all();
-    _replaceMetadataSnapshot(await storage.getAllDownloadMetadata());
-    if (!ref.mounted) return const <DownloadItem>[];
+    final initialRecords = await store.all();
+    final initialMetadata = await storage.getAllDownloadMetadata();
+    if (!buildRef.mounted) return const <DownloadItem>[];
+    _records = initialRecords;
+    _replaceMetadataSnapshot(initialMetadata);
+    late final _DurableRefreshCadence durableCadence;
 
     var recordsSubscriptionDisposed = false;
     var metadataReloadInFlight = false;
@@ -633,6 +699,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       (records) {
         if (recordsSubscriptionDisposed || !ref.mounted) return;
         _records = records;
+        durableCadence.accept(records);
         // Serializing full storage reads bounds work for overlapping durable
         // events without delaying the first read or losing later metadata.
         if (metadataReloadInFlight) {
@@ -663,23 +730,24 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         _refreshPresentationState();
       }
     });
-    // Keep a much slower durable reconciliation as a lifecycle/race safety net.
-    _durableRefreshTimer = Timer.periodic(_durableRefreshInterval, (_) {
-      final needsDurableReconciliation = _records.any(
-        (record) =>
-            record.completedAtMillis == null &&
-            record.intent != DownloadUserIntent.canceled,
-      );
-      if (needsDurableReconciliation) {
-        unawaited(_reloadDurableState());
-      }
-    });
+    // Keep slow durable reconciliation for pending rows, including failed or
+    // paused non-canceled rows, without periodically walking idle history.
+    durableCadence = _DurableRefreshCadence(
+      _durableRefreshInterval,
+      _reloadDurableState,
+    );
+    _durableCadence = durableCadence;
+    durableCadence.accept(_records);
 
     ref.onDispose(() {
       recordsSubscriptionDisposed = true;
       unawaited(_recordsSubscription?.cancel());
       unawaited(_presentationSubscription?.cancel());
-      _durableRefreshTimer?.cancel();
+      durableCadence.dispose();
+      if (identical(_durableCadence, durableCadence)) {
+        _durableCadence = null;
+        _durableReloadInFlight = null;
+      }
       _connectionRefreshTimer?.cancel();
       _projectionOrder = null;
       _forgetConnectionProjection();
@@ -752,13 +820,19 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     final existing = _durableReloadInFlight;
     if (existing != null) return existing;
 
+    final reloadRef = ref;
+    final cadence = _durableCadence;
+    final recordsAtStart = _records;
     final store = ref.read(logicalDownloadStoreV2Provider);
     final storage = ref.read(storageServiceProvider);
     final task = () async {
       final records = await store.all();
       final metadata = await storage.getAllDownloadMetadata();
-      if (!ref.mounted) return;
+      // A newer manager publication has already selected the timer state for
+      // this generation. A slow durable result must not reverse that choice.
+      if (!reloadRef.mounted || !identical(_records, recordsAtStart)) return;
       _records = records;
+      cadence?.accept(records);
       _replaceMetadataSnapshot(metadata);
       _refreshPresentationState();
     }();
