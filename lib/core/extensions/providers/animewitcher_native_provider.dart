@@ -2419,8 +2419,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required String equalTo,
     required int offset,
     required int limit,
+    CancelToken? cancelToken,
   }) async {
-    final raw = await _firestoreRestRunQueryIfOk(<String, dynamic>{
+    final query = <String, dynamic>{
       'from': const <Map<String, dynamic>>[
         <String, dynamic>{'collectionId': 'anime_list'},
       ],
@@ -2439,7 +2440,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       ],
       if (offset > 0) 'offset': offset,
       'limit': limit + 1,
-    });
+    };
+    final raw = await _firestoreRestRunQueryIfOk(
+      query,
+      cancelToken: cancelToken,
+    );
+    // If disposal or refresh won the race after the body reached Dio,
+    // don't project a retired page into catalogue items.
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     if (raw == null) {
       throw StateError('AnimeWitcher catalog request failed.');
     }
@@ -2627,6 +2637,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       equalTo: normalizedDay,
       offset: safeOffset,
       limit: safeLimit,
+      cancelToken: cancelToken,
     );
   }
 
