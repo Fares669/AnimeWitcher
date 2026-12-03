@@ -1957,6 +1957,10 @@ class PlayerController extends Notifier<PlayerState> {
       _resetBufferWatchdog();
       return;
     }
+    // The catalogue's explicit live type cannot turn into VOD within this
+    // item. Live reconnect already owns it, so do not schedule VOD recovery.
+    // A URL/backend live guess can change mid-buffer; keep its original phase.
+    if (_item.contentType == MultimediaContentType.livestream) return;
     _bufferingSince ??= DateTime.now();
     _bufferingStartPosition ??= _currentPosition;
     _bufferWatchdogTimer ??= Timer.periodic(
