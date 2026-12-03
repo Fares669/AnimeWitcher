@@ -14,6 +14,7 @@ import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,6 +39,7 @@ class _MenuAccountService extends AnimeWitcherAccountService {
   @override
   Future<AnimeWitcherNotificationPage> loadNotifications({
     FirestoreDocument? cursor,
+    CancelToken? cancelToken,
   }) async => const AnimeWitcherNotificationPage(
     items: [],
     cursor: null,

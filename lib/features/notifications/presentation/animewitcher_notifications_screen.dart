@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -37,6 +38,7 @@ class _NotificationsState
   final _pending = <String>{};
   List<AnimeWitcherNotification> _items = [];
   FirestoreDocument? _cursor;
+  CancelToken? _pageRead;
   bool _loading = true;
   bool _initialLoadScheduled = false;
   bool _loadingMore = false;
@@ -67,8 +69,15 @@ class _NotificationsState
 
   @override
   void dispose() {
+    _cancelPageRead();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _cancelPageRead() {
+    final retired = _pageRead;
+    _pageRead = null;
+    retired?.cancel('Inbox page read retired');
   }
 
   bool _current(int generation, String? accountId) =>
@@ -91,6 +100,7 @@ class _NotificationsState
       return;
     }
     final generation = more ? _generation.current : _generation.begin();
+    _cancelPageRead();
     final accountId = _accountId;
     setState(() {
       _error = null;
@@ -109,10 +119,20 @@ class _NotificationsState
       setState(() => _loading = false);
       return;
     }
+    final request = CancelToken();
+    _pageRead = request;
     try {
-      final page = await ref
-          .read(animeWitcherAccountServiceProvider)
-          .loadNotifications(cursor: more ? _cursor : null);
+      final AnimeWitcherNotificationPage page;
+      try {
+        page = await ref
+            .read(animeWitcherAccountServiceProvider)
+            .loadNotifications(
+              cursor: more ? _cursor : null,
+              cancelToken: request,
+            );
+      } finally {
+        if (identical(_pageRead, request)) _pageRead = null;
+      }
       if (!_current(generation, accountId)) return;
       setState(() {
         if (more) {
@@ -257,6 +277,7 @@ class _NotificationsState
       if (previous != next) {
         // Clear private rows immediately; fetch the replacement account next frame.
         _generation.begin();
+        _cancelPageRead();
         _pending.clear();
         _items = [];
         _loading = true;

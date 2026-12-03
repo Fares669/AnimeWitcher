@@ -14,6 +14,7 @@ import 'package:animewitcher/features/notifications/presentation/animewitcher_no
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -103,6 +104,7 @@ class _Service extends AnimeWitcherAccountService {
   @override
   Future<AnimeWitcherNotificationPage> loadNotifications({
     FirestoreDocument? cursor,
+    CancelToken? cancelToken,
   }) async {
     calls.add((owner.uid, cursor?.id));
     if (cursor == null && delayInitial != null) {

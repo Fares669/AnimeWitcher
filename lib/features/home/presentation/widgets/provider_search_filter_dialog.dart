@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
 
 import '../../../../core/extensions/base_provider.dart';
@@ -922,7 +923,7 @@ class _FilterCard extends StatelessWidget {
 }
 
 /// Choices as pills that wrap onto as many lines as they need.
-class _ChipWrap extends StatelessWidget {
+class _ChipWrap extends StatefulWidget {
   const _ChipWrap({
     required this.values,
     required this.selected,
@@ -937,35 +938,77 @@ class _ChipWrap extends StatelessWidget {
   /// Equal-width rows of this many instead of wrapping by length.
   final int? columns;
 
+  @override
+  State<_ChipWrap> createState() => _ChipWrapState();
+}
+
+class _ChipWrapState extends State<_ChipWrap> {
   static const double _gap = 6;
+  // Collapsed groups are small. Only retain a rendered snapshot for long
+  // groups, such as a 282-option expanded Studio picker.
+  static const int _cacheThreshold = 40;
+  ({
+    List<String> values,
+    Set<String> selected,
+    List<Widget> pills,
+    Widget layout,
+    TextStyle inactiveLabel,
+    TextStyle activeLabel,
+    Color activeFill,
+    StadiumBorder activeShape,
+    ColorScheme colors,
+    int? columns,
+  })?
+  _previous;
 
   @override
   Widget build(BuildContext context) {
-    final perRow = columns;
+    final values = widget.values;
+    final selected = widget.selected;
+    final perRow = widget.columns;
+    final colors = Theme.of(context).colorScheme;
+    final cache = values.length >= _cacheThreshold;
+    final previous = _previous;
+    final reusable =
+        cache &&
+        previous != null &&
+        perRow == previous.columns &&
+        colors == previous.colors &&
+        listEquals(values, previous.values);
+    if (reusable && setEquals(selected, previous.selected)) {
+      return previous.layout;
+    }
+
     final compact = (perRow ?? 0) >= 10;
     final insets = compact
         ? const EdgeInsets.symmetric(horizontal: 4, vertical: 6)
         : const EdgeInsets.symmetric(horizontal: 11, vertical: 6);
-    final colors = Theme.of(context).colorScheme;
-    // The expanded studio list can contain hundreds of pills with an
-    // identical appearance. Allocate styles and outlines once per state.
-    late final inactiveLabel = TextStyle(
-      fontSize: 12.5,
-      color: colors.onSurface,
-      fontWeight: FontWeight.w500,
-    );
-    late final activeLabel = TextStyle(
-      fontSize: 12.5,
-      color: colors.primary,
-      fontWeight: FontWeight.w700,
-    );
-    late final activeFill = colors.primary.withValues(alpha: 0.18);
-    late final activeShape = StadiumBorder(
-      side: BorderSide(color: colors.primary.withValues(alpha: 0.6)),
-    );
+    // Reused pills and newly changed pills must share the same appearance
+    // objects for a stable palette. Small groups keep the lazy build path.
+    late final inactiveLabel = reusable
+        ? previous.inactiveLabel
+        : TextStyle(
+            fontSize: 12.5,
+            color: colors.onSurface,
+            fontWeight: FontWeight.w500,
+          );
+    late final activeLabel = reusable
+        ? previous.activeLabel
+        : TextStyle(
+            fontSize: 12.5,
+            color: colors.primary,
+            fontWeight: FontWeight.w700,
+          );
+    late final activeFill = reusable
+        ? previous.activeFill
+        : colors.primary.withValues(alpha: 0.18);
+    late final activeShape = reusable
+        ? previous.activeShape
+        : StadiumBorder(
+            side: BorderSide(color: colors.primary.withValues(alpha: 0.6)),
+          );
 
-    Widget chip(String value) {
-      final on = selected.contains(value);
+    Widget chip(String value, bool on) {
       final label = Text(
         value,
         maxLines: 1,
@@ -982,7 +1025,8 @@ class _ChipWrap extends StatelessWidget {
             : const StadiumBorder(side: BorderSide(color: Colors.transparent)),
         child: InkWell(
           customBorder: const StadiumBorder(),
-          onTap: () => onToggle(value),
+          // Reused pills still invoke the latest owner callback.
+          onTap: () => widget.onToggle(value),
           child: Padding(
             padding: insets,
             child: compact
@@ -993,16 +1037,57 @@ class _ChipWrap extends StatelessWidget {
       );
     }
 
-    if (perRow == null) {
-      return Wrap(
-        spacing: _gap,
-        runSpacing: _gap,
-        children: [for (final value in values) chip(value)],
-      );
+    if (!cache) {
+      _previous = null;
+      Widget pillAt(int index) {
+        final value = values[index];
+        return chip(value, selected.contains(value));
+      }
+
+      return perRow == null
+          ? _wrap([
+              for (var index = 0; index < values.length; index++) pillAt(index),
+            ])
+          : _rows(values.length, perRow, pillAt);
     }
+
+    final pills = List<Widget>.generate(values.length, (index) {
+      final value = values[index];
+      final on = selected.contains(value);
+      if (reusable && previous.selected.contains(value) == on) {
+        return previous.pills[index];
+      }
+      return chip(value, on);
+    }, growable: false);
+    final layout = perRow == null
+        ? _wrap(pills)
+        : _rows(pills.length, perRow, (index) => pills[index]);
+    // The dialog mutates the chosen sets in place. Keep a snapshot instead
+    // of comparing the next selection to the same live set.
+    _previous = (
+      values: reusable
+          ? previous.values
+          : List<String>.of(values, growable: false),
+      selected: Set<String>.of(selected),
+      pills: pills,
+      layout: layout,
+      inactiveLabel: inactiveLabel,
+      activeLabel: activeLabel,
+      activeFill: activeFill,
+      activeShape: activeShape,
+      colors: colors,
+      columns: perRow,
+    );
+    return layout;
+  }
+
+  Widget _wrap(List<Widget> pills) =>
+      Wrap(spacing: _gap, runSpacing: _gap, children: pills);
+
+  Widget _rows(int count, int perRow, Widget Function(int) pillAt) {
     return Column(
       children: [
-        for (var i = 0; i < values.length; i += perRow)
+        for (var i = 0; i < count; i += perRow)
           Padding(
             padding: EdgeInsets.only(top: i == 0 ? 0 : _gap),
             child: Row(
@@ -1010,9 +1095,7 @@ class _ChipWrap extends StatelessWidget {
                 for (var j = i; j < i + perRow; j++) ...[
                   if (j > i) const SizedBox(width: _gap),
                   Expanded(
-                    child: j < values.length
-                        ? chip(values[j])
-                        : const SizedBox.shrink(),
+                    child: j < count ? pillAt(j) : const SizedBox.shrink(),
                   ),
                 ],
               ],

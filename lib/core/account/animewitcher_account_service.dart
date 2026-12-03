@@ -845,6 +845,7 @@ class AnimeWitcherAccountService {
 
   Future<AnimeWitcherNotificationPage> loadNotifications({
     FirestoreDocument? cursor,
+    CancelToken? cancelToken,
   }) {
     return _notificationRequest((profile, token) async {
       final collection = 'users/${profile.documentId}/notifications';
@@ -855,6 +856,7 @@ class AnimeWitcherAccountService {
         token,
         startAfter: cursor,
         limit: animeWitcherNotificationPageSize,
+        cancelToken: cancelToken,
       );
       for (final document in documents) {
         _checkNotificationPath(document.path, profile);

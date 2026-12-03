@@ -544,6 +544,7 @@ class FirestoreRestClient {
     bool descending = true,
     FirestoreDocument? startAfter,
     int limit = 12,
+    CancelToken? cancelToken,
   }) async {
     final normalized = collectionPath.replaceFirst(RegExp(r'/+$'), '');
     final segments = normalized
@@ -585,6 +586,7 @@ class FirestoreRestClient {
         endpoint,
         data: <String, dynamic>{'structuredQuery': structuredQuery},
         options: _options(idToken),
+        cancelToken: cancelToken,
       );
       return _decodeRunQueryDocuments(response.data);
     } on DioException catch (error) {
