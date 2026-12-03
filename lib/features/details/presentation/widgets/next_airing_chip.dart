@@ -72,9 +72,12 @@ class NextAiringChip extends StatefulWidget {
   State<NextAiringChip> createState() => _NextAiringChipState();
 }
 
-class _NextAiringChipState extends State<NextAiringChip> {
+class _NextAiringChipState extends State<NextAiringChip>
+    with WidgetsBindingObserver {
   Timer? _timer;
   String? _visibleWait;
+  bool? _routeVisible;
+  late bool _appVisible;
 
   DateTime get _airingDate => DateTime.fromMillisecondsSinceEpoch(
     widget.nextAiring.unixTime * 1000,
@@ -84,13 +87,45 @@ class _NextAiringChipState extends State<NextAiringChip> {
   @override
   void initState() {
     super.initState();
-    _start();
+    final binding = WidgetsBinding.instance;
+    _appVisible = _isAppVisible(binding.lifecycleState);
+    binding.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The app's retained navigator branches and Flutter's fully covered
+    // overlays disable their ticker subtree. A non-opaque route stays live.
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_routeVisible == visible) return;
+    _routeVisible = visible;
+    _restart(notify: false);
   }
 
   @override
   void didUpdateWidget(covariant NextAiringChip oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.nextAiring.unixTime != widget.nextAiring.unixTime) _start();
+    if (oldWidget.nextAiring.unixTime != widget.nextAiring.unixTime) {
+      _restart(notify: false);
+    }
+  }
+
+  // Inactive windows can still be visible, for example when another desktop
+  // window holds focus. Only hide the polling when the app itself is hidden.
+  static bool _isAppVisible(AppLifecycleState? state) => switch (state) {
+    AppLifecycleState.hidden ||
+    AppLifecycleState.paused ||
+    AppLifecycleState.detached => false,
+    _ => true,
+  };
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _isAppVisible(state);
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    _restart(notify: true);
   }
 
   Duration _calculateRemaining() {
@@ -101,10 +136,20 @@ class _NextAiringChipState extends State<NextAiringChip> {
   static String? _waitFor(Duration remaining) =>
       remaining == Duration.zero ? null : formatNextAiringWait(remaining);
 
-  void _start() {
+  void _restart({required bool notify}) {
     _timer?.cancel();
+    _timer = null;
+    if (!_appVisible || _routeVisible != true) return;
+
+    // Don't subtract the time we were hidden or latch the last displayed
+    // value: wall-clock changes and a replacement deadline still apply.
     final remaining = _calculateRemaining();
-    _visibleWait = _waitFor(remaining);
+    final wait = _waitFor(remaining);
+    if (notify && wait != _visibleWait) {
+      setState(() => _visibleWait = wait);
+    } else {
+      _visibleWait = wait;
+    }
     _schedule(remaining);
   }
 
@@ -115,6 +160,7 @@ class _NextAiringChipState extends State<NextAiringChip> {
         : const Duration(seconds: 1);
     _timer = Timer(interval, () {
       if (!mounted) return;
+      _timer = null;
       final remaining = _calculateRemaining();
       final wait = _waitFor(remaining);
       // Keep polling on the same cadence for the release transition, but
@@ -126,6 +172,7 @@ class _NextAiringChipState extends State<NextAiringChip> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
