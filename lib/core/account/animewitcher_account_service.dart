@@ -1194,16 +1194,50 @@ class AnimeWitcherAccountService {
     final profile = _profile;
     if (comments.isEmpty || profile == null || _session == null)
       return comments;
+    final generation = _sessionGeneration;
+    bool current() =>
+        _sessionGeneration == generation && _isCurrentProfile(profile);
     try {
       return await _authenticated((token) async {
+        if (!current()) return comments;
+        final paths = <String?>[
+          for (final comment in comments)
+            ownsComment(comment)
+                ? null
+                : '${comment.path}/likes/${profile.documentId}',
+        ];
+        final requested = paths.whereType<String>().toSet();
+        if (requested.length > 1 && requested.length <= 100) {
+          try {
+            final liked = await _firestore.batchGetCommentLikePaths(
+              requested,
+              token,
+            );
+            if (!current()) return comments;
+            return List<AnimeWitcherComment>.generate(comments.length, (i) {
+              final path = paths[i];
+              final comment = comments[i];
+              if (path == null) return comment;
+              final isLiked = liked.contains(path);
+              return comment.likedByMe == isLiked
+                  ? comment
+                  : comment.copyWith(likedByMe: isLiked);
+            });
+          } catch (_) {
+            // On denial, malformed results, or older transports, use the
+            // original isolated lookups for this still-active account.
+            if (!current()) return comments;
+          }
+        }
         return Future.wait<AnimeWitcherComment>(
-          comments.map((comment) async {
-            if (ownsComment(comment)) return comment;
+          Iterable<Future<AnimeWitcherComment>>.generate(comments.length, (
+            i,
+          ) async {
+            final comment = comments[i];
+            final path = paths[i];
+            if (path == null) return comment;
             try {
-              final like = await _firestore.getDocument(
-                '${comment.path}/likes/${profile.documentId}',
-                token,
-              );
+              final like = await _firestore.getDocument(path, token);
               return comment.copyWith(likedByMe: like != null);
             } catch (_) {
               // Reading comments must never fail just because the optional

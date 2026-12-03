@@ -376,6 +376,58 @@ class FirestoreRestClient {
     }
   }
 
+  /// Reads the existence of comment like markers in one authenticated request.
+  /// Require an explicit found or missing result for every requested path.
+  Future<Set<String>> batchGetCommentLikePaths(
+    Set<String> paths,
+    String token,
+  ) async {
+    final remaining = {for (final path in paths) _documentResource(path): path};
+    try {
+      final response = await _dio.post<dynamic>(
+        '$_documentsBase:batchGet',
+        data: {'documents': remaining.keys.toList(growable: false)},
+        options: _options(token)..responseType = ResponseType.plain,
+      );
+      final data = response.data;
+      final trimmed = data is String ? data.trim() : '';
+      final rows = switch (data) {
+        List<dynamic> values => values,
+        String _ when trimmed.startsWith('[') => jsonDecode(trimmed) as List,
+        String _ => [
+          for (final line in const LineSplitter().convert(trimmed))
+            if (line.trim().isNotEmpty) jsonDecode(line),
+        ],
+        _ => [data],
+      };
+      final foundPaths = <String>{};
+      for (final raw in rows) {
+        final row = _map(raw);
+        final found = row['found'];
+        final Object? name;
+        if (found is Map && !row.containsKey('missing')) {
+          // A valid empty Firestore document can omit `fields`.
+          name = found['name'];
+        } else if (!row.containsKey('found')) {
+          name = row['missing'];
+        } else {
+          throw const FormatException('Invalid comment like result');
+        }
+        final path = remaining.remove(name);
+        if (path == null) {
+          throw const FormatException('Unexpected comment like result');
+        }
+        if (found is Map) foundPaths.add(path);
+      }
+      if (remaining.isNotEmpty) {
+        throw const FormatException('Incomplete comment likes response');
+      }
+      return foundPaths;
+    } on DioException catch (error) {
+      throw _firestoreException(error);
+    }
+  }
+
   Future<List<FirestoreDocument>> listDocuments(
     String collectionPath,
     String idToken, {
