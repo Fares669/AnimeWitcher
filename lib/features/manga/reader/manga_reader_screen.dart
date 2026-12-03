@@ -95,6 +95,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   final GlobalKey _readerBodyKey = GlobalKey();
 
   Timer? _autoScrollTimer;
+  bool _autoScrollRouteVisible = false;
+  late bool _autoScrollAppVisible;
   Timer? _flashTimer;
   bool _controlsVisible = true;
   ({
@@ -184,7 +186,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    final binding = WidgetsBinding.instance;
+    _autoScrollAppVisible = _isAutoScrollLifecycleVisible(
+      binding.lifecycleState,
+    );
+    binding.addObserver(this);
     final provider = _resolveProvider();
     final settings = ref.read(mangaReaderSettingsProvider);
     final autoScroll = settings.autoScrollForManga(_readerMangaId);
@@ -519,8 +525,36 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Flutter disables tickers for retained Overlay entries behind fully
+    // opaque routes. Its ticker mode leaves translucent controls visible.
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible == _autoScrollRouteVisible) return;
+    _autoScrollRouteVisible = visible;
+    if (!visible) {
+      _stopAutoScrollTimer();
+    } else if (_continuousController.hasClients) {
+      _syncAutoScroll(ref.read(mangaReaderSettingsProvider));
+    }
+  }
+
+  static bool _isAutoScrollLifecycleVisible(AppLifecycleState? state) =>
+      switch (state) {
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached => false,
+        _ => true,
+      };
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final settings = ref.read(mangaReaderSettingsProvider);
+    final visible = _isAutoScrollLifecycleVisible(state);
+    if (visible != _autoScrollAppVisible) {
+      _autoScrollAppVisible = visible;
+      _syncAutoScroll(settings);
+    }
     if (state == AppLifecycleState.resumed) {
       _syncDeviceState(settings);
     } else if (state == AppLifecycleState.paused ||
@@ -537,7 +571,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _streamGeneration++;
-    _autoScrollTimer?.cancel();
+    _stopAutoScrollTimer();
     _flashTimer?.cancel();
     _toastTimer?.cancel();
     if (_orientationApplied?.isNotEmpty == true) {
@@ -638,15 +672,21 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           Icons.stay_current_landscape_rounded,
       };
 
+  void _stopAutoScrollTimer() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+  }
+
   void _syncAutoScroll(MangaReaderSettings settings) {
     final autoScroll = settings.autoScrollForManga(_readerMangaId);
     final shouldRun =
+        _autoScrollRouteVisible &&
+        _autoScrollAppVisible &&
         _autoScrollRunning &&
         autoScroll.enabled &&
         _controller.mode.isContinuous;
     if (!shouldRun) {
-      _autoScrollTimer?.cancel();
-      _autoScrollTimer = null;
+      _stopAutoScrollTimer();
       return;
     }
     if (_autoScrollTimer?.isActive == true) return;
@@ -660,8 +700,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       );
       if ((target - position.pixels).abs() < 0.1) {
         if (_chapterNavigationInProgress) return;
-        _autoScrollTimer?.cancel();
-        _autoScrollTimer = null;
+        _stopAutoScrollTimer();
         if (_streamModeActive && _streamReady && _streamCanAppend) {
           // The stream grows instead of jumping chapters: append the
           // next chapter below and keep the auto-scroll running.
