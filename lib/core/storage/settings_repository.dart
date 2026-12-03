@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -14,6 +15,10 @@ SettingsRepository settingsRepository(Ref ref) {
 
 class SettingsRepository {
   final StorageService _storageService;
+
+  Future<int>? _cacheSizeScan;
+  Completer<void>? _cacheClearBarrier;
+  int _pendingCacheClears = 0;
 
   SettingsRepository(this._storageService);
 
@@ -220,12 +225,45 @@ class SettingsRepository {
     } catch (_) {}
   }
 
-  Future<void> deleteAllData() async {
-    await _storageService.deleteAllData();
+  Future<void> deleteAllData() =>
+      _whileImageVideoCacheClears(_storageService.deleteAllData);
+
+  Future<int> computeImageVideoCacheBytes() {
+    final clearing = _cacheClearBarrier;
+    if (clearing != null) {
+      // A reopened pane must measure after a clear, not observe the stale
+      // scan or traverse the cache partway through deleting it.
+      return clearing.future.then((_) => computeImageVideoCacheBytes());
+    }
+
+    final running = _cacheSizeScan;
+    if (running != null) return running;
+
+    // Share the uncancellable scan, not provider state or a finished value.
+    late final Future<int> scan;
+    scan = Future<int>.sync(_storageService.computeImageVideoCacheBytes)
+        .whenComplete(() {
+          if (identical(_cacheSizeScan, scan)) _cacheSizeScan = null;
+        });
+    return _cacheSizeScan = scan;
   }
 
-  Future<int> computeImageVideoCacheBytes() =>
-      _storageService.computeImageVideoCacheBytes();
+  Future<void> clearImageVideoCache() =>
+      _whileImageVideoCacheClears(_storageService.clearImageVideoCache);
 
-  Future<void> clearImageVideoCache() => _storageService.clearImageVideoCache();
+  Future<void> _whileImageVideoCacheClears(
+    Future<void> Function() clear,
+  ) async {
+    final barrier = _cacheClearBarrier ??= Completer<void>();
+    _pendingCacheClears++;
+    _cacheSizeScan = null;
+    try {
+      await clear();
+    } finally {
+      if (--_pendingCacheClears == 0) {
+        _cacheClearBarrier = null;
+        barrier.complete();
+      }
+    }
+  }
 }
