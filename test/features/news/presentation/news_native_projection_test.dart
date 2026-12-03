@@ -64,7 +64,7 @@ class _CountedMap<K> extends MapBase<K, dynamic> {
   void clear() => throw UnsupportedError('read only');
 }
 
-Map<String, dynamic> _constantSettings() => {
+Map<String, dynamic> _constantSettings({bool searchActive = true}) => {
   'fields': {
     'search_settings': {
       'mapValue': {
@@ -72,7 +72,7 @@ Map<String, dynamic> _constantSettings() => {
           'app_id_v3': {'stringValue': 'MOCKAPP'},
           'api_key': {'stringValue': 'mock-search'},
           'browse_api_key': {'stringValue': 'mock-browse'},
-          'is_search_active': {'booleanValue': true},
+          'is_search_active': {'booleanValue': searchActive},
         },
       },
     },
@@ -147,6 +147,37 @@ class _Feed {
     );
 }
 
+Future<void> _openNativeNews(
+  WidgetTester tester,
+  AnimeWitcherNativeProvider provider,
+) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        activeProviderProvider.overrideWithValue(provider),
+        homeDataProvider.overrideWith(_NoHomeSeed.new),
+      ],
+      child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Consumer(
+          builder: (context, ref, _) => Scaffold(
+            body: TextButton(
+              key: _opener,
+              onPressed: () => openNewsScreen(context, ref),
+              child: const Text('الأخبار'),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  await tester.tap(find.byKey(_opener));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets(
     'Arabic native News projects the complete feed without map copies',
@@ -162,31 +193,7 @@ void main() {
         dio,
         SettingsRepository(StorageService()),
       );
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            activeProviderProvider.overrideWithValue(provider),
-            homeDataProvider.overrideWith(_NoHomeSeed.new),
-          ],
-          child: MaterialApp(
-            locale: const Locale('ar'),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Consumer(
-              builder: (context, ref, _) => Scaffold(
-                body: TextButton(
-                  key: _opener,
-                  onPressed: () => openNewsScreen(context, ref),
-                  child: const Text('الأخبار'),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-
-      await tester.tap(find.byKey(_opener));
-      await tester.pumpAndSettle();
+      await _openNativeNews(tester, provider);
 
       void expectFeed(int revision) {
         expect(find.byType(NewsListScreen), findsOneWidget);
@@ -261,4 +268,103 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('native Firestore News keeps date formats and malformed rows', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    const dates = <Map<String, dynamic>>[
+      {'timestampValue': '2023-11-15T01:43:20.123456+03:30'},
+      {'integerValue': '1700000000'},
+      {'doubleValue': 1700000000123.99},
+      {'stringValue': '  {"value": {"seconds": 1700000000}}'},
+      {'stringValue': '[1700000000]'},
+    ];
+    final requests = <String>[];
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final path = request.uri.path;
+            final Object data;
+            if (path.endsWith('/Settings/constants')) {
+              requests.add('constants');
+              data = _constantSettings(searchActive: false);
+            } else if (path.endsWith('/documents:runQuery')) {
+              requests.add('news');
+              expect(request.method, 'POST');
+              expect(request.data['structuredQuery'], {
+                'from': [
+                  {'collectionId': 'news'},
+                ],
+                'orderBy': [
+                  {
+                    'field': {'fieldPath': 'date_created'},
+                    'direction': 'DESCENDING',
+                  },
+                ],
+                'limit': 5,
+              });
+              data = [
+                for (var i = 0; i < dates.length; i++)
+                  {
+                    'document': {
+                      'name': 'fake/documents/news/date-$i',
+                      'fields': {
+                        'title': {'stringValue': 'خبر $i'},
+                        'date_created': dates[i],
+                      },
+                    },
+                  },
+              ];
+            } else {
+              fail('Unexpected mocked request: $path');
+            }
+            handler.resolve(
+              Response<dynamic>(
+                requestOptions: request,
+                statusCode: 200,
+                data: data,
+              ),
+            );
+          },
+        ),
+      );
+    addTearDown(() => dio.close(force: true));
+
+    final provider = AnimeWitcherNativeProvider(
+      dio,
+      SettingsRepository(StorageService()),
+    );
+    await _openNativeNews(tester, provider);
+    expect(requests, ['constants', 'news']);
+    expect(find.byType(NewsListScreen), findsOneWidget);
+    final list = find.byType(ListView);
+    final delegate =
+        tester.widget<ListView>(list).childrenDelegate
+            as SliverChildBuilderDelegate;
+    final timeline = <int?>[
+      1700000000123456,
+      1700000000000000,
+      1700000000123000,
+      1700000000000000,
+      null,
+    ];
+    for (var i = 0; i < dates.length; i++) {
+      final card = delegate.builder(tester.element(list), 2 * i) as NewsCard;
+      expect(card.item.id, 'date-$i');
+      expect(card.item.title, 'خبر $i');
+      expect(card.item.docRef, 'news/date-$i');
+      expect(card.item.publishedAt?.microsecondsSinceEpoch, timeline[i]);
+      expect(card.item.publishedAt?.isUtc, timeline[i] == null ? null : false);
+    }
+    await tester.tap(find.byType(AppBackButton).hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byType(NewsListScreen), findsNothing);
+    expect(requests, ['constants', 'news']);
+    expect(tester.takeException(), isNull);
+  });
 }

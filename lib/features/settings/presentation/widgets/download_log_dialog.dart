@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/services/download_v2/download_v2_diagnostics.dart';
 import '../../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../../core/services/app_diagnostics.dart';
 import '../general_settings_provider.dart';
@@ -16,6 +19,9 @@ class DownloadLogDialog extends ConsumerStatefulWidget {
 class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
   bool _busy = false;
   String? _error;
+  ({FileDownloadDiagnosticsV2 log, bool enabled})? _snapshotInputs;
+  late Future<Directory> _directory;
+  late Future<List<File>> _files;
 
   String text(String ar, String en) => ar;
 
@@ -34,14 +40,32 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _snapshotInputs = null;
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final enabled = ref.watch(generalSettingsProvider).downloadDiagnosticLog;
-    final log = ref.read(downloadDiagnosticsFileV2Provider);
+    final enabled = ref.watch(
+      generalSettingsProvider.select(
+        (settings) => settings.downloadDiagnosticLog,
+      ),
+    );
+    final log = ref.watch(downloadDiagnosticsFileV2Provider);
+    final inputs = (log: log, enabled: enabled);
+    // Keep the same snapshot through UI rebuilds and while an export or
+    // setting change is in flight. Refresh once after the action finishes.
+    if (_snapshotInputs != inputs && !_busy) {
+      _snapshotInputs = inputs;
+      _directory = log.directory();
+      _files = Future.wait([log.flush(), appDiagnostics.flush()])
+          .then((_) => log.listFiles());
+    }
     return AlertDialog(
       title: Text(
         text('سجل التطبيق والتنزيلات (Log)', 'Application and download logs'),
@@ -85,7 +109,7 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                   ),
                 ),
               FutureBuilder(
-                future: log.directory(),
+                future: _directory,
                 builder: (context, snapshot) {
                   final path = snapshot.data?.path;
                   return path == null
@@ -104,8 +128,7 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                 },
               ),
               FutureBuilder(
-                future: Future.wait([log.flush(), appDiagnostics.flush()])
-                    .then((_) => log.listFiles()),
+                future: _files,
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
                     return Text(
@@ -147,7 +170,9 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _busy ? null : () => setState(() {}),
+          onPressed: _busy
+              ? null
+              : () => setState(() => _snapshotInputs = null),
           child: Text(text('تحديث', 'Refresh')),
         ),
         TextButton(

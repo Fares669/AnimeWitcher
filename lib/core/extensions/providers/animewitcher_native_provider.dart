@@ -1384,7 +1384,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   // The News feed only reads its decoded records and timestamps. Reuse typed
   // JSON maps while preserving normalization for legacy payloads.
   DateTime? _newsDate(dynamic raw) {
-    final source = _readHitMap(raw);
+    // Only objects can supply timestamp fields. Ordinary ISO and numeric
+    // timestamps go straight to date parsing without a failed JSON decode.
+    final source = raw is Map<String, dynamic>
+        ? raw
+        : raw is Map || (raw is String && raw.contains('{'))
+        ? _map(raw)
+        : const <String, dynamic>{};
     dynamic value = source.isEmpty
         ? raw
         : source['_seconds'] ??
@@ -1406,10 +1412,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (timestamp.abs() < 100000000000) {
         timestamp *= 1000;
       }
-      return DateTime.fromMillisecondsSinceEpoch(
-        timestamp,
-        isUtc: true,
-      ).toLocal();
+      return DateTime.fromMillisecondsSinceEpoch(timestamp);
     }
 
     final parsed = DateTime.tryParse(_text(value));

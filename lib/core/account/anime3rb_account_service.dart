@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -201,8 +202,9 @@ class HttpAnime3rbAccountBackend implements Anime3rbAccountBackend {
     );
     if (comp == null) return const <Anime3rbNotificationItem>[];
 
-    var html = comp.element?.outerHtml ?? '';
     if (comp.lazyPayload != null) {
+      // Keep only the serialized fallback across the lazy network request.
+      final fallbackHtml = comp.element?.outerHtml ?? '';
       final res = await Anime3rbLivewireClient.callComponent(
         transport: _transport,
         pageUri: pageResp.finalUri ?? pageUri,
@@ -218,9 +220,24 @@ class HttpAnime3rbAccountBackend implements Anime3rbAccountBackend {
         headers: _cookieHeaders(sessionCookie),
         operation: 'account_notifications_lazy',
       );
-      html = res.html ?? html;
+      return parseNotificationsFromHtml(
+        res.html ?? fallbackHtml,
+        baseUri: _origin,
+      );
     }
-    return parseNotificationsFromHtml(html, baseUri: _origin);
+    final element = comp.element;
+    if (element == null) return const <Anime3rbNotificationItem>[];
+    // The ordinary HTML div was already parsed with the profile. Include
+    // only its descendants, just like parsing that div as its own document.
+    // Other roots retain the old standalone HTML parsing behavior.
+    if (element.localName == 'div' &&
+        element.namespaceUri == 'http://www.w3.org/1999/xhtml') {
+      return _readNotificationAnchors(
+        element.querySelectorAll('a[href]'),
+        _origin,
+      );
+    }
+    return parseNotificationsFromHtml(element.outerHtml, baseUri: _origin);
   }
 
   @override
@@ -571,11 +588,17 @@ Map<String, Anime3rbWatchingProgress> _parseWatchingListFromCookie(
 List<Anime3rbNotificationItem> parseNotificationsFromHtml(
   String html, {
   Uri? baseUri,
-}) {
-  final origin = baseUri ?? Uri.parse(Anime3rbProvider.originUrl);
-  final doc = html_parser.parse(html);
+}) => _readNotificationAnchors(
+  html_parser.parse(html).querySelectorAll('a[href]'),
+  baseUri ?? Uri.parse(Anime3rbProvider.originUrl),
+);
+
+List<Anime3rbNotificationItem> _readNotificationAnchors(
+  Iterable<dom.Element> anchors,
+  Uri origin,
+) {
   final items = <Anime3rbNotificationItem>[];
-  for (final anchor in doc.querySelectorAll('a[href]')) {
+  for (final anchor in anchors) {
     final href = anchor.attributes['href']?.trim() ?? '';
     if (href.isEmpty || href == '#') continue;
     final text = anchor.text.replaceAll(RegExp(r'\s+'), ' ').trim();
