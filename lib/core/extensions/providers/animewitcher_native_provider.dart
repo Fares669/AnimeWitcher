@@ -4020,12 +4020,19 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   /// `Index.browse` on `series` with `details.state:"لم يتم بثه بعد"`.
   /// There is no Firestore fallback when browse fails.
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
     const unairedStatus = 'لم يتم بثه بعد';
     final safeOffset = offset < 0 ? 0 : offset;
     const hitsPerPage = _comingSoonHitsPerPage;
     final pageNumber = safeOffset ~/ hitsPerPage;
+    // Constants are shared by other routes; never cancel their refresh.
     await _refreshRemoteConstants();
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     if (_algoliaBrowseApiKey.isEmpty) {
       throw StateError('AnimeWitcher catalog request failed.');
     }
@@ -4041,7 +4048,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       filters: filters,
       attributes: _comingSoonBrowseAttributes,
       throwOnFailure: true,
+      cancelToken: cancelToken,
     );
+    // Disposal may win after the HTTP body completes, before mapping it.
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     return _mediaPageFromAlgolia(
       payload,
       pageNumber: pageNumber,

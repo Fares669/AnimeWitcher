@@ -70,7 +70,10 @@ class _Native extends AnimeWitcherNativeProvider {
   bool get hidesEcchiInDiscovery => restricted;
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
     offsets.add(offset);
     return _page(
       restricted ? 'من القائمة المصفاة' : 'من المصدر المحلي',
@@ -85,7 +88,10 @@ class _Witanime extends WitanimeProvider {
   final offsets = <int>[];
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
     offsets.add(offset);
     return _page('من ويت أنمي', offset);
   }

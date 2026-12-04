@@ -2,6 +2,7 @@ import 'more_sidebar_shell.dart';
 
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -29,6 +30,7 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
     keyOf: multimediaItemPageKey,
   );
   bool? _hidesEcchiAtLoad;
+  CancelToken? _activeBrowse;
 
   @override
   void initState() {
@@ -63,8 +65,14 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
       return;
     }
     bool isCurrent() => mounted && identical(pager, _pager);
+    // Only the native implementation opts into transport cancellation here.
+    final token = provider is AnimeWitcherNativeProvider ? CancelToken() : null;
+    _activeBrowse = token;
     final future = pager.loadNext((offset) async {
-      final page = await provider.getUpcomingPage(offset: offset);
+      final page = await provider.getUpcomingPage(
+        offset: offset,
+        cancelToken: token,
+      );
       if (!isCurrent()) {
         // A refresh replaced this cursor. Do not iterate or retain its
         // response once it can no longer reach the screen.
@@ -82,10 +90,18 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
     });
     setState(() {});
     await future;
+    if (identical(_activeBrowse, token)) _activeBrowse = null;
     if (isCurrent()) setState(() {});
   }
 
+  void _cancelBrowse() {
+    final token = _activeBrowse;
+    _activeBrowse = null;
+    token?.cancel('Upcoming browse retired');
+  }
+
   Future<void> _refresh() async {
+    _cancelBrowse();
     _hidesEcchiAtLoad = null;
     final retired = _pager;
     setState(() {
@@ -97,6 +113,7 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
 
   @override
   void dispose() {
+    _cancelBrowse();
     _controller
       ..removeListener(_onScroll)
       ..dispose();

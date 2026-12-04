@@ -878,15 +878,18 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     return metadataByLogicalId;
   }
 
-  bool _canRetainArchiveArtwork(
+  DownloadProjectedArtworkAccessV2 _archiveArtworkAccess(
     DownloadArtworkObserverV2 archive,
     DownloadManagerV2 manager,
     DownloadItem row,
     LogicalDownloadRecordV2 expected,
     Map<String, dynamic> offeredMetadata,
   ) {
-    if (!identical(_archiveArtwork, archive) || _isRemovalPending(row)) {
-      return false;
+    if (!identical(_archiveArtwork, archive)) {
+      return DownloadProjectedArtworkAccessV2.stale;
+    }
+    if (_isRemovalPending(row)) {
+      return DownloadProjectedArtworkAccessV2.removalPending;
     }
     final records = _records;
     if (!identical(_archiveIndexedRecords, records)) {
@@ -902,17 +905,19 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         current.completedAtMillis == null ||
         current.intent == DownloadUserIntent.canceled ||
         !manager.canAccessSourceDescriptor(current.sourceDescriptor)) {
-      return false;
+      return DownloadProjectedArtworkAccessV2.stale;
     }
     final logical = current.logicalId.value;
     final metadata =
         _metadataByTaskId[logical] ??
         (_metadataByLogicalId ??= _indexMetadataByLogicalId())[logical] ??
         _metadataByTaskId[current.taskId];
-    if (identical(metadata, offeredMetadata)) return true;
+    if (identical(metadata, offeredMetadata)) {
+      return DownloadProjectedArtworkAccessV2.allowed;
+    }
     if (metadata == null ||
         !downloadArtworkMetadataMatchesRecordV2(metadata, current)) {
-      return false;
+      return DownloadProjectedArtworkAccessV2.stale;
     }
     Object? field(Map<String, dynamic> map, String group, String field) {
       final values = map[group];
@@ -924,7 +929,9 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         field(metadata, 'item', 'bannerUrl') ==
             field(offeredMetadata, 'item', 'bannerUrl') &&
         field(metadata, 'episode', 'posterUrl') ==
-            field(offeredMetadata, 'episode', 'posterUrl');
+            field(offeredMetadata, 'episode', 'posterUrl')
+        ? DownloadProjectedArtworkAccessV2.allowed
+        : DownloadProjectedArtworkAccessV2.stale;
   }
 
   List<DownloadItem> _projectList() {
@@ -1003,7 +1010,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
             bannerUrl: row.item.bannerUrl,
             legacyTaskId: row.id,
           ),
-          stillAllowed: () => _canRetainArchiveArtwork(
+          access: () => _archiveArtworkAccess(
             archiveArtwork,
             manager,
             row,

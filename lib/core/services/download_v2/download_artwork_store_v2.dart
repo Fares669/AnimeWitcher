@@ -610,6 +610,9 @@ final class DownloadArtworkSourceV2 {
   final String? legacyTaskId;
 }
 
+/// Current permission for one observer-owned archive offer.
+enum DownloadProjectedArtworkAccessV2 { allowed, removalPending, stale }
+
 typedef _ArtworkObservationKey = (
   String logicalId,
   int generation,
@@ -644,8 +647,7 @@ final class DownloadArtworkObserverV2
   final int _parallelJobs;
   final DownloadArtworkStoreV2 _store;
   final _seen = <_ArtworkObservationKey>{};
-  final _projectedTasks =
-      <String, (_ArtworkObservationKey, DownloadArtworkSourceV2)>{};
+  final _projectedTasks = <String, _ProjectedArtworkOfferV2>{};
   final DateTime Function() _now;
   final _retryAfter = <_ArtworkObservationKey, DateTime>{};
   final Queue<_ArtworkJobV2> _queue = Queue<_ArtworkJobV2>();
@@ -689,34 +691,35 @@ final class DownloadArtworkObserverV2
   }) {
     final old = _projectedTasks[record.taskId];
     return old != null &&
-        old.$1.$1 == record.logicalId.value &&
-        old.$1.$2 == record.generation &&
-        old.$1.$3 == _store._epochFor(record.logicalId.value) &&
-        old.$2.posterUrl == posterUrl &&
-        old.$2.bannerUrl == bannerUrl &&
-        old.$2.episodeUrl == episodeUrl;
+        old.key.$1 == record.logicalId.value &&
+        old.key.$2 == record.generation &&
+        old.key.$3 == _store._epochFor(record.logicalId.value) &&
+        old.source.posterUrl == posterUrl &&
+        old.source.bannerUrl == bannerUrl &&
+        old.source.episodeUrl == episodeUrl;
   }
 
   void observeProjected(
     LogicalDownloadRecordV2 record,
     DownloadArtworkSourceV2 source, {
-    required bool Function() stillAllowed,
+    required DownloadProjectedArtworkAccessV2 Function() access,
   }) {
     if (_disposed ||
         record.mediaKind != DownloadMediaKind.videoEpisode ||
         record.completedAtMillis == null) {
       return;
     }
-    unawaited(_offer(record, true, source: source, stillAllowed: stillAllowed));
+    unawaited(_offer(record, true, source: source, projectedAccess: access));
   }
 
   Future<void> _offer(
     LogicalDownloadRecordV2 record,
     bool complete, {
     DownloadArtworkSourceV2? source,
-    bool Function()? stillAllowed,
+    DownloadProjectedArtworkAccessV2 Function()? projectedAccess,
   }) {
     final key = _keyFor(record, complete);
+    _ProjectedArtworkOfferV2? projection;
     if (source != null) {
       if (hasProjected(
         record,
@@ -726,7 +729,8 @@ final class DownloadArtworkObserverV2
       )) {
         return Future<void>.value();
       }
-      _projectedTasks[record.taskId] = (key, source);
+      projection = _ProjectedArtworkOfferV2(key, source);
+      _projectedTasks[record.taskId] = projection;
     } else {
       final retryAt = _retryAfter[key];
       if (retryAt != null && _now().isBefore(retryAt)) {
@@ -735,7 +739,13 @@ final class DownloadArtworkObserverV2
       if (!_seen.add(key)) return Future<void>.value();
       _retryAfter.remove(key);
     }
-    final job = _ArtworkJobV2(record, key.$3, key, source, stillAllowed);
+    final job = _ArtworkJobV2(
+      record,
+      key.$3,
+      key,
+      projection,
+      projectedAccess,
+    );
     _queue.add(job);
     _drain();
     return job.finished.future;
@@ -758,16 +768,33 @@ final class DownloadArtworkObserverV2
   }
 
   Future<void> _capture(_ArtworkJobV2 job) async {
-    bool alive() =>
-        !_disposed &&
-        _store._epochFor(job.record.logicalId.value) == job.epoch &&
-        (job.stillAllowed?.call() ?? true);
+    final projection = job.projection;
+    bool alive() {
+      if (_disposed ||
+          _store._epochFor(job.record.logicalId.value) != job.epoch) {
+        return false;
+      }
+      if (projection != null) {
+        final taskId = job.record.taskId;
+        if (!identical(_projectedTasks[taskId], projection)) return false;
+        final access = job.projectedAccess!.call();
+        if (access == DownloadProjectedArtworkAccessV2.removalPending &&
+            identical(_projectedTasks[taskId], projection)) {
+          // A refused removal can restore this same generation and epoch.
+          // Let its durable reload re-offer it, without reviving this job.
+          _projectedTasks.remove(taskId);
+        }
+        return access == DownloadProjectedArtworkAccessV2.allowed;
+      }
+      return true;
+    }
+
     var retained = false;
-    final fromProjection = job.projectedSource != null;
+    final fromProjection = projection != null;
     try {
       if (!alive()) return;
       final source =
-          job.projectedSource ??
+          projection?.source ??
           await _sourceFor
               ?.call(job.record)
               .timeout(const Duration(seconds: 20));
@@ -836,18 +863,25 @@ final class _ArtworkWriteV2 {
   final bool Function() allowed;
 }
 
+final class _ProjectedArtworkOfferV2 {
+  _ProjectedArtworkOfferV2(this.key, this.source);
+
+  final _ArtworkObservationKey key;
+  final DownloadArtworkSourceV2 source;
+}
+
 final class _ArtworkJobV2 {
   _ArtworkJobV2(
     this.record,
     this.epoch,
     this.key,
-    this.projectedSource,
-    this.stillAllowed,
+    this.projection,
+    this.projectedAccess,
   );
   final _ArtworkObservationKey key;
   final LogicalDownloadRecordV2 record;
   final int epoch;
-  final DownloadArtworkSourceV2? projectedSource;
-  final bool Function()? stillAllowed;
+  final _ProjectedArtworkOfferV2? projection;
+  final DownloadProjectedArtworkAccessV2 Function()? projectedAccess;
   final Completer<void> finished = Completer<void>();
 }

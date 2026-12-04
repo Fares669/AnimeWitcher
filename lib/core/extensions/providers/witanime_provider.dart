@@ -223,7 +223,10 @@ class WitanimeProvider extends AnimeWitcherProvider {
   bool get supportsUpcoming => true;
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
     // A subclass may supply its own projection by overriding searchPage.
     if (offset >= 30 && runtimeType == WitanimeProvider) {
       return _catalogPage(

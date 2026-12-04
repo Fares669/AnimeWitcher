@@ -32,7 +32,10 @@ class _HangingProvider extends AnimeWitcherNativeProvider {
   int requests = 0;
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) {
     requests++;
     return gate.future;
   }
@@ -47,7 +50,10 @@ class _PagedUpcoming extends AnimeWitcherNativeProvider {
   final requests = <Completer<ProviderMediaPage>>[];
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) {
     offsets.add(offset);
     final operation = Completer<ProviderMediaPage>();
     requests.add(operation);

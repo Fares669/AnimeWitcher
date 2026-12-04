@@ -41,7 +41,10 @@ class _CatalogFixture extends AnimeWitcherNativeProvider {
   }) => _page(offset);
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) => _page(offset);
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) => _page(offset);
 
   Future<ProviderMediaPage> _page(int offset) async {
     offsets.add(offset);
