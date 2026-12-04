@@ -228,6 +228,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   String _seasonNext = '';
   List<String>? _allSeasonsCache;
   DateTime _allSeasonsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Future<List<String>>? _allSeasonsRequest;
   Map<String, List<MultimediaItem>>? _broadcastScheduleCache;
   DateTime _broadcastScheduleExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   Future<Map<String, List<MultimediaItem>>>? _broadcastScheduleRequest;
@@ -2340,11 +2341,29 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   Future<List<String>> getAllSeasons({bool refresh = false}) async {
     final now = DateTime.now();
+    if (refresh) {
+      // A force starts an independent read. Callers already attached to the
+      // older ordinary read keep it; new callers cannot join across the force.
+      _allSeasonsRequest = null;
+      return _loadAllSeasons(now);
+    }
     final cached = _allSeasonsCache;
-    if (!refresh && cached != null && _allSeasonsExpiresAt.isAfter(now)) {
+    if (cached != null && _allSeasonsExpiresAt.isAfter(now)) {
       return cached;
     }
+    final pending = _allSeasonsRequest;
+    if (pending != null) return pending;
 
+    final request = _loadAllSeasons(now);
+    _allSeasonsRequest = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_allSeasonsRequest, request)) _allSeasonsRequest = null;
+    }
+  }
+
+  Future<List<String>> _loadAllSeasons(DateTime now) async {
     final fields = await _firestoreDocumentFields('Settings/all_seasons');
     final values = List<String>.unmodifiable(
       _list(fields['all_seasons'])
