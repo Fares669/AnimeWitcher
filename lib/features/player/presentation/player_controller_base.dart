@@ -343,6 +343,7 @@ class PlayerController extends Notifier<PlayerState> {
   bool _isInitialized = false;
   bool _isDisposed = false;
   int _sourceSessionSerial = 0;
+  Set<Completer<void>>? _hlsMasterAborts;
   Future<void>? _localPlaybackReady;
 
   bool _hasMarkedWatched = false;
@@ -660,6 +661,7 @@ class PlayerController extends Notifier<PlayerState> {
   int _beginSourceSession({bool resetAttempts = false}) {
     _cancelAutoSubtitleSelection();
     final nextSessionId = ++_sourceSessionSerial;
+    _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
     if (_skipLookupStarted) _skipSourceSession = nextSessionId;
     _userDismissedOverlay = false;
@@ -779,6 +781,7 @@ class PlayerController extends Notifier<PlayerState> {
       _cancelAutoSubtitleSelection();
       _disableAnime4kMetal();
       ++_sourceSessionSerial;
+      _cancelHlsMasterRequests();
       _stallTimer?.cancel();
       _bufferWatchdogTimer?.cancel();
       _bufferingHideTimer?.cancel();
@@ -861,6 +864,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _isDisposed = false;
     // The provider survives routes. Never reuse a previous route's source ID.
+    _cancelHlsMasterRequests();
     state = PlayerState(sourceSessionId: ++_sourceSessionSerial);
     unawaited(_logSub?.cancel());
     _logSub = null;
@@ -3049,6 +3053,7 @@ class PlayerController extends Notifier<PlayerState> {
         playUrl,
         headers,
         proxyOptions,
+        sourceSessionId: sourceSessionId,
       );
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (simplified != null) {
@@ -4454,6 +4459,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();
     final closingSession = ++_sourceSessionSerial;
+    _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
     _nextEpisodeWarmAttempt = null;
     _pendingResumeSeekPosition = null;
@@ -4951,17 +4957,47 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  void _cancelHlsMasterRequests() {
+    // Detach first; an old request's cleanup cannot touch its replacement.
+    final pending = _hlsMasterAborts;
+    _hlsMasterAborts = null;
+    if (pending == null) return;
+    for (final abort in pending) {
+      abort.complete();
+    }
+  }
+
   /// Fetches and rewrites an HLS master with its existing local proxy policy.
   /// Every audio rendition is retained so auth reaches each playlist.
   Future<String?> _buildSimplifiedMasterPlaylist(
     String masterUrl,
     Map<String, String> headers,
-    ProxyOptions proxyOptions,
-  ) async {
+    ProxyOptions proxyOptions, {
+    required int sourceSessionId,
+  }) async {
+    if (!_isCurrentSourceSession(sourceSessionId)) return null;
+    final pending = _hlsMasterAborts ??= <Completer<void>>{};
+    final abort = Completer<void>();
+    pending.add(abort);
     try {
       final baseUri = Uri.parse(masterUrl);
-      final response = await http.get(baseUri, headers: headers);
-      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      final client = http.Client();
+      final http.Response response;
+      try {
+        final request = http.AbortableRequest(
+          'GET',
+          baseUri,
+          abortTrigger: abort.future,
+        )..headers.addAll(headers);
+        response = await http.Response.fromStream(await client.send(request));
+      } finally {
+        client.close();
+      }
+      if (!_isCurrentSourceSession(sourceSessionId) ||
+          response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        return null;
+      }
 
       final (:playlist, :audioTracks) = rewriteHlsMasterPlaylist(
         response.body,
@@ -4980,10 +5016,12 @@ class PlayerController extends Notifier<PlayerState> {
       }
       return playlist;
     } catch (e) {
-      if (kDebugMode) {
+      if (kDebugMode && _isCurrentSourceSession(sourceSessionId)) {
         _debugPrint('[PLAYER] _buildSimplifiedMasterPlaylist error: $e');
       }
       return null;
+    } finally {
+      pending.remove(abort);
     }
   }
 
