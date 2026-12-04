@@ -610,7 +610,12 @@ final class DownloadArtworkSourceV2 {
   final String? legacyTaskId;
 }
 
-typedef _ArtworkObservationKey = (String logicalId, int generation, int epoch, bool complete);
+typedef _ArtworkObservationKey = (
+  String logicalId,
+  int generation,
+  int epoch,
+  bool complete,
+);
 
 /// Capture is independent of screen lifetime and never delays a video slot.
 /// Metadata is read once on first active and once on completed/recovered state.
@@ -623,12 +628,24 @@ final class DownloadArtworkObserverV2
     DateTime Function()? now,
   }) : _sourceFor = sourceFor,
        _store = store ?? downloadArtworkStoreV2,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _parallelJobs = 2;
 
-  final Future<DownloadArtworkSourceV2?> Function(LogicalDownloadRecordV2)
+  /// Backfill while native transport initializes without flooding local I/O.
+  /// One image at a time leaves room for direct artwork reads and fetches.
+  DownloadArtworkObserverV2.forArchiveProjection()
+    : _sourceFor = null,
+      _store = downloadArtworkStoreV2,
+      _now = DateTime.now,
+      _parallelJobs = 1;
+
+  final Future<DownloadArtworkSourceV2?> Function(LogicalDownloadRecordV2)?
   _sourceFor;
+  final int _parallelJobs;
   final DownloadArtworkStoreV2 _store;
   final _seen = <_ArtworkObservationKey>{};
+  final _projectedTasks =
+      <String, (_ArtworkObservationKey, DownloadArtworkSourceV2)>{};
   final DateTime Function() _now;
   final _retryAfter = <_ArtworkObservationKey, DateTime>{};
   final Queue<_ArtworkJobV2> _queue = Queue<_ArtworkJobV2>();
@@ -651,21 +668,81 @@ final class DownloadArtworkObserverV2
         snapshot.status != DownloadTransportStatus.running &&
         snapshot.status != DownloadTransportStatus.held)
       return Future<void>.value();
-    final epoch = _store._epochFor(record.logicalId.value);
-    final key = (record.logicalId.value, record.generation, epoch, complete);
-    final retryAt = _retryAfter[key];
-    if (retryAt != null && _now().isBefore(retryAt))
-      return Future<void>.value();
-    if (!_seen.add(key)) return Future<void>.value();
-    _retryAfter.remove(key);
-    final job = _ArtworkJobV2(record, epoch, key);
+    return _offer(record, complete);
+  }
+
+  _ArtworkObservationKey _keyFor(
+    LogicalDownloadRecordV2 record,
+    bool complete,
+  ) => (
+    record.logicalId.value,
+    record.generation,
+    _store._epochFor(record.logicalId.value),
+    complete,
+  );
+
+  bool hasProjected(
+    LogicalDownloadRecordV2 record, {
+    required String? posterUrl,
+    required String? bannerUrl,
+    required String? episodeUrl,
+  }) {
+    final old = _projectedTasks[record.taskId];
+    return old != null &&
+        old.$1.$1 == record.logicalId.value &&
+        old.$1.$2 == record.generation &&
+        old.$1.$3 == _store._epochFor(record.logicalId.value) &&
+        old.$2.posterUrl == posterUrl &&
+        old.$2.bannerUrl == bannerUrl &&
+        old.$2.episodeUrl == episodeUrl;
+  }
+
+  void observeProjected(
+    LogicalDownloadRecordV2 record,
+    DownloadArtworkSourceV2 source, {
+    required bool Function() stillAllowed,
+  }) {
+    if (_disposed ||
+        record.mediaKind != DownloadMediaKind.videoEpisode ||
+        record.completedAtMillis == null) {
+      return;
+    }
+    unawaited(_offer(record, true, source: source, stillAllowed: stillAllowed));
+  }
+
+  Future<void> _offer(
+    LogicalDownloadRecordV2 record,
+    bool complete, {
+    DownloadArtworkSourceV2? source,
+    bool Function()? stillAllowed,
+  }) {
+    final key = _keyFor(record, complete);
+    if (source != null) {
+      if (hasProjected(
+        record,
+        posterUrl: source.posterUrl,
+        bannerUrl: source.bannerUrl,
+        episodeUrl: source.episodeUrl,
+      )) {
+        return Future<void>.value();
+      }
+      _projectedTasks[record.taskId] = (key, source);
+    } else {
+      final retryAt = _retryAfter[key];
+      if (retryAt != null && _now().isBefore(retryAt)) {
+        return Future<void>.value();
+      }
+      if (!_seen.add(key)) return Future<void>.value();
+      _retryAfter.remove(key);
+    }
+    final job = _ArtworkJobV2(record, key.$3, key, source, stillAllowed);
     _queue.add(job);
     _drain();
     return job.finished.future;
   }
 
   void _drain() {
-    while (!_disposed && _active < 2 && _queue.isNotEmpty) {
+    while (!_disposed && _active < _parallelJobs && _queue.isNotEmpty) {
       final job = _queue.removeFirst();
       _active++;
       _activeJobs.add(job);
@@ -682,15 +759,24 @@ final class DownloadArtworkObserverV2
 
   Future<void> _capture(_ArtworkJobV2 job) async {
     bool alive() =>
-        !_disposed && _store._epochFor(job.record.logicalId.value) == job.epoch;
+        !_disposed &&
+        _store._epochFor(job.record.logicalId.value) == job.epoch &&
+        (job.stillAllowed?.call() ?? true);
     var retained = false;
+    final fromProjection = job.projectedSource != null;
     try {
       if (!alive()) return;
-      final source = await _sourceFor(job.record)
-          .timeout(const Duration(seconds: 20));
+      final source =
+          job.projectedSource ??
+          await _sourceFor
+              ?.call(job.record)
+              .timeout(const Duration(seconds: 20));
       if (!alive() || source == null) return;
       retained = true;
-      for (final kind in DownloadArtworkKindV2.values) {
+      final kinds = fromProjection
+          ? const [DownloadArtworkKindV2.poster, DownloadArtworkKindV2.episode]
+          : DownloadArtworkKindV2.values;
+      for (final kind in kinds) {
         if (!alive()) return;
         final isEpisode = kind == DownloadArtworkKindV2.episode;
         final saved = await _store._ensure(
@@ -699,13 +785,16 @@ final class DownloadArtworkObserverV2
           epoch: job.epoch,
           alive: alive,
           url: isEpisode ? source.episodeUrl : source.posterUrl,
-          fallbackUrls: isEpisode ? [source.bannerUrl, source.posterUrl] : const [],
+          fallbackUrls: isEpisode
+              ? [source.bannerUrl, source.posterUrl]
+              : const [],
           legacyTaskId: source.legacyTaskId,
         );
         if (saved == null &&
             ((isEpisode &&
                     (AppImageFallbacks.optional(source.episodeUrl) != null ||
-                        AppImageFallbacks.optional(source.bannerUrl) != null)) ||
+                        AppImageFallbacks.optional(source.bannerUrl) !=
+                            null)) ||
                 AppImageFallbacks.optional(source.posterUrl) != null)) {
           retained = false;
         }
@@ -714,7 +803,7 @@ final class DownloadArtworkObserverV2
       retained = false;
       // Artwork cannot fail a transfer or leak async errors.
     } finally {
-      if (!retained && alive()) {
+      if (!fromProjection && !retained && alive()) {
         _seen.remove(job.key);
         _retryAfter[job.key] = _now().add(const Duration(seconds: 30));
       }
@@ -727,6 +816,7 @@ final class DownloadArtworkObserverV2
     // The final in-flight lookup can outlive this observer. It cannot consume
     // or repopulate these indexes after disposal.
     _seen.clear();
+    _projectedTasks.clear();
     _retryAfter.clear();
     while (_queue.isNotEmpty) {
       _queue.removeFirst().finished.complete();
@@ -747,9 +837,17 @@ final class _ArtworkWriteV2 {
 }
 
 final class _ArtworkJobV2 {
-  _ArtworkJobV2(this.record, this.epoch, this.key);
+  _ArtworkJobV2(
+    this.record,
+    this.epoch,
+    this.key,
+    this.projectedSource,
+    this.stillAllowed,
+  );
   final _ArtworkObservationKey key;
   final LogicalDownloadRecordV2 record;
   final int epoch;
+  final DownloadArtworkSourceV2? projectedSource;
+  final bool Function()? stillAllowed;
   final Completer<void> finished = Completer<void>();
 }

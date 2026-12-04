@@ -19,7 +19,6 @@ import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../core/utils/download_progress_data.dart';
-import 'download_episode_artwork.dart';
 
 part 'downloads_provider.g.dart';
 
@@ -637,7 +636,10 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     return _pendingRemovalBatches.values.any((batch) => batch.contains(key));
   }
 
-  final Set<String> _artworkScheduledIds = <String>{};
+  DownloadArtworkObserverV2? _archiveArtwork;
+  List<LogicalDownloadRecordV2>? _archiveIndexedRecords;
+  Map<DownloadLogicalId, LogicalDownloadRecordV2> _archiveRecordIndex =
+      const {};
   List<LogicalDownloadRecordV2> _records = const <LogicalDownloadRecordV2>[];
   Map<String, Map<String, dynamic>> _metadataByTaskId =
       const <String, Map<String, dynamic>>{};
@@ -664,8 +666,10 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     final initialRecords = await store.all();
     final initialMetadata = await storage.getAllDownloadMetadata();
     if (!buildRef.mounted) return const <DownloadItem>[];
-    _records = initialRecords;
+    _replaceRecordSnapshot(initialRecords);
     _replaceMetadataSnapshot(initialMetadata);
+    final archiveArtwork = DownloadArtworkObserverV2.forArchiveProjection();
+    _archiveArtwork = archiveArtwork;
     late final _DurableRefreshCadence durableCadence;
 
     var recordsSubscriptionDisposed = false;
@@ -698,7 +702,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _recordsSubscription = manager.records.listen(
       (records) {
         if (recordsSubscriptionDisposed || !ref.mounted) return;
-        _records = records;
+        _replaceRecordSnapshot(records);
         durableCadence.accept(records);
         // Serializing full storage reads bounds work for overlapping durable
         // events without delaying the first read or losing later metadata.
@@ -741,6 +745,12 @@ class DownloadsNotifier extends _$DownloadsNotifier {
 
     ref.onDispose(() {
       recordsSubscriptionDisposed = true;
+      unawaited(archiveArtwork.dispose());
+      if (identical(_archiveArtwork, archiveArtwork)) {
+        _archiveArtwork = null;
+        _archiveIndexedRecords = null;
+        _archiveRecordIndex = const {};
+      }
       unawaited(_recordsSubscription?.cancel());
       unawaited(_presentationSubscription?.cancel());
       durableCadence.dispose();
@@ -806,6 +816,14 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _projectionOrder = null;
   }
 
+  void _replaceRecordSnapshot(List<LogicalDownloadRecordV2> records) {
+    if (identical(_records, records)) return;
+    _records = records;
+    // Drop the previous archive snapshot even if no artwork is queued now.
+    _archiveIndexedRecords = null;
+    _archiveRecordIndex = const {};
+  }
+
   void _refreshPresentationState() {
     final projected = _projectList();
     final previous = state;
@@ -831,7 +849,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       // A newer manager publication has already selected the timer state for
       // this generation. A slow durable result must not reverse that choice.
       if (!reloadRef.mounted || !identical(_records, recordsAtStart)) return;
-      _records = records;
+      _replaceRecordSnapshot(records);
       cadence?.accept(records);
       _replaceMetadataSnapshot(metadata);
       _refreshPresentationState();
@@ -860,6 +878,55 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     return metadataByLogicalId;
   }
 
+  bool _canRetainArchiveArtwork(
+    DownloadArtworkObserverV2 archive,
+    DownloadManagerV2 manager,
+    DownloadItem row,
+    LogicalDownloadRecordV2 expected,
+    Map<String, dynamic> offeredMetadata,
+  ) {
+    if (!identical(_archiveArtwork, archive) || _isRemovalPending(row)) {
+      return false;
+    }
+    final records = _records;
+    if (!identical(_archiveIndexedRecords, records)) {
+      _archiveIndexedRecords = records;
+      _archiveRecordIndex = {
+        for (final record in records) record.logicalId: record,
+      };
+    }
+    final current = _archiveRecordIndex[expected.logicalId];
+    if (current == null ||
+        current.taskId != expected.taskId ||
+        current.generation != expected.generation ||
+        current.completedAtMillis == null ||
+        current.intent == DownloadUserIntent.canceled ||
+        !manager.canAccessSourceDescriptor(current.sourceDescriptor)) {
+      return false;
+    }
+    final logical = current.logicalId.value;
+    final metadata =
+        _metadataByTaskId[logical] ??
+        (_metadataByLogicalId ??= _indexMetadataByLogicalId())[logical] ??
+        _metadataByTaskId[current.taskId];
+    if (identical(metadata, offeredMetadata)) return true;
+    if (metadata == null ||
+        !downloadArtworkMetadataMatchesRecordV2(metadata, current)) {
+      return false;
+    }
+    Object? field(Map<String, dynamic> map, String group, String field) {
+      final values = map[group];
+      return values is Map ? values[field] : null;
+    }
+
+    return field(metadata, 'item', 'posterUrl') ==
+            field(offeredMetadata, 'item', 'posterUrl') &&
+        field(metadata, 'item', 'bannerUrl') ==
+            field(offeredMetadata, 'item', 'bannerUrl') &&
+        field(metadata, 'episode', 'posterUrl') ==
+            field(offeredMetadata, 'episode', 'posterUrl');
+  }
+
   List<DownloadItem> _projectList() {
     final manager = ref.read(downloadManagerV2Provider);
     final metadataByTaskId = _metadataByTaskId;
@@ -867,7 +934,16 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         _indexMetadataByLogicalId();
 
     final items = <DownloadItem>[];
+    final archiveArtwork = _archiveArtwork;
     List<DownloadItem>? measuredRows;
+    List<
+      ({
+        DownloadItem row,
+        LogicalDownloadRecordV2 record,
+        Map<String, dynamic> metadata,
+      })
+    >?
+    newArtwork;
     for (final record in _records) {
       if (!manager.canAccessSourceDescriptor(record.sourceDescriptor)) continue;
       final observed = manager.snapshotFor(record.logicalId);
@@ -894,16 +970,45 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       if (projected.activeConnections != 0) {
         (measuredRows ??= <DownloadItem>[]).add(projected);
       }
-      if (projected.status == TaskStatus.complete &&
+      if (archiveArtwork != null &&
+          projected.status == TaskStatus.complete &&
           projected.mediaKind == DownloadMediaKind.videoEpisode &&
           projected.artworkMetadataVerified &&
-          _artworkScheduledIds.add(projected.id)) {
-        unawaited(
-          retainDownloadedArtwork(
-            taskId: projected.id,
-            logicalId: projected.logicalId!,
-            item: projected.item,
-            episode: projected.episode,
+          !archiveArtwork.hasProjected(
+            record,
+            posterUrl: projected.item.posterUrl,
+            bannerUrl: projected.item.bannerUrl,
+            episodeUrl: projected.episode?.posterUrl,
+          )) {
+        (newArtwork ??= []).add((
+          row: projected,
+          record: record,
+          metadata: metadata,
+        ));
+      }
+    }
+
+    final additions = newArtwork;
+    if (archiveArtwork != null && additions != null) {
+      // Start with the newest archived rows. Direct artwork lookups in the
+      // visible widgets do not enter this background queue.
+      additions.sort((a, b) => b.row.timestamp.compareTo(a.row.timestamp));
+      for (final entry in additions) {
+        final row = entry.row;
+        archiveArtwork.observeProjected(
+          entry.record,
+          DownloadArtworkSourceV2(
+            episodeUrl: row.episode?.posterUrl,
+            posterUrl: row.item.posterUrl,
+            bannerUrl: row.item.bannerUrl,
+            legacyTaskId: row.id,
+          ),
+          stillAllowed: () => _canRetainArchiveArtwork(
+            archiveArtwork,
+            manager,
+            row,
+            entry.record,
+            entry.metadata,
           ),
         );
       }
@@ -917,8 +1022,8 @@ class DownloadsNotifier extends _$DownloadsNotifier {
           : projected.length == items.length
           ? measured
           : measured
-              .where((row) => projected.any((shown) => identical(shown, row)))
-              .toList(growable: false);
+                .where((row) => projected.any((shown) => identical(shown, row)))
+                .toList(growable: false);
       return projected;
     }
 

@@ -43,6 +43,7 @@ class _CharacterDetailsScreenState
     extends ConsumerState<CharacterDetailsScreen> {
   AnimeWitcherCharacterDocument? _document;
   CharacterAnimesGrid? _animesGrid;
+  ({String id, String url, String name, Widget child})? _portrait;
   Object? _error;
   Object? _animesError;
   bool _loading = true;
@@ -265,6 +266,39 @@ class _CharacterDetailsScreenState
     item.openDetails(context);
   }
 
+  Widget _portraitFor(String url, String name) {
+    final id = widget.characterId;
+    final previous = _portrait;
+    if (previous != null &&
+        previous.id == id &&
+        previous.url == url &&
+        previous.name == name) {
+      return previous.child;
+    }
+    // The portrait is independent of favorite and associated-show updates.
+    // Its children still own the viewport, quality and image dependencies.
+    final child = Center(
+      child: SizedBox(
+        width: 168,
+        height: 236,
+        child: Hero(
+          tag: 'character-$id',
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: CharacterPortraitImage(
+              url: url,
+              name: name,
+              radius: 18,
+              standardWidth: 240,
+            ),
+          ),
+        ),
+      ),
+    );
+    _portrait = (id: id, url: url, name: name, child: child);
+    return child;
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen<int>(accountDataRevisionProvider, (previous, next) {
@@ -340,24 +374,7 @@ class _CharacterDetailsScreenState
               child: ListView(
                 padding: EdgeInsets.fromLTRB(20, headerTop + 16, 20, 110),
                 children: [
-                  Center(
-                    child: SizedBox(
-                      width: 168,
-                      height: 236,
-                      child: Hero(
-                        tag: 'character-${widget.characterId}',
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(18),
-                          child: CharacterPortraitImage(
-                            url: imageUrl ?? '',
-                            name: name,
-                            radius: 18,
-                            standardWidth: 240,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  _portraitFor(imageUrl ?? '', name),
                   const SizedBox(height: 16),
                   Text(
                     name,
