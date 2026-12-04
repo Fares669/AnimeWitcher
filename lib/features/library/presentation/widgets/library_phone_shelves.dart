@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/extensions/extension_manager.dart';
+import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/extensions/providers/witanime_provider.dart';
 import '../../../../core/storage/library_category.dart';
 import '../../../../core/storage/storage_service.dart';
@@ -48,6 +49,13 @@ typedef _LibraryListTab = ({
   LibraryCategory? category,
 });
 
+typedef _NativeNameSortSource = ({
+  List<MultimediaItem> items,
+  Object shelf,
+  Object? provider,
+  int accountRevision,
+});
+
 typedef _LibrarySearchResults = ({
   String input,
   LibraryTitleQuery query,
@@ -84,6 +92,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final PageStorageBucket _scrollBucket = PageStorageBucket();
   Object? _listsFor;
   LibrarySort? _listsSort;
+  _NativeNameSortSource? _nativeNameSortSource;
   _LibrarySearchResults? _searchResults;
 
   @override
@@ -137,6 +146,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     LibraryMediaKind kind,
     LibraryCategory category, {
     LibraryState? published,
+    bool active = false,
   }) => _lists.putIfAbsent((kind, category), () {
     final library = ref.read(libraryProvider.notifier);
     // The stock notifier hydrates its selected shelf for this revision.
@@ -153,11 +163,42 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             _ => null,
           }
         : null;
-    return sortLibraryItems(
+    final sorted = sortLibraryItems(
       selected ?? library.itemsForCategory(kind, category),
       _prefs.sort,
     );
+    if (active && selected != null && published is LibrarySuccess) {
+      _nativeNameSortSource = _nativeSortSource(library, published);
+    }
+    return sorted;
   });
+
+  _NativeNameSortSource? _nativeSortSource(
+    Library library,
+    LibrarySuccess view,
+  ) {
+    if (library.runtimeType != Library ||
+        _prefs.sort != LibrarySort.name ||
+        _query.trim().isNotEmpty ||
+        view.mediaKind != _sectionKind(_section) ||
+        view.category.storageKey != _selectedListKey ||
+        !_prefs.shows(view.category)) {
+      return null;
+    }
+    final provider = ref.read(activeProviderProvider);
+    if (provider != null &&
+        provider.runtimeType != AnimeWitcherNativeProvider) {
+      return null;
+    }
+    final shelf = library.currentNativeSnapshotIdentity(view);
+    if (shelf == null) return null;
+    return (
+      items: view.items,
+      shelf: shelf,
+      provider: provider,
+      accountRevision: ref.read(accountDataRevisionProvider),
+    );
+  }
 
   Iterable<MultimediaItem> _entries(
     LibraryMediaKind kind,
@@ -196,7 +237,10 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
 
   void _forgetSearchResults() => _searchResults = null;
 
-  void _onShelfPrefsChanged() => setState(_forgetSearchResults);
+  void _onShelfPrefsChanged() => setState(() {
+    _nativeNameSortSource = null;
+    _forgetSearchResults();
+  });
 
   List<MultimediaItem> _searchItems(
     LibraryMediaKind kind,
@@ -313,7 +357,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       );
     }
     final category = tab.category!;
-    final items = _list(kind, category, published: published);
+    final items = _list(kind, category, published: published, active: isActive);
     final page = ref
         .read(libraryProvider.notifier)
         .pageInfo(kind, category, loadedLocalCount: items.length);
@@ -388,7 +432,22 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     if (dataChanged) _tabCounts.clear();
     // Sort affects row order, not membership or the stored badge counts.
     if (dataChanged || _prefs.sort != _listsSort) {
-      _lists.clear();
+      final previous = _nativeNameSortSource;
+      // Preserve only the existing current name sort of the same immutable
+      // native rows. Counts, spinner/error, image widgets and all other
+      // shelf/search projections still follow their original rebuild path.
+      if (previous != null &&
+          library is LibrarySuccess &&
+          identical(previous.items, library.items) &&
+          previous == _nativeSortSource(notifier, library)) {
+        final key = (library.mediaKind, library.category);
+        final ordered = _lists[key];
+        _lists.clear();
+        if (ordered != null) _lists[key] = ordered;
+      } else {
+        _lists.clear();
+        _nativeNameSortSource = null;
+      }
       _forgetSearchResults();
       _listsFor = listsFor;
       _listsSort = _prefs.sort;

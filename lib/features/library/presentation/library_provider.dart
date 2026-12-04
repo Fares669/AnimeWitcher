@@ -272,6 +272,17 @@ class Library extends _$Library {
     return _visibleSnapshot;
   }
 
+  /// Proof that these are the immutable rows of the current native account
+  /// and shelf. Local and third-party projections never return this identity.
+  Object? currentNativeSnapshotIdentity(LibrarySuccess shelf) {
+    if (!identical(shelf.items, _visibleSnapshot)) return null;
+    final owner = _accountUid;
+    if (owner == null) return null;
+    final page =
+        _pages[_pageKeyForOwner(owner, shelf.mediaKind, shelf.category)];
+    return page != null && identical(page, _visiblePage) ? page : null;
+  }
+
   void _invalidateVisibleSnapshot(_LibraryShelfCursorState page) {
     if (identical(_visiblePage, page)) {
       _visiblePage = null;
