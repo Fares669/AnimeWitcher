@@ -244,6 +244,11 @@ class _WitanimeLibrary extends ChangeNotifier
   List<MultimediaItem> itemsForCategory(LibraryCategory category) => [];
   @override
   int countForCategory(LibraryCategory category) => 40 + category.index;
+  @override
+  Map<LibraryCategory, int> badgeCounts() => {
+    for (final category in LibraryCategory.witanimeValues)
+      category: countForCategory(category),
+  };
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

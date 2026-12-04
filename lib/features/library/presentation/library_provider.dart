@@ -420,33 +420,43 @@ class Library extends _$Library {
     };
   }
 
-  // One local scan and at most one disk cache lookup per kind in a projection.
-  // Neither snapshot survives its caller, so writes and account switches stay
-  // visible the next time badges are requested.
+  // Reuse local, cached and Witanime counts only within this projection.
+  // Writes and account switches remain visible to the next caller.
   int? Function(LibraryMediaKind, LibraryCategory) _countProjection() {
     Map<String, ({int anime, int manga})>? local;
     final cached = <LibraryMediaKind, Map<String, int>>{};
+    Map<LibraryCategory, int>? witanime;
     _LibraryBadgeAuthority? animeAuthority;
-    return (kind, category) => _categoryCount(
-      kind,
-      category,
-      kind == LibraryMediaKind.anime
+    return (kind, category) {
+      final authority = kind == LibraryMediaKind.anime
           ? (animeAuthority ??= _animeBadgeAuthority())
-          : _LibraryBadgeAuthority.localOrNative,
-      () {
-        final counts = (local ??= ref
-            .read(storageServiceProvider)
-            .getLocalLibraryCounts())[category.storageKey];
-        return (kind == LibraryMediaKind.manga
-                ? counts?.manga
-                : counts?.anime) ??
-            0;
-      },
-      () => cached.putIfAbsent(
+          : _LibraryBadgeAuthority.localOrNative;
+      if (authority == _LibraryBadgeAuthority.witanime &&
+          isWitanimeSyncedCategory(category)) {
+        final counts = witanime ??= ref
+            .read(witanimeLibraryServiceProvider)
+            .badgeCounts();
+        return counts[category] ?? 0;
+      }
+      return _categoryCount(
         kind,
-        () => _cachedCategoryCounts(kind),
-      )[category.storageKey],
-    );
+        category,
+        authority,
+        () {
+          final counts = (local ??= ref
+              .read(storageServiceProvider)
+              .getLocalLibraryCounts())[category.storageKey];
+          return (kind == LibraryMediaKind.manga
+                  ? counts?.manga
+                  : counts?.anime) ??
+              0;
+        },
+        () => cached.putIfAbsent(
+          kind,
+          () => _cachedCategoryCounts(kind),
+        )[category.storageKey],
+      );
+    };
   }
 
   int? _categoryCount(

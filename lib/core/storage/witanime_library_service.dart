@@ -848,6 +848,36 @@ class WitanimeLibraryService extends ChangeNotifier {
   int countForCategory(LibraryCategory category) =>
       itemsForCategory(category).length;
 
+  /// One validated read of the active account for all four badge counts.
+  /// Keep this separate from card materialization and its sorted order.
+  Map<LibraryCategory, int> badgeCounts() {
+    final accountId = _activeAccountId;
+    if (accountId == null) return const {};
+    var favorites = 0;
+    var watching = 0;
+    var planned = 0;
+    var completed = 0;
+    for (final entry in _readEntries(accountId).values) {
+      if (entry.favorite) favorites++;
+      switch (entry.category) {
+        case LibraryCategory.watching:
+          watching++;
+        case LibraryCategory.planToWatch:
+          planned++;
+        case LibraryCategory.completed:
+          completed++;
+        case _:
+          break;
+      }
+    }
+    return {
+      LibraryCategory.favorite: favorites,
+      LibraryCategory.watching: watching,
+      LibraryCategory.planToWatch: planned,
+      LibraryCategory.completed: completed,
+    };
+  }
+
   LibraryMembership? cachedMembership(String workUrl) {
     final accountId = _activeAccountId;
     if (accountId == null) return null;
