@@ -1,9 +1,13 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/artwork_quality.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
 
@@ -39,6 +43,9 @@ class _PendingFirstNewsPage {
 }
 
 class _NewsListScreenState extends State<NewsListScreen> {
+  static const _sideInset = 12.0;
+  static const _columnGap = 12.0;
+
   late final ScrollController _scrollController;
   late AppPageAppBar _appBar = _makeAppBar();
 
@@ -192,6 +199,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final columns = newsListColumnCount(size);
+    final galleryCoverSize = _galleryCoverSize(size);
     final landscapeExtent = newsListLandscapeMainAxisExtent(
       size: size,
       padding: MediaQuery.paddingOf(context),
@@ -205,7 +213,12 @@ class _NewsListScreenState extends State<NewsListScreen> {
         child: columns == 1
             ? ListView.separated(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(12, headerTop + 12, 12, 28),
+                padding: EdgeInsets.fromLTRB(
+                  _sideInset,
+                  headerTop + 12,
+                  _sideInset,
+                  28,
+                ),
                 physics: const AlwaysScrollableScrollPhysics(),
                 itemCount: _items.length + (_isLoading ? 1 : 0),
                 separatorBuilder: (_, index) {
@@ -214,31 +227,77 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   }
                   return const SizedBox(height: 12);
                 },
-                itemBuilder: (context, index) =>
-                    _newsItem(context, index, expandToFill: false),
+                itemBuilder: (context, index) => _newsItem(
+                  index,
+                  expandToFill: false,
+                  galleryCoverSize: galleryCoverSize,
+                ),
               )
             : GridView.builder(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(12, headerTop + 12, 12, 28),
+                padding: EdgeInsets.fromLTRB(
+                  _sideInset,
+                  headerTop + 12,
+                  _sideInset,
+                  28,
+                ),
                 physics: const AlwaysScrollableScrollPhysics(),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
                   mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
+                  crossAxisSpacing: _columnGap,
                   mainAxisExtent: landscapeExtent,
                 ),
                 itemCount: _items.length + (_isLoading ? 1 : 0),
-                itemBuilder: (context, index) =>
-                    _newsItem(context, index, expandToFill: true),
+                itemBuilder: (context, index) => _newsItem(
+                  index,
+                  expandToFill: true,
+                  galleryCoverSize: galleryCoverSize,
+                ),
               ),
       ),
     );
   }
 
+  (int, int)? _galleryCoverSize(Size size) {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        !artworkUsesLowRamAndroid) {
+      return null;
+    }
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final shortSide = size.shortestSide;
+    final longSide = size.longestSide;
+    // Keep high-density screens and larger windows on the original path.
+    if (!dpr.isFinite ||
+        dpr <= 0 ||
+        dpr > 2.5 ||
+        !longSide.isFinite ||
+        shortSide <= _sideInset * 2 ||
+        shortSide >= 600) {
+      return null;
+    }
+    final paintWidth = math.max(
+      shortSide - _sideInset * 2,
+      (longSide - _sideInset * 2 - _columnGap) / 2,
+    );
+    // The full grid tile height bounds its image. Use zero safe-area padding
+    // so cutouts and 90° rotation don't change these cover cache keys.
+    final paintHeight = math.max(
+      NewsCard.fullImageHeight,
+      newsListLandscapeMainAxisExtent(
+        size: Size(longSide, shortSide),
+        padding: EdgeInsets.zero,
+      ),
+    );
+    int bucket(double paint) => (paint * dpr * 1.375 / 32).ceil() * 32;
+    return (bucket(paintWidth), bucket(paintHeight));
+  }
+
   Widget _newsItem(
-    BuildContext context,
     int index, {
     required bool expandToFill,
+    required (int, int)? galleryCoverSize,
   }) {
     if (index >= _items.length) {
       return const Padding(
@@ -259,6 +318,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       item: item,
       compact: false,
       expandToFill: expandToFill,
+      galleryCoverSize: galleryCoverSize,
       onOpen: onOpen,
       onAnimeTap: widget.onAnimeTap == null
           ? null

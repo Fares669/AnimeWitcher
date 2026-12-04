@@ -35,6 +35,7 @@ import '../../../support/memory_storage_service.dart';
 
 const _wide = Size(1400, 900);
 const _phone = Size(390, 844);
+const _homeNewsSlot = ValueKey<String>('home-news');
 final _home = find.byType(HomeScreen);
 final _rail = _insideHome(find.byType(MediaHorizontalList));
 final _scroll = _insideHome(find.byType(CustomScrollView));
@@ -226,6 +227,45 @@ List<Widget> _catalogueChildren(WidgetTester tester) {
   };
 }
 
+Future<void> _expectMountedHomeNews(
+  WidgetTester tester,
+  ScrollController scroll,
+  NewsItem expected,
+) async {
+  final slot = _insideHome(find.byKey(_homeNewsSlot));
+  final news = find.descendant(of: slot, matching: find.byType(NewsSection));
+  final article = find
+      .descendant(of: news, matching: find.text(expected.title))
+      .hitTestable();
+  final original = scroll.offset;
+  try {
+    // The delegate describes order even for lazy children not yet mounted.
+    // Scroll the actual viewport until the independently checked slot paints
+    // its article; finding the Consumer alone would not prove it has content.
+    for (var i = 0; i < 24 && article.evaluate().isEmpty; i++) {
+      final position = scroll.position;
+      final next = (position.pixels + position.viewportDimension / 3)
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      if (next <= position.pixels) break;
+      scroll.jumpTo(next);
+      await tester.pump();
+    }
+    expect(slot, findsOneWidget);
+    expect(news, findsOneWidget);
+    final actual = tester.widget<NewsSection>(news);
+    expect(actual.title, 'الأخبار');
+    expect(actual.items, [expected]);
+    expect(article, findsOneWidget);
+  } finally {
+    if (scroll.offset != original) {
+      scroll.jumpTo(original);
+      await tester.pump();
+    }
+  }
+  expect(scroll.offset, original);
+}
+
 void main() {
   testWidgets(
     'Arabic phone lays out current rows after late news and refresh',
@@ -280,6 +320,8 @@ void main() {
         for (final child in children)
           if (child is MediaHorizontalList)
             child.title
+          else if (child is Consumer && child.key == _homeNewsSlot)
+            'الأخبار'
           else if (child is NewsSection)
             child.title,
       ];
@@ -290,6 +332,7 @@ void main() {
         anime,
         films,
       ]);
+      expect(_insideHome(find.byKey(_homeNewsSlot)), findsNothing);
       expect(
         initialChildren
             .whereType<MediaHorizontalList>()
@@ -317,13 +360,13 @@ void main() {
         anime,
         films,
       ]);
-      expect(withNews.whereType<NewsSection>().single.items, [latest]);
       expect(
         tester.widget<HomeHeroCarousel>(hero).movies,
         same(original[episodes]),
       );
       expect(FocusManager.instance.primaryFocus, same(focus));
       expect(tester.widget<CustomScrollView>(_scroll).controller, same(scroll));
+      await _expectMountedHomeNews(tester, scroll, latest);
 
       // A refresh with identical titles must use current row items, not the
       // cached layout's earlier cards. The same controller and scroll position
@@ -370,12 +413,12 @@ void main() {
         episodes,
         'رسوم مميزة',
       ]);
-      expect(reorderedChildren.whereType<NewsSection>().single.items, [latest]);
       expect(
         tester.widget<HomeHeroCarousel>(hero).movies,
         same(different[films]),
       );
       expect(scroll.offset, 24);
+      await _expectMountedHomeNews(tester, scroll, latest);
       expect(tester.takeException(), isNull);
     },
   );

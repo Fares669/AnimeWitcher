@@ -19,16 +19,19 @@ class NewsCard extends StatelessWidget {
     required this.item,
     this.compact = true,
     this.expandToFill = false,
+    this.galleryCoverSize,
     this.onOpen,
     this.onAnimeTap,
   });
 
   static const _compactWidth = 200.0;
   static const _compactImageHeight = 100.0;
+  static const fullImageHeight = 210.0;
 
   final NewsItem item;
   final bool compact;
   final bool expandToFill;
+  final (int, int)? galleryCoverSize;
   final VoidCallback? onOpen;
   final VoidCallback? onAnimeTap;
 
@@ -38,7 +41,7 @@ class NewsCard extends StatelessWidget {
     final compact = this.compact;
     final expandToFill = this.expandToFill;
     final width = compact ? _compactWidth : double.infinity;
-    final imageHeight = compact ? _compactImageHeight : 210.0;
+    final imageHeight = compact ? _compactImageHeight : fullImageHeight;
 
     final image = Stack(
       fit: StackFit.expand,
@@ -234,9 +237,16 @@ class NewsCard extends StatelessWidget {
           );
         }
 
-        // Only the standard-quality two-column grid used the entire
-        // viewport as the width of each tile. Keep full-quality, the compact
-        // rail, one-column layouts and the web loader on the existing path.
+        // The full gallery can supply a single conservative target for both
+        // orientations on low-memory phones. The same cover decoder clamps
+        // to the source, so small and extreme-aspect art is never upscaled.
+        if (galleryCoverSize case (final w, final h)
+            when !compact && highQuality) {
+          return cover(w, h);
+        }
+
+        // The standard-quality two-column grid uses the actual tile
+        // constraints instead of decoding for the entire viewport.
         if (kIsWeb || compact || !expandToFill || decodeWidth == null) {
           return original();
         }
