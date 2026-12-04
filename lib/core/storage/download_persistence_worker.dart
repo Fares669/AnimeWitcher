@@ -186,6 +186,15 @@ void _downloadPersistenceMain(List<Object?> configuration) {
   });
 }
 
+List<LogicalDownloadRecordV2> _decodeLogicalRecords(Box<dynamic> box) {
+  final records = <LogicalDownloadRecordV2>[];
+  for (final raw in box.values) {
+    final record = LogicalDownloadRecordV2.fromJson(raw);
+    if (record != null) records.add(record);
+  }
+  return records;
+}
+
 Future<dynamic> _dispatch(
   String directory,
   String? documents,
@@ -214,12 +223,27 @@ Future<dynamic> _dispatch(
         // Decode the fresh snapshot on the isolate that owns the box. Only
         // the typed records cross the port: the box keys and raw Hive maps
         // are not needed on the caller's isolate.
+        return _decodeLogicalRecords(box);
+      case 'hive.batchTitleVideos':
+        // Avoid allocating/copying unrelated inventory on the launcher
+        // isolate. Small boxes keep the original read path. Even for a large
+        // box, decode every row in the same order so malformed unrelated
+        // metadata fails exactly like the unfiltered read.
+        if (box.length < 32) {
+          return (records: _decodeLogicalRecords(box), titleFiltered: false);
+        }
+        final title = (args[1] as String).trim();
         final records = <LogicalDownloadRecordV2>[];
         for (final raw in box.values) {
           final record = LogicalDownloadRecordV2.fromJson(raw);
-          if (record != null) records.add(record);
+          // The decoder already trims the persisted media ID.
+          if (record != null &&
+              record.mediaKind == DownloadMediaKind.videoEpisode &&
+              record.mediaId == title) {
+            records.add(record);
+          }
         }
-        return records;
+        return (records: records, titleFiltered: true);
       case 'hive.admissionRecords':
         // Preserve the full logical decoder (including legacy fields and
         // errors), but keep rows that cannot enter the queue on this isolate.

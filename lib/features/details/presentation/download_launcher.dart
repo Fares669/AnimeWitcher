@@ -24,6 +24,7 @@ import '../../../core/services/download_v2/download_manager_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
+import '../../../core/services/download_v2/logical_download_store_v2.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../shared/widgets/loading_dialog.dart';
@@ -99,12 +100,25 @@ Set<String> existingBatchEpisodeKeysForProviderV2(
   Iterable<LogicalDownloadRecordV2> records, {
   required String mediaId,
   required String providerId,
+}) => _existingBatchEpisodeKeys(
+  records,
+  mediaId: mediaId,
+  providerId: providerId,
+);
+
+Set<String> _existingBatchEpisodeKeys(
+  Iterable<LogicalDownloadRecordV2> records, {
+  required String mediaId,
+  required String providerId,
+  bool titleFiltered = false,
 }) {
   final providerScope = downloadProviderScopeV2(providerId);
+  final title = mediaId.trim();
   return <String>{
     for (final record in records)
-      if (record.mediaKind == DownloadMediaKind.videoEpisode &&
-          record.mediaId.trim() == mediaId.trim() &&
+      if ((titleFiltered ||
+              (record.mediaKind == DownloadMediaKind.videoEpisode &&
+                  record.mediaId.trim() == title)) &&
           _batchRecordBelongsToProvider(record, providerScope) &&
           (record.completedAtMillis != null ||
               record.intent == DownloadUserIntent.active ||
@@ -147,7 +161,19 @@ class DownloadLauncher {
     _batchInFlight = true;
     final keys = <String>[];
     try {
-      final records = await _ref.read(logicalDownloadStoreV2Provider).all();
+      final store = _ref.read(logicalDownloadStoreV2Provider);
+      final List<LogicalDownloadRecordV2> records;
+      String? precheckMediaId;
+      var titleFiltered = false;
+      if (store is LogicalDownloadBatchTitleReaderV2) {
+        precheckMediaId = downloadMediaIdForItemV2(item);
+        final inventory = await (store as LogicalDownloadBatchTitleReaderV2)
+            .batchTitleVideos(precheckMediaId);
+        records = inventory.records;
+        titleFiltered = inventory.titleFiltered;
+      } else {
+        records = await store.all();
+      }
       if (!context.mounted) return;
       final provider = _ref.read(itemSourceProvider(item.provider));
       if (provider == null) {
@@ -156,11 +182,12 @@ class DownloadLauncher {
             .showError('لا يوجد مزود تشغيل نشط');
         return;
       }
-      final mediaId = downloadMediaIdForItemV2(item);
-      final existingEpisodeKeys = existingBatchEpisodeKeysForProviderV2(
+      final mediaId = precheckMediaId ?? downloadMediaIdForItemV2(item);
+      final existingEpisodeKeys = _existingBatchEpisodeKeys(
         records,
         mediaId: mediaId,
         providerId: provider.packageName,
+        titleFiltered: titleFiltered,
       );
       final ordered = _orderedBatchEpisodes(selectedEpisodes);
       final episodes = <Episode>[];
