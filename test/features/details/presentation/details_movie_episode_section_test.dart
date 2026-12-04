@@ -108,6 +108,29 @@ final class _EmptyLibrary extends Library {
   }) => null;
 }
 
+final class _TargetPositionStorage extends _Storage {
+  _TargetPositionStorage(this.targetUrl);
+
+  final String targetUrl;
+  int targetReads = 0;
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    if (url == targetUrl) targetReads++;
+    return super.getEpisodePosition(
+      url,
+      mainUrl: mainUrl,
+      season: season,
+      episode: episode,
+    );
+  }
+}
+
 final class _EmptyDownloads extends DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async => const <DownloadItem>[];
@@ -841,6 +864,167 @@ void main() {
     await query('١٢٣', hits123);
     await query('finale', [1500]);
   });
+
+  for (final width in [1280.0, 730.0]) {
+    testWidgets('RTL episode typing preserves the playback toolbar at $width', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(Size(width, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      resetEpisodeBrowse();
+      episodeSearchQuery.value = '';
+      episodeViewMode.value = EpisodeViewMode.list;
+
+      final item = _projectionItem();
+      final target = item.episodes!.first;
+      final storage = _TargetPositionStorage(target.url);
+      final history = _ProjectionHistory();
+      final watch = _ProjectionWatch()
+        ..watched.add('https://example.test/sub/102');
+      final details = _StableProgressDetails(item);
+      final provider = detailsControllerProvider(item.url);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          provider.overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(() => history),
+          episodeWatchRepositoryProvider.overrideWithValue(watch),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: ThemeData.dark(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: DetailsDesktopEpisodeColumn(
+                  parentItem: item,
+                  itemUrl: item.url,
+                  isMovie: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pill = find.byType(DetailsHeroPlayPill);
+      final browse = find.byType(EpisodeBrowseBar);
+      expect(
+        find.descendant(of: pill, matching: find.textContaining('تشغيل')),
+        findsOneWidget,
+      );
+      expect(Directionality.of(tester.element(browse)), TextDirection.rtl);
+      await tester.tap(find.byTooltip('ابحث عن حلقة'));
+      await tester.pumpAndSettle();
+      final text = find.byType(TextField);
+      expect(text, findsOneWidget);
+      await tester.enterText(text, '١٢');
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [12]);
+      final focus = tester.widget<TextField>(text).focusNode;
+      expect(focus?.hasFocus, isTrue);
+      final pillRect = tester.getRect(pill);
+      final browseRect = tester.getRect(browse);
+
+      final oldHook = debugOnRebuildDirtyWidget;
+      var pillBuilds = 0;
+      var browseBuilds = 0;
+      storage.targetReads = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        oldHook?.call(element, builtOnce);
+        if (element.widget is DetailsHeroPlayPill) pillBuilds++;
+        if (element.widget is EpisodeBrowseBar) browseBuilds++;
+      };
+      final edits = <(String, List<int>)>[
+        ('٢١', [21]),
+        ('١٠٤', [104]),
+        ('٩٨', [98]),
+        ('٧٧٧', []),
+        ('١٠٢', [102]),
+      ];
+      try {
+        for (final (query, rows) in edits) {
+          await tester.enterText(text, query);
+          await tester.pumpAndSettle();
+          expect(episodeSearchQuery.value, query);
+          expect(_shownProjection(tester), rows);
+          expect(tester.widget<TextField>(text).focusNode, same(focus));
+          expect(focus?.hasFocus, isTrue);
+          expect(tester.getRect(pill), pillRect);
+          expect(tester.getRect(browse), browseRect);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = oldHook;
+      }
+
+      debugPrint(
+        'DETAILS_EPISODE_TOOLBAR width=${width.toInt()} '
+        'edits=${edits.length} resume_reads=${storage.targetReads} '
+        'pill_builds=$pillBuilds browse_builds=$browseBuilds '
+        'pill=$pillRect browse=$browseRect',
+      );
+      const stock = bool.fromEnvironment('AW_DETAILS_EPISODE_TOOLBAR_STOCK');
+      final expected = stock ? edits.length : 0;
+      expect(storage.targetReads, expected);
+      expect(pillBuilds, expected);
+      expect(browseBuilds, expected);
+
+      // The play pill still owns its live state even though typing no longer
+      // sends it through another resume lookup.
+      storage.playPosition = 45000;
+      history.publish(
+        HistoryItem(item: item, position: 45000, duration: 90000, timestamp: 1),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(provider).targetEpisode, same(target));
+      expect(storage.targetReads, greaterThan(expected));
+      expect(
+        find.descendant(of: pill, matching: find.textContaining('استئناف')),
+        findsOneWidget,
+      );
+      expect(_shownProjection(tester), [102]);
+
+      await tester.tap(_projectionKey('episode-range-menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(_projectionKey('episode-range-1'));
+      await tester.pumpAndSettle();
+      expect(episodeRangeIndex.value, 1);
+      expect(_shownProjection(tester), [102]);
+      await tester.tap(_projectionKey('episode-filter-unwatched'));
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), isEmpty);
+      await tester.tap(_projectionKey('episode-filter-all'));
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [102]);
+
+      await tester.tap(find.byTooltip('مسح'));
+      await tester.pumpAndSettle();
+      expect(text, findsNothing);
+      expect(episodeSearchQuery.value, isEmpty);
+      final beforeSort = _shownProjection(tester);
+      expect(beforeSort.length, greaterThan(1));
+      await tester.tap(_projectionKey('episode-sort-toggle'));
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), beforeSort.reversed.toList());
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'a large episode list classifies and filters language in one pass',

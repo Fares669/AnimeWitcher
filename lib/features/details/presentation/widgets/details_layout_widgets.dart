@@ -1019,6 +1019,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     final episodes = inputs.episodes;
     final presentation = _useEpisodePresentation(episodes, inputs);
     if (isMovie || episodes.isEmpty) return const SizedBox.shrink();
+    // Typing or updating the filtered rows doesn't change these inputs. The
+    // controls still listen to their own browse, sort and history state.
+    final controls = _episodeControls(presentation, inputs.details);
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         episodeSearchQuery,
@@ -1037,60 +1040,62 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
             context,
             displayedEpisodes,
             query,
-            presentation: presentation,
-            details: inputs.details,
+            controls: controls,
           );
         },
       ),
     );
   }
 
+  List<Widget> _episodeControls(
+    _EpisodePresentation presentation,
+    MultimediaItem? details,
+  ) => [
+    const Padding(
+      padding: EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[EpisodeSearchButton(), EpisodeViewModeToggle()],
+      ),
+    ),
+    Padding(
+      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: EpisodeBrowseBar(
+        episodes: presentation.ordered,
+        ranges: presentation.ranges,
+        leading: DetailsEpisodeFilterBar(
+          itemUrl: itemUrl,
+          visible: presentation.showLanguageToggle,
+          selected: presentation.selectedDubStatus,
+        ),
+        trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
+      ),
+    ),
+    Padding(
+      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: DetailsHeroPlayPill(
+          item: parentItem,
+          details: details,
+          itemUrl: itemUrl,
+        ),
+      ),
+    ),
+  ];
+
   Widget _buildEpisodesSection(
     BuildContext context,
     List<Episode> displayedEpisodes,
     String query, {
-    required _EpisodePresentation presentation,
-    required MultimediaItem? details,
+    required List<Widget> controls,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: const <Widget>[
-              EpisodeSearchButton(),
-              EpisodeViewModeToggle(),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-          child: EpisodeBrowseBar(
-            episodes: presentation.ordered,
-            ranges: presentation.ranges,
-            leading: DetailsEpisodeFilterBar(
-              itemUrl: itemUrl,
-              visible: presentation.showLanguageToggle,
-              selected: presentation.selectedDubStatus,
-            ),
-            trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: DetailsHeroPlayPill(
-              item: parentItem,
-              details: details,
-              itemUrl: itemUrl,
-            ),
-          ),
-        ),
+        ...controls,
         if (displayedEpisodes.isEmpty && query.trim().isEmpty)
           const EpisodeBrowseEmpty()
         else if (displayedEpisodes.isEmpty)
