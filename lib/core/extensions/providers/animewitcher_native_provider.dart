@@ -4212,6 +4212,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       maxHitsPerPage: _newsListHitsPerPage,
       attributes: _newsAttributes,
       apiKey: _algoliaBrowseApiKey,
+      highlight: false,
       throwOnFailure: true,
     );
     final items = _dedupeNews(_list(payload['hits']));
