@@ -113,13 +113,6 @@ class MalIdParsers {
   static String _comparable(String value) =>
       value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9؀-ۿ]'), '');
 
-  /// Jikan (MyAnimeList's own read API): `data[0].mal_id`.
-  static int? jikan(Object? body) {
-    final data = _map(body)?['data'];
-    if (data is! List || data.isEmpty) return null;
-    return _positive(_map(data.first)?['mal_id']);
-  }
-
   static Map<String, dynamic>? _map(Object? value) =>
       value is Map ? value.map((k, v) => MapEntry(k.toString(), v)) : null;
 
@@ -137,9 +130,8 @@ class MalIdParsers {
 /// written, answering every request with "temporarily disabled due to severe
 /// stability issues" — took the skip button away for every anime in the app.
 ///
-/// So it asks three services in turn and takes the first answer: AniList,
-/// then Kitsu (which keeps MAL among its cross-site mappings), then Jikan,
-/// MyAnimeList's own read API. They fail independently.
+/// Title lookups try AniList, then Kitsu. Kitsu can supply a direct MAL
+/// mapping or an AniList id that ani.zip maps to MAL.
 class MalIdResolver {
   final Dio _dio;
   final StorageService? _storage;
@@ -148,7 +140,6 @@ class MalIdResolver {
 
   static const String _aniListEndpoint = 'https://graphql.anilist.co';
   static const String _kitsuEndpoint = 'https://kitsu.io/api/edge/anime';
-  static const String _jikanEndpoint = 'https://api.jikan.moe/v4/anime';
   static const String _aniZipEndpoint = 'https://api.ani.zip/mappings';
 
   static const String _storageKey = 'mal_id_by_title_json';
@@ -321,7 +312,6 @@ query ($search: String) {
       for (final lookup in <Future<int?> Function(String)>[
         _fromAniList,
         _fromKitsu,
-        _fromJikan,
       ]) {
         final resolved = await lookup(variant);
         if (resolved != null) {
@@ -418,26 +408,14 @@ query ($search: String) {
     return null;
   }
 
-  Future<int?> _fromJikan(String search) async {
-    if (_throttled(_jikanEndpoint)) return null;
-    try {
-      final response = await _dio.get<Map<String, dynamic>>(
-        _jikanEndpoint,
-        queryParameters: <String, dynamic>{'q': search, 'limit': 1},
-      );
-      return MalIdParsers.jikan(response.data);
-    } on DioException catch (e) {
-      // Jikan answers 504 when MyAnimeList itself is unreachable, which is
-      // its way of saying "not now" rather than "no such anime".
-      _noteFailure(_jikanEndpoint, e, 'Jikan');
-    } catch (_) {}
-    return null;
-  }
-
   bool _throttled(String endpoint) {
     final until = _rateLimitUntil[endpoint];
     if (until == null) return false;
-    if (DateTime.now().isBefore(until)) return true;
+    if (DateTime.now().isBefore(until)) {
+      // A lookup skipped during cooldown did not actually answer this title.
+      _sourceUnavailable = true;
+      return true;
+    }
     _rateLimitUntil.remove(endpoint);
     return false;
   }
