@@ -175,6 +175,13 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   /// The source projection, fetched once per opening of the panel.
   Future<_QualitySources>? _qualityFuture;
+  ({
+    List<PlayerPanelChoice> choices,
+    Color accent,
+    double maxHeight,
+    Widget body,
+  })?
+  _qualityRows;
   StreamSourceLanguage? _sourceLanguage;
   StreamSourceAudioType? _sourceAudioType;
 
@@ -195,7 +202,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     setState(() => _sourceAudioType = audioType);
   }
 
-  void _back() => setState(() => _sub = _Sub.none);
+  void _back() => setState(() {
+    _sub = _Sub.none;
+    _qualityRows = null;
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -472,20 +482,32 @@ extension on _PlayerSettingsPanelState {
               ),
             ),
           ),
-        _choiceItems(visible, accent),
+        _choiceItems(visible, accent, retainQualityRows: true),
       ],
     );
   }
 
-  Widget _choiceItems(List<PlayerPanelChoice> list, Color accent) {
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        // A phone on its side is short: the list scrolls within it.
-        maxHeight: (MediaQuery.sizeOf(context).height * 0.4).clamp(
-          120.0,
-          260.0,
-        ),
-      ),
+  Widget _choiceItems(
+    List<PlayerPanelChoice> list,
+    Color accent, {
+    bool retainQualityRows = false,
+  }) {
+    // A phone on its side is short: the list scrolls within it.
+    final maxHeight = (MediaQuery.sizeOf(context).height * 0.4)
+        .clamp(120.0, 260.0)
+        .toDouble();
+    // Only the grouped, app-owned completed snapshot is reused. Keep one
+    // current list with the same focusable rows and callbacks.
+    final previous = retainQualityRows ? _qualityRows : null;
+    if (previous != null &&
+        identical(previous.choices, list) &&
+        previous.accent == accent &&
+        previous.maxHeight == maxHeight) {
+      return previous.body;
+    }
+
+    final body = ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -550,6 +572,15 @@ extension on _PlayerSettingsPanelState {
         ),
       ),
     );
+    if (retainQualityRows) {
+      _qualityRows = (
+        choices: list,
+        accent: accent,
+        maxHeight: maxHeight,
+        body: body,
+      );
+    }
+    return body;
   }
 }
 
