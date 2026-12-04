@@ -1209,6 +1209,7 @@ class AnimeWitcherAccountService {
                 : '${comment.path}/likes/${profile.documentId}',
         ];
         final requested = paths.whereType<String>().toSet();
+        ({int index, bool? liked})? probe;
         if (requested.length > 1 && requested.length <= 100) {
           try {
             final liked = await _firestore.batchGetCommentLikePaths(
@@ -1225,19 +1226,45 @@ class AnimeWitcherAccountService {
                   ? comment
                   : comment.copyWith(likedByMe: isLiked);
             });
+          } on AnimeWitcherAccountException catch (error) {
+            if (!current()) return comments;
+            if (error.code == 'invalid-session') {
+              // Some transports reject batch reads even with a valid token.
+              // Confirm the 401 on a direct marker before fanning out or
+              // asking _authenticated to refresh the session once.
+              final index = paths.indexWhere((path) => path != null);
+              bool? liked;
+              try {
+                liked =
+                    await _firestore.getDocument(paths[index]!, token) != null;
+              } on AnimeWitcherAccountException catch (error) {
+                if (error.code == 'invalid-session') rethrow;
+              } catch (_) {
+                // As in the individual fallback, keep an unavailable marker.
+              }
+              if (!current()) return comments;
+              probe = (index: index, liked: liked);
+            }
           } catch (_) {
-            // On denial, malformed results, or older transports, use the
-            // original isolated lookups for this still-active account.
+            // Malformed results and unavailable batches still use isolated
+            // lookups for this account.
             if (!current()) return comments;
           }
         }
-        return Future.wait<AnimeWitcherComment>(
+        final checked = probe;
+        final hydrated = await Future.wait<AnimeWitcherComment>(
           Iterable<Future<AnimeWitcherComment>>.generate(comments.length, (
             i,
           ) async {
             final comment = comments[i];
             final path = paths[i];
             if (path == null) return comment;
+            if (checked != null && checked.index == i) {
+              final liked = checked.liked;
+              return liked == null
+                  ? comment
+                  : comment.copyWith(likedByMe: liked);
+            }
             try {
               final like = await _firestore.getDocument(path, token);
               return comment.copyWith(likedByMe: like != null);
@@ -1248,6 +1275,7 @@ class AnimeWitcherAccountService {
             }
           }),
         );
+        return current() ? hydrated : comments;
       });
     } catch (_) {
       // Nor because the session behind those markers could not be authorised.
