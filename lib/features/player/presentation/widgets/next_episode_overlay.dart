@@ -222,10 +222,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
           Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _thumbnailForWidth(cardWidth),
-              _buildInfo(isCompact),
-            ],
+            children: [_thumbnailForWidth(cardWidth), _buildInfo(isCompact)],
           ),
         ],
       ),
@@ -732,27 +729,26 @@ class _PlayNowButtonState extends State<_PlayNowButton>
                       final w = constraints.maxWidth;
                       return AnimatedBuilder(
                         animation: _shineController,
-                        builder: (context, _) {
-                          final streakWidth = w * 0.4;
-                          return Transform.translate(
-                            offset: Offset(
-                              (-0.6 + _shineController.value * 2.1) * w,
-                              0,
+                        // The gradient depends on layout, not the sweep position.
+                        child: Container(
+                          width: w * 0.4,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                Colors.transparent,
+                                Colors.white.withValues(alpha: 0.4),
+                                Colors.transparent,
+                              ],
                             ),
-                            child: Container(
-                              width: streakWidth,
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [
-                                    Colors.transparent,
-                                    Colors.white.withValues(alpha: 0.4),
-                                    Colors.transparent,
-                                  ],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
+                          ),
+                        ),
+                        builder: (context, child) => Transform.translate(
+                          offset: Offset(
+                            (-0.6 + _shineController.value * 2.1) * w,
+                            0,
+                          ),
+                          child: child,
+                        ),
                       );
                     },
                   ),
