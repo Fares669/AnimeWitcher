@@ -32,6 +32,15 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
       _queueFreshFirstFrame = false,
       super(cacheManager: posterCacheManager);
 
+  /// Native disk loading for a static placeholder without first-frame queuing
+  /// or unused chunk progress. Leaves the poster cache namespace unchanged.
+  QueuedPosterImageProvider.quietPosterDisk(
+    super.url, {
+    BaseCacheManager? cache,
+  }) : reportProgress = false,
+       _queueFreshFirstFrame = false,
+       super(cacheManager: cache ?? posterCacheManager);
+
   /// The same native disk loader for artwork already using the package's
   /// default cache. No poster queue, storage namespace, or resize policy.
   const QueuedPosterImageProvider.defaultCacheDisk(

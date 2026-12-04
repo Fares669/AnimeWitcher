@@ -4,7 +4,8 @@ import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show SynchronousFuture;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:octo_image/octo_image.dart';
@@ -37,6 +38,7 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
     this.memCacheWidth,
     this.coverDecodeSize,
     this.queueStaticPosterDecode = false,
+    this.quietNativeDisk = false,
     this.filterQuality = FilterQuality.medium,
     this.fadeInDuration = const Duration(milliseconds: 120),
   });
@@ -82,6 +84,10 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
   /// Opt-in for catalog cards that use a bounded native decode budget, not
   /// heroes or the player.
   final bool queueStaticPosterDecode;
+
+  /// Uses the native disk-file loader for a static placeholder. Windows and
+  /// web retain their existing path; this does not queue the first frame.
+  final bool quietNativeDisk;
   final FilterQuality filterQuality;
   final Duration fadeInDuration;
 
@@ -428,11 +434,16 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   }
 
   ImageProvider<Object>? _displayProvider;
+  bool _displayQueued = false;
 
-  ImageProvider<Object> _displayProviderFor(String url, Size? cover) {
+  ImageProvider<Object> _displayProviderFor(
+    String url,
+    Size? cover, {
+    required bool quietDisk,
+  }) {
     final limit = widget.memCacheWidth;
     final queued = widget.queueStaticPosterDecode;
-    final progress = cover == null && limit == null;
+    final progress = !quietDisk && cover == null && limit == null;
     final width = cover?.width.ceil();
     final height = cover?.height.ceil();
     final previous = _displayProvider;
@@ -440,7 +451,8 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final oldSource = oldCover?.source ?? previous;
     if (oldSource is CachedNetworkImageProvider &&
         oldSource.url == url &&
-        (queued
+        _displayQueued == queued &&
+        (queued || quietDisk
             ? oldSource is QueuedPosterImageProvider &&
                   oldSource.reportProgress == progress
             : oldSource is! QueuedPosterImageProvider) &&
@@ -454,11 +466,14 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
 
     final source = queued
         ? QueuedPosterImageProvider(url, reportProgress: progress)
+        : quietDisk
+        ? QueuedPosterImageProvider.quietPosterDisk(url)
         : CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
     final ImageProvider<Object> next = cover == null
         ? source
         : _DisplayCoverPoster(source, width!, height!, limit);
     _displayProvider = next;
+    _displayQueued = queued;
     return next;
   }
 
@@ -507,13 +522,20 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final key = _keyForImage(url);
     final Widget image;
     final coverDecodeSize = widget.coverDecodeSize;
-    if (widget.queueStaticPosterDecode || coverDecodeSize != null) {
+    final quietDisk =
+        widget.quietNativeDisk &&
+        !widget.queueStaticPosterDecode &&
+        !kIsWeb &&
+        defaultTargetPlatform != TargetPlatform.windows;
+    if (widget.queueStaticPosterDecode ||
+        quietDisk ||
+        coverDecodeSize != null) {
       // CachedNetworkImage itself renders through OctoImage. Keep its visual
       // options and original cache provider semantics, adding only the codec
       // adapter at the public provider boundary.
       image = OctoImage(
         key: key,
-        image: _displayProviderFor(url, coverDecodeSize),
+        image: _displayProviderFor(url, coverDecodeSize, quietDisk: quietDisk),
         fit: widget.fit,
         alignment: widget.alignment,
         width: widget.width,

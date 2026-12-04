@@ -12,14 +12,19 @@ import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/latest_episodes_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
+import 'package:animewitcher/features/home/presentation/widgets/news_section.dart';
+import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -189,6 +194,45 @@ final class _ObservedRailSource extends _FakeHomeSource {
   Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) {
     newsRequests++;
     return news.future;
+  }
+}
+
+final class _RefreshingNewsSource extends _FakeHomeSource {
+  final newsRequests = <Completer<ProviderNewsPage>>[];
+  final catalogues = <_ObservedRailMap>[];
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async {
+    // Match the native/external apps: actual refreshes produce a new
+    // catalogue map. Only the later news arrival retains that new map.
+    final catalogue = _ObservedRailMap(8);
+    catalogues.add(catalogue);
+    return catalogue;
+  }
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) {
+    final request = Completer<ProviderNewsPage>();
+    newsRequests.add(request);
+    return request.future;
+  }
+
+  @override
+  Future<ProviderNewsPage> getNewsPage({int offset = 0, int limit = 20}) async {
+    return const ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+  }
+
+  void finishNews(String? title) {
+    newsRequests.last.complete(
+      ProviderNewsPage(
+        items: [
+          if (title != null)
+            NewsItem(id: 'same-news-id', title: title, imageUrl: ''),
+        ],
+        nextOffset: title == null ? 0 : 1,
+        hasMore: false,
+      ),
+    );
   }
 }
 
@@ -513,6 +557,173 @@ void main() {
     expect(current.initialViewAllHasMore, isTrue);
     expect(requests, hasLength(4));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone keeps unrelated Home rails when held headlines update', (
+    tester,
+  ) async {
+    const stock = bool.fromEnvironment('HOME_NEWS_ROUTE_STOCK');
+    const capture = bool.fromEnvironment('HOME_NEWS_ROUTE_RASTER');
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = _RefreshingNewsSource();
+    await tester.pumpWidget(_app(nativeSource: source, mangaOnOwnTab: true));
+
+    Future<void> draw() async {
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    Future<void> grab(int phase) async {
+      if (!capture) return;
+      await tester.runAsync(() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('home-no-new-chapters')),
+        );
+        final image = await boundary.toImage();
+        try {
+          final pixels = (await image.toByteData())!.buffer.asUint8List();
+          debugPrint(
+            'HOME_NEWS_RASTER phase=$phase sha256=${sha256.convert(pixels)}',
+          );
+        } finally {
+          image.dispose();
+        }
+      });
+    }
+
+    await draw();
+    expect(source.catalogues, hasLength(1));
+    expect(source.newsRequests, hasLength(1));
+    final home = find.byType(HomeScreen);
+    final scope = ProviderScope.containerOf(
+      tester.element(home),
+      listen: false,
+    );
+    // The hero's SliverToBoxAdapter still has a widget configuration when
+    // scrolled past; ViewportElement omits it from visible-only finders.
+    final hero = find.byType(HomeHeroCarousel, skipOffstage: false);
+    final rail = find.byKey(const ValueKey(('fake.home', 'Catalog rail 0')));
+    final news = find.byType(NewsSection);
+    expect(news, findsNothing);
+    final initialHero = tester.widget<HomeHeroCarousel>(hero);
+    source.finishNews('خبر أول');
+    await draw();
+    expect(news, findsOneWidget);
+    expect(tester.widget<NewsSection>(news).items.single.title, 'خبر أول');
+    // Empty → present still changes the catalogue's sliver structure.
+    expect(tester.widget<HomeHeroCarousel>(hero), isNot(same(initialHero)));
+
+    final vertical = tester
+        .state<ScrollableState>(
+          find.descendant(of: home, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    vertical.jumpTo(400);
+    await draw();
+    expect(rail, findsOneWidget);
+    final horizontal = tester
+        .state<ScrollableState>(
+          find.descendant(of: rail, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    horizontal.jumpTo(90);
+    await draw();
+
+    var heroReplacements = 0;
+    var railReplacements = 0;
+    var railReads = 0;
+    for (var step = 0; step < 4; step++) {
+      final oldCatalogue = source.catalogues.last;
+      await scope.read(homeDataProvider.notifier).fetch(keepCurrent: true);
+      await draw();
+      expect(source.catalogues.last, isNot(same(oldCatalogue)));
+      expect(source.newsRequests, hasLength(step + 2));
+      final beforeHero = tester.widget<HomeHeroCarousel>(hero);
+      final beforeRail = tester.widget<MediaHorizontalList>(rail);
+      final beforeNews = tester.element(news);
+      source.catalogues.last.reads.clear();
+      final title = 'خبر اليوم $step';
+      source.finishNews(title);
+      await draw();
+      if (!identical(tester.widget<HomeHeroCarousel>(hero), beforeHero)) {
+        heroReplacements++;
+      }
+      if (!identical(tester.widget<MediaHorizontalList>(rail), beforeRail)) {
+        railReplacements++;
+      }
+      railReads += source.catalogues.last.reads['Catalog rail 0'] ?? 0;
+      expect(tester.widget<NewsSection>(news).items.single.title, title);
+      expect(tester.element(news), same(beforeNews));
+      expect(vertical.pixels, 400);
+      expect(horizontal.pixels, 90);
+      if (step == 0 || step == 3) await grab(step);
+    }
+    debugPrint(
+      'HOME_NEWS_COUNTS hero=$heroReplacements rail=$railReplacements '
+      'reads=$railReads requests=${source.newsRequests.length}',
+    );
+    expect(heroReplacements, stock ? 4 : 0);
+    expect(railReplacements, stock ? 4 : 0);
+    if (stock) {
+      expect(railReads, greaterThanOrEqualTo(4));
+    } else {
+      expect(railReads, 0);
+    }
+
+    // The local child callback must take the latest headline, not the
+    // list last seen by the parent catalogue when the refresh began.
+    final viewAll = find.descendant(
+      of: news,
+      matching: find.byType(HomeViewAllButton),
+    );
+    await tester.ensureVisible(viewAll);
+    await tester.tap(viewAll);
+    await draw();
+    await tester.pump(const Duration(milliseconds: 400));
+    final list = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+    expect(list.initialItems.single.title, 'خبر اليوم 3');
+    Navigator.of(tester.element(find.byType(NewsListScreen))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await draw();
+    expect(news, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await scope.read(homeDataProvider.notifier).fetch(keepCurrent: true);
+    await draw();
+    expect(news, findsOneWidget);
+    source.finishNews(null);
+    await draw();
+    expect(news, findsNothing);
+    expect(source.newsRequests, hasLength(6));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('wide Home still ignores its separately presented headlines', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1260, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = _RefreshingNewsSource();
+    await tester.pumpWidget(_app(nativeSource: source, mangaOnOwnTab: true));
+    await tester.pump();
+    await tester.pump();
+    final finder = find.byType(HomeHeroCarousel);
+    final previous = tester.widget<HomeHeroCarousel>(finder);
+
+    source.finishNews('أخبار للتصميم العريض');
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<HomeHeroCarousel>(finder), same(previous));
+    expect(find.byType(NewsSection), findsNothing);
+    expect(source.newsRequests, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('phone profile discovery keeps the loaded Home hero untouched', (

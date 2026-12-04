@@ -295,11 +295,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  HomeState _watchHomeWithoutNews() {
+  HomeState _watchHomeLayout({required bool showNewsOnHome}) {
     ref.watch(
       homeDataProvider.select(
         (state) => switch (state) {
-          HomeSuccess(:final data, :final latestManga) => (data, latestManga),
+          // A phone only needs to rearrange the catalogue when the News
+          // rail appears or disappears. The headlines belong to the rail.
+          HomeSuccess(:final data, :final latestManga, :final news) =>
+            showNewsOnHome
+                ? (data, latestManga, news.isNotEmpty)
+                : (data, latestManga),
           _ => state,
         },
       ),
@@ -314,9 +319,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     // On a desktop or tablet the shell has its own News button, which reads
     // the latest articles on tap. Only phones render the News rail here.
     final showNewsOnHome = !appLayoutsAvailable(context);
-    final homeDataAsync = showNewsOnHome
-        ? ref.watch(homeDataProvider)
-        : _watchHomeWithoutNews();
+    final homeDataAsync = _watchHomeLayout(showNewsOnHome: showNewsOnHome);
     // Keep history subscribed from startup, but only rearrange Home when
     // the shelf appears or disappears. Progress updates belong to its cards.
     final hasContinueWatching = ref.watch(
@@ -370,25 +373,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   SliverChildBuilderDelegate _buildProviderSectionsWithNews(
     BuildContext context,
     Map<String, List<MultimediaItem>> data,
-    List<NewsItem> news,
     List<MangaLatestChapter> latestManga,
     AnimeWitcherProvider provider,
     List<Widget> secondaryEpisodeRails,
-    _HomeCatalogueLayout layout,
-  ) {
+    _HomeCatalogueLayout layout, {
+    required bool hasNews,
+  }) {
     final entries = layout.rails;
     final latestEpisodesIndex = layout.latestEpisodesIndex;
     final newsAfterIndex = layout.newsAfterIndex;
     final mangaHasOwnTab = ref.watch(mangaHasOwnTabProvider);
 
     Widget buildNewsSection() {
-      return NewsSection(
-        title: 'الأخبار',
-        items: news,
-        onViewAll: () => _openNewsList(context, provider, news),
-        onOpen: _openNewsArticle,
-        onAnimeTap: (item) {
-          openLinkedNewsAnime(context, provider, item);
+      return Consumer(
+        key: const ValueKey<String>('home-news'),
+        builder: (_, ref, _) {
+          final news = ref.watch(
+            homeDataProvider.select(
+              (state) => switch (state) {
+                HomeSuccess(:final news) => news,
+                _ => const <NewsItem>[],
+              },
+            ),
+          );
+          return NewsSection(
+            title: 'الأخبار',
+            items: news,
+            onViewAll: () => _openNewsList(context, provider, news),
+            onOpen: _openNewsArticle,
+            onAnimeTap: (item) {
+              openLinkedNewsAnime(context, provider, item);
+            },
+          );
         },
       );
     }
@@ -420,7 +436,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ]);
       }
     }
-    if (news.isNotEmpty) {
+    if (hasNews) {
       insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [buildNewsSection()]);
     }
     // Keep observing all three ranking seeds from Home rather than starting
@@ -685,11 +701,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               delegate: _buildProviderSectionsWithNews(
                 context,
                 data,
-                showNewsOnHome ? homeNews : const <NewsItem>[],
                 latestManga,
                 activeProvider,
                 secondaryEpisodeRails,
                 layout,
+                hasNews: showNewsOnHome && homeNews.isNotEmpty,
               ),
             ),
 
