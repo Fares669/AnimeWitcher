@@ -151,6 +151,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     Widget page,
   })?
   _trailingProjection;
+  MangaWebtoonReader? _webtoonBodyProjection;
   MangaChapter? _streamNextProjection;
   bool _streamNextResolved = false;
   bool _streamReady = false;
@@ -1316,7 +1317,48 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     return page;
   }
 
+  Widget _webtoonBody(Key key, MangaReaderSettings settings, bool doublePage) {
+    final pages = _streamFlatPages;
+    final initialPage = _streamInitialFlatPage;
+    final trailingPage = _streamTrailingPage();
+    final canAppend = _streamCanAppend;
+    final dividers = _streamDividers();
+    final cached = _webtoonBodyProjection;
+    // Changes to the overlay can rebuild this screen without changing the
+    // scrollable or any of its rows. Preserve the existing sliver delegates.
+    if (cached != null &&
+        cached.key == key &&
+        identical(cached.pages, pages) &&
+        cached.initialPage == initialPage &&
+        identical(cached.settings, settings) &&
+        cached.doublePage == doublePage &&
+        identical(cached.trailingPage, trailingPage) &&
+        (cached.onTrailingAdvance != null) == canAppend &&
+        identical(cached.sectionDividers, dividers)) {
+      return cached;
+    }
+    return _webtoonBodyProjection = MangaWebtoonReader(
+      key: key,
+      pages: pages,
+      initialPage: initialPage,
+      settings: settings,
+      doublePage: doublePage,
+      controller: _continuousController,
+      trailingPage: trailingPage,
+      onTrailingAdvance: canAppend ? _appendNextStreamSegment : null,
+      onPageChanged: (value) => _onStreamPageChanged(value, settings),
+      sectionDividers: dividers,
+    );
+  }
+
   Widget _readerBody(BuildContext context, MangaReaderSettings settings) {
+    if (_controller.mode != MangaReaderMode.webtoon ||
+        !_streamReady ||
+        _controller.isLoading ||
+        _controller.error != null ||
+        _controller.pages.isEmpty) {
+      _webtoonBodyProjection = null;
+    }
     if (_controller.isLoading) {
       return const Center(child: AppLoadingIndicator());
     }
@@ -1417,20 +1459,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       MangaReaderMode.webtoon =>
         !_streamReady
             ? const Center(child: AppLoadingIndicator())
-            : MangaWebtoonReader(
-                key: key,
-                pages: _streamFlatPages,
-                initialPage: _streamInitialFlatPage,
-                settings: settings,
-                doublePage: doublePage,
-                controller: _continuousController,
-                trailingPage: _streamTrailingPage(),
-                onTrailingAdvance: _streamCanAppend
-                    ? _appendNextStreamSegment
-                    : null,
-                onPageChanged: (value) => _onStreamPageChanged(value, settings),
-                sectionDividers: _streamDividers(),
-              ),
+            : _webtoonBody(key, settings, doublePage),
       MangaReaderMode.horizontalContinuous => MangaContinuousReader(
         key: key,
         pages: _controller.pages,
