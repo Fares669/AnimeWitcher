@@ -343,6 +343,7 @@ class PlayerController extends Notifier<PlayerState> {
   bool _isInitialized = false;
   bool _isDisposed = false;
   int _sourceSessionSerial = 0;
+  Set<VoidCallback>? _healthProbeBatches;
   Set<Completer<void>>? _hlsMasterAborts;
   Future<void>? _localPlaybackReady;
 
@@ -661,6 +662,7 @@ class PlayerController extends Notifier<PlayerState> {
   int _beginSourceSession({bool resetAttempts = false}) {
     _cancelAutoSubtitleSelection();
     final nextSessionId = ++_sourceSessionSerial;
+    _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
     if (_skipLookupStarted) _skipSourceSession = nextSessionId;
@@ -781,6 +783,7 @@ class PlayerController extends Notifier<PlayerState> {
       _cancelAutoSubtitleSelection();
       _disableAnime4kMetal();
       ++_sourceSessionSerial;
+      _retireHealthProbeBatches();
       _cancelHlsMasterRequests();
       _stallTimer?.cancel();
       _bufferWatchdogTimer?.cancel();
@@ -864,8 +867,10 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _isDisposed = false;
     // The provider survives routes. Never reuse a previous route's source ID.
+    final initialSourceSessionId = ++_sourceSessionSerial;
+    _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
-    state = PlayerState(sourceSessionId: ++_sourceSessionSerial);
+    state = PlayerState(sourceSessionId: initialSourceSessionId);
     unawaited(_logSub?.cancel());
     _logSub = null;
     _logRedactor = PlaybackLogRedactor();
@@ -947,14 +952,15 @@ class PlayerController extends Notifier<PlayerState> {
     _refreshEpisodeCatalog();
     _maybeFetchSkipSegments();
 
+    final int openSessionId;
     if (selectedSource != null && !selectedSource.requiresResolution) {
-      final sourceSessionId = _beginSourceSession(resetAttempts: true);
+      openSessionId = _beginSourceSession(resetAttempts: true);
       state = state.copyWith(
         streams: <StreamResult>[selectedSource],
         currentStreamIndex: 0,
       );
       _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: sourceSessionId);
+      await _loadStreamAtIndex(0, sourceSessionId: openSessionId);
     } else {
       // Some picker entries are intermediate provider URLs. Preserve the
       // user's exact selection and let the provider resolve that one entry
@@ -962,15 +968,22 @@ class PlayerController extends Notifier<PlayerState> {
       if (selectedSource?.requiresResolution ?? false) {
         _videoUrl = selectedSource!.url;
       }
-      await _initStream(sourceResolution: sourceResolution);
+      openSessionId = _beginSourceSession(resetAttempts: true);
+      await _initStream(
+        forceNewSourceSession: false,
+        sourceResolution: sourceResolution,
+      );
     }
-    if (_isDisposed ||
+    if (!_isCurrentSourceSession(openSessionId) ||
         !identical(_player, player) ||
         state.uiPhase.kind == PlaybackUiPhaseKind.error) {
       return;
     }
     await applySubtitleSettings();
-    if (_isDisposed || !identical(_player, player)) return;
+    if (!_isCurrentSourceSession(openSessionId) ||
+        !identical(_player, player)) {
+      return;
+    }
 
     // Restore the persisted default playback speed for this session.
     // Skipped at 1.0× (engine default — no-op) and on live streams (rate
@@ -2830,8 +2843,10 @@ class PlayerController extends Notifier<PlayerState> {
       }
       playable = streams.first;
     }
-    // A manual choice must invalidate an initial open still waiting at entry.
-    if (!_hasConfirmedPlaybackFrame) {
+    // Supersede an initial open or a pending recovery health batch. A normal
+    // switch during confirmed playback needs no extra source generation.
+    if (!_hasConfirmedPlaybackFrame ||
+        (_healthProbeBatches?.isNotEmpty ?? false)) {
       sourceSessionId = _beginSourceSession();
     }
     await _changeStream(playable, manualSelection: true);
@@ -3964,6 +3979,10 @@ class PlayerController extends Notifier<PlayerState> {
           limit: checkCount,
           sourceSessionId: sourceSessionId,
         );
+        if (sourceSessionId != null &&
+            !_isCurrentSourceSession(sourceSessionId)) {
+          return;
+        }
       } else {
         // Single next source (last in list, or all others already checked).
         _enterStartupPhase(kind: PlaybackUiPhaseKind.checkingSources);
@@ -4465,6 +4484,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();
     final closingSession = ++_sourceSessionSerial;
+    _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
     _nextEpisodeWarmAttempt = null;
@@ -4507,6 +4527,15 @@ class PlayerController extends Notifier<PlayerState> {
     });
   }
 
+  void _retireHealthProbeBatches() {
+    final batches = _healthProbeBatches;
+    _healthProbeBatches = null;
+    if (batches == null) return;
+    for (final retire in batches) {
+      retire();
+    }
+  }
+
   Future<int> _findFirstWorkingStream(
     List<StreamResult> streams, {
     required int startIndex,
@@ -4527,7 +4556,8 @@ class PlayerController extends Notifier<PlayerState> {
 
     if (candidates.length <= 1) return start;
 
-    http.Client? probeClient;
+    Set<VoidCallback>? owner;
+    VoidCallback? closeBatch;
     var abandoned = false;
     bool isAbandoned() => abandoned;
     try {
@@ -4545,9 +4575,24 @@ class PlayerController extends Notifier<PlayerState> {
       // Example with [0,1,2]: if 0 passes → done immediately (don't wait for 1,2).
       // If 0 fails and 1 passes → done (don't wait for 2).
       // If 0 and 2 have results but 1 is still in flight → wait (1 outranks 2).
-      final client = probeClient = http.Client();
+      final client = http.Client();
       final completer = Completer<int>();
       final results = <int, bool>{}; // idx → isHealthy
+      void release() {
+        if (abandoned) return;
+        abandoned = true;
+        if (!completer.isCompleted) completer.complete(start);
+        try {
+          client.close();
+        } catch (_) {
+          // A retiring batch must not delay or break a replacement source.
+        }
+      }
+
+      closeBatch = release;
+      final currentOwner = _healthProbeBatches ??= <VoidCallback>{};
+      owner = currentOwner;
+      currentOwner.add(release);
 
       for (final idx in candidates) {
         unawaited(
@@ -4599,10 +4644,16 @@ class PlayerController extends Notifier<PlayerState> {
     } catch (e) {
       if (kDebugMode) _debugPrint("Parallel check failed: $e");
     } finally {
-      // Only this batch owns the client. A resolved priority winner does not
-      // need the remaining HEAD requests or ranged bodies to keep running.
-      abandoned = true;
-      probeClient?.close();
+      // Old asynchronous cleanup can only remove its own registration.
+      if (closeBatch != null) {
+        final registered = owner!;
+        registered.remove(closeBatch);
+        if (registered.isEmpty &&
+            identical(_healthProbeBatches, registered)) {
+          _healthProbeBatches = null;
+        }
+        closeBatch();
+      }
     }
 
     return start; // Fallback to initial
