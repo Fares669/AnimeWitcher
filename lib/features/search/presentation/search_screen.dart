@@ -406,10 +406,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     };
   }
 
-  void _selectSearchDomain(SearchDomain domain) {
+  void _selectSearchDomain(SearchDomain domain, {bool fromAllPreview = false}) {
     if (ref.read(searchDomainProvider) == domain) return;
     _resetResultsScrollPosition();
-    ref.read(searchDomainProvider.notifier).set(domain);
+    if (fromAllPreview && domain == SearchDomain.anime) {
+      ref.read(searchPagedResultsProvider.notifier).openAnimeFromAll();
+    } else {
+      ref.read(searchDomainProvider.notifier).set(domain);
+    }
   }
 
   void _resetResultsScrollPosition() {
@@ -1046,7 +1050,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           key: ValueKey<String>('search-all-heading-${domain.name}'),
           label: searchDomainLabel(context, domain),
           icon: searchDomainIcon(domain),
-          onSeeAll: () => _selectSearchDomain(domain),
+          onSeeAll: () => _selectSearchDomain(domain, fromAllPreview: true),
         ),
       ),
     );

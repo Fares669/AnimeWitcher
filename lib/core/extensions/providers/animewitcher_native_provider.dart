@@ -98,6 +98,12 @@ extension AnimeWitcherGlobalRankingInfo on AnimeWitcherGlobalRanking {
   };
 }
 
+typedef NativeAnimeSearchScope = ({
+  DateTime configuration,
+  bool hideEcchi,
+  bool highQualityPosters,
+});
+
 typedef AnimeWitcherMalIdResolver = Future<List<Map<String, dynamic>>> Function(
   Iterable<int> malIds,
 );
@@ -135,6 +141,29 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     hideEcchi: hidesEcchiInDiscovery,
     highQualityPosters: _useHighQualityPosters,
   );
+
+  /// Only a still-warm native search configuration can transfer a page. The
+  /// expiration changes on refresh/retry; private credentials stay here.
+  NativeAnimeSearchScope? get _committedAnimeSearchScope {
+    final configuration = _remoteConstantsExpiresAt;
+    if (!_isSearchActive ||
+        _remoteConstantsRequest != null ||
+        !configuration.isAfter(DateTime.now())) {
+      return null;
+    }
+    return (
+      configuration: configuration,
+      hideEcchi: hidesEcchiInDiscovery,
+      highQualityPosters: _useHighQualityPosters,
+    );
+  }
+
+  bool canTransferCommittedAnimePage(NativeAnimeSearchScope scope) {
+    final current = _committedAnimeSearchScope;
+    return current != null &&
+        identical(current.configuration, scope.configuration) &&
+        current == scope;
+  }
 
   static const String _baseUrl = 'https://animewitcher.com';
   static const String _firestoreProjectId = 'animewitcher-1c66d';
@@ -2726,6 +2755,41 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     int offset = 0,
     int limit = 30,
     CancelToken? cancelToken,
+  }) => _searchAnimePage(
+    query,
+    filters,
+    offset: offset,
+    limit: limit,
+    cancelToken: cancelToken,
+  );
+
+  /// Same page zero as [searchPage]. Also observes the policy under which it
+  /// was read, so the consuming Search All screen can hand it off safely.
+  Future<({ProviderMediaPage page, NativeAnimeSearchScope? scope})>
+  readCommittedAnimePreview(
+    String query,
+    ProviderSearchFilters filters, {
+    CancelToken? cancelToken,
+  }) async {
+    NativeAnimeSearchScope? scope;
+    final page = await _searchAnimePage(
+      query,
+      filters,
+      offset: 0,
+      limit: searchPageSize,
+      cancelToken: cancelToken,
+      recordScope: (value) => scope = value,
+    );
+    return (page: page, scope: scope);
+  }
+
+  Future<ProviderMediaPage> _searchAnimePage(
+    String query,
+    ProviderSearchFilters filters, {
+    required int offset,
+    required int limit,
+    CancelToken? cancelToken,
+    void Function(NativeAnimeSearchScope)? recordScope,
   }) async {
     await _refreshRemoteConstants();
     if (!_isSearchActive) {
@@ -2740,6 +2804,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     // drawer "قائمة الأنمي" browses `series_name_asc` instead; this app has
     // no equivalent drawer screen, so an empty search stays on `series`.
     final searchIndex = _searchIndexForSort(filters.sort);
+    final scope = recordScope == null ? null : _committedAnimeSearchScope;
     final payload = await _algoliaQuery(
       searchIndex,
       query: text,
@@ -2751,7 +2816,14 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       throwOnFailure: true,
     );
     final rawHits = _list(payload['hits']);
+    final matchesBeforeMapping =
+        scope != null && canTransferCommittedAnimePage(scope);
     final items = await _dedupeHits(rawHits);
+    if (scope != null &&
+        matchesBeforeMapping &&
+        canTransferCommittedAnimePage(scope)) {
+      recordScope!(scope);
+    }
     final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
     final hasMore = nbPages > 0
         ? pageNumber + 1 < nbPages

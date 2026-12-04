@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -199,6 +200,18 @@ String _characterPageKey(Actor item) {
       : '${item.name.trim().toLowerCase()}|${item.image ?? ''}';
 }
 
+typedef _AccountSearchScope = ({int revision, String? owner});
+
+typedef _AllAnimeHandoff = ({
+  AnimeWitcherNativeProvider catalog,
+  ProviderMediaPage page,
+  NativeAnimeSearchScope scope,
+  _AccountSearchScope account,
+  String query,
+  DateTime expiresAt,
+  int generation,
+});
+
 class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   final _mediaIndex = SearchPageIndex<MultimediaItem>();
   final _characterIndex = SearchPageIndex<Actor>();
@@ -209,6 +222,24 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   Future<void>? _scheduledReload;
   CancelToken? _nativePage;
   WeakReference<AnimeWitcherProvider>? _settledCommittedProvider;
+  _AllAnimeHandoff? _visibleAllAnime;
+  _AllAnimeHandoff? _nextAnimeHandoff;
+  static const _handoffAge = Duration(seconds: 30);
+
+  _AccountSearchScope _accountSearchScope() => (
+    revision: ref.read(accountDataRevisionProvider),
+    owner: ref.read(animeWitcherAccountServiceProvider).accountUid,
+  );
+
+  bool _isDefaultAnimeSearch(ProviderSearchFilters filters) =>
+      filters.isEmpty && filters.sort == 'favorites';
+
+  /// Used only by the Anime View All action inside settled committed Search All.
+  void openAnimeFromAll() {
+    if (ref.read(searchDomainProvider) != SearchDomain.all) return;
+    _nextAnimeHandoff = _visibleAllAnime;
+    ref.read(searchDomainProvider.notifier).set(SearchDomain.anime);
+  }
 
   /// A failed reply can leave cards visible with no UI error. Only reuse
   /// results from the current catalog that stayed healthy since page zero.
@@ -229,28 +260,41 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       _generation++;
       _cancelNativePage();
       _scheduledReload = null;
+      _visibleAllAnime = null;
+      _nextAnimeHandoff = null;
       _mediaIndex.reset();
       _characterIndex.reset();
     });
     ref.listen(searchQueryProvider, (previous, next) {
+      _nextAnimeHandoff = null;
       _query = next;
       // A new search drops what was shown — the catalogue an empty search
       // browses, or the last search — so it is not on screen as if it were
       // the answer while the new one loads.
       _scheduleReload(clearExisting: previous?.trim() != next.trim());
     });
-    ref.listen(searchProviderFiltersProvider, (_, _) => _scheduleReload());
-    ref.listen(searchDomainProvider, (_, next) {
+    ref.listen(searchProviderFiltersProvider, (_, next) {
+      if (!_isDefaultAnimeSearch(next)) _nextAnimeHandoff = null;
+      _scheduleReload();
+    });
+    ref.listen(searchDomainProvider, (previous, next) {
+      if (previous != SearchDomain.all || next != SearchDomain.anime) {
+        _nextAnimeHandoff = null;
+      }
       _domain = next;
       _scheduleReload(clearExisting: true);
     });
     // An account switch must immediately hide the previous account's items.
     // A failed replacement request must never reveal its cached results.
-    ref.listen(
-      accountDataRevisionProvider,
-      (_, _) => _scheduleReload(clearExisting: true),
-    );
+    ref.listen(accountDataRevisionProvider, (_, _) {
+      _nextAnimeHandoff = null;
+      _scheduleReload(clearExisting: true);
+    });
     ref.listen(activeProviderProvider, (previous, next) {
+      if (!identical(previous, next)) {
+        _visibleAllAnime = null;
+        _nextAnimeHandoff = null;
+      }
       if (previous?.packageName == next?.packageName) return;
       if (_domain == SearchDomain.anime ||
           _domain == SearchDomain.characters ||
@@ -356,9 +400,8 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   /// the characters beside them. A category that fails is left out rather
   /// than failing the rest; only when every one fails is it an error. There
   /// is no next page — each group links to its own category for more.
-  Future<SearchAggregateState> _loadEverything(
-    AnimeWitcherProvider provider,
-  ) async {
+  Future<({SearchAggregateState state, _AllAnimeHandoff? handoff})>
+  _loadEverything(AnimeWitcherProvider provider, int generation) async {
     const media = <SearchDomain>[
       SearchDomain.anime,
       SearchDomain.animation,
@@ -377,6 +420,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
 
     CancelToken? nativeToken;
+    _AllAnimeHandoff? handoff;
     Future<ProviderMediaPage?> mediaPage(SearchDomain domain) {
       final catalog = domain == SearchDomain.anime
           ? provider
@@ -389,12 +433,45 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       if (cancellable && nativeToken == null) {
         _nativePage = nativeToken = CancelToken();
       }
-      return _loadPage(
-        catalog,
-        0,
-        domain,
-        cancelToken: cancellable ? nativeToken : null,
-      ).then<ProviderMediaPage?>(
+      Future<ProviderMediaPage> load() {
+        if (domain == SearchDomain.anime &&
+            catalog is AnimeWitcherNativeProvider &&
+            catalog.runtimeType == AnimeWitcherNativeProvider &&
+            _query.trim().isNotEmpty &&
+            _isDefaultAnimeSearch(_filters)) {
+          final query = _query;
+          final account = _accountSearchScope();
+          return catalog
+              .readCommittedAnimePreview(
+                query,
+                _filters,
+                cancelToken: nativeToken,
+              )
+              .then((result) {
+                if (result.scope case final scope?
+                    when result.page.items.isNotEmpty) {
+                  handoff = (
+                    catalog: catalog,
+                    page: result.page,
+                    scope: scope,
+                    account: account,
+                    query: query,
+                    expiresAt: clock.now().add(_handoffAge),
+                    generation: generation,
+                  );
+                }
+                return result.page;
+              });
+        }
+        return _loadPage(
+          catalog,
+          0,
+          domain,
+          cancelToken: cancellable ? nativeToken : null,
+        );
+      }
+
+      return load().then<ProviderMediaPage?>(
         (page) => page,
         onError: (Object e) {
           if (e is! DioException || !CancelToken.isCancel(e)) {
@@ -425,18 +502,21 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       if (pages.every((page) => page == null) && characters == null) {
         throw StateError('Every search category failed.');
       }
-      return SearchAggregateState(
-        results: <ProviderSearchResult>[
-          for (var i = 0; i < media.length; i++)
-            if (pages[i]?.items.isNotEmpty ?? false)
-              ProviderSearchResult(
-                providerId: media[i].name,
-                providerName: media[i].name,
-                results: pages[i]!.items,
-              ),
-        ],
-        characters: characters?.items ?? const <Actor>[],
-        isLoading: false,
+      return (
+        state: SearchAggregateState(
+          results: <ProviderSearchResult>[
+            for (var i = 0; i < media.length; i++)
+              if (pages[i]?.items.isNotEmpty ?? false)
+                ProviderSearchResult(
+                  providerId: media[i].name,
+                  providerName: media[i].name,
+                  results: pages[i]!.items,
+                ),
+          ],
+          characters: characters?.items ?? const <Actor>[],
+          isLoading: false,
+        ),
+        handoff: handoff,
       );
     } finally {
       if (identical(_nativePage, nativeToken)) _nativePage = null;
@@ -458,6 +538,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     // the selected ones in the same turn. Invalidate old results immediately
     // but start the first page only after those inputs have settled.
     final generation = ++_generation;
+    _visibleAllAnime = null;
     _settledCommittedProvider = null;
     _cancelNativePage();
     _mediaIndex.reset();
@@ -468,7 +549,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       // read them yet. Keep the scheduled reload visible to that listener.
       _filters = ref.read(searchProviderFiltersProvider);
       _scheduledReload = null;
-      await _loadFirstPage(generation);
+      final handoff = _nextAnimeHandoff;
+      _nextAnimeHandoff = null;
+      await _loadFirstPage(generation, handoff);
     });
     _scheduledReload = reload;
     if (!initial) {
@@ -488,7 +571,27 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   bool _isCurrent(int generation, SearchDomain domain) =>
       ref.mounted && generation == _generation && domain == _domain;
 
-  Future<void> _loadFirstPage(int generation) async {
+  ProviderMediaPage? _consumeAnimeHandoff(
+    _AllAnimeHandoff? handoff,
+    AnimeWitcherProvider provider,
+    SearchDomain domain,
+    int generation,
+  ) {
+    if (handoff == null ||
+        domain != SearchDomain.anime ||
+        generation != handoff.generation + 1 ||
+        !identical(provider, handoff.catalog) ||
+        handoff.query != _query ||
+        !_isDefaultAnimeSearch(_filters) ||
+        !handoff.expiresAt.isAfter(clock.now()) ||
+        handoff.account != _accountSearchScope() ||
+        !handoff.catalog.canTransferCommittedAnimePage(handoff.scope)) {
+      return null;
+    }
+    return handoff.page;
+  }
+
+  Future<void> _loadFirstPage(int generation, _AllAnimeHandoff? handoff) async {
     final requestDomain = _domain;
     final provider = _provider();
     if (provider == null) {
@@ -500,9 +603,10 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
 
     try {
       if (requestDomain == SearchDomain.all) {
-        final everything = await _loadEverything(provider);
+        final everything = await _loadEverything(provider, generation);
         if (!_isCurrent(generation, requestDomain)) return;
-        state = everything;
+        _visibleAllAnime = everything.handoff;
+        state = everything.state;
         return;
       }
 
@@ -518,7 +622,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
         return;
       }
 
-      final page = await _loadCommittedPage(provider, 0, requestDomain);
+      final page =
+          _consumeAnimeHandoff(handoff, provider, requestDomain, generation) ??
+          await _loadCommittedPage(provider, 0, requestDomain);
       if (!_isCurrent(generation, requestDomain)) return;
       _settledCommittedProvider = WeakReference(provider);
       state = SearchAggregateState(
@@ -625,6 +731,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   }
 
   Future<void> retry() {
+    _nextAnimeHandoff = null;
     _provider()?.prepareForNetworkRetry();
     return _scheduleReload();
   }

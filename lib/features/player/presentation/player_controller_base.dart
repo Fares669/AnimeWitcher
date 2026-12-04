@@ -3634,6 +3634,12 @@ class PlayerController extends Notifier<PlayerState> {
       final resp = await client
           .send(request)
           .timeout(const Duration(seconds: 3));
+      if (!isPlayableHttpProbeStatus(resp.statusCode)) {
+        // The rejected status cannot become playable. Release this response
+        // without waiting for a body or delaying the other candidates.
+        resp.stream.listen(null, onError: (Object _) {}).cancel().ignore();
+        return false;
+      }
       final prefix = <int>[];
       await for (final chunk in resp.stream) {
         final remaining = 512 - prefix.length;

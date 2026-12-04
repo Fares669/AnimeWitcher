@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -41,6 +42,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/features/home/presentation/widgets/news_card.dart';
+import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
@@ -412,7 +426,446 @@ final class _DeferredExtraTabsDetails extends _ReadyDetailsController {
   }
 }
 
+final class _OfflineTitleNewsAccount extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+final class _ReadyTitleNewsDetails extends _ReadyDetailsController {
+  _ReadyTitleNewsDetails(super.item);
+  @override
+  Future<LibraryMembership?>? prepareAnimePageRead(MultimediaItem item) => null;
+}
+
+final class _TitleNewsCall {
+  _TitleNewsCall(this.id, this.offset);
+
+  final String id;
+  final int offset;
+  final response = Completer<ProviderNewsPage>();
+
+  List<String> finish(
+    String edition,
+    int next, {
+    int count = 10,
+    bool more = true,
+  }) {
+    final titles = [
+      for (var index = 0; index < count; index++) '$edition $index',
+    ];
+    response.complete(
+      ProviderNewsPage(
+        items: [
+          for (var index = 0; index < count; index++)
+            NewsItem(
+              id: '$edition-$index',
+              animeId: id,
+              title: titles[index],
+              imageUrl: '',
+            ),
+        ],
+        nextOffset: next,
+        hasMore: more,
+      ),
+    );
+    return titles;
+  }
+
+  void fail() =>
+      response.completeError(StateError('offline same-title fixture'));
+}
+
+final class _TitleNewsProvider extends AnimeWitcherNativeProvider {
+  _TitleNewsProvider(Dio dio, _Storage storage)
+    : super(dio, SettingsRepository(storage));
+
+  final calls = <_TitleNewsCall>[];
+
+  @override
+  Future<ProviderNewsPage> getAnimeNewsPage(String animeId, {int offset = 0}) {
+    final call = _TitleNewsCall(animeId, offset);
+    calls.add(call);
+    if (calls.length == 1) {
+      call.finish('أخبار البداية', 10);
+    } else if (calls.length == 2) {
+      call.finish('أخبار التوسعة', 20);
+    }
+    return call.response.future;
+  }
+
+  // The actual ready Details page also mounts the adjacent franchise bar.
+  @override
+  Future<RelatedAnimePage> getRelatedPage(
+    String url, {
+    bool includeAll = false,
+  }) async => const RelatedAnimePage(items: <MultimediaItem>[]);
+
+  List<int> get offsets => [for (final call in calls) call.offset];
+}
+
+enum _TitleNewsRace {
+  refreshedThenLateSuccess,
+  refreshedThenLateFailure,
+  failedRefresh,
+  appendFirst,
+  dispose,
+  overlappingLateSuccess,
+  overlappingLateFailure;
+
+  bool get startsWhileOldHeld =>
+      this == overlappingLateSuccess || this == overlappingLateFailure;
+}
+
+final _titleNewsRoute = find.byType(NewsListScreen);
+Finder _titleNewsList() =>
+    find.descendant(of: _titleNewsRoute, matching: find.byType(ListView));
+
+Future<void> _titleNewsPumps(WidgetTester tester, [int count = 10]) async {
+  for (var i = 0; i < count; i++) {
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+}
+
+ScrollPosition _titleNewsPosition(WidgetTester tester) =>
+    tester.widget<ListView>(_titleNewsList()).controller!.position;
+
+List<Widget> _titleNewsChildren(WidgetTester tester) {
+  final list = _titleNewsList();
+  final context = tester.element(list);
+  final children =
+      tester.widget<ListView>(list).childrenDelegate
+          as SliverChildBuilderDelegate;
+  return [
+    for (var index = 0; index < children.childCount!; index++)
+      if (children.builder(context, index) case final Widget child) child,
+  ];
+}
+
+List<String> _allTitleNews(WidgetTester tester) => [
+  for (final child in _titleNewsChildren(tester))
+    if (child case NewsCard(:final item)) item.title,
+];
+
+bool _titleNewsShowsAppendProgress(WidgetTester tester) =>
+    switch (_titleNewsChildren(tester).last) {
+      Padding(child: Center(child: CircularProgressIndicator())) => true,
+      _ => false,
+    };
+
+void _expectTitleNewsPayload(WidgetTester tester, List<String> titles) {
+  String expectedId(String title) {
+    final separator = title.lastIndexOf(' ');
+    return title.replaceRange(separator, separator + 1, '-');
+  }
+
+  expect(
+    [
+      for (final child in _titleNewsChildren(tester))
+        if (child case NewsCard(:final item))
+          (item.id, item.animeId, item.title, item.imageUrl),
+    ],
+    [
+      for (final title in titles)
+        (expectedId(title), 'title-news-fixture', title, ''),
+    ],
+  );
+}
+
+Future<void> _testTitleNewsOverlappingAppend(
+  WidgetTester tester,
+  _TitleNewsRace race,
+  _TitleNewsProvider news,
+  _TitleNewsCall older,
+  _TitleNewsCall refreshed,
+) async {
+  final fresh = refreshed.finish('نتائج التحديث', 10);
+  await _titleNewsPumps(tester);
+  _expectTitleNewsPayload(tester, fresh);
+  expect(news.offsets, [0, 10, 20, 0]);
+  expect(older.response.isCompleted, isFalse);
+  expect(_titleNewsShowsAppendProgress(tester), isFalse);
+
+  final scroll = _titleNewsPosition(tester);
+  scroll.jumpTo(scroll.maxScrollExtent);
+  await _titleNewsPumps(tester, 3);
+  expect(news.offsets, [0, 10, 20, 0, 10]);
+  expect(older.response.isCompleted, isFalse);
+  final newer = news.calls.last;
+  expect(newer.response.isCompleted, isFalse);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  // The spinner changes the sliver extent after the jump. Let its ordinary
+  // ballistic correction settle with both requests still deliberately held.
+  for (
+    var sample = 0;
+    sample < 30 && (scroll.isScrollingNotifier.value || scroll.outOfRange);
+    sample++
+  ) {
+    await _titleNewsPumps(tester, 1);
+  }
+  expect(scroll.isScrollingNotifier.value, isFalse);
+  expect(scroll.outOfRange, isFalse);
+  expect(older.response.isCompleted, isFalse);
+  expect(newer.response.isCompleted, isFalse);
+  expect(news.offsets, [0, 10, 20, 0, 10]);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  final scrollBeforeOld = (scroll.pixels, scroll.maxScrollExtent);
+
+  if (race == _TitleNewsRace.overlappingLateFailure) {
+    older.fail();
+  } else {
+    older.finish('صفحة من المؤشر السابق', 30, count: 3);
+  }
+  await _titleNewsPumps(tester, 3);
+  expect(newer.response.isCompleted, isFalse);
+  expect(_titleNewsPosition(tester), same(scroll));
+  expect((scroll.pixels, scroll.maxScrollExtent), scrollBeforeOld);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  _expectTitleNewsPayload(tester, fresh);
+
+  // Both ends of the scroll range are real triggers. Neither can start a
+  // duplicate while the current append still owns the loading slot.
+  scroll.jumpTo(0);
+  scroll.jumpTo(scroll.maxScrollExtent);
+  await _titleNewsPumps(tester, 2);
+  expect(news.offsets, [0, 10, 20, 0, 10]);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  scroll.jumpTo(0);
+  final next = newer.finish('الصفحة الجديدة', 20, count: 3);
+  await tester.pumpAndSettle();
+  _expectTitleNewsPayload(tester, [...fresh, ...next]);
+  expect(_titleNewsShowsAppendProgress(tester), isFalse);
+
+  scroll.jumpTo(scroll.maxScrollExtent);
+  await _titleNewsPumps(tester, 3);
+  expect(news.offsets, [0, 10, 20, 0, 10, 20]);
+  expect(news.calls.last, isNot(same(older)));
+  final last = news.calls.last.finish('استمرار', 30, count: 1, more: false);
+  await tester.pumpAndSettle();
+  final titles = [...fresh, ...next, ...last];
+  _expectTitleNewsPayload(tester, titles);
+  expect(_titleNewsShowsAppendProgress(tester), isFalse);
+  expect(news.offsets, [0, 10, 20, 0, 10, 20]);
+  debugPrintSynchronously(
+    'AW_TITLE_NEWS_OVERLAP case=${race.name} old_held_at_fresh=true '
+    'append_owner_preserved=true scroll_preserved=true '
+    'offsets=${news.offsets.join(',')} shown=${titles.length}',
+  );
+  debugPrintSynchronously(
+    'AW_TITLE_NEWS_OVERLAP_TITLES case=${race.name} ${titles.join('|')}',
+  );
+}
+
 void main() {
+  const stock = bool.fromEnvironment('AW_DETAILS_TITLE_NEWS_STOCK');
+  for (final race in _TitleNewsRace.values) {
+    if (stock && race.startsWhileOldHeld) continue;
+    testWidgets('Details title News cursor race: ${race.name}', (tester) async {
+      tester.view
+        ..physicalSize = const Size(390, 844)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final storage = _Storage();
+      final unexpected = <String>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              unexpected.add(options.path);
+              handler.reject(DioException(requestOptions: options));
+            },
+          ),
+        );
+      addTearDown(() => dio.close(force: true));
+      final news = _TitleNewsProvider(dio, storage);
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: SecureTokenStorage(storage),
+        firestore: FirestoreRestClient(dio: dio),
+      );
+      final item = MultimediaItem(
+        title: 'عنوان الاختبار',
+        provider: animeWitcherNativeProviderId,
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+        url: 'https://animewitcher.com/watch/title-news-fixture',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            detailsControllerProvider(item.url)
+                .overrideWith(() => _ReadyTitleNewsDetails(item)),
+            itemSourceProvider(animeWitcherNativeProviderId)
+                .overrideWithValue(news),
+            animeWitcherAccountServiceProvider.overrideWithValue(account),
+            animeWitcherAccountControllerProvider.overrideWith(
+              _OfflineTitleNewsAccount.new,
+            ),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: ThemeData.dark(),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final all = find.text('عرض الكل');
+      if (all.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          all,
+          330,
+          scrollable: _projectionScrollView(),
+          maxScrolls: 15,
+        );
+      }
+      await _tapProjection(tester, all);
+      expect(find.text('أخبار عنوان الاختبار'), findsOneWidget);
+      expect(_titleNewsRoute, findsOneWidget);
+      expect(news.offsets, [0, 10]);
+      final seed = _allTitleNews(tester);
+      expect(seed, [
+        for (var i = 0; i < 10; i++) 'أخبار البداية $i',
+        for (var i = 0; i < 10; i++) 'أخبار التوسعة $i',
+      ]);
+
+      var scroll = _titleNewsPosition(tester);
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await _titleNewsPumps(tester, 2);
+      expect(news.offsets, [0, 10, 20]);
+      final older = news.calls.last;
+      scroll.jumpTo(0);
+      await _titleNewsPumps(tester, 2);
+      await tester.dragFrom(const Offset(195, 170), const Offset(0, 360));
+      await _titleNewsPumps(tester);
+      expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      expect(news.offsets, [0, 10, 20, 0]);
+      final refreshed = news.calls.last;
+
+      if (race.startsWhileOldHeld) {
+        await _testTitleNewsOverlappingAppend(
+          tester,
+          race,
+          news,
+          older,
+          refreshed,
+        );
+      } else if (race == _TitleNewsRace.dispose) {
+        await tester.tap(
+          find
+              .descendant(
+                of: _titleNewsRoute,
+                matching: find.byType(AppBackButton),
+              )
+              .hitTestable(),
+        );
+        await _titleNewsPumps(tester);
+        expect(_titleNewsRoute, findsNothing);
+        refreshed.finish('مغلق تحديث', 10);
+        older.finish('مغلق قديم', 30);
+        await tester.pumpAndSettle();
+        expect(find.byType(DetailsScreen), findsOneWidget);
+        expect(news.offsets, [0, 10, 20, 0]);
+        debugPrintSynchronously(
+          'AW_TITLE_NEWS_DISPOSE stock=$stock offsets=${news.offsets.join(',')} '
+          'visible_route=${_titleNewsRoute.evaluate().isNotEmpty}',
+        );
+      } else {
+        const staleEdition = 'صفحة من المؤشر السابق';
+        const newEdition = 'نتائج التحديث';
+        List<String> stale = const [];
+        List<String> fresh = const [];
+        if (race == _TitleNewsRace.appendFirst) {
+          stale = older.finish(staleEdition, 30, count: 3);
+          await _titleNewsPumps(tester);
+          expect(_allTitleNews(tester), [...seed, ...stale]);
+          fresh = refreshed.finish(newEdition, 10);
+        } else if (race == _TitleNewsRace.failedRefresh) {
+          refreshed.fail();
+          await _titleNewsPumps(tester);
+          expect(_allTitleNews(tester), seed);
+          stale = older.finish(staleEdition, 30, count: 3);
+        } else {
+          fresh = refreshed.finish(newEdition, 10);
+          await _titleNewsPumps(tester);
+          expect(_allTitleNews(tester), fresh);
+          if (race == _TitleNewsRace.refreshedThenLateFailure) {
+            older.fail();
+          } else {
+            stale = older.finish(staleEdition, 30, count: 3);
+          }
+        }
+        await tester.pumpAndSettle();
+
+        final expectedBeforeNext = switch (race) {
+          _TitleNewsRace.failedRefresh => [...seed, ...stale],
+          _TitleNewsRace.refreshedThenLateSuccess when stock => [
+            ...fresh,
+            ...stale,
+          ],
+          _ => fresh,
+        };
+        expect(_allTitleNews(tester), expectedBeforeNext);
+        scroll = _titleNewsPosition(tester);
+        if (scroll.pixels != 0) scroll.jumpTo(0);
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await _titleNewsPumps(tester);
+
+        final expectedNext = switch (race) {
+          _TitleNewsRace.failedRefresh => 30,
+          _TitleNewsRace.refreshedThenLateSuccess when stock => 30,
+          _TitleNewsRace.refreshedThenLateFailure when stock => null,
+          _ => 10,
+        };
+        expect(news.offsets, [
+          0,
+          10,
+          20,
+          0,
+          if (expectedNext != null) expectedNext,
+        ]);
+        final shown = _allTitleNews(tester);
+        final actualNext = news.offsets.length > 4 ? news.offsets.last : null;
+        final staleCount = shown
+            .where((title) => title.startsWith(staleEdition))
+            .length;
+        debugPrintSynchronously(
+          'AW_TITLE_NEWS_CURSOR case=${race.name} stock=$stock '
+          'next=${actualNext ?? 'none'} shown=${shown.length} stale=$staleCount',
+        );
+        debugPrintSynchronously(
+          'AW_TITLE_NEWS_TITLES case=${race.name} ${shown.join('|')}',
+        );
+        if (expectedNext != null) {
+          final terminal = news.calls.last.finish(
+            'استمرار',
+            expectedNext + 10,
+            count: 1,
+            more: false,
+          );
+          await tester.pumpAndSettle();
+          expect(_allTitleNews(tester), [...expectedBeforeNext, ...terminal]);
+        }
+      }
+      expect(news.calls.map((call) => call.id).toSet(), {'title-news-fixture'});
+      expect(unexpected, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final wide in [false, true]) {
     testWidgets(
       'Deferred Details tabs isolate hero rebuilds on ${wide ? 'desktop' : 'phone'}',

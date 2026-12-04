@@ -19,6 +19,7 @@ class NewsListScreen extends StatefulWidget {
     this.title = 'الأخبار',
     this.initialNextOffset = 0,
     this.initialHasMore = true,
+    this.refreshReplacesPagination = false,
     this.onOpen,
     this.onAnimeTap,
   });
@@ -27,6 +28,10 @@ class NewsListScreen extends StatefulWidget {
   final List<NewsItem> initialItems;
   final int initialNextOffset;
   final bool initialHasMore;
+
+  /// Whether a successful refresh supersedes a pending positive-offset page.
+  /// The general News feed continues to merge any already pending page.
+  final bool refreshReplacesPagination;
   final Future<ProviderNewsPage> Function(int offset, int limit) loadPage;
   final void Function(NewsItem item)? onOpen;
   final void Function(NewsItem item)? onAnimeTap;
@@ -62,6 +67,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   int _nextOffset = 0;
   int _sourceGeneration = 0;
   _PendingFirstNewsPage? _pendingFirstPage;
+  Future<ProviderNewsPage>? _pendingSnapshotAppend;
 
   @override
   void initState() {
@@ -84,6 +90,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     if (!identical(oldWidget.loadPage, widget.loadPage)) {
       _sourceGeneration++;
       _pendingFirstPage = null;
+      _pendingSnapshotAppend = null;
       _isLoading = false;
     }
   }
@@ -91,6 +98,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void dispose() {
     _pendingFirstPage = null;
+    _pendingSnapshotAppend = null;
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -127,10 +135,17 @@ class _NewsListScreenState extends State<NewsListScreen> {
   Future<void> _loadMore() async {
     if (_isLoading || !_hasMore) return;
     final generation = _sourceGeneration;
-    bool isCurrent() => mounted && generation == _sourceGeneration;
+    final offset = _nextOffset;
+    final snapshotAppend = widget.refreshReplacesPagination && offset > 0;
     setState(() => _isLoading = true);
+    final request = _requestPage(offset);
+    if (snapshotAppend) _pendingSnapshotAppend = request;
+    bool isCurrent() =>
+        mounted &&
+        generation == _sourceGeneration &&
+        (!snapshotAppend || identical(_pendingSnapshotAppend, request));
     try {
-      final page = await _requestPage(_nextOffset);
+      final page = await request;
       if (!isCurrent()) return;
       setState(() {
         _appendItems(page.items);
@@ -140,7 +155,12 @@ class _NewsListScreenState extends State<NewsListScreen> {
     } catch (_) {
       if (isCurrent()) setState(() => _hasMore = false);
     } finally {
-      if (isCurrent()) setState(() => _isLoading = false);
+      if (isCurrent()) {
+        setState(() {
+          if (snapshotAppend) _pendingSnapshotAppend = null;
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -185,6 +205,12 @@ class _NewsListScreenState extends State<NewsListScreen> {
       // cannot replace the selected source's list or pagination state.
       if (!mounted || generation != _sourceGeneration) return;
       setState(() {
+        if (_pendingSnapshotAppend != null) {
+          // The old positive-offset page may still complete, but only the
+          // newly refreshed cursor can own the next append and its spinner.
+          _pendingSnapshotAppend = null;
+          _isLoading = false;
+        }
         _items = page.items;
         _canAppendInPlace = false;
         _nextOffset = page.nextOffset;

@@ -179,6 +179,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           initialItems: preview.items,
           initialNextOffset: preview.nextOffset,
           initialHasMore: preview.hasMore,
+          refreshReplacesPagination: true,
           loadPage: (offset, _) => load(offset),
           onOpen: openNewsUrl,
         ),
