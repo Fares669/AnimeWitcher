@@ -1,0 +1,37 @@
+# frozen_string_literal: true
+
+require 'tmpdir'
+require_relative 'cunny_media_kit_patch'
+require_relative 'anime4k_mpv_pacing_patch'
+
+package = ARGV.fetch(0) { abort 'usage: ruby scripts/test_cunny_media_kit_patch.rb /path/to/locked/media_kit_video-2.0.1' }
+native = File.expand_path('../native/anime4k_metal', __dir__)
+
+Dir.mktmpdir('cunny-patch') do |copy|
+  %i[ios macos].each do |platform|
+    from = anime4k_media_kit_plugin_dir(plugin_root: package, platform: platform)
+    to = File.join(copy, platform.to_s, 'Classes', 'plugin')
+    ANIME4K_MEDIA_KIT_REQUIRED_FILES.each do |name|
+      FileUtils.mkdir_p(File.dirname(File.join(to, name)))
+      FileUtils.cp(File.join(from, name), File.join(to, name))
+    end
+    opts = { plugin_root: copy, platform: platform }
+    patch_anime4k_media_kit_video(**opts, native_dir: native)
+    patch_anime4k_mpv_render_pacing(**opts)
+    install_cunny_metal(**opts, native_dir: native)
+    sources = %w[TextureHW.swift common/VideoOutput.swift].map { |file| File.read(File.join(to, file)) }
+    tex, video = sources
+    raise 'CuNNy not bound to hardware texture' unless tex.include?('attach(cunnySurface, handle)') && tex.include?('detach(cunnySurface, handle)')
+    raise 'CuNNy must not take over plain synchronous render' unless tex.include?('allowCuNNy: false')
+    raise 'deduplication/target presentation lost' unless tex.include?('MPV_RENDER_FRAME_INFO_REPEAT') && tex.include?('mpv_get_time_us') && tex.include?('anime4kDelayUs')
+    raise 'source IOSurface not synchronized before compute' unless tex.index('glFinish()') < tex.index('try plan.submit')
+    raise 'Metal/Flutter publication order changed' unless tex.index('installEnhanced()') < tex.index('strongSelf.textureContexts.pushAsReady')
+    raise 'CuNNy results detached from source buffer' unless tex.include?('cunnySurface.enhanced(for: original) ?? original')
+    raise 'resize can invalidate in-flight surface' unless video.index('if cunnyInFlight') < video.index('let size = videoSize')
+    raise 'Anime4K fallback removed' unless tex.include?('Anime4KMediaKitBridge.shared.process(')
+    raise 'missing sources' unless CUNNY_METAL_SOURCES.all? { |name| File.exist?(File.join(to, 'anime4k', "#{name}.swift")) }
+    install_cunny_metal(**opts, native_dir: native)
+    raise 'not idempotent' unless sources == %w[TextureHW.swift common/VideoOutput.swift].map { |n| File.read(File.join(to, n)) }
+    puts "PASS #{platform}: real locked source; render ownership, output and idempotence"
+  end
+end

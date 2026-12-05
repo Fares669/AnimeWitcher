@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+
+enum CuNNyError: Error { case invalidModel, unsupported, outOfMemory, failedGPU, badGolden }
+
+struct CuNNyMetalConfiguration: Decodable, Equatable {
+    let modelPath: String
+    let sourceWidth, sourceHeight, outputWidth, outputHeight: Int
+    let colorMatrix, videoRange: String
+
+    var color: SIMD4<Float>? {
+        let k: SIMD3<Float>
+        switch colorMatrix {
+        case "bt.601": k = SIMD3(0.299, 0.587, 0.114)
+        case "bt.709": k = SIMD3(0.2126, 0.7152, 0.0722)
+        default: return nil
+        }
+        let limited = videoRange == "limited"
+        guard limited || videoRange == "full" else { return nil }
+        return SIMD4(k * (limited ? Float(219)/255 : 1), limited ? Float(16)/255 : 0)
+    }
+
+    var eligible: Bool {
+        guard color != nil, [sourceWidth, sourceHeight, outputWidth, outputHeight]
+            .allSatisfy({ (1...8192).contains($0) }) else { return false }
+        // Match upstream's strict two-axis WHEN threshold. Never stretch an
+        // anamorphic/rotated input or apply the CNN to an already scaled FBO.
+        return 10 * outputWidth > 13 * sourceWidth &&
+            10 * outputHeight > 13 * sourceHeight &&
+            abs(outputWidth * sourceHeight - outputHeight * sourceWidth) <= max(sourceWidth, sourceHeight)
+    }
+}
+
+/// Whole buffers are no more than a few hundred kilobytes. Validate all sizes
+/// before allocating any GPU storage and never execute shader text from files.
+struct CuNNyWeights {
+    struct Layer {
+        let inputs, outputs: Int
+        let bias, weights: [Float]
+    }
+    let layers: [Layer]
+
+    init(_ data: Data) throws {
+        guard data.count >= 8, data.count <= 512 * 1024, data.starts(with: "CNY1".utf8)
+        else { throw CuNNyError.invalidModel }
+        let bytes = [UInt8](data)
+        var at = 4
+        func word() throws -> UInt32 {
+            guard at <= bytes.count - 4 else { throw CuNNyError.invalidModel }
+            defer { at += 4 }
+            return UInt32(bytes[at]) | (UInt32(bytes[at+1]) << 8) |
+                (UInt32(bytes[at+2]) << 16) | (UInt32(bytes[at+3]) << 24)
+        }
+        func values(_ count: Int) throws -> [Float] {
+            guard count <= (bytes.count - at)/4 else { throw CuNNyError.invalidModel }
+            var v = [Float]()
+            v.reserveCapacity(count)
+            for _ in 0..<count {
+                let x = Float(bitPattern: try word())
+                guard x.isFinite else { throw CuNNyError.invalidModel }
+                v.append(x)
+            }
+            return v
+        }
+        let count = Int(try word())
+        guard (2...12).contains(count) else { throw CuNNyError.invalidModel }
+        var result = [Layer]()
+        for i in 0..<count {
+            let ins = Int(try word()), outs = Int(try word())
+            guard ins == (result.last?.outputs ?? 1), (4...32).contains(outs),
+                  outs % 4 == 0, i < count-1 || outs == 4 else { throw CuNNyError.invalidModel }
+            result.append(Layer(inputs: ins, outputs: outs, bias: try values(outs),
+                                weights: try values(9 * ins * outs)))
+        }
+        guard at == bytes.count else { throw CuNNyError.invalidModel }
+        layers = result
+    }
+}

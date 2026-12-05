@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Compile with the actual Apple SDK. Machine without an MTLDevice returns 77.
+import CoreVideo
+import Darwin
+import Foundation
+import Metal
+
+private struct ColorFixture: Decodable {
+    let model: String
+    let width, height: Int
+    let inputRGB: [UInt8]
+    struct Case: Decodable {
+        let outputWidth, outputHeight: Int
+        let colorMatrix, videoRange: String
+        let rgb: [UInt8]
+    }
+    let tests: [Case]
+}
+private func makeInput(_ f: ColorFixture) throws -> CVPixelBuffer {
+    let attrs: [String:Any] = [kCVPixelBufferMetalCompatibilityKey as String:true,
+                                kCVPixelBufferIOSurfacePropertiesKey as String:[:] as [String:Any]]
+    var b: CVPixelBuffer?
+    guard CVPixelBufferCreate(nil,f.width,f.height,kCVPixelFormatType_32BGRA,attrs as CFDictionary,&b)
+            == kCVReturnSuccess, let b, CVPixelBufferLockBaseAddress(b,[]) == kCVReturnSuccess
+    else { throw CuNNyError.badGolden }
+    defer { CVPixelBufferUnlockBaseAddress(b,[]) }
+    guard let p = CVPixelBufferGetBaseAddress(b)?.assumingMemoryBound(to:UInt8.self) else { throw CuNNyError.badGolden }
+    for y in 0..<f.height {
+        for x in 0..<f.width {
+            let i = y * CVPixelBufferGetBytesPerRow(b) + 4*x, j = 3*(y*f.width+x)
+            p[i] = f.inputRGB[j+2]; p[i+1] = f.inputRGB[j+1]; p[i+2] = f.inputRGB[j]; p[i+3] = 255
+        }
+    }
+    return b
+}
+private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram) throws {
+    let url = dir.appendingPathComponent(f.model + ".cny")
+    let weights = try CuNNyWeights(Data(contentsOf:url))
+    let input = try makeInput(f)
+    for t in f.tests {
+        let config = CuNNyMetalConfiguration(modelPath:url.path,sourceWidth:f.width,sourceHeight:f.height,
+            outputWidth:t.outputWidth,outputHeight:t.outputHeight,colorMatrix:t.colorMatrix,videoRange:t.videoRange)
+        let r = try CuNNyMetalRuntime(program:program,weights:weights,configuration:config)
+        for _ in 0..<4 {
+            let semaphore = DispatchSemaphore(value:0)
+            let accepted = try r.submit(input) { out in
+                defer { semaphore.signal() }
+                guard let out, CVPixelBufferLockBaseAddress(out,.readOnly) == kCVReturnSuccess else { fatalError("no output") }
+                defer { CVPixelBufferUnlockBaseAddress(out,.readOnly) }
+                let base = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to:UInt8.self)
+                var maximum = 0
+                for y in 0..<t.outputHeight {
+                    for x in 0..<t.outputWidth {
+                        let j = 3*(y*t.outputWidth+x), i = y*CVPixelBufferGetBytesPerRow(out)+4*x
+                        for c in 0...2 { maximum = max(maximum,abs(Int(base[i+2-c])-Int(t.rgb[j+c]))) }
+                        precondition(base[i+3] == 255)
+                    }
+                }
+                precondition(maximum <= 2, "color / phase / resample mismatch: \(maximum)")
+            }
+            precondition(accepted && semaphore.wait(timeout:.now()+5) == .success)
+        }
+        // HDR metadata on even a BGRA buffer is never silently processed.
+        CVBufferSetAttachment(input,kCVImageBufferTransferFunctionKey,kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,.shouldPropagate)
+        let result = try? r.submit(input) { _ in fatalError("processed HDR") }
+        precondition(result == nil)
+        CVBufferRemoveAttachment(input,kCVImageBufferTransferFunctionKey)
+    }
+}
+
+@main struct CuNNyMetalTests {
+    static func main() throws {
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--emit-msl" {
+            try CuNNyMetalKernels.source.write(toFile:CommandLine.arguments[2],atomically:true,encoding:.utf8)
+            return
+        }
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            print("SKIP: no Metal device; Apple GPU numerical gate was NOT run"); exit(77)
+        }
+        let dir = URL(fileURLWithPath:CommandLine.arguments[1])
+        let p = try CuNNyMetalProgram(device)
+        let test = try JSONDecoder().decode(CuNNyGolden.self,from:Data(contentsOf:dir.appendingPathComponent("goldens.json")))
+        let files = try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil)
+            .filter { $0.pathExtension == "cny" }.sorted { $0.path < $1.path }
+        precondition(files.count > 0)
+        for model in files {
+            let w = try CuNNyWeights(Data(contentsOf:model))
+            try test.verify(program:p,weights:w,model:model.deletingPathExtension().lastPathComponent)
+            print("PASS actual Metal vs FP32 golden: \(model.lastPathComponent)")
+        }
+        let c = try JSONDecoder().decode(ColorFixture.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2])))
+        try checkColor(c,dir:dir,program:p)
+        print("PASS BT.601 limited 2x, BT.709 full fractional, repeated submissions, HDR bypass (\(device.name))")
+        let h = OpaquePointer(bitPattern:UInt(2))!
+        let surface = CuNNyMetalSurface()
+        let key = UInt64(UInt(bitPattern:h))
+        let cfg: [String:Any] = [
+            "modelPath":dir.appendingPathComponent(c.model + ".cny").path,
+            "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
+        ]
+        let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
+        precondition(animewitcherCuNNyConfigure(key,json) == 0) // fake / SW handles have no lifecycle.
+        CuNNyMetalRegistry.shared.attach(surface,h)
+        let done = DispatchSemaphore(value:0)
+        DispatchQueue.global().async {
+            for _ in 0..<3 {
+                precondition(animewitcherCuNNyConfigure(key,json) == 1)
+                precondition(animewitcherCuNNyStatus(key) == 1)
+                animewitcherCuNNyDisable(key)
+                precondition(animewitcherCuNNyStatus(key) == 0)
+            }
+            done.signal()
+        }
+        precondition(done.wait(timeout:.now()+60) == .success)
+        CuNNyMetalRegistry.shared.detach(surface,h)
+        print("PASS real C ABI configure/disable/reopen and detached-handle fallback")
+    }
+}
