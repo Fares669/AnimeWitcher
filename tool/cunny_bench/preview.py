@@ -1,7 +1,7 @@
 """Build the lossless, recorded before/after crops used by the unified player UI.
 
 Use the same pinned upstream CuNNy/Anime4K bundles as run.py. Not a player
-benchmark: captures are one original, non-photographic SDR test illustration.
+benchmark: captures use the same bundled still as the legacy Anime4K preview.
 """
 
 import argparse
@@ -13,7 +13,7 @@ import tempfile
 import numpy as np
 from PIL import Image
 
-from fixture import low_source, planes, scene
+from fixture import planes
 from run import BASE, ROOT, UPSTREAM, load_shader, render
 
 
@@ -22,8 +22,10 @@ PRESETS = ("ultraPerformance", "performance", "balanced", "quality", "ultraQuali
 DS = ("faster", "fast", "2x12", "4x12", "4x16")
 RECEIPT = ROOT / "docs/cunny/benchmarks/preview-samples.json"
 ASSETS = ROOT / "assets/images/upscaling"
-# A fixed area of the same hand-drawn frame; coordinates in 2x output pixels.
-CROP = (504, 234, 760, 490)
+SOURCE_ASSET = ROOT / "assets/images/anime4k_sample.jpg"
+SIZE = 256
+# Preserve the entire framing of the existing square Anime4K sample.
+CROP = (0, 0, SIZE * 2, SIZE * 2)
 
 
 def sha(data):
@@ -47,26 +49,31 @@ def writers(native):
 
 def build(args):
     ASSETS.mkdir(parents=True, exist_ok=True)
-    src = b"".join(
-        p.tobytes()
-        for p in planes(low_source(scene((960, 540)), (480, 270), "clean"), True)
-    )
+    with Image.open(SOURCE_ASSET) as sample:
+        if sample.width != sample.height:
+            raise ValueError("the existing Anime4K preview must remain square")
+        preview = sample.convert("RGB").resize((SIZE, SIZE), Image.Resampling.LANCZOS)
+    src = b"".join(p.tobytes() for p in planes(preview, True))
     receipt = json.loads(RECEIPT.read_text()) if RECEIPT.exists() else {}
     receipt.update(
         base=BASE,
         upstream=UPSTREAM,
         input_yuv420_sha256=sha(src),
-        source=[480, 270],
-        upscale_output=[960, 540],
+        source_asset=str(SOURCE_ASSET.relative_to(ROOT)),
+        source_asset_sha256=sha(SOURCE_ASSET.read_bytes()),
+        source=[SIZE, SIZE],
+        upscale_output=[SIZE * 2, SIZE * 2],
         upscale_crop=list(CROP),
-        native_output=[480, 270],
+        native_output=[SIZE, SIZE],
         native_crop=[n // 2 for n in CROP],
     )
     rows = receipt.setdefault("renders", {})
+    if args.section == "all":
+        rows.clear()
     for native in (
         [False, True] if args.section == "all" else [args.section == "native"]
     ):
-        w, h = (480, 270) if native else (960, 540)
+        w = h = SIZE if native else SIZE * 2
         box = tuple(n // 2 for n in CROP) if native else CROP
         with tempfile.TemporaryDirectory(prefix="cunny-preview-") as temp:
             path = Path(temp)
@@ -92,7 +99,7 @@ def build(args):
                         )
                 signature = sha(shader)
                 if signature not in seen:
-                    stats = render(path, (480, 270, w, h), 1, shader)
+                    stats = render(path, (SIZE, SIZE, w, h), 1, shader)
                     data = np.fromfile(path / "output.raw", dtype=np.uint8).reshape(
                         h, w, 4
                     )

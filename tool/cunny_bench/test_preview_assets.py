@@ -19,6 +19,12 @@ class PreviewAssets(unittest.TestCase):
         folder = ROOT / "assets/images/upscaling"
         self.assertEqual({p.stem for p in folder.glob("*.webp")}, set(rows))
         self.assertEqual(len(rows), 47)
+        self.assertEqual(manifest["source_asset"], "assets/images/anime4k_sample.jpg")
+        source = ROOT / manifest["source_asset"]
+        self.assertEqual(
+            hashlib.sha256(source.read_bytes()).hexdigest(),
+            manifest["source_asset_sha256"],
+        )
         self.assertEqual(manifest["native_output"], manifest["source"])
         self.assertEqual(
             [x * 2 for x in manifest["native_crop"]], manifest["upscale_crop"]
@@ -30,7 +36,10 @@ class PreviewAssets(unittest.TestCase):
                 original = name.endswith("original")
                 native = name.startswith("native-")
                 base = rows["native-original" if native else "original"]
-                self.assertEqual(image.size, (128, 128) if native else (256, 256))
+                self.assertEqual(
+                    image.size,
+                    tuple(manifest["native_output" if native else "upscale_output"]),
+                )
                 rgb = hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
                 self.assertEqual(rgb, row["rgb_sha256"])
                 self.assertEqual(

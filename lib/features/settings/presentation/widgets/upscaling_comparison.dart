@@ -217,13 +217,13 @@ class _UpscalingComparisonDialogState extends State<UpscalingComparisonDialog> {
           native
               ? appText(
                   context,
-                  english: 'No enlargement: 480 × 270 on both sides.',
-                  arabic: 'بدون تكبير: الصورتان من إطار 480 × 270.',
+                  english: 'No enlargement: 256 × 256 on both sides.',
+                  arabic: 'بدون تكبير: الصورتان من إطار 256 × 256.',
                 )
               : appText(
                   context,
-                  english: '480 × 270 to 960 × 540. The original uses standard scaling; both crops match exactly.',
-                  arabic: 'من 480 × 270 إلى 960 × 540. الأصل معروض بالتكبير العادي؛ والقصّ متطابق.',
+                  english: '256 × 256 to 512 × 512. The original uses standard scaling; both sides show the same framing.',
+                  arabic: 'من 256 × 256 إلى 512 × 512. الأصل معروض بالتكبير العادي؛ والتأطير متطابق.',
                 ),
           style: Theme.of(context).textTheme.bodySmall,
         ),
