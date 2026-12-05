@@ -1,7 +1,12 @@
+import 'dart:io';
+
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/anime4k_download.dart';
+import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
+import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:animewitcher/features/player/data/upscaling_runtime.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
@@ -10,6 +15,7 @@ import 'package:animewitcher/features/settings/presentation/settings_screen.dart
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/upscaling_dialog.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,11 +43,59 @@ ProviderContainer _container(_Storage storage) => ProviderContainer(
   overrides: [storageServiceProvider.overrideWithValue(storage)],
 );
 
-Future<void> _pump(WidgetTester tester, _Storage storage, Widget entry) async {
+class _UnavailableRenderer implements UpscalingPreviewRenderer {
+  const _UnavailableRenderer();
+
+  @override
+  Future<UpscalingPreviewResult> render(
+    UpscalingPreviewRequest request, {
+    bool Function()? isCancelled,
+  }) async => const UpscalingPreviewResult.unavailable(
+    UpscalingPreviewUnavailable.unsupported,
+  );
+}
+
+class _FixtureDownloader extends Anime4kDownloader {
+  _FixtureDownloader() : super(Dio());
+
+  @override
+  Future<Anime4kDownloadResult> download({
+    Directory? into,
+    void Function(double? progress)? onProgress,
+  }) async =>
+      const Anime4kDownloadResult(directory: '/fixture/installed', written: 3);
+}
+
+class _FixtureShaderLibrary extends Anime4kShaderLibrary {
+  const _FixtureShaderLibrary();
+
+  @override
+  Future<Anime4kPipeline> pipeline({
+    required Anime4kMode mode,
+    required Anime4kQuality quality,
+    required String directory,
+  }) async => const Anime4kPipeline.none();
+}
+
+Future<void> _pump(
+  WidgetTester tester,
+  _Storage storage,
+  Widget entry, {
+  Anime4kDownloader? downloader,
+}) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         storageServiceProvider.overrideWithValue(storage),
+        upscalingPreviewRendererProvider.overrideWithValue(
+          const _UnavailableRenderer(),
+        ),
+        if (downloader != null) ...[
+          anime4kDownloaderProvider.overrideWithValue(downloader),
+          anime4kShaderLibraryProvider.overrideWithValue(
+            const _FixtureShaderLibrary(),
+          ),
+        ],
         appVersionProvider.overrideWith((ref) async => 'test'),
         deviceProfileProvider.overrideWith(
           (ref) async => const DeviceProfile(),
@@ -183,7 +237,7 @@ void main() {
       await tester.tap(title);
       await tester.pumpAndSettle();
       expect(find.byType(UpscalingSettingsDialog), findsOneWidget);
-      expect(find.byType(UpscalingComparisonDialog), findsOneWidget);
+      expect(find.byType(UpscalingComparisonDialog), findsNothing);
       expect(find.byKey(const ValueKey('cunny-preset-balanced')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('upscaling-engine-cunny')));
       await tester.pumpAndSettle();
@@ -272,6 +326,7 @@ void main() {
       expect(storage.settings[CunnyPreset.storageKey], 'balanced');
       expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
       final writes = List<String>.of(storage.writes);
+      await tapKey('open-cunny-comparison');
       await tapKey('preview-engine-anime4k');
       expect(storage.writes, writes);
       expect(storage.settings[UpscalingEngine.storageKey], 'cunnyDs');
@@ -321,11 +376,22 @@ void main() {
         CunnyDsSharpness.storageKey,
       ]);
 
-      const helpText = 'تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.';
-      expect(find.text(helpText), findsOneWidget);
       final writes = List<String>.of(storage.writes);
+      expect(find.byType(UpscalingComparisonDialog), findsNothing);
+      await tap(find.byKey(const ValueKey('open-cunny-comparison')));
+      final previewMedium = find.byKey(
+        const ValueKey('preview-sharpness-medium'),
+      );
+      final previewLight = find.byKey(
+        const ValueKey('preview-sharpness-light'),
+      );
+      expect(tester.widget<ChoiceChip>(previewMedium).selected, isTrue);
+      await tap(previewLight);
+      expect(tester.widget<ChoiceChip>(previewLight).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
       await tap(find.byKey(const ValueKey('preview-engine-cunny')));
-      expect(find.text(helpText), findsNothing);
+      expect(previewLight, findsNothing);
       expect(storage.writes, writes);
       await tap(engine(UpscalingEngine.cunny));
       expect(find.text('قوة الحدة'), findsNothing);
@@ -347,6 +413,54 @@ void main() {
       expect(error, findsNothing);
       expect(storage.settings[CunnyDsSharpness.storageKey], 'original');
       expect(tester.widget<ChoiceChip>(original).selected, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Anime4K redownload refreshes the comparison for an unchanged path',
+    (tester) async {
+      var reapplied = 0;
+      final storage = _Storage()
+        ..settings[UpscalingEngine.storageKey] = 'anime4k'
+        ..settings['player_anime4k_shader_dir'] = '/fixture/custom';
+      await _pump(
+        tester,
+        storage,
+        Scaffold(
+          body: UpscalingSettingsDialog(
+            onAnime4kShadersReplaced: () async {
+              reapplied++;
+            },
+          ),
+        ),
+        downloader: _FixtureDownloader(),
+      );
+      Future<void> tap(Finder choice) async {
+        await tester.ensureVisible(choice);
+        await tester.pump();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byKey(const ValueKey('open-cunny-comparison')));
+      UpscalingComparisonDialog preview() =>
+          tester.widget(find.byType(UpscalingComparisonDialog));
+      expect(preview().anime4kShaderDirectory, '/fixture/custom');
+      expect(preview().anime4kShaderRevision, 0);
+      final download = find.text('إعادة التنزيل');
+      await tap(download);
+      expect(preview().anime4kShaderDirectory, '/fixture/installed');
+      expect(preview().anime4kShaderRevision, 0);
+      expect(
+        reapplied,
+        0,
+        reason: 'The changed path already notifies playback.',
+      );
+      await tap(download);
+      expect(preview().anime4kShaderDirectory, '/fixture/installed');
+      expect(preview().anime4kShaderRevision, 1);
+      expect(reapplied, 1);
       expect(tester.takeException(), isNull);
     },
   );
@@ -433,6 +547,21 @@ void main() {
         find.text('CuNNy DS نشط بالدقة الأصلية، دون تكبير.'),
         findsOneWidget,
       );
+      final preview = find.byType(UpscalingComparisonDialog);
+      expect(preview, findsNothing);
+      final compare = find.byKey(const ValueKey('open-cunny-comparison'));
+      await tester.ensureVisible(compare);
+      await tester.pump();
+      await tester.tap(compare);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<UpscalingComparisonDialog>(preview).initialNativeSize,
+        isTrue,
+      );
+      await tester.ensureVisible(compare);
+      await tester.pump();
+      await tester.tap(compare);
+      await tester.pumpAndSettle();
       final license = find.byKey(const ValueKey('open-cunny-license'));
       await tester.ensureVisible(license);
       await tester.tap(license);

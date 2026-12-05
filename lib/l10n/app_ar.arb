@@ -613,7 +613,6 @@
   "cunnyDsSharpnessLight": "خفيفة",
   "cunnyDsSharpnessMedium": "متوسطة",
   "cunnyDsSharpnessHint": "«أصلية» تستخدم حدة نموذج DS دون زيادة.",
-  "cunnyDsSharpnessPreview": "تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.",
   "cunnySoftHint": "ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.",
   "cunnyDsStatusNative": "CuNNy DS نشط بالدقة الأصلية، دون تكبير.",
   "previewLocalAnime4k": "معاينة شيدرات Anime4K المحلية",

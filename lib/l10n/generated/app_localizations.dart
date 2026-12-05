@@ -2548,12 +2548,6 @@ abstract class AppLocalizations {
   /// **'«أصلية» تستخدم حدة نموذج DS دون زيادة.'**
   String get cunnyDsSharpnessHint;
 
-  /// No description provided for @cunnyDsSharpnessPreview.
-  ///
-  /// In ar, this message translates to:
-  /// **'تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.'**
-  String get cunnyDsSharpnessPreview;
-
   /// No description provided for @cunnySoftHint.
   ///
   /// In ar, this message translates to:

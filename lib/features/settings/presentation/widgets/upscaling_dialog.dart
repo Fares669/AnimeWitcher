@@ -52,16 +52,14 @@ class _UpscalingSettingsDialogState
     extends ConsumerState<UpscalingSettingsDialog> {
   bool _saving = false;
   bool _saveFailed = false;
-  late _Preview _preview;
+  // Neither entry point starts a preview renderer until the user asks.
+  _Preview _preview = _Preview.hidden;
+  int _anime4kShaderRevision = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    // In the player the quick controls take priority, and no preview image
-    // should decode unless requested. Settings opens directly to comparison.
-    _preview = widget.playbackStatus == null
-        ? _Preview.comparison
-        : _Preview.hidden;
+  Future<void> _refreshReplacedShaders() async {
+    if (!mounted) return;
+    setState(() => _anime4kShaderRevision++);
+    await widget.onAnime4kShadersReplaced?.call();
   }
 
   Future<void> _save(
@@ -124,7 +122,7 @@ class _UpscalingSettingsDialogState
                                     if (engine == current.upscalingEngine)
                                       return;
                                     if (_preview == _Preview.customShader) {
-                                      _preview = _Preview.comparison;
+                                      _preview = _Preview.hidden;
                                     }
                                     _save((notifier) async {
                                       await notifier.setUpscalingEngine(engine);
@@ -282,17 +280,19 @@ class _UpscalingSettingsDialogState
                                 CunnyPlaybackStatus.activeNativeSize,
                         anime4kMode: current.anime4kMode,
                         anime4kQuality: current.anime4kQuality,
+                        anime4kShaderDirectory: current.anime4kShaderDirectory,
+                        anime4kShaderRevision: _anime4kShaderRevision,
                         softPreset: current.cunnyPreset,
                         dsPreset: current.cunnyDsPreset,
+                        dsSharpness: current.cunnyDsSharpness,
                       ),
                     if (engine == UpscalingEngine.anime4k) ...[
                       const Divider(height: 24),
                       Anime4kConfiguration(
-                        onShadersReplaced: widget.onAnime4kShadersReplaced,
+                        onShadersReplaced: _refreshReplacedShaders,
                       ),
-                      // The stock comparison above is deterministic and does
-                      // not load an extra renderer. This opt-in still tests
-                      // the viewer's actual external shaders only in settings.
+                      // Retain the advanced installed-shader-only inspector
+                      // in Settings. It never runs alongside the comparison.
                       if (widget.playbackStatus == null) ...[
                         TextButton.icon(
                           key: const ValueKey('preview-local-anime4k'),
@@ -308,6 +308,7 @@ class _UpscalingSettingsDialogState
                           if (current.anime4kShaderDirectory.trim().isEmpty)
                             Text(strings.previewMissingAnime4k),
                           Anime4kSamplePreview(
+                            key: ValueKey(_anime4kShaderRevision),
                             mode: current.anime4kMode,
                             quality: current.anime4kQuality,
                             shaderDirectory: current.anime4kShaderDirectory,

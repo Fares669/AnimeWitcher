@@ -1340,10 +1340,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get cunnyDsSharpnessHint => '«أصلية» تستخدم حدة نموذج DS دون زيادة.';
 
   @override
-  String get cunnyDsSharpnessPreview =>
-      'تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.';
-
-  @override
   String get cunnySoftHint =>
       'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.';
 

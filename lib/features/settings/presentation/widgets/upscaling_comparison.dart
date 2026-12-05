@@ -407,7 +407,11 @@ class _UpscalingComparisonDialogState
               ],
             ),
             Text(
-              s.cunnyDsSharpness,
+              appText(
+                context,
+                english: 'Preview sharpness',
+                arabic: 'حدة المعاينة',
+              ),
               style: Theme.of(context).textTheme.labelLarge,
             ),
             Wrap(

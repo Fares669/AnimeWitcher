@@ -93,15 +93,18 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
             },
           );
       if (!mounted) return;
+      final previousDirectory = _settings.anime4kShaderDirectory.trim();
       await ref
           .read(playerSettingsProvider.notifier)
           .setAnime4kShaderDirectory(result.directory);
       if (!mounted) return;
       setState(() => _downloaded = result.written);
       await _refreshPipeline();
-      // A redownload can replace shaders at an unchanged path. Only an
-      // already open player gets this explicit refresh.
-      if (mounted) await widget.onShadersReplaced?.call();
+      // Changing the path already notifies the player and preview. Refresh
+      // explicitly when shader bytes were replaced without changing the path.
+      if (mounted && previousDirectory == result.directory.trim()) {
+        await widget.onShadersReplaced?.call();
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() => _downloadError = '$error');
