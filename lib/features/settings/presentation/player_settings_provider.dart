@@ -150,6 +150,7 @@ class PlayerSettings {
 
   final UpscalingEngine upscalingEngine;
   final CunnyPreset cunnyPreset;
+  final CunnyPreset cunnyDsPreset;
 
   /// Which Anime4K pipeline to run while it is enabled.
   final Anime4kMode anime4kMode;
@@ -168,6 +169,7 @@ class PlayerSettings {
     bool anime4kEnabled = false,
     UpscalingEngine? upscalingEngine,
     this.cunnyPreset = CunnyPreset.ultraPerformance,
+    this.cunnyDsPreset = CunnyPreset.ultraPerformance,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
     this.anime4kShaderDirectory = '',
@@ -266,6 +268,7 @@ class PlayerSettings {
     bool? anime4kEnabled,
     UpscalingEngine? upscalingEngine,
     CunnyPreset? cunnyPreset,
+    CunnyPreset? cunnyDsPreset,
     Anime4kMode? anime4kMode,
     Anime4kQuality? anime4kQuality,
     String? anime4kShaderDirectory,
@@ -334,6 +337,7 @@ class PlayerSettings {
               ? UpscalingEngine.anime4k
               : UpscalingEngine.off),
       cunnyPreset: cunnyPreset ?? this.cunnyPreset,
+      cunnyDsPreset: cunnyDsPreset ?? this.cunnyDsPreset,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
       anime4kShaderDirectory:
@@ -665,6 +669,9 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       cunnyPreset: CunnyPreset.fromStored(
         storage.getPlayerSetting<Object>(CunnyPreset.storageKey),
       ),
+      cunnyDsPreset: CunnyPreset.fromStored(
+        storage.getPlayerSetting<Object>(CunnyPreset.dsStorageKey),
+      ),
       anime4kMode: anime4kMode,
       anime4kQuality: anime4kQuality,
       anime4kShaderDirectory: anime4kShaderDirectory,
@@ -858,7 +865,7 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   /// one active engine; changing it does not erase Anime4K's saved pipeline.
   Future<void> setAnime4kEnabled(bool val) async {
     await _repository.setPlayerSetting('player_anime4k_enabled', val);
-    if (!val && state.requireValue.upscalingEngine == UpscalingEngine.cunny) {
+    if (!val && state.requireValue.upscalingEngine.isCunny) {
       return;
     }
     await setUpscalingEngine(
@@ -874,6 +881,11 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   Future<void> setCunnyPreset(CunnyPreset preset) async {
     await _repository.setPlayerSetting(CunnyPreset.storageKey, preset.name);
     state = AsyncData(state.requireValue.copyWith(cunnyPreset: preset));
+  }
+
+  Future<void> setCunnyDsPreset(CunnyPreset preset) async {
+    await _repository.setPlayerSetting(CunnyPreset.dsStorageKey, preset.name);
+    state = AsyncData(state.requireValue.copyWith(cunnyDsPreset: preset));
   }
 
   Future<void> setAnime4kMode(Anime4kMode val) async {

@@ -3,9 +3,12 @@
 enum UpscalingEngine {
   off,
   anime4k,
-  cunny;
+  cunny,
+  cunnyDs;
 
   static const storageKey = 'player_upscaling_engine';
+
+  bool get isCunny => this == cunny || this == cunnyDs;
 
   /// Migrate without writing any settings at startup. Never opt an existing
   /// viewer into CuNNy or accidentally enable shaders for an unknown value.
@@ -16,6 +19,7 @@ enum UpscalingEngine {
     null => legacyAnime4kEnabled ? anime4k : off,
     'anime4k' => anime4k,
     'cunny' => cunny,
+    'cunnyDs' => cunnyDs,
     _ => off,
   };
 }
@@ -28,6 +32,7 @@ enum CunnyPreset {
   ultraQuality;
 
   static const storageKey = 'player_cunny_preset';
+  static const dsStorageKey = 'player_cunny_ds_preset';
 
   static CunnyPreset fromStored(Object? value) => switch (value) {
     'performance' => performance,
