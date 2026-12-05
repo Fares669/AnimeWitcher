@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Verify (default), or rebuild from exact Git blobs, the shipped CuNNy assets.
 
-Does not download, run upstream code, deserialize model pickles, or edit Git
-history. Verification can run offline against the committed SHA-256 manifest.
-Pass a clone of the upstream repository to additionally compare every original
-shader and the license to its pinned Git object.
+Does not download or edit Git history. Offline verification needs only the
+standard library and does not execute upstream code or open a pickle. Supply
+--upstream to additionally compare SOFT/DS originals and regenerate the NVL
+GLSL using exact, digest-checked exporter and checkpoint Git blobs (NumPy
+required only for this developer operation).
 """
 from __future__ import annotations
 
@@ -16,9 +17,10 @@ import subprocess
 import sys
 
 from models import pack_metal, parse_glsl
+import nvl
 
 ROOT = Path(__file__).resolve().parents[2]
-REVISION = "906031bb00c15dd6a6bbbaa21c0eb0b724ca8437"
+REVISION = nvl.REVISION
 # Only pinned published models. There is deliberately no veryfast-DS:
 # the upstream revision has no such shader. Do not substitute SOFT weights.
 MODELS = {
@@ -58,6 +60,11 @@ def process(repo: Path | None, write: bool):
             if b"version 3.0 of the License, or (at your option) any later version." not in raw:
                 raise ValueError(f"unrecognized license: {base}")
             check_file(f"assets/cunny/metal/{base}.cny", pack_metal(parse_glsl(raw.decode())))
+    raw = nvl.generate(repo) if repo is not None else (ROOT / nvl.SOURCE).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != nvl.SOURCE_SHA256:
+        raise ValueError("NVL shader differs from the pinned export")
+    check_file(nvl.SOURCE, raw)
+    check_file(f"assets/cunny/metal/{nvl.STEM}.cny", pack_metal(parse_glsl(raw.decode())))
     original("LICENSE", "assets/cunny/licenses/COPYING.LESSER")
     # Witness data are verified numerically in goldens.py; fingerprint for the runtime loader.
     golden_path = "assets/cunny/metal/goldens.json"

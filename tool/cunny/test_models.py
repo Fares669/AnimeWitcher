@@ -6,19 +6,20 @@ import unittest
 
 import numpy as np
 
-from goldens import INPUT, golden
+from goldens import INPUT, RGB_INPUT, golden
 from models import load_glsl, parse_glsl, pack_metal
-from reference import upscale_y
+from reference import resize_linear, upscale_rgb, upscale_y
 import vendor
 
 
 def unpack_reference(blob, plane):
     """Independent scalar reading the native ABI exactly as a client would."""
     version, n = struct.unpack_from("<4sI", blob)
-    assert version in (b"CNY1", b"CNY2")
+    assert version in (b"CNY1", b"CNY2", b"CNY3")
     off = 8
-    height, width = plane.shape
-    src = plane[:, :, np.newaxis]
+    height, width = plane.shape[:2]
+    rgb = version == b"CNY3"
+    src = plane if rgb else plane[:, :, np.newaxis]
     for layer in range(n):
         cin, cout = struct.unpack_from("<2I", blob, off)
         off += 8
@@ -43,12 +44,12 @@ def unpack_reference(blob, plane):
                 dst[y,x] = pixel + bias
         if layer+1 == n:
             src = dst
-        elif version == b"CNY1":
+        elif version != b"CNY2":
             src = np.clip(dst, 0, 1)
         else:
             src = np.maximum(dst, 0)
-    assert off == len(blob) and src.shape == (height, width, 4)
-    phases = src.reshape(height, width, 2, 2).transpose(0, 2, 1, 3).reshape(height*2, width*2)
+    assert off == len(blob) and src.shape == (height, width, 12 if rgb else 4)
+    phases = np.empty((height*2, width*2, 3) if rgb else (height*2, width*2))
     for y in range(2*height):
         for x in range(2*width):
             fy = np.clip((y+0.5)/2-0.5, 0, height-1)
@@ -56,7 +57,9 @@ def unpack_reference(blob, plane):
             ly, lx = int(fy), int(fx)
             wy, wx = fy-ly, fx-lx
             y1, x1 = min(ly+1,height-1), min(lx+1,width-1)
-            phases[y,x] += (1-wy)*((1-wx)*plane[ly,lx]+wx*plane[ly,x1])+wy*((1-wx)*plane[y1,lx]+wx*plane[y1,x1])
+            phase = (y % 2)*2 + (x % 2)
+            residual = src[y//2, x//2, phase::4] if rgb else src[y//2, x//2, phase]
+            phases[y,x] = residual + (1-wy)*((1-wx)*plane[ly,lx]+wx*plane[ly,x1])+wy*((1-wx)*plane[y1,lx]+wx*plane[y1,x1])
     return phases
 
 
@@ -129,13 +132,47 @@ class ModelTests(unittest.TestCase):
         planes = [np.asarray(INPUT, np.float32)/255, rng.uniform(size=(17,13)).astype("f4"),
                   np.zeros((1,1), "f4"), np.ones((1,1), "f4")]
         for f in (vendor.ROOT / "assets/cunny").glob("*/float/*.glsl"):
-            for plane in planes:
-                layers = load_glsl(f)
-                expected = upscale_y(layers, plane)
-                storage = upscale_y(layers, plane, half_storage=True)
+            layers = load_glsl(f)
+            rgb = layers[0].cin == 3
+            samples = [np.repeat(plane[:, :, None], 3, axis=2) for plane in planes] + [
+                RGB_INPUT.astype("f4")/255] if rgb else planes
+            up = upscale_rgb if rgb else upscale_y
+            for plane in samples:
+                expected = up(layers, plane)
+                storage = up(layers, plane, half_storage=True)
                 self.assertLess(float(np.max(np.abs(expected-storage))), 1/1000)
                 quant = lambda a: np.rint(a.clip(0,1)*255).astype(int)
                 self.assertLessEqual(np.max(abs(quant(expected)-quant(storage))), 1)
+
+    def test_rgb_nvl_shader_pack_and_chroma_shuffle(self):
+        path = vendor.ROOT / vendor.nvl.SOURCE
+        layers = load_glsl(path)
+        blob = (vendor.ROOT / "assets/cunny/metal" / (path.stem + ".cny")).read_bytes()
+        self.assertEqual(blob[:4], b"CNY3")
+        self.assertEqual(pack_metal(layers), blob)
+        np.testing.assert_array_equal(RGB_INPUT.astype(int) @ [2126, 7152, 722], 1280000)
+        rgb = RGB_INPUT.astype(np.float32)/255
+        result = upscale_rgb(layers, rgb)
+        oracle = unpack_reference(blob, rgb)
+        np.testing.assert_allclose(result, oracle, atol=2e-6, rtol=0)
+        # Exact isoluma color edges produce actual channel-specific residuals.
+        residual = result - resize_linear(rgb, 14, 10)
+        self.assertGreater(float(abs(residual).max()), .05)
+        for a,b in [(0,1),(0,2),(1,2)]:
+            self.assertGreater(float(abs(residual[:,:,a]-residual[:,:,b]).max()), .05)
+        # A scalar-luma implementation or swapped RGB/phase ordering fails.
+        q = lambda out: np.rint(out.clip(0,1)*255).astype(int).ravel().tolist()
+        g = golden()
+        self.assertEqual(q(oracle), g["rgbExpected"][path.stem])
+        self.assertEqual(q(resize_linear(oracle, 10, 7)), g["rgbFractionalExpected"][path.stem]["rgb"])
+
+    def test_rgb_import_rejects_wrong_channel_or_shuffle(self):
+        text = (vendor.ROOT / vendor.nvl.SOURCE).read_text()
+        for bad in [text.replace("shared V3 G", "shared F G", 1),
+                    text.replace("vec3(r0.y, r1.y, r2.y)", "vec3(r0.x, r1.y, r2.y)", 1),
+                    text.replace(" : in (3x16)", " : in (1x16)", 1)]:
+            with self.assertRaises(ValueError):
+                parse_glsl(bad)
 
     def test_singlepixel_and_border(self):
         layers = load_glsl(self.shader())

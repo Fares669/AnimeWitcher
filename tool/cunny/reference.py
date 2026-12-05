@@ -21,13 +21,8 @@ def _tensors(layer: Layer):
     return taps, np.array(layer.bias, dtype=np.float32)
 
 
-def upscale_y(layers: list[Layer], luma: np.ndarray, *, half_storage: bool = False) -> np.ndarray:
-    """Apply the model; optional FP16 intermediate *storage* simulates rounding, not a Metal run."""
-    luma = np.asarray(luma, dtype=np.float32)
-    if luma.ndim != 2 or not luma.size or not np.isfinite(luma).all():
-        raise ValueError("expected finite nonempty Y plane")
-    src = luma[:, :, np.newaxis]
-    height, width = luma.shape
+def _convolve(layers: list[Layer], src: np.ndarray, half_storage: bool) -> np.ndarray:
+    height, width, _ = src.shape
     for layer in layers:
         taps, bias = _tensors(layer)
         halo = np.pad(src, ((1, 1), (1, 1), (0, 0)), mode="edge")
@@ -45,6 +40,18 @@ def upscale_y(layers: list[Layer], luma: np.ndarray, *, half_storage: bool = Fal
             raise ValueError("invalid activation")
         if half_storage:
             src = src.astype(np.float16).astype(np.float32)
+    return src
+
+
+def upscale_y(layers: list[Layer], luma: np.ndarray, *, half_storage: bool = False) -> np.ndarray:
+    """Apply the model; optional FP16 intermediate *storage* simulates rounding, not a Metal run."""
+    luma = np.asarray(luma, dtype=np.float32)
+    if luma.ndim != 2 or not luma.size or not np.isfinite(luma).all():
+        raise ValueError("expected finite nonempty Y plane")
+    if layers[0].cin != 1 or layers[-1].cout != 4:
+        raise ValueError("not a LUMA upscaler")
+    height, width = luma.shape
+    src = _convolve(layers, luma[:, :, np.newaxis], half_storage)
     # Equivalent to LUMA_tex at normalized output pixel centers, CLAMP_TO_EDGE.
     p = np.pad(luma, 1, mode="edge")
     result = np.empty((height * 2, width * 2), dtype=np.float32)
@@ -55,6 +62,33 @@ def upscale_y(layers: list[Layer], luma: np.ndarray, *, half_storage: bool = Fal
             base = (9*luma + 3*shifted(dy, 0) + 3*shifted(0, dx) + shifted(dy, dx)) / 16
             result[sy::2, sx::2] = base + src[:, :, sy*2+sx]
     return result
+
+
+def resize_linear(img: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Clamp-to-edge at normalized output pixel centers, without output clipping."""
+    h, w, _ = img.shape
+    # y0/x0 are clamped *after* taking the floor at the left/top edges.
+    xy = lambda n, dst: (np.arange(dst, dtype=np.float32) + 0.5) * (n/dst) - 0.5
+    x, y = xy(w, width), xy(h, height)
+    x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+    fx, fy = (x - x0).astype(np.float32)[None, :, None], (y - y0).astype(np.float32)[:, None, None]
+    x1, y1 = np.clip(x0+1, 0, w-1), np.clip(y0+1, 0, h-1)
+    x0, y0 = np.clip(x0, 0, w-1), np.clip(y0, 0, h-1)
+    row0 = (1-fx) * img[y0[:, None], x0] + fx * img[y0[:, None], x1]
+    row1 = (1-fx) * img[y1[:, None], x0] + fx * img[y1[:, None], x1]
+    return (1-fy) * row0 + fy * row1
+
+
+def upscale_rgb(layers: list[Layer], rgb: np.ndarray, *, half_storage: bool = False) -> np.ndarray:
+    """NVL's nonlinear RGB signal, not Y plus resampled chroma. No alpha input."""
+    src = np.asarray(rgb, dtype=np.float32)
+    if (src.ndim != 3 or src.shape[2] != 3 or not src.size or not np.isfinite(src).all()
+            or layers[0].cin != 3 or layers[-1].cout != 12):
+        raise ValueError("expected finite RGB input and twelve subpixel residuals")
+    h, w, _ = src.shape
+    residuals = _convolve(layers, src, half_storage)
+    phases = residuals.reshape(h, w, 3, 2, 2)
+    return resize_linear(src, 2*w, 2*h) + phases.transpose(0, 3, 1, 4, 2).reshape(2*h, 2*w, 3)
 
 
 DS_SHARPNESS = {

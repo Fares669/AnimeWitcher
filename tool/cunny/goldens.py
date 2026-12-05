@@ -1,9 +1,9 @@
-"""Generate small *luma-only* CPU FP32 numerical witnesses, not benchmark scores."""
+"""Generate small luma and RGB CPU FP32 numerical witnesses, not benchmark scores."""
 import argparse
 import json
 from pathlib import Path
 import numpy as np
-from reference import DS_SHARPNESS, load_glsl, sharpen_ds_y, upscale_y
+from reference import DS_SHARPNESS, load_glsl, resize_linear, sharpen_ds_y, upscale_rgb, upscale_y
 
 ROOT = Path(__file__).resolve().parents[2]
 # Asymmetric row-major top-to-bottom values: range ends, dark gradients, thin
@@ -17,6 +17,16 @@ INPUT = [
 ]
 
 
+# All these code-value colors have *exactly* the same Rec.709 luma (128).
+# A luma-only impostor would see a constant image where NVL sees edges.
+_PALETTE = [[15,152,223], [241,104,33], [29,165,53], [227,91,203],
+            [159,131,7], [97,125,249], [128,128,128]]
+RGB_INPUT = np.array(_PALETTE, dtype=np.uint8)[[
+    [0,0,1,1,1,4,0], [0,6,6,1,2,4,0], [0,1,6,1,3,4,0],
+    [5,1,1,5,3,3,0], [0,0,2,2,2,0,4],
+]]
+
+
 def golden():
     result = {}
     luma = np.asarray(INPUT, dtype=np.float32) / 255
@@ -25,8 +35,15 @@ def golden():
     def quant(y):
         return np.rint(np.clip(y, 0, 1)*255).astype(np.uint8).ravel().tolist()
 
+    rgb, fractional = {}, {}
     for shader in sorted((ROOT / "assets/cunny").glob("*/float/*.glsl")):
-        y2 = upscale_y(load_glsl(shader), luma)
+        layers = load_glsl(shader)
+        if layers[0].cin == 3:
+            recon = upscale_rgb(layers, RGB_INPUT.astype(np.float32) / 255)
+            rgb[shader.stem] = quant(recon)
+            fractional[shader.stem] = dict(width=10, height=7, rgb=quant(resize_linear(recon, 10, 7)))
+            continue
+        y2 = upscale_y(layers, luma)
         result[shader.stem] = quant(y2)
         if shader.stem.endswith("-DS"):
             # Arithmetic mean of the four unquantized output phases of the original
@@ -42,7 +59,8 @@ def golden():
                 for name in DS_SHARPNESS
             }
     return dict(schema=1, width=7, height=5, input=list(map(int, np.asarray(INPUT).ravel())),
-                expected=result, nativeExpected=native, sharpExpected=sharp)
+                expected=result, nativeExpected=native, sharpExpected=sharp, rgbInput=RGB_INPUT.ravel().tolist(),
+                rgbExpected=rgb, rgbFractionalExpected=fractional)
 
 
 if __name__ == "__main__":

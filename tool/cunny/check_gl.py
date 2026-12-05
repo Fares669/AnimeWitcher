@@ -15,12 +15,13 @@ import sys
 import moderngl
 import numpy as np
 
-from reference import load_glsl, upscale_y
-from goldens import INPUT, ROOT
+from reference import load_glsl, upscale_y, upscale_rgb
+from goldens import INPUT, RGB_INPUT, ROOT
 
 
-def dispatch(context, source, luma):
-    h, w = luma.shape
+def dispatch(context, source, samples):
+    h, w = samples.shape[:2]
+    base = "MAIN" if samples.ndim == 3 else "LUMA"
     live = []
     try:
         # Keep logical orientation identical for upload/readback; do not flip
@@ -32,18 +33,18 @@ def dispatch(context, source, luma):
             tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
             return tex
 
-        names = {"LUMA": texture((w, h), 1, luma.astype("f4").tobytes())}
+        names = {base: texture((w, h), 3 if base == "MAIN" else 1, samples.astype("f4").tobytes())}
         stages = source.split("//!DESC ")[1:]
         if not stages:
             raise ValueError("no named stages")
         for stage in stages:
             # Behaves like the mpv generated main when the 2x WHEN is true.
-            if "//!HOOK LUMA\n" not in stage or "spirv_instruction" in stage:
-                raise ValueError("only floating-point LUMA hooks supported")
+            if f"//!HOOK {base}\n" not in stage or "spirv_instruction" in stage:
+                raise ValueError("unexpected hook or non-float model")
             block_x, block_y, wx, wy = map(int, re.search(
                 r"^//!COMPUTE (\d+) (\d+) (\d+) (\d+)$", stage, re.M).groups())
             def dimension(tag, key, initial):
-                m = re.search(rf"^//!{tag} LUMA\.{key}(?: (\d+) \*)?$", stage, re.M)
+                m = re.search(rf"^//!{tag} {base}\.{key}(?: (\d+) \*)?$", stage, re.M)
                 if not m:
                     raise ValueError(f"unrecognized {tag}")
                 return initial * int(m[1] or "1")
@@ -74,7 +75,10 @@ def dispatch(context, source, luma):
             context.memory_barrier()
             if save:
                 names[save[1]] = dst
-        return np.frombuffer(dst.read(), dtype="f4").reshape(oh, ow, 4)[:, :, 0].copy()
+        rgba = np.frombuffer(dst.read(), dtype="f4").reshape(oh, ow, 4)
+        if base == "MAIN" and not np.all(rgba[:, :, 3] == 1):
+            raise ValueError("RGB NVL failed to write opaque output")
+        return (rgba[:, :, :3] if base == "MAIN" else rgba[:, :, 0]).copy()
     finally:
         for resource in reversed(live):
             resource.release()
@@ -94,12 +98,15 @@ def main():
     # Tiny asymmetric fixture and dimensions straddling a workgroup.
     fixtures = [np.array(INPUT, np.float32)/255, np.zeros((1, 1), np.float32),
                 seed.uniform(size=(9, 17)).astype(np.float32)]
+    rgb_fixtures = [RGB_INPUT.astype("f4")/255, np.zeros((1, 1, 3), "f4"),
+                    seed.uniform(size=(9, 17, 3)).astype("f4")]
     bad = False
     for shader in args.shaders or sorted((ROOT / "assets/cunny").glob("*/float/*.glsl")):
         layers = load_glsl(shader)
         maximum = diff_u8 = 0
-        for plane in fixtures:
-            a = upscale_y(layers, plane)
+        rgb = layers[0].cin == 3
+        for plane in (rgb_fixtures if rgb else fixtures):
+            a = (upscale_rgb if rgb else upscale_y)(layers, plane)
             b = dispatch(ctx, shader.read_text(), plane)
             if b.shape != a.shape or not np.isfinite(b).all():
                 raise RuntimeError(f"invalid shader result: {shader}")

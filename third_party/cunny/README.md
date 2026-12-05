@@ -1,12 +1,12 @@
 # CuNNy model sources, notices and reproduction
 
-AnimeWitcher uses the **pre-exported mpv models** by funnyplanter from
+AnimeWitcher uses the **pre-exported SOFT and DS shaders** and **reproducibly exported CuNNy2 4×16 NVL shader** by funnyplanter from
 [CuNNy, pinned at 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437).
 There is no remote model download at runtime, external inference service,
-PyTorch dependency in the player, or deserialization of an upstream pickle.
+PyTorch dependency in the player, or deserialization of an upstream pickle in the app.
 The complete tensor values used at inference are readable in
-the original, licensed shader sources for [SOFT](../../assets/cunny/soft/float)
-and [DS](../../assets/cunny/ds/float).
+the original, licensed shader sources for [SOFT](../../assets/cunny/soft/float),
+[DS](../../assets/cunny/ds/float) and [NVL](../../assets/cunny/nvl/float).
 No training data, checkpoint from another family, or weights reconstructed from
 screenshots are used.
 
@@ -20,9 +20,44 @@ The upstream `pretrained` folder at this pin contains *NVL* pickles, **not**
 checkpoints for the SOFT/DS exports. Substituting these would change the
 mathematical function. The [exporter](https://github.com/funnyplanter/CuNNy/blob/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/mpv.py)
 and [training architecture](https://github.com/funnyplanter/CuNNy/blob/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/train.py)
-are useful explanatory references, not inputs required to rebuild our shipped
-sources. The upstream B-series benchmark weights under `results/` are yet
+explain the topology. The exporter is used only for the separate NVL family, not to rebuild the pre-exported SOFT/DS sources. The upstream B-series benchmark weights under `results/` are yet
 another family. Its published rankings are not benchmarks of this application.
+
+### CuNNy2 4×16 NVL (one fixed RGB model)
+
+The **CuNNy2** label follows [Magpie’s naming for the retrained family](https://github.com/Blinue/Magpie/pull/1147).
+This is the separate RGB [`4x16-NVL.pickle`](https://github.com/funnyplanter/CuNNy/blob/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/pretrained/4x16-NVL.pickle),
+not luma-only SOFT/DS, not a sharpness level, and not a smaller NVL model
+substituted for the tested model. The six MAIN compute passes run on nonlinear
+RGB values after host luma/chroma reconstruction. The input consumes all three
+channels, the four hidden convolution passes work on 16 features each, and
+the last convolution emits twelve residuals organized as **R[TL,TR,BL,BR],
+G[TL,TR,BL,BR], B[TL,TR,BL,BR]**. Hidden features clip to [0,1]. Each
+subpixel residual is added to the corresponding bilinear RGB sample; the
+upstream RGB shader emits opaque alpha. This is a 2× network, not a
+native-resolution sharpening filter. The published GLSL guard requires both
+output axes to exceed 1.3× their input axes.
+
+The original generated GLSL (`CuNNy2-4x16-NVL.glsl`, SHA-256
+`d332e101eb5e6229b87ba75ccf8f7eded57ce15f37032b7153fdad3f4d47d455`)
+is the redistribution source for the derived Metal asset. The app does not load
+serialized Python objects. For developer reproducibility, [nvl.py](../../tool/cunny/nvl.py)
+takes Git blobs from the exact pinned revision and verifies the SHA-256 of
+`mpv.py`, `common.py` and the checkpoint
+(`4bb8ef648d026d2b1fd887c2f7e9849a0a04c3d8d24335e3583203ff0e347f6b`)
+before decoding it with a restricted class whitelist and invoking the original
+exporter. The Metal pack uses the **exported coefficients and biases**,
+including upstream decimal formatting and omitted bias terms, not alternative
+quantization, training-time floats or guessed per-channel offsets.
+The GLSL and CNY3 pack are independently fingerprinted in the manifest.
+
+Verification of the pinned NVL source under Mesa 25.0.7 llvmpipe (OpenGL
+software rendering, FP32) dispatched all six compute passes on a 7×5 isoluma
+chroma-edge pattern, a 1×1 zero and 17×9 RGB noise. The maximum absolute
+channel error versus the dense CPU reference was 8.35e-7; displayed RGB8
+values matched exactly. The native pack also matched an independent scalar
+reader in the offline test. These are numerical checks, **not** iPhone, GPU
+throughput, battery, or visual superiority claims.
 
 The following are graph **properties** decoded from the standard SOFT source.
 The width list is the number of input, hidden, then residual channels.
@@ -63,7 +98,8 @@ Ultra Performance to Ultra Quality, load independent trained weights:
 | Quality | 4x12 | 4x12 |
 | Ultra Quality | 4x16 | 4x16 |
 
-Their native derivatives and small numerical reference fixtures are included.
+CuNNy2 is a separate fixed 4×16 NVL choice, not five differently labeled copies of a model.
+The native derivatives and small numerical reference fixtures are included.
 There is no veryfast-DS mpv export at this revision. 4x32 and quantized Q
 weights are **not** payload dependencies: they can be independently evaluated
 from the pinned upstream tree. In
@@ -95,20 +131,21 @@ not an upstream format. It contains only the exported floating coefficients
 (represented as IEEE-754 binary32), dimensions and biases. Trained values are
 neither retrained nor requantized. Little-endian layout:
 
-* magic `CNY1` (clipped hidden layers) or `CNY2` (unbounded ReLU hidden layers), uint32 layer count;
+* magic `CNY1` (clipped luma), `CNY2` (unbounded ReLU luma) or `CNY3` (clipped **RGB** 4×16 NVL), then uint32 layer count. `CNY2` is an older luma **file format**, not the CuNNy2 model family;
 * for each layer, uint32 input/output channel counts, followed by float32
   biases (one per output), then float32 coefficients ordered
   `[outputGroup][inputGroup][kernelY][kernelX][inputLane][outputLane]`;
-* groups contain four channels except for the initial scalar luma input; kernel
-  size is 3×3. The last outputs are residuals (top-left, top-right, bottom-left,
+* groups contain four channels except for the initial scalar luma input (three input lanes for RGB); kernel
+  size is 3×3. The last outputs are four residuals per output channel (top-left, top-right, bottom-left,
   bottom-right). The output bias is applied **before** the bilinear skip.
 * A pack has one hidden activation throughout. Mixed, missing, or unknown
   activations and Q shaders must not be fed to this packer.
 
-Rebuild/verify on a clean checkout (git + Python 3.10+; independent of Flutter):
+Rebuild/verify on a clean checkout (git + Python 3.10+ with NumPy for regeneration; independent of Flutter):
 
 ```sh
 git clone https://github.com/funnyplanter/CuNNy.git ../CuNNy
+python3 -m pip install numpy  # developer-only, for the upstream NVL exporter
 python3 tool/cunny/vendor.py --upstream ../CuNNy --write
 python3 tool/cunny/vendor.py --upstream ../CuNNy
 # Subsequent offline integrity + pack-format check, without the upstream clone:
@@ -145,6 +182,11 @@ using dense, unpacked tensors. This is **not** the complete mpv pipeline. The
 Metal deployment witness is an asymmetric odd-sized 7×5 luma image; all 140
 expected clipped uint8 samples per 2x model are row-major in `metal/goldens.json`.
 Each DS model also has 35 independently computed native-size reference samples.
+For NVL, every input pixel of the additional 7×5 chroma-edge witness has **exactly
+the same Rec.709 luma**, but the RGB edges and phase residuals differ. The
+fixture stores all 420 channel values at 2× and a separate bilinear 10×7
+presentation of the floating 2× result. This catches luma-only substitution,
+channel swaps and pixel-shuffle transposition in the Metal path.
 Actual Apple GPU and physical-player validation are separate from this check. No training package is needed by these
 checks, and no optional test dependencies are part of the app.
 

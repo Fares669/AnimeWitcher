@@ -16,6 +16,10 @@ AnimeWitcher modifications (2026): the optional native-size DS renderer
 combines the four output phases at each source pixel without enlarging the
 image; the legacy OpenGL renderer selects the upstream fallback precision.
 The original vendored shaders and coefficients have not been retuned.
+CuNNy2 4x16 NVL is a distinct RGB model exported from the pinned upstream
+checkpoint by the original mpv exporter. AnimeWitcher repacks its RGB
+coefficients as CNY3 for Metal (2026); the original GLSL is included at
+assets/cunny/nvl/float/CuNNy2-4x16-NVL.glsl.
 
 In the AnimeWitcher source distribution, see third_party/cunny/README.md and
 tool/cunny/ for provenance, source, replacement and rebuild instructions.
