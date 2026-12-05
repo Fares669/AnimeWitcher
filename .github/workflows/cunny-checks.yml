@@ -74,6 +74,7 @@ jobs:
           channel: stable
           flutter-version: 3.50.1
           cache: true
+          pub-cache: ${{ matrix.platform != 'ios' && matrix.platform != 'macos' }}
       - name: Install Linux build prerequisites
         if: matrix.platform == 'linux'
         run: |
@@ -96,10 +97,10 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
-      - name: Prepare media_kit iOS headers
-        id: ios_headers
-        if: matrix.platform == 'ios'
-        run: bash scripts/prepare_media_kit_ios_headers.sh
+      - name: Prepare media_kit Apple headers
+        id: apple_headers
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: bash scripts/prepare_media_kit_ios_headers.sh "${{ matrix.platform }}"
       - name: Syntax and pod-patch checks on the real locked plugin
         if: matrix.platform == 'macos'
         run: |
@@ -116,6 +117,6 @@ jobs:
           fi
           bash scripts/test_cunny_metal.sh
       - name: Build Flutter application
-        if: ${{ !cancelled() && steps.generate.outcome == 'success' && (matrix.platform != 'ios' || steps.ios_headers.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' && ((matrix.platform != 'ios' && matrix.platform != 'macos') || steps.apple_headers.outcome == 'success') }}
         shell: bash
         run: flutter build ${{ matrix.platform }} --debug --no-pub ${{ matrix.extra }} --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key
