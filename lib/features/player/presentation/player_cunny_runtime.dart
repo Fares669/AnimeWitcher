@@ -21,7 +21,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
   ValueListenable<CunnyPlaybackStatus> get cunnyPlaybackStatus {
     final notifier = _statusNotifier ??= ValueNotifier(_status);
     final lease = _cunny;
-    if (_status == CunnyPlaybackStatus.active &&
+    if (_status.isProcessing &&
         lease != null &&
         lease.metal != null &&
         !lease.metal!.isReady(lease.handle!)) {
@@ -98,9 +98,16 @@ mixin _OptionalCunnyRendering on base.PlayerController {
   @override
   void upscalingPlaybackOpened() {
     _mediaOpen = true;
-    if (currentState.useExoPlayer &&
-        ref.read(playerSettingsProvider).asData?.value.upscalingEngine ==
-            UpscalingEngine.cunny) {
+    if (currentState.useExoPlayer) {
+      final engine = ref
+          .read(playerSettingsProvider)
+          .asData
+          ?.value
+          .upscalingEngine;
+      if (engine != UpscalingEngine.cunny &&
+          engine != UpscalingEngine.cunnyDs) {
+        return;
+      }
       // AVPlayer/ExoPlayer own this stream. No shader path is available and
       // no CuNNy model/observer should be created just to report that fact.
       _report(CunnyPlaybackStatus.unsupported);
@@ -139,7 +146,11 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     }
   }
 
-  Future<void> _applyCunny(CunnyPreset preset, bool Function() live) async {
+  Future<void> _applyCunny(
+    CunnyPreset preset,
+    bool Function() live, {
+    required bool ds,
+  }) async {
     final platform = player.platform;
     if (platform is! NativePlayer || currentState.useExoPlayer) {
       await _releaseCunny();
@@ -157,7 +168,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     });
     _playingSubscription ??= owner.stream.playing.distinct().listen((playing) {
       if (playing &&
-          _status != CunnyPlaybackStatus.active &&
+          !_status.isProcessing &&
           _status != CunnyPlaybackStatus.checking &&
           _mediaOpen &&
           !isDisposed &&
@@ -182,14 +193,20 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       displayHeight: params.dh,
       rotation: params.rotate,
       viewport: viewport,
+      ds: ds,
     );
-    final key = (params: params, target: target, preset: preset);
+    final nativeSize = ds && target == src;
+    final activeStatus = nativeSize
+        ? CunnyPlaybackStatus.activeNativeSize
+        : CunnyPlaybackStatus.active;
+    final key = (params: params, target: target, preset: preset, ds: ds);
     final previous = _cunny;
     if (!_hidden &&
         !owner.state.completed &&
         previous != null &&
         previous.active &&
         identical(platform, previous.platform) &&
+        view == previous.surface &&
         previous.key == key)
       return;
 
@@ -198,11 +215,11 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         previous != null &&
         previous.active &&
         previous.mpv != null &&
-        previous.resized &&
         identical(platform, previous.platform) &&
+        view == previous.surface &&
         previous.key.params == params &&
         previous.key.target == target &&
-        previous.key.preset != preset) {
+        (previous.key.preset != preset || previous.key.ds != ds)) {
       // A quality change at the same size only changes the shader slot. In
       // particular, don't rebind Android's SurfaceProducer twice (its plugin
       // restores playback position on a WID change) just to select a model.
@@ -218,6 +235,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               getProperty: platform.getProperty,
               setProperty: platform.setProperty,
               preset: preset,
+              ds: ds,
+              nativeSize: nativeSize,
               isCurrent: live,
             ) &&
             live();
@@ -225,9 +244,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         if (!previous.active || !live()) await _releaseCunny();
         if (live())
           _report(
-            previous.active
-                ? CunnyPlaybackStatus.active
-                : CunnyPlaybackStatus.unsupported,
+            previous.active ? activeStatus : CunnyPlaybackStatus.unsupported,
           );
       }
       return;
@@ -248,10 +265,12 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     if (!live()) return;
     if (_hidden ||
         owner.state.completed ||
-        params.w == null ||
-        params.h == null ||
+        src.width <= 0 ||
+        src.height <= 0 ||
         view == null ||
-        viewport == null) {
+        viewport == null ||
+        viewport.width <= 0 ||
+        viewport.height <= 0) {
       _report(
         (_hidden || owner.state.completed)
             ? CunnyPlaybackStatus.inactive
@@ -307,7 +326,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         if (metal == null) return;
         final handle = await platform.handle;
         if (!live() || handle <= 0) return;
-        final model = await resolveCunnyMetalModel(preset);
+        final model = await resolveCunnyMetalModel(preset, ds: ds);
         if (model == null || !live()) return;
         lease.metal = metal;
         lease.handle = handle;
@@ -320,23 +339,29 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           outputHeight: target.height,
           matrix: matrix!,
           range: range,
+          nativeResolutionDS: nativeSize,
         );
       } else {
         // Android's entry point may rebind the Surface/seek; never use it on
         // live/non-seekable playback. Unsupported renderers stay unchanged.
-        if (Platform.isAndroid) {
+        if (!nativeSize && Platform.isAndroid) {
           if (currentState.isLive ||
               (await platform.getProperty('seekable')).trim() != 'yes')
             return;
           if (!live()) return;
         }
-        lease.resized = true;
-        await view.resize(target, src);
-        if (!live()) return;
+        // DS at source resolution writes the original luma grid; the renderer
+        // presents it through the ordinary stock surface, including downscale.
+        // Never rebind a live Android surface just to restore a 1:1 frame.
+        if (!nativeSize) {
+          lease.resized = true;
+          await view.resize(target, src);
+          if (!live()) return;
+        }
         // The Android plugin rebinds its SurfaceProducer asynchronously. A
         // new WID briefly sets vo=null; don't reject capable hardware (or
         // admit a different target) using the transient old VO.
-        if (Platform.isAndroid) {
+        if (!nativeSize && Platform.isAndroid) {
           var drawableReady = false;
           for (var attempt = 0; attempt < 20 && live(); attempt++) {
             final vo = (await platform.getProperty('current-vo')).trim();
@@ -364,6 +389,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           getProperty: platform.getProperty,
           setProperty: platform.setProperty,
           preset: preset,
+          ds: ds,
+          nativeSize: nativeSize,
           isCurrent: live,
         );
       }
@@ -374,11 +401,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         await lease.clear();
       }
       if (live())
-        _report(
-          lease.active
-              ? CunnyPlaybackStatus.active
-              : CunnyPlaybackStatus.unsupported,
-        );
+        _report(lease.active ? activeStatus : CunnyPlaybackStatus.unsupported);
     }
   }
 }
@@ -388,7 +411,7 @@ class _CunnyLease {
   final NativePlayer platform;
   final CunnySurface surface;
   final CunnySize source;
-  ({VideoParams params, CunnySize? target, CunnyPreset preset}) key;
+  ({VideoParams params, CunnySize? target, CunnyPreset preset, bool ds}) key;
   bool active = false;
   bool retired = false;
   bool resized = false;

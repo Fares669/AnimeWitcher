@@ -35,6 +35,32 @@ void main() {
       ));
     },
   );
+  test('DS restores the source grid when regular upscaling is not needed', () {
+    const src = (width: 1920, height: 1080);
+    CunnySize? route(int w, int h, {bool ds = true, int? rotation = 0}) =>
+        cunnyTarget(
+          decoded: src,
+          displayWidth: src.width,
+          displayHeight: src.height,
+          rotation: rotation,
+          viewport: (width: w, height: h, cover: false),
+          ds: ds,
+        );
+    for (final (w, h) in [
+      (1920, 1080),
+      (1280, 720),
+      (2560, 1080), // pillarboxing: fitted size remains 1080p
+      (2496, 1404), // 1.3x exactly, standard shader would be bypassed
+    ]) {
+      expect(route(w, h), src);
+      expect(route(w, h, ds: false), isNull);
+    }
+    expect(route(2560, 1440), (width: 2560, height: 1440));
+    expect(route(4096, 2304), (width: 3840, height: 2160));
+    expect(route(1920, 0), isNull);
+    expect(route(1920, 1080, rotation: null), isNull);
+    expect(route(1920, 1080, rotation: 90), isNull);
+  });
   test(
     'unknown, rotated or anamorphic input leaves the standard renderer alone',
     () {

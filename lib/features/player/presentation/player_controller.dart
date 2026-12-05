@@ -56,6 +56,8 @@ class PlayerController extends base.PlayerController
     return previous.upscalingEngine != next.upscalingEngine ||
         (next.upscalingEngine == UpscalingEngine.cunny &&
             previous.cunnyPreset != next.cunnyPreset) ||
+        (next.upscalingEngine == UpscalingEngine.cunnyDs &&
+            previous.cunnyDsPreset != next.cunnyDsPreset) ||
         previous.anime4kEnabled != next.anime4kEnabled ||
         previous.anime4kMode != next.anime4kMode ||
         previous.anime4kQuality != next.anime4kQuality ||
@@ -183,9 +185,16 @@ class PlayerController extends base.PlayerController
       try {
         final settings = await _readAnime4kSettingsReady();
         if (!live()) return;
-        if (settings?.upscalingEngine == UpscalingEngine.cunny) {
-          await _applyCunny(settings!.cunnyPreset, live);
-          return;
+        if (settings != null) {
+          final ds = settings.upscalingEngine == UpscalingEngine.cunnyDs;
+          if (ds || settings.upscalingEngine == UpscalingEngine.cunny) {
+            await _applyCunny(
+              ds ? settings.cunnyDsPreset : settings.cunnyPreset,
+              live,
+              ds: ds,
+            );
+            return;
+          }
         }
         _stopCunnyObservations();
         if (_cunny != null) await _releaseCunny();

@@ -6,6 +6,7 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
   int installs = 0;
   int releases = 0;
   bool supports = true;
+  final routes = <({CunnyPreset preset, bool ds, bool nativeSize})>[];
   Completer<void>? wait;
   final entered = Completer<void>();
   @override
@@ -13,14 +14,21 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
     required Future<String> Function(String) getProperty,
     required Future<void> Function(String, String) setProperty,
     required CunnyPreset preset,
+    bool ds = false,
+    bool nativeSize = false,
     required bool Function() isCurrent,
     media.NativePlayer? nativePlatform,
   }) async {
     installs++;
+    routes.add((preset: preset, ds: ds, nativeSize: nativeSize));
     if (!entered.isCompleted) entered.complete();
     await wait?.future;
     if (!isCurrent() || !supports) return false;
-    await setProperty('glsl-shaders', 'fixture-CuNNy-${preset.name}.glsl');
+    final suffix = ds ? (nativeSize ? '-DS-native' : '-DS') : '';
+    await setProperty(
+      'glsl-shaders',
+      'fixture-CuNNy-${preset.name}$suffix.glsl',
+    );
     return true;
   }
 
@@ -62,11 +70,12 @@ void _registerCunnyCases({
   open({
     required bool local,
     required CunnyViewport Function() viewport,
+    media.VideoParams source = format,
   }) async {
     final p = player();
     final mpv = _ShaderProbeNative()..renderer.complete();
     p.native = mpv;
-    p.value = p.value.copyWith(videoParams: format);
+    p.value = p.value.copyWith(videoParams: source);
     final ctrl = container().read(enhanced.playerControllerProvider.notifier);
     final prefs =
         container().read(playerSettingsProvider.notifier) as _Settings;
@@ -142,6 +151,162 @@ void _registerCunnyCases({
       },
     );
   }
+
+  for (final local in [false, true]) {
+    test(
+      'CuNNy DS restores 1080p at 1080p on ${local ? 'downloaded' : 'streaming'} playback; SOFT still bypasses',
+      () async {
+        const fhd = media.VideoParams(
+          w: 1920,
+          h: 1080,
+          dw: 1920,
+          dh: 1080,
+          rotate: 0,
+          pixelformat: 'yuv420p',
+          gamma: 'bt.1886',
+          colormatrix: 'bt.709',
+          colorlevels: 'tv',
+        );
+        var width = 1920, height = 1080;
+        final f = await open(
+          local: local,
+          viewport: () => (width: width, height: height, cover: false),
+          source: fhd,
+        );
+        final driver = gpu();
+        f.prefs.selectEngine(UpscalingEngine.cunny, CunnyPreset.quality);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.notNeeded);
+        expect(driver.installs, 0);
+        f.prefs.selectEngine(UpscalingEngine.cunnyDs, CunnyPreset.balanced);
+        await f.ctrl.applyAnime4kShaders();
+        expect(
+          f.ctrl.cunnyPlaybackStatus.value,
+          CunnyPlaybackStatus.activeNativeSize,
+        );
+        expect(driver.routes.single, (
+          preset: CunnyPreset.balanced,
+          ds: true,
+          nativeSize: true,
+        ));
+        expect(
+          f.sizes,
+          isEmpty,
+          reason: 'native restoration must not resize/rebind the surface',
+        );
+        expect(
+          f.mpv.shaderWrites.last,
+          'fixture-CuNNy-balanced-DS-native.glsl',
+        );
+
+        // Seek and repeated visibility/parameter/reapply events must not rebuild
+        // the same native-resolution computation on a stationary video.
+        await f.ctrl.seekTo(const Duration(seconds: 9));
+        player().formats.add(fhd);
+        await f.ctrl.applyAnime4kShaders();
+        expect(driver.installs, 1);
+
+        width = 2560;
+        height = 1440;
+        f.ctrl.upscalingViewportChanged(player());
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.active);
+        expect(driver.routes.last, (
+          preset: CunnyPreset.balanced,
+          ds: true,
+          nativeSize: false,
+        ));
+        expect(f.sizes, [(width: 2560, height: 1440)]);
+        final resized = f.sizes.length;
+        // Same preset string is not the same shader. Retain the drawable but
+        // replace one shader slot when changing families (or DS preset).
+        f.prefs.selectEngine(UpscalingEngine.cunny, CunnyPreset.balanced);
+        await f.ctrl.applyAnime4kShaders();
+        expect(driver.routes.last, (
+          preset: CunnyPreset.balanced,
+          ds: false,
+          nativeSize: false,
+        ));
+        expect(f.mpv.shaderWrites.last, 'fixture-CuNNy-balanced.glsl');
+        f.prefs.selectEngine(UpscalingEngine.cunnyDs, CunnyPreset.performance);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.mpv.shaderWrites.last, 'fixture-CuNNy-performance-DS.glsl');
+        expect(f.sizes.length, resized);
+
+        width = 960;
+        height = 540;
+        f.ctrl.upscalingViewportChanged(player());
+        await f.ctrl.applyAnime4kShaders();
+        expect(
+          f.ctrl.cunnyPlaybackStatus.value,
+          CunnyPlaybackStatus.activeNativeSize,
+        );
+        expect(f.sizes, [(width: 2560, height: 1440), null]);
+        f.ctrl.setUpscalingHidden(player(), true);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.inactive);
+        expect(f.mpv.shaderWrites.last, '');
+        f.ctrl.setUpscalingHidden(player(), false);
+        await f.ctrl.applyAnime4kShaders();
+        expect(
+          f.ctrl.cunnyPlaybackStatus.value,
+          CunnyPlaybackStatus.activeNativeSize,
+        );
+        f.prefs.selectEngine(UpscalingEngine.off);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.mpv.shaderWrites.last, '');
+        expect(f.sizes.length, 2);
+        expect(player().formats.hasListener, isFalse);
+        expect(player().opened, hasLength(1));
+      },
+    );
+  }
+
+  test('CuNNy DS native admission respects HDR, unsupported backend and Off during probing', () async {
+    final f = await open(
+      local: true,
+      viewport: () => (width: 640, height: 480, cover: false),
+    );
+    final p = player(), driver = gpu();
+    const hdr = media.VideoParams(
+      w: 640,
+      h: 480,
+      dw: 640,
+      dh: 480,
+      rotate: 0,
+      gamma: 'pq',
+      colormatrix: 'bt.2020',
+    );
+    p.value = p.value.copyWith(videoParams: hdr);
+    f.prefs.selectEngine(UpscalingEngine.cunnyDs);
+    await f.ctrl.applyAnime4kShaders();
+    expect(driver.installs, 0);
+    expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.unsupported);
+    driver.supports = false;
+    p.value = p.value.copyWith(videoParams: format);
+    p.formats.add(format);
+    await flush();
+    expect(driver.installs, 1);
+    expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.unsupported);
+    expect(f.mpv.shaderWrites.last, '');
+
+    driver.supports = true;
+    final wait = driver.wait = Completer<void>();
+    final probe = f.ctrl.applyAnime4kShaders();
+    await flush();
+    expect(driver.installs, 2);
+    expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.checking);
+    f.prefs.selectEngine(UpscalingEngine.off);
+    final off = f.ctrl.applyAnime4kShaders();
+    wait.complete();
+    await Future.wait([probe, off]);
+    expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.inactive);
+    expect(
+      f.mpv.shaderWrites.where((s) => s.startsWith('fixture-CuNNy')),
+      isEmpty,
+    );
+    expect(f.sizes, isEmpty);
+  });
 
   test(
     'CuNNy retires the old shader before a different source can open',

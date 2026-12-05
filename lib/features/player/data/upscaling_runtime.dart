@@ -1,7 +1,16 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-enum CunnyPlaybackStatus { inactive, checking, active, notNeeded, unsupported }
+enum CunnyPlaybackStatus {
+  inactive,
+  checking,
+  active,
+  activeNativeSize,
+  notNeeded,
+  unsupported;
+
+  bool get isProcessing => this == active || this == activeNativeSize;
+}
 
 typedef CunnySize = ({int width, int height});
 typedef CunnyViewport = ({int width, int height, bool cover});
@@ -16,13 +25,17 @@ typedef CunnySurface = ({
 
 /// Preserve DAR; a 2x model has no reason to allocate more than a 2x target.
 /// Leave rotation/non-square SAR to the standard player rather than warping
-/// the model lattice. Both axes must pass the upstream strict 1.3x predicate.
+/// the model lattice. Both axes must pass the strict 1.3x predicate for a
+/// regular 2x inference. Only the opt-in DS restoration can otherwise process
+/// the decoded grid and hand it back at source resolution (including downscale
+/// and near-1x viewports). Missing geometry is *never* treated as a 1x request.
 CunnySize? cunnyTarget({
   required CunnySize decoded,
   required int? displayWidth,
   required int? displayHeight,
   required int? rotation,
   required CunnyViewport? viewport,
+  bool ds = false,
 }) {
   final (width: w, height: h) = decoded;
   if (viewport == null ||
@@ -42,7 +55,9 @@ CunnySize? cunnyTarget({
   );
   final outW = (w * scale).round();
   final outH = (h * scale).round();
-  if (outW * 10 <= w * 13 || outH * 10 <= h * 13) return null;
+  if (outW * 10 <= w * 13 || outH * 10 <= h * 13) {
+    return ds ? decoded : null;
+  }
   return (width: outW, height: outH);
 }
 
