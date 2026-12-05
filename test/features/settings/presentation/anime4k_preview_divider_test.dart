@@ -33,7 +33,7 @@ final class _Storage extends MemoryStorageService {
 
 final _preview = find.byType(Anime4kSamplePreview);
 final _tile = find.byWidgetPredicate(
-  (widget) => widget is SettingsTile && widget.title == 'Anime4K',
+  (widget) => widget is SettingsTile && widget.key == const ValueKey('video-upscaling-settings'),
 );
 final _surface = find.descendant(
   of: _preview,
@@ -52,11 +52,23 @@ final _images = find.descendant(of: _preview, matching: find.byType(Image));
 final _painted = find.descendant(of: _preview, matching: find.byType(RawImage));
 
 Future<void> _open(WidgetTester tester) async {
-  final title = find.descendant(of: _tile, matching: find.text('Anime4K'));
+  final title = find.descendant(of: _tile, matching: find.text('تكبير الفيديو'));
   await Scrollable.ensureVisible(tester.element(title), alignment: 0.5);
   await tester.pump();
   expect(title.hitTestable(), findsOneWidget);
   await tester.tap(title);
+  await tester.pumpAndSettle();
+  final engine = find.byKey(const ValueKey('upscaling-engine-anime4k'));
+  if (!tester.widget<ChoiceChip>(engine).selected) {
+    await tester.ensureVisible(engine);
+    await tester.tap(engine);
+    await tester.pumpAndSettle();
+  }
+  final previewLocal = find.byKey(const ValueKey('preview-local-anime4k'));
+  await tester.ensureVisible(previewLocal);
+  await tester.pumpAndSettle();
+  await tester.tap(previewLocal);
+  await tester.pump(); // _assertVisiblePreview waits for real file IO and decode.
   await pumpUntil(
     tester,
     () =>

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -50,6 +51,21 @@ class _Settings extends PlayerSettingsNotifier {
         seekDuration: seekDuration,
       ),
     );
+  }
+
+  @override
+  Future<void> setUpscalingEngine(UpscalingEngine engine) async {
+    state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine));
+  }
+
+  @override
+  Future<void> setCunnyPreset(CunnyPreset value) async {
+    state = AsyncData(state.requireValue.copyWith(cunnyPreset: value));
+  }
+
+  @override
+  Future<void> setCunnyDsPreset(CunnyPreset value) async {
+    state = AsyncData(state.requireValue.copyWith(cunnyDsPreset: value));
   }
 
   @override
@@ -587,6 +603,56 @@ void main() {
     }
   });
 
+
+  testWidgets('landscape player changes DS and SOFT inline without touching the other preset', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(844, 390));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    try {
+      await _mount(tester, player, _Controller());
+      await tester.tapAt(const Offset(160, 154));
+      await tester.pumpAndSettle();
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      final prefs = ProviderScope.containerOf(tester.element(controls));
+      final settings = prefs.read(playerSettingsProvider.notifier);
+      await settings.setUpscalingEngine(UpscalingEngine.cunnyDs);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('playerSettingsButton')));
+      await tester.pumpAndSettle();
+      final picker = find.byType(PlayerSettingsPanel);
+      final option = find.descendant(of: picker, matching: find.text('أقصى جودة'));
+      await tester.ensureVisible(option);
+      expect(option.hitTestable(), findsOneWidget);
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(prefs.read(playerSettingsProvider).requireValue.cunnyDsPreset,
+          CunnyPreset.ultraQuality);
+      expect(prefs.read(playerSettingsProvider).requireValue.cunnyPreset,
+          CunnyPreset.ultraPerformance);
+      await settings.setUpscalingEngine(UpscalingEngine.cunny);
+      await tester.pumpAndSettle();
+      final balanced = find.descendant(of: picker, matching: find.text('متوازن'));
+      await tester.ensureVisible(balanced);
+      await tester.tap(balanced);
+      await tester.pumpAndSettle();
+      expect(prefs.read(playerSettingsProvider).requireValue.cunnyPreset,
+          CunnyPreset.balanced);
+      final off = find.descendant(of: picker, matching: find.text('إيقاف'));
+      await tester.ensureVisible(off);
+      await tester.tap(off);
+      await tester.pumpAndSettle();
+      final saved = prefs.read(playerSettingsProvider).requireValue;
+      expect(saved.upscalingEngine, UpscalingEngine.off);
+      expect(saved.cunnyDsPreset, CunnyPreset.ultraQuality);
+      expect(saved.cunnyPreset, CunnyPreset.balanced);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
 
   testWidgets('TV upscaling is remote reachable without widening transport', (
     tester,

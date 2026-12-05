@@ -2512,23 +2512,41 @@ abstract class AppLocalizations {
   /// **'أقصى جودة'**
   String get cunnyUltraQuality;
 
-  /// No description provided for @cunnyPresetHint.
+  /// No description provided for @cunnyDsHint.
   ///
   /// In ar, this message translates to:
-  /// **'هذه إعدادات تجريبية. يختلف أثرها على الصورة والبطارية باختلاف الجهاز.'**
-  String get cunnyPresetHint;
+  /// **'يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.'**
+  String get cunnyDsHint;
+
+  /// No description provided for @cunnySoftHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.'**
+  String get cunnySoftHint;
+
+  /// No description provided for @cunnyDsStatusNative.
+  ///
+  /// In ar, this message translates to:
+  /// **'CuNNy DS نشط بالدقة الأصلية، دون تكبير.'**
+  String get cunnyDsStatusNative;
+
+  /// No description provided for @previewLocalAnime4k.
+  ///
+  /// In ar, this message translates to:
+  /// **'معاينة شيدرات Anime4K المحلية'**
+  String get previewLocalAnime4k;
+
+  /// No description provided for @previewMissingAnime4k.
+  ///
+  /// In ar, this message translates to:
+  /// **'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.'**
+  String get previewMissingAnime4k;
 
   /// No description provided for @upscalingPreview.
   ///
   /// In ar, this message translates to:
   /// **'مقارنة الصورة'**
   String get upscalingPreview;
-
-  /// No description provided for @cunnyPreviewCaption.
-  ///
-  /// In ar, this message translates to:
-  /// **'لقطة مرسومة للاختبار، كُبّرت من 480p إلى 720p. اختر طريقة التكبير على اليسار وقارنها بنتيجة CuNNy veryfast SOFT على اليمين. هذه ليست معاينة للحلقة الحالية أو قياسًا لأداء جهازك.'**
-  String get cunnyPreviewCaption;
 
   /// No description provided for @upscalingOriginal.
   ///
@@ -2541,18 +2559,6 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'نسبة الصورة الأصلية'**
   String get cunnyPreviewSlider;
-
-  /// No description provided for @upscalingSetupAnime4k.
-  ///
-  /// In ar, this message translates to:
-  /// **'إعدادات Anime4K'**
-  String get upscalingSetupAnime4k;
-
-  /// No description provided for @upscalingAnime4kNeedsShaders.
-  ///
-  /// In ar, this message translates to:
-  /// **'يحتاج Anime4K إلى ملفات الشيدرات. افتح إعداداته لتنزيلها أو لاختيار مجلدها.'**
-  String get upscalingAnime4kNeedsShaders;
 
   /// No description provided for @upscalingSaveFailed.
   ///

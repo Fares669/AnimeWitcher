@@ -1190,6 +1190,11 @@ class AnimeWitcherPlayerControlsState
           upscalingEngine: settings.upscalingEngine,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
+          cunnyPreset: switch (settings.upscalingEngine) {
+            UpscalingEngine.cunny => settings.cunnyPreset,
+            UpscalingEngine.cunnyDs => settings.cunnyDsPreset,
+            _ => null,
+          },
           showResize: settings.showResize,
           showPlaybackSpeed: settings.showPlaybackSpeed,
         );
@@ -1204,10 +1209,35 @@ class AnimeWitcherPlayerControlsState
           showUpscaling &&
           playerSettings.upscalingEngine == UpscalingEngine.anime4k &&
           _anime4kSupported(),
+      cunnyPreset: showUpscaling ? playerSettings.cunnyPreset : null,
+      onCunnyPreset: (preset) async {
+        final selected = playerSettings.upscalingEngine;
+        final notifier = ref.read(playerSettingsProvider.notifier);
+        try {
+          if (preset == null) {
+            await notifier.setUpscalingEngine(UpscalingEngine.off);
+          } else if (selected == UpscalingEngine.cunnyDs) {
+            await notifier.setCunnyDsPreset(preset);
+          } else if (selected == UpscalingEngine.cunny) {
+            await notifier.setCunnyPreset(preset);
+          }
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              SnackBar(content: Text(l10n.upscalingSaveFailed)),
+            );
+          }
+        }
+      },
       anime4kMode: playerSettings.anime4kMode,
       onAnime4kMode: (mode) async {
-        await ref.read(playerSettingsProvider.notifier).setAnime4kMode(mode);
-        await ref.read(playerControllerProvider.notifier).applyAnime4kShaders();
+        final notifier = ref.read(playerSettingsProvider.notifier);
+        if (mode == Anime4kMode.off) {
+          await notifier.setUpscalingEngine(UpscalingEngine.off);
+        } else {
+          await notifier.setAnime4kMode(mode);
+        }
+        // The controller listens to these writes for all three engines.
       },
       showResize: playerSettings.showResize,
       resizeIndex: _resizeMode,
@@ -1412,6 +1442,8 @@ class AnimeWitcherPlayerControlsState
         playbackStatus: ref
             .read(playerControllerProvider.notifier)
             .cunnyPlaybackStatus,
+        onAnime4kShadersReplaced: () =>
+            ref.read(playerControllerProvider.notifier).applyAnime4kShaders(),
       );
     } finally {
       _upscalingDialogOpen = false;
@@ -1870,14 +1902,20 @@ class AnimeWitcherPlayerControlsState
                   ),
                   Positioned(
                     right: 20,
+                    top: 8,
                     // Above the bar: a phone's bar is much shorter.
                     bottom: MediaQuery.sizeOf(context).shortestSide < 600
                         ? 92
                         : HotstarPlayerStyle.bottomChromeHeight + 8,
-                    child: _buildSettingsPanel(
-                      supportsPlaybackSpeed: supportsPlaybackSpeed,
-                      playbackSpeed: playbackSpeed,
-                      maxPlaybackSpeed: maxPlaybackSpeed,
+                    child: Align(
+                      alignment: Alignment.bottomRight,
+                      child: SingleChildScrollView(
+                        child: _buildSettingsPanel(
+                          supportsPlaybackSpeed: supportsPlaybackSpeed,
+                          playbackSpeed: playbackSpeed,
+                          maxPlaybackSpeed: maxPlaybackSpeed,
+                        ),
+                      ),
                     ),
                   ),
                 ],

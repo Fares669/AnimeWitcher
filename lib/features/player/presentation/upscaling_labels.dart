@@ -1,0 +1,21 @@
+import '../../../l10n/generated/app_localizations.dart';
+import '../data/upscaling_preferences.dart';
+
+extension UpscalingEngineLabel on UpscalingEngine {
+  String label(AppLocalizations strings) => switch (this) {
+    UpscalingEngine.off => strings.off,
+    UpscalingEngine.anime4k => 'Anime4K',
+    UpscalingEngine.cunny => 'CuNNy SOFT',
+    UpscalingEngine.cunnyDs => 'CuNNy DS',
+  };
+}
+
+extension CunnyPresetLabel on CunnyPreset {
+  String label(AppLocalizations strings) => switch (this) {
+    CunnyPreset.ultraPerformance => strings.cunnyUltraPerformance,
+    CunnyPreset.performance => strings.cunnyPerformance,
+    CunnyPreset.balanced => strings.cunnyBalanced,
+    CunnyPreset.quality => strings.cunnyQuality,
+    CunnyPreset.ultraQuality => strings.cunnyUltraQuality,
+  };
+}

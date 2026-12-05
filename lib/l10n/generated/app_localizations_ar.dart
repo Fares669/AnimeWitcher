@@ -1321,28 +1321,31 @@ class AppLocalizationsAr extends AppLocalizations {
   String get cunnyUltraQuality => 'أقصى جودة';
 
   @override
-  String get cunnyPresetHint =>
-      'هذه إعدادات تجريبية. يختلف أثرها على الصورة والبطارية باختلاف الجهاز.';
+  String get cunnyDsHint =>
+      'يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.';
+
+  @override
+  String get cunnySoftHint =>
+      'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.';
+
+  @override
+  String get cunnyDsStatusNative => 'CuNNy DS نشط بالدقة الأصلية، دون تكبير.';
+
+  @override
+  String get previewLocalAnime4k => 'معاينة شيدرات Anime4K المحلية';
+
+  @override
+  String get previewMissingAnime4k =>
+      'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.';
 
   @override
   String get upscalingPreview => 'مقارنة الصورة';
-
-  @override
-  String get cunnyPreviewCaption =>
-      'لقطة مرسومة للاختبار، كُبّرت من 480p إلى 720p. اختر طريقة التكبير على اليسار وقارنها بنتيجة CuNNy veryfast SOFT على اليمين. هذه ليست معاينة للحلقة الحالية أو قياسًا لأداء جهازك.';
 
   @override
   String get upscalingOriginal => 'بدون تحسين';
 
   @override
   String get cunnyPreviewSlider => 'نسبة الصورة الأصلية';
-
-  @override
-  String get upscalingSetupAnime4k => 'إعدادات Anime4K';
-
-  @override
-  String get upscalingAnime4kNeedsShaders =>
-      'يحتاج Anime4K إلى ملفات الشيدرات. افتح إعداداته لتنزيلها أو لاختيار مجلدها.';
 
   @override
   String get upscalingSaveFailed => 'تعذّر حفظ الإعداد. حاول مرة أخرى.';

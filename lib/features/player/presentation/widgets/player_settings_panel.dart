@@ -5,7 +5,9 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 
+import '../../data/upscaling_preferences.dart';
 import '../playback_settings_speed_labels.dart';
+import '../upscaling_labels.dart';
 
 /// The desktop player's settings panel: one ⚙ button opens it above the
 /// bar, and the picture and speed choices live in it as tabs instead of as a
@@ -28,12 +30,18 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.speed,
     required this.maxSpeed,
     required this.onSpeed,
+    this.cunnyPreset,
+    this.onCunnyPreset,
     this.upscalingLabel,
     this.onOpenUpscaling,
     this.qualityLabel,
     this.loadQualityChoices,
   });
 
+  /// Null hides this row; selecting null from a visible row disables
+  /// processing without overwriting either family's saved preset.
+  final CunnyPreset? cunnyPreset;
+  final ValueChanged<CunnyPreset?>? onCunnyPreset;
   final String? upscalingLabel;
   final VoidCallback? onOpenUpscaling;
 
@@ -195,7 +203,8 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     if (widget.showAnime4k ||
         widget.showResize ||
         widget.qualityLabel != null ||
-        widget.onOpenUpscaling != null)
+        widget.onOpenUpscaling != null ||
+        widget.cunnyPreset != null)
       _Tab.picture,
     if (widget.showSpeed) _Tab.speed,
   ];
@@ -295,6 +304,23 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                                 : mode.label,
                             accent: accent,
                             onSelected: widget.onAnime4kMode,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (widget.cunnyPreset case final preset?) ...[
+                          _RowLabel(AppLocalizations.of(context)!.cunnyPreset),
+                          _Chips<CunnyPreset?>(
+                            values: const [...CunnyPreset.values, null],
+                            selected: preset,
+                            label: (option) =>
+                                option?.label(AppLocalizations.of(context)!) ??
+                                AppLocalizations.of(context)!.off,
+                            accent: accent,
+                            onSelected: (option) {
+                              if (option != preset) {
+                                widget.onCunnyPreset?.call(option);
+                              }
+                            },
                           ),
                           const SizedBox(height: 12),
                         ],

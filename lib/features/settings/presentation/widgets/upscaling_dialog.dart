@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,41 +8,40 @@ import '../../../player/data/anime4k.dart';
 import '../../../player/data/cunny_model_profiles.dart';
 import '../../../player/data/upscaling_preferences.dart';
 import '../../../player/data/upscaling_runtime.dart';
+import '../../../player/presentation/upscaling_labels.dart';
+import '../../../player/presentation/widgets/anime4k_sample_preview.dart';
 import '../player_settings_provider.dart';
 import 'anime4k_dialog.dart';
+import 'upscaling_comparison.dart';
 
-extension UpscalingEngineLabel on UpscalingEngine {
-  String label(AppLocalizations strings) => switch (this) {
-    UpscalingEngine.off => strings.off,
-    UpscalingEngine.anime4k => 'Anime4K',
-    UpscalingEngine.cunny => 'CuNNy',
-  };
-}
+export '../../../player/presentation/upscaling_labels.dart';
+export 'upscaling_comparison.dart';
 
-extension CunnyPresetLabel on CunnyPreset {
-  String label(AppLocalizations strings) => switch (this) {
-    CunnyPreset.ultraPerformance => strings.cunnyUltraPerformance,
-    CunnyPreset.performance => strings.cunnyPerformance,
-    CunnyPreset.balanced => strings.cunnyBalanced,
-    CunnyPreset.quality => strings.cunnyQuality,
-    CunnyPreset.ultraQuality => strings.cunnyUltraQuality,
-  };
-}
-
-/// Called from both the app settings and the active player. Do not blur the
-/// live video, open a second player, or touch a GPU backend to draw this menu.
+/// One home for all enhancement settings. Playback status and the optional
+/// refresh callback belong to the existing player, never a new renderer.
 Future<void> showUpscalingSettings(
   BuildContext context, {
   ValueListenable<CunnyPlaybackStatus>? playbackStatus,
+  Future<void> Function()? onAnime4kShadersReplaced,
 }) => showDialog<void>(
   context: context,
-  builder: (_) => UpscalingSettingsDialog(playbackStatus: playbackStatus),
+  builder: (_) => UpscalingSettingsDialog(
+    playbackStatus: playbackStatus,
+    onAnime4kShadersReplaced: onAnime4kShadersReplaced,
+  ),
 );
 
+enum _Preview { hidden, comparison, customShader }
+
 class UpscalingSettingsDialog extends ConsumerStatefulWidget {
-  const UpscalingSettingsDialog({super.key, this.playbackStatus});
+  const UpscalingSettingsDialog({
+    super.key,
+    this.playbackStatus,
+    this.onAnime4kShadersReplaced,
+  });
 
   final ValueListenable<CunnyPlaybackStatus>? playbackStatus;
+  final Future<void> Function()? onAnime4kShadersReplaced;
 
   @override
   ConsumerState<UpscalingSettingsDialog> createState() =>
@@ -55,6 +52,17 @@ class _UpscalingSettingsDialogState
     extends ConsumerState<UpscalingSettingsDialog> {
   bool _saving = false;
   bool _saveFailed = false;
+  late _Preview _preview;
+
+  @override
+  void initState() {
+    super.initState();
+    // In the player the quick controls take priority, and no preview image
+    // should decode unless requested. Settings opens directly to comparison.
+    _preview = widget.playbackStatus == null
+        ? _Preview.comparison
+        : _Preview.hidden;
+  }
 
   Future<void> _save(
     Future<void> Function(PlayerSettingsNotifier) write,
@@ -79,10 +87,14 @@ class _UpscalingSettingsDialogState
     final settings = ref.watch(playerSettingsProvider);
     final current = settings.asData?.value;
     final theme = Theme.of(context);
+    final engine = current?.upscalingEngine ?? UpscalingEngine.off;
+    final ds = engine == UpscalingEngine.cunnyDs;
+    final preset = ds ? current?.cunnyDsPreset : current?.cunnyPreset;
     return AlertDialog(
       title: Text(strings.upscalingEngine),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       content: SizedBox(
-        width: 380,
+        width: 430,
         child: SingleChildScrollView(
           child: current == null
               ? settings.hasError
@@ -111,6 +123,9 @@ class _UpscalingSettingsDialogState
                                 : (_) {
                                     if (engine == current.upscalingEngine)
                                       return;
+                                    if (_preview == _Preview.customShader) {
+                                      _preview = _Preview.comparison;
+                                    }
                                     _save((notifier) async {
                                       await notifier.setUpscalingEngine(engine);
                                       // Selecting Anime4K explicitly should produce
@@ -128,19 +143,7 @@ class _UpscalingSettingsDialogState
                           ),
                       ],
                     ),
-                    if (current.upscalingEngine == UpscalingEngine.anime4k) ...[
-                      if (current.anime4kShaderDirectory.trim().isEmpty)
-                        Text(
-                          strings.upscalingAnime4kNeedsShaders,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      TextButton.icon(
-                        icon: const Icon(Icons.tune),
-                        label: Text(strings.upscalingSetupAnime4k),
-                        onPressed: () => showAnime4kDialog(context, ref),
-                      ),
-                    ],
-                    if (current.upscalingEngine == UpscalingEngine.cunny) ...[
+                    if (engine.isCunny) ...[
                       if (widget.playbackStatus case final status?)
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
@@ -153,6 +156,8 @@ class _UpscalingSettingsDialogState
                                 strings.cunnyStatusChecking,
                               CunnyPlaybackStatus.active =>
                                 strings.cunnyStatusActive,
+                              CunnyPlaybackStatus.activeNativeSize =>
+                                strings.cunnyDsStatusNative,
                               CunnyPlaybackStatus.notNeeded =>
                                 strings.cunnyStatusNotNeeded,
                               CunnyPlaybackStatus.unsupported =>
@@ -170,18 +175,21 @@ class _UpscalingSettingsDialogState
                         spacing: 8,
                         runSpacing: 4,
                         children: [
-                          for (final preset in CunnyPreset.values)
+                          for (final option in CunnyPreset.values)
                             ChoiceChip(
-                              key: ValueKey('cunny-preset-${preset.name}'),
-                              label: Text(preset.label(strings)),
-                              selected: current.cunnyPreset == preset,
+                              key: ValueKey('cunny-preset-${option.name}'),
+                              label: Text(option.label(strings)),
+                              selected: preset == option,
                               onSelected: _saving
                                   ? null
                                   : (_) {
-                                      if (preset != current.cunnyPreset) {
+                                      if (option != preset) {
                                         _save(
-                                          (notifier) =>
-                                              notifier.setCunnyPreset(preset),
+                                          (notifier) => ds
+                                              ? notifier.setCunnyDsPreset(
+                                                  option,
+                                                )
+                                              : notifier.setCunnyPreset(option),
                                         );
                                       }
                                     },
@@ -190,11 +198,11 @@ class _UpscalingSettingsDialogState
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        cunnyModelStem(current.cunnyPreset),
+                        cunnyModelStem(preset!, ds: ds),
                         textDirection: TextDirection.ltr,
                       ),
                       Text(
-                        strings.cunnyPresetHint,
+                        ds ? strings.cunnyDsHint : strings.cunnySoftHint,
                         style: theme.textTheme.bodySmall,
                       ),
                       TextButton(
@@ -210,16 +218,68 @@ class _UpscalingSettingsDialogState
                         strings.upscalingSaveFailed,
                         style: TextStyle(color: theme.colorScheme.error),
                       ),
-                    const SizedBox(height: 12),
+                    const Divider(height: 24),
                     TextButton.icon(
                       key: const ValueKey('open-cunny-comparison'),
-                      onPressed: () => showDialog<void>(
-                        context: context,
-                        builder: (_) => const CunnyComparisonDialog(),
+                      onPressed: () => setState(() {
+                        _preview = _preview == _Preview.comparison
+                            ? _Preview.hidden
+                            : _Preview.comparison;
+                      }),
+                      icon: Icon(
+                        _preview == _Preview.comparison
+                            ? Icons.expand_less
+                            : Icons.compare_rounded,
                       ),
-                      icon: const Icon(Icons.compare_rounded),
                       label: Text(strings.upscalingPreview),
                     ),
+                    if (_preview == _Preview.comparison)
+                      UpscalingComparisonDialog(
+                        embedded: true,
+                        initialEngine: engine,
+                        initialNativeSize:
+                            ds &&
+                            widget.playbackStatus?.value ==
+                                CunnyPlaybackStatus.activeNativeSize,
+                        anime4kMode: current.anime4kMode,
+                        anime4kQuality: current.anime4kQuality,
+                        softPreset: current.cunnyPreset,
+                        dsPreset: current.cunnyDsPreset,
+                      ),
+                    if (engine == UpscalingEngine.anime4k) ...[
+                      const Divider(height: 24),
+                      Anime4kConfiguration(
+                        onShadersReplaced: widget.onAnime4kShadersReplaced,
+                      ),
+                      // The stock comparison above is deterministic and does
+                      // not load an extra renderer. This opt-in still tests
+                      // the viewer's actual external shaders only in settings.
+                      if (widget.playbackStatus == null) ...[
+                        TextButton.icon(
+                          key: const ValueKey('preview-local-anime4k'),
+                          icon: const Icon(Icons.folder_open),
+                          label: Text(strings.previewLocalAnime4k),
+                          onPressed: () => setState(() {
+                            _preview = _preview == _Preview.customShader
+                                ? _Preview.hidden
+                                : _Preview.customShader;
+                          }),
+                        ),
+                        if (_preview == _Preview.customShader) ...[
+                          if (current.anime4kShaderDirectory.trim().isEmpty)
+                            Text(strings.previewMissingAnime4k),
+                          Anime4kSamplePreview(
+                            mode: current.anime4kMode,
+                            quality: current.anime4kQuality,
+                            shaderDirectory: current.anime4kShaderDirectory,
+                            titleColor: theme.colorScheme.onSurface,
+                            bodyColor: theme.colorScheme.onSurfaceVariant,
+                            fillColor:
+                                theme.colorScheme.surfaceContainerHighest,
+                          ),
+                        ],
+                      ],
+                    ],
                   ],
                 ),
         ),
@@ -270,185 +330,4 @@ Future<void> _showModelLicense(BuildContext context) {
       ],
     ),
   );
-}
-
-/// One recorded A/B render: same source, same output dimensions and framing.
-/// This never temporarily changes the viewer's selected engine or creates
-/// a second pipeline. Neither small image is loaded until this route opens.
-class CunnyComparisonDialog extends StatefulWidget {
-  const CunnyComparisonDialog({super.key});
-
-  @override
-  State<CunnyComparisonDialog> createState() => _CunnyComparisonDialogState();
-}
-
-class _CunnyComparisonDialogState extends State<CunnyComparisonDialog> {
-  final _original = ValueNotifier<double>(0.5);
-  bool _usingAnime4k = false;
-  static const _anime4kAsset = AssetImage(
-    'docs/cunny/benchmarks/visual/anime4k.png',
-  );
-  static const _originalAsset = AssetImage(
-    'docs/cunny/benchmarks/visual/off.png',
-  );
-  static const _filteredAsset = AssetImage(
-    'docs/cunny/benchmarks/visual/cunny.png',
-  );
-  late ImageConfiguration _imageConfiguration;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _imageConfiguration = createLocalImageConfiguration(context);
-  }
-
-  @override
-  void dispose() {
-    _original.dispose();
-    // These private, route-only previews should not retain decoded textures
-    // in the application's image cache after the viewer closes.
-    unawaited(_originalAsset.evict(configuration: _imageConfiguration));
-    unawaited(_anime4kAsset.evict(configuration: _imageConfiguration));
-    unawaited(_filteredAsset.evict(configuration: _imageConfiguration));
-    super.dispose();
-  }
-
-  void _changeReference(bool useAnime4k) {
-    if (_usingAnime4k == useAnime4k) return;
-    setState(() => _usingAnime4k = useAnime4k);
-    // Only keep the selected pair, even if the viewer stays on this route.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _usingAnime4k != useAnime4k) return;
-      unawaited(
-        (_usingAnime4k ? _originalAsset : _anime4kAsset).evict(
-          configuration: _imageConfiguration,
-        ),
-      );
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final strings = AppLocalizations.of(context)!;
-    Widget sample(AssetImage source) => Image(
-      image: source,
-      fit: BoxFit.contain,
-      excludeFromSemantics: true,
-      errorBuilder: (_, _, _) =>
-          Center(child: Text(strings.upscalingPreviewUnavailable)),
-    );
-    return AlertDialog(
-      title: Text(strings.upscalingPreview),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(strings.cunnyPreviewCaption),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                children: [
-                  ChoiceChip(
-                    key: const ValueKey('cunny-baseline-off'),
-                    label: const Text('Spline36'),
-                    selected: !_usingAnime4k,
-                    onSelected: (_) => _changeReference(false),
-                  ),
-                  ChoiceChip(
-                    key: const ValueKey('cunny-baseline-anime4k'),
-                    label: const Text('Anime4K · A (S)'),
-                    selected: _usingAnime4k,
-                    onSelected: (_) => _changeReference(true),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 256),
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      sample(_filteredAsset),
-                      ClipRect(
-                        clipper: _OriginalPart(_original),
-                        child: sample(
-                          _usingAnime4k ? _anime4kAsset : _originalAsset,
-                        ),
-                      ),
-                      ValueListenableBuilder<double>(
-                        valueListenable: _original,
-                        child: const VerticalDivider(
-                          width: 1,
-                          thickness: 1,
-                          color: Colors.white,
-                        ),
-                        builder: (_, value, child) => Align(
-                          alignment: Alignment(2 * value - 1, 0),
-                          child: child,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Directionality(
-                textDirection: TextDirection.ltr,
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _original,
-                  builder: (_, value, _) => Slider(
-                    value: value,
-                    semanticFormatterCallback: (v) =>
-                        '${strings.cunnyPreviewSlider}: ${(100 * v).round()}%',
-                    onChanged: (value) => _original.value = value,
-                  ),
-                ),
-              ),
-              Row(
-                textDirection: TextDirection.ltr,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  TextButton(
-                    key: const ValueKey('cunny-compare-original'),
-                    onPressed: () => _original.value = 1,
-                    child: Text(
-                      _usingAnime4k
-                          ? 'Anime4K · A (S)'
-                          : strings.upscalingOriginal,
-                    ),
-                  ),
-                  TextButton(
-                    key: const ValueKey('cunny-compare-processed'),
-                    onPressed: () => _original.value = 0,
-                    child: const Text('CuNNy'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(strings.close),
-        ),
-      ],
-    );
-  }
-}
-
-class _OriginalPart extends CustomClipper<Rect> {
-  _OriginalPart(this.fraction) : super(reclip: fraction);
-  final ValueNotifier<double> fraction;
-
-  @override
-  Rect getClip(Size size) =>
-      Rect.fromLTWH(0, 0, size.width * fraction.value, size.height);
-
-  @override
-  bool shouldReclip(_OriginalPart old) => fraction != old.fraction;
 }
