@@ -1,14 +1,18 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
+import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/upscaling_comparison.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 import '../../../support/widget_completion.dart';
 
-const _root = 'assets/images/upscaling/';
 const _defaultPreview = UpscalingComparisonDialog(
   initialEngine: UpscalingEngine.off,
   anime4kMode: Anime4kMode.off,
@@ -17,112 +21,223 @@ const _defaultPreview = UpscalingComparisonDialog(
   dsPreset: CunnyPreset.quality,
 );
 
-Widget host(Widget preview) => MaterialApp(
-  locale: const Locale('ar'),
-  localizationsDelegates: AppLocalizations.localizationsDelegates,
-  supportedLocales: AppLocalizations.supportedLocales,
-  home: Scaffold(body: preview),
+typedef _Call = ({UpscalingPreviewRequest request, bool Function() cancelled});
+
+class _Renderer implements UpscalingPreviewRenderer {
+  final calls = <_Call>[];
+  FutureOr<UpscalingPreviewResult> Function(_Call)? respond;
+
+  @override
+  Future<UpscalingPreviewResult> render(
+    UpscalingPreviewRequest request, {
+    bool Function()? isCancelled,
+  }) async {
+    final call = (request: request, cancelled: isCancelled!);
+    calls.add(call);
+    final answer = respond;
+    return answer == null ? pair(request) : await answer(call);
+  }
+}
+
+UpscalingPreviewResult pair(UpscalingPreviewRequest request) {
+  final size = request.nativeSize ? 32 : 64;
+  Uint8List png(int r, int g) => img.encodePng(
+    img.Image(width: size, height: size)..clear(img.ColorRgb8(r, g, 43)),
+  );
+  return UpscalingPreviewResult.available(
+    originalPng: png(71, 34),
+    enhancedPng: png(18, 83),
+    width: size,
+    height: size,
+  );
+}
+
+Widget host(_Renderer renderer, Widget preview) => ProviderScope(
+  overrides: [upscalingPreviewRendererProvider.overrideWithValue(renderer)],
+  child: MaterialApp(
+    locale: const Locale('ar'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(body: preview),
+  ),
 );
 
 Finder key(String name) => find.byKey(ValueKey('preview-$name'));
 Finder inSample(Type type) =>
     find.descendant(of: key('image-drag'), matching: find.byType(type));
 
-List<String> photoNames(WidgetTester tester) => tester
-    .widgetList<Image>(inSample(Image))
-    .map((i) => (i.image as AssetImage).assetName.substring(_root.length))
-    .toList();
-
 Future<void> pick(WidgetTester tester, String name) async {
   final target = key(name);
   await tester.ensureVisible(target);
+  await tester.pump();
   await tester.tap(target);
-  await tester.pumpAndSettle();
+  await tester.pump();
 }
 
-Future<void> decoded(WidgetTester tester, int width) async {
+Future<void> waitForCalls(WidgetTester tester, _Renderer renderer, int count) =>
+    pumpUntil(
+      tester,
+      () => renderer.calls.length >= count,
+      '$count render calls',
+    );
+
+Future<void> ready(WidgetTester tester, {int? width}) async {
   await pumpUntil(tester, () {
+    if (key('divider').evaluate().isEmpty) return false;
     final rendered = tester.widgetList<RawImage>(inSample(RawImage)).toList();
     return rendered.length == 2 &&
         rendered.every(
-          (r) => r.image?.width == width && r.image?.height == width,
+          (r) => r.image != null && (width == null || r.image!.width == width),
         );
-  }, 'both sample textures at $width × $width');
+  }, 'both comparison textures decoded');
 }
 
 void main() {
   testWidgets(
-    'official pairs have packaged images for every supported mode, model and 1x path',
+    'on-demand single source; debounce actual engine and preset before rendering',
     (tester) async {
-      final manifest = await tester.runAsync(
-        () => AssetManifest.loadFromAssetBundle(rootBundle),
-      );
-      final paths = manifest!
-          .listAssets()
-          .where((p) => p.startsWith(_root))
-          .toSet();
-      expect(paths, {
-        for (final m in Anime4kMode.values.where((m) => m != Anime4kMode.off))
-          for (final q in Anime4kQuality.values)
-            '${_root}anime4k-${m.name}-${q.name}.webp',
-        for (final m in ['veryfast', 'faster', 'fast', '4x12', '4x16'])
-          '${_root}soft-$m.webp',
-        for (final m in ['faster', 'fast', '2x12', '4x12', '4x16'])
-          for (final prefix in ['', 'native-']) '${_root}${prefix}ds-$m.webp',
-        '${_root}original.webp',
-        '${_root}native-original.webp',
-      });
-    },
-  );
+      final renderer = _Renderer();
+      await tester.pumpWidget(host(renderer, const SizedBox()));
+      await tester.pump();
+      expect(renderer.calls, isEmpty);
 
-  testWidgets(
-    'every family can be compared with the matched original, including unscaled DS',
-    (tester) async {
-      await tester.pumpWidget(host(_defaultPreview));
-      await tester.pumpAndSettle();
-      expect(photoNames(tester), ['anime4k-a-m.webp', 'original.webp']);
+      await tester.pumpWidget(host(renderer, _defaultPreview));
+      expect(key('state-loading'), findsOneWidget);
+      expect(key('divider'), findsNothing);
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(1));
+      final initial = renderer.calls.single.request;
+      expect(initial.engine, UpscalingEngine.anime4k);
+      expect(initial.anime4kMode, Anime4kMode.a);
+      expect(initial.anime4kQuality, Anime4kQuality.m);
+      expect(initial.sourceImageBytes.take(2), [0xff, 0xd8]);
+
       await pick(tester, 'mode-bb');
       await pick(tester, 'quality-ul');
-      expect(photoNames(tester), ['anime4k-bb-ul.webp', 'original.webp']);
+      await tester.pump(const Duration(milliseconds: 149));
+      expect(renderer.calls, hasLength(1));
+      expect(key('state-loading'), findsOneWidget);
+      expect(key('divider'), findsNothing);
+      await ready(tester);
+      expect(renderer.calls, hasLength(2));
+      expect(renderer.calls.last.request.anime4kMode, Anime4kMode.bb);
+      expect(renderer.calls.last.request.anime4kQuality, Anime4kQuality.ul);
+
       await pick(tester, 'engine-cunny');
-      expect(photoNames(tester), ['soft-fast.webp', 'original.webp']);
       await pick(tester, 'preset-ultraPerformance');
-      expect(photoNames(tester), ['soft-veryfast.webp', 'original.webp']);
+      await ready(tester);
+      expect(renderer.calls, hasLength(3));
+      expect(renderer.calls.last.request.engine, UpscalingEngine.cunny);
+      expect(
+        renderer.calls.last.request.cunnyPreset,
+        CunnyPreset.ultraPerformance,
+      );
+
       await pick(tester, 'engine-cunnyDs');
-      expect(photoNames(tester), ['ds-4x12.webp', 'original.webp']);
-      await pick(tester, 'preset-ultraPerformance');
-      expect(photoNames(tester), ['ds-faster.webp', 'original.webp']);
-      await pick(tester, '1x');
-      expect(photoNames(tester), [
-        'native-ds-faster.webp',
-        'native-original.webp',
-      ]);
-      await decoded(tester, 256);
       await pick(tester, 'preset-balanced');
-      expect(photoNames(tester), [
-        'native-ds-2x12.webp',
-        'native-original.webp',
-      ]);
+      await pick(tester, '1x');
+      await pick(tester, 'sharpness-light');
+      await pick(tester, 'sharpness-medium');
+      await ready(tester, width: 32);
+      expect(renderer.calls, hasLength(4));
+      final ds = renderer.calls.last.request;
+      expect(ds.engine, UpscalingEngine.cunnyDs);
+      expect(ds.cunnyPreset, CunnyPreset.balanced);
+      expect(ds.nativeSize, isTrue);
+      expect(ds.sharpness, CunnyDsSharpness.medium);
+      expect(
+        renderer.calls.every(
+          (call) => identical(
+            call.request.sourceImageBytes,
+            initial.sourceImageBytes,
+          ),
+        ),
+        isTrue,
+      );
+
       await pick(tester, 'engine-cunny');
-      expect(photoNames(tester), ['soft-veryfast.webp', 'original.webp']);
+      await ready(tester, width: 64);
+      expect(
+        renderer.calls,
+        hasLength(4),
+        reason: 'revisits calibrated SOFT from bounded session cache',
+      );
+      expect(key('sharpness-medium'), findsNothing);
       expect(key('1x'), findsNothing);
-      await decoded(tester, 512);
+      await pick(tester, 'engine-cunnyDs');
+      await ready(tester, width: 32);
+      expect(
+        renderer.calls,
+        hasLength(4),
+        reason: 'revisits native DS at its exact strength',
+      );
+      await pick(tester, '2x');
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(5));
+      expect(renderer.calls.last.request.nativeSize, isFalse);
+      expect(renderer.calls.last.request.sharpness, CunnyDsSharpness.medium);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'RTL wipe endpoints and image drag do not rebuild or keep unloaded model textures',
+    'new selection drains canceled work and never displays stale pixels',
     (tester) async {
-      await tester.pumpWidget(host(_defaultPreview));
-      await tester.pumpAndSettle();
-      await decoded(tester, 512);
+      final jobs = <Completer<UpscalingPreviewResult>>[];
+      final renderer = _Renderer()
+        ..respond = (_) {
+          final gate = Completer<UpscalingPreviewResult>();
+          jobs.add(gate);
+          return gate.future;
+        };
+      await tester.pumpWidget(host(renderer, _defaultPreview));
+      await waitForCalls(tester, renderer, 1);
+      expect(renderer.calls.first.cancelled(), isFalse);
+
+      await pick(tester, 'engine-cunny');
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(
+        renderer.calls,
+        hasLength(1),
+        reason: 'canceled render still owes teardown',
+      );
+      final stale = renderer.calls.first;
+      expect(stale.cancelled(), isTrue);
+      jobs[0].complete(pair(stale.request));
+      await waitForCalls(tester, renderer, 2);
+      expect(key('state-loading'), findsOneWidget);
+      expect(key('divider'), findsNothing);
+      final active = renderer.calls[1];
+      expect(active.request.engine, UpscalingEngine.cunny);
+      jobs[1].complete(pair(active.request));
+      await ready(tester);
+      await pick(tester, 'engine-anime4k');
+      await waitForCalls(tester, renderer, 3);
+      expect(
+        renderer.calls.last.request.engine,
+        UpscalingEngine.anime4k,
+        reason: 'stale result was not cached',
+      );
+      await tester.pumpWidget(const SizedBox());
+      expect(renderer.calls.last.cancelled(), isTrue);
+      jobs[2].complete(pair(renderer.calls.last.request));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'RTL wipe and image drag do not rebuild or rerender the comparison',
+    (tester) async {
+      final renderer = _Renderer();
+      await tester.pumpWidget(host(renderer, _defaultPreview));
+      await ready(tester);
       final cache = PaintingBinding.instance.imageCache;
       final config = createLocalImageConfiguration(
         tester.element(inSample(Image).first),
       );
       final before = tester.widgetList<Image>(inSample(Image)).toList();
-      // AssetImage may resolve keys with SynchronousFuture from the hot cache.
+      expect(before.every((w) => w.image is MemoryImage), isTrue);
       final cacheKeys = [
         for (final w in before) await w.image.obtainKey(config),
       ];
@@ -138,44 +253,111 @@ void main() {
         );
       }
       await tester.ensureVisible(key('image-drag'));
-      await tester.pumpAndSettle();
+      await tester.pump();
       final rect = tester.getRect(key('image-drag'));
       await tester.dragFrom(
         Offset(rect.left + rect.width * .2, rect.center.dy),
         Offset(rect.width * .4, 0),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(fraction(), closeTo(.6, .015));
+      expect(renderer.calls, hasLength(1));
       await pick(tester, 'engine-cunnyDs');
-      await decoded(tester, 512);
+      await ready(tester);
+      expect(
+        fraction(),
+        closeTo(.6, .015),
+        reason: 'same wipe position across effects',
+      );
       final newKey = await tester
           .widget<Image>(inSample(Image).first)
           .image
           .obtainKey(config);
-      expect(cache.statusForKey(cacheKeys.first).untracked, isTrue);
-      expect(cache.statusForKey(cacheKeys.last).live, isTrue);
+      expect(cacheKeys.every((k) => cache.statusForKey(k).untracked), isTrue);
       expect(cache.statusForKey(newKey).live, isTrue);
       await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
+      await tester.pump();
       await pumpUntil(
         tester,
-        () => [
-          newKey,
-          ...cacheKeys,
-        ].every((k) => cache.statusForKey(k).untracked),
+        () => cache.statusForKey(newKey).untracked,
         'route-only texture eviction',
       );
     },
   );
 
   testWidgets(
-    'embedded preview follows newly selected external settings without overflow on a narrow phone',
+    'cache evicts oldest pair, independent of slider or parenting rebuilds',
+    (tester) async {
+      final renderer = _Renderer();
+      await tester.pumpWidget(host(renderer, _defaultPreview));
+      await ready(tester);
+      for (final mode in ['b', 'c', 'aa', 'bb', 'ca']) {
+        await pick(tester, 'mode-$mode');
+        await ready(tester);
+      }
+      expect(renderer.calls, hasLength(6));
+      await pick(tester, 'mode-c');
+      await ready(tester);
+      expect(renderer.calls, hasLength(6));
+      await pick(tester, 'mode-a');
+      await ready(tester);
+      expect(renderer.calls, hasLength(7));
+      await tester.pumpWidget(host(renderer, _defaultPreview));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(renderer.calls, hasLength(7));
+    },
+  );
+
+  testWidgets(
+    'shows only original on unsupported or failed render, and retries failures',
+    (tester) async {
+      final renderer = _Renderer()
+        ..respond = (call) => switch (call.request.engine) {
+          UpscalingEngine.anime4k => const UpscalingPreviewResult.unavailable(
+            UpscalingPreviewUnavailable.unsupported,
+          ),
+          _ => throw StateError('preview failed'),
+        };
+      await tester.pumpWidget(host(renderer, _defaultPreview));
+      await pumpUntil(
+        tester,
+        () => key('state-unsupported').evaluate().isNotEmpty,
+        'unsupported message',
+      );
+      expect(inSample(Image), findsOneWidget);
+      expect(key('divider'), findsNothing);
+
+      await pick(tester, 'engine-cunny');
+      await pumpUntil(
+        tester,
+        () => key('state-failed').evaluate().isNotEmpty,
+        'failed message',
+      );
+      expect(inSample(Image), findsOneWidget);
+      expect(key('divider'), findsNothing);
+      renderer.respond = (call) => pair(call.request);
+      await pick(tester, 'retry');
+      await ready(tester);
+      expect(renderer.calls, hasLength(3));
+      expect(key('state-failed'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'embedded external DS fields and same-directory shader revision rerender only when applicable',
     (tester) async {
       tester.view.physicalSize = const Size(320, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      Widget embedded(UpscalingEngine engine, CunnyPreset ds) => host(
+      final renderer = _Renderer();
+      Widget embedded(
+        UpscalingEngine engine,
+        CunnyPreset ds, {
+        int revision = 0,
+      }) => host(
+        renderer,
         SingleChildScrollView(
           child: UpscalingComparisonDialog(
             initialEngine: engine,
@@ -184,24 +366,50 @@ void main() {
             anime4kMode: Anime4kMode.ca,
             anime4kQuality: Anime4kQuality.l,
             embedded: true,
+            dsSharpness: CunnyDsSharpness.light,
             initialNativeSize: engine == UpscalingEngine.cunnyDs,
+            anime4kShaderDirectory: '/verified-shaders',
+            anime4kShaderRevision: revision,
           ),
         ),
       );
       await tester.pumpWidget(
         embedded(UpscalingEngine.cunny, CunnyPreset.performance),
       );
-      await tester.pumpAndSettle();
+      await ready(tester);
       expect(find.byType(AlertDialog), findsNothing);
-      expect(photoNames(tester), ['soft-4x12.webp', 'original.webp']);
+      expect(renderer.calls.last.request.cunnyPreset, CunnyPreset.quality);
+      expect(renderer.calls.last.request.anime4kShaderDirectory, isNull);
+
       await tester.pumpWidget(
         embedded(UpscalingEngine.cunnyDs, CunnyPreset.ultraQuality),
       );
-      await tester.pumpAndSettle();
-      expect(photoNames(tester), [
-        'native-ds-4x16.webp',
-        'native-original.webp',
-      ]);
+      await ready(tester, width: 32);
+      final req = renderer.calls.last.request;
+      expect(req.engine, UpscalingEngine.cunnyDs);
+      expect(req.nativeSize, isTrue);
+      expect(req.sharpness, CunnyDsSharpness.light);
+      expect(req.cunnyPreset, CunnyPreset.ultraQuality);
+
+      await tester.pumpWidget(
+        embedded(UpscalingEngine.anime4k, CunnyPreset.ultraQuality),
+      );
+      await ready(tester, width: 64);
+      expect(
+        renderer.calls.last.request.anime4kShaderDirectory,
+        '/verified-shaders',
+      );
+      expect(renderer.calls.last.request.anime4kMode, Anime4kMode.ca);
+      expect(renderer.calls, hasLength(3));
+      await tester.pumpWidget(
+        embedded(
+          UpscalingEngine.anime4k,
+          CunnyPreset.ultraQuality,
+          revision: 1,
+        ),
+      );
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(4));
       expect(tester.takeException(), isNull);
     },
   );
