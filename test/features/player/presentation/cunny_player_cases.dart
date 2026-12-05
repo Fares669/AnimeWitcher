@@ -210,6 +210,7 @@ void _registerCunnyCases({
         expect(driver.installs, 1);
         expect(driver.sharpnesses.single, CunnyDsSharpness.original);
         await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.light);
+        await flush(); // The real settings listener owns the live swap.
         await f.ctrl.applyAnime4kShaders();
         expect(driver.routes.last.nativeSize, isTrue);
         expect(driver.sharpnesses.last, CunnyDsSharpness.light);
@@ -230,6 +231,7 @@ void _registerCunnyCases({
         final resized = f.sizes.length;
         expect(driver.sharpnesses.last, CunnyDsSharpness.light);
         await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.medium);
+        await flush(); // The real settings listener owns the live swap.
         await f.ctrl.applyAnime4kShaders();
         expect(f.sizes.length, resized);
         expect(driver.sharpnesses.last, CunnyDsSharpness.medium);
