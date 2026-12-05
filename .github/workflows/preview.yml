@@ -35,7 +35,7 @@ on:
         type: boolean
 
   push:
-    branches: [fix/download-manager-performance-v2]
+    branches: [fix/download-manager-performance-v2, preview/ios-deps-9ce8f51b]
 
 jobs:
   android:
@@ -124,7 +124,7 @@ jobs:
           
       - name: Install Dependencies
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
 
