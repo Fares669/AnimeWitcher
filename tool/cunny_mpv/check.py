@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real libmpv EGL rendering of the application's bundled SOFT and DS shaders.
+"""Real libmpv EGL rendering of the application's SOFT, DS, and NVL shaders.
 
 No network, GPU-speed claim, screenshots or simulated FBO size. The temporary
 export is from the production Dart materializer, not a second GLSL translator.
@@ -16,6 +16,16 @@ ROOT = Path(__file__).resolve().parents[2]
 PRESETS = ("ultraPerformance", "performance", "balanced", "quality", "ultraQuality")
 SOFT = ("veryfast", "faster", "fast", "4x12", "4x16")
 DS = ("faster", "fast", "2x12", "4x12", "4x16")
+# Independent graph witness from the official checkpoints. Do not copy
+# //!DESC lines out of the selected shader as the expectation: a mislabeled
+# path could otherwise silently map two presets to the same graph.
+NVL = (
+    ("veryfast", (1, 8, 8, 4, 4)),
+    ("faster", (1, 8, 8, 8, 4)),
+    ("fast", (1, 12, 12, 8, 4)),
+    ("4x12", (3, 12, 12, 12, 12, 12, 12)),
+    ("4x16", (3, 16, 16, 16, 16, 16, 12)),
+)
 SHARPNESS = {
     "light": (0.30, 0.025),
     "medium": (0.55, 0.04),
@@ -95,10 +105,16 @@ def fixture(d, size, gray=False, muted=False):
     return video
 
 
-def timed_stages(log):
-    return set(
-        re.findall(r"pass 'user shader: (CuNNy-[\w-]+) \(luma\)': last [1-9]\d*us", log)
-    )
+def traced_stages(log, positive):
+    return {
+        label
+        for label, timing in re.findall(
+            r"pass 'user shader: (CuNNy-[\w-]+(?: : [\w-]+ \(\d+x\d+\))?)"
+            r" \([^()]+\)': last (\d+)us",
+            log,
+        )
+        if not positive or int(timing) > 0
+    }
 
 
 def required(stem, native=False, sharpness=None):
@@ -112,7 +128,15 @@ def required(stem, native=False, sharpness=None):
     }
 
 
-def capture(binary, d, video, shader, src, fbo, labels):
+def required_nvl(model, channels):
+    names = ("in", *(f"conv{i}" for i in range(1, len(channels) - 2)), "out-shuffle")
+    return {
+        f"CuNNy-{model}-NVL : {name} ({a}x{b})"
+        for name, a, b in zip(names, channels[:-1], channels[1:], strict=True)
+    }
+
+
+def capture(binary, d, video, shader, src, fbo, labels, *, forbid_untimed=False):
     out = d / "last.ppm"
     p = sp.run(
         [str(binary), str(video), str(shader or ""), *map(str, fbo), str(out)],
@@ -125,9 +149,12 @@ def capture(binary, d, video, shader, src, fbo, labels):
         raise RuntimeError(
             f"render failure or unexpected source/target sizes: {err[-2000:]}"
         )
-    stages = timed_stages(p.stdout.decode())
+    stages = traced_stages(p.stdout.decode(), positive=not forbid_untimed)
     if stages != labels:
-        raise RuntimeError(f"expected stages {labels}, got {stages}: {err}")
+        raise RuntimeError(
+            f"expected stages {labels}, got {stages}: {err}\n"
+            f"last trace lines: {p.stdout.decode().splitlines()[-8:]}"
+        )
     data = out.read_bytes().split(b"\n", 3)[-1]
     # Both the color bars and neutral sinusoid cover this same-aspect FBO.
     # A one-row sliver can have many levels: sample every 37th pixel to
@@ -214,6 +241,45 @@ def check_unchanged_chroma(original, sharpened):
     if worst > 2:
         raise RuntimeError(f"sharpening shifted the chroma: max RGB delta spread {worst}")
     return worst
+
+
+def check_nvl(binary, d, prepared):
+    size = (64, 48)
+    video = fixture(d, size)
+    full, fractional, below = (128, 96), (96, 72), (80, 60)
+    targets = (full, fractional, below, size)
+
+    def render(path, target, stages=()):
+        return capture(
+            binary, d, video, path, size, target, set(stages), forbid_untimed=not stages
+        )
+
+    baseline = {target: render(None, target) for target in targets}
+    fingerprints = set()
+    for preset, (model, channels) in zip(PRESETS, NVL, strict=True):
+        path = prepared / "nvl" / f"{preset}.glsl"
+        stages = required_nvl(model, channels)
+        output = render(path, full, stages)
+        count = changed(baseline[full], output)
+        fingerprint = sha256(output).hexdigest()
+        if fingerprint in fingerprints:
+            raise RuntimeError(f"{preset} rendered the same 2x bytes as another preset")
+        fingerprints.add(fingerprint)
+        changed(baseline[fractional], render(path, fractional, stages))
+        for target in (size, below):
+            output = render(path, target)
+            # Registering a dormant MAIN hook can change GL's combine path
+            # rounding; do not mistake a one-code-value variation for an
+            # active network. Positive stage evidence must still be empty.
+            error = max(abs(a - b) for a, b in zip(baseline[target], output))
+            if error > 1:
+                raise RuntimeError(f"{preset} bypass at {target} differs by {error}/255")
+        print(
+            f"CuNNy2 {model}: {len(stages)} timed "
+            f"{'RGB' if channels[0] == 3 else 'luma'} stages at 2x/1.5x; "
+            f"{count}/{len(baseline[full])} changed channels at 2x; "
+            "1x/1.25x bypass confirmed"
+        )
 
 
 def check(binary, d, prepared, full_hd):
@@ -354,6 +420,9 @@ def main():
     parser.add_argument(
         "--quick", action="store_true", help="omit only the full-size 1080p test"
     )
+    parser.add_argument(
+        "--nvl-only", action="store_true", help="render only the five NVL presets"
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         d = Path(work)
@@ -372,7 +441,10 @@ def main():
                 cwd=ROOT,
                 check=True,
             )
-        check(args.binary or compile_smoke(d), d, prepared, not args.quick)
+        binary = args.binary or compile_smoke(d)
+        check_nvl(binary, d, prepared)
+        if not args.nvl_only:
+            check(binary, d, prepared, not args.quick)
 
 
 if __name__ == "__main__":

@@ -16,13 +16,16 @@ void main() {
     expect(dir.listSync(), isEmpty);
     final cache = await dir.createTemp('assets-');
     final assets = CunnyModelAssets(cache: () async => cache);
-    for (final (name, ds, nativeSize) in [
-      ('soft', false, false),
-      ('ds', true, false),
-      ('ds-native', true, true),
+    for (final (name, family, nativeSize) in [
+      ('soft', CunnyFamily.soft, false),
+      ('ds', CunnyFamily.ds, false),
+      ('ds-native', CunnyFamily.ds, true),
+      ('nvl', CunnyFamily.nvl, false),
     ]) {
       for (final sharpness
-          in ds ? CunnyDsSharpness.values : const [CunnyDsSharpness.original]) {
+          in family == CunnyFamily.ds
+              ? CunnyDsSharpness.values
+              : const [CunnyDsSharpness.original]) {
         final suffix = sharpness == CunnyDsSharpness.original
             ? ''
             : '-${sharpness.name}';
@@ -31,7 +34,7 @@ void main() {
           final path = await assets.shader(
             p,
             legacyGl: true,
-            family: ds ? CunnyFamily.ds : CunnyFamily.soft,
+            family: family,
             nativeSize: nativeSize,
             sharpness: sharpness,
           );
@@ -39,12 +42,5 @@ void main() {
         }
       }
     }
-    final nvl = await assets.shader(
-      CunnyPreset.ultraQuality,
-      legacyGl: true,
-      family: CunnyFamily.nvl,
-    );
-    final path = await Directory('${dir.path}/nvl').create();
-    await File(nvl).copy('${path.path}/4x16.glsl');
   }, skip: destination.isEmpty);
 }

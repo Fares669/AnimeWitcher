@@ -8,8 +8,9 @@ packages. For headless Mesa use
 This requires a surfaceless EGL OpenGL 4.3+ renderer with working GPU timers.
 Software rendering checks correctness, not hardware time or battery life.
 
-The harness first exports the application's 55 real shader paths (five SOFT;
-five DS models each at 2x and at native size, with Off (no added sharpening), Light, Medium, Strong and Very Strong)
+The harness first exports the application's 60 real shader paths (five SOFT;
+five CuNNy2 NVL; and five DS models each at 2x and at native size, with Off
+(no added sharpening), Light, Medium, Strong and Very Strong)
 using its Flutter materializer and checksum-verified assets. Then it exercises
 actual libmpv user hooks and render
 callbacks into a real RGBA8 FBO using the non-advanced GL API used by media_kit.
@@ -19,6 +20,12 @@ changed. This isolates reconstruction from unrelated scaler differences.
 For deterministic FFV1 YUV frames the checks include:
 
 - Positive per-stage timing **and** changed RGB output at 2x for both families.
+- All five CuNNy2 NVL presets execute their exact checkpoint's stages at 2x
+  and 1.5x, with distinct 2x RGB readbacks. The three light models are
+  luma models; 4x12 and 4x16 are RGB. At 1x and 1.25x no model stage may
+  execute; compare the readback to Off with one code value of tolerance for
+  last-bit rounding differences when the renderer registers a dormant hook.
+  Run just this subset with `python3 tool/cunny_mpv/check.py --nvl-only`.
 - Each DS native-size model at 1x, plus a desktop-style smaller drawable. No
   neural pass should run for an ordinary 2x asset at 1x, and only the native
   DS variant is allowed to bypass that threshold.
@@ -45,8 +52,9 @@ Upstream GLSL uses an optional `#extension` for arithmetic FP16. With mpv
 0.40, legacy GL puts the hook after uniform declarations and Mesa rejects
 the directive there. Merely setting/readback of `glsl-shaders` still appears
 successful. AnimeWitcher selects the shader's own float32 branch on classic
-libmpv/gpu, retaining the upstream coefficients and LUMA pass boundaries. SOFT and
-ordinary DS keep the upstream `WHEN` predicate. Native-size DS instead emits
+libmpv/gpu, retaining the upstream coefficients and LUMA or MAIN pass
+boundaries. SOFT, NVL and ordinary DS keep the upstream `WHEN` predicate.
+Native-size DS instead emits
 the average of the four reconstructed phases directly into one source-sized
 luma pixel; its unique final stage is required for activation. Optional
 sharpening adds one luma-only pass at the model output resolution, without

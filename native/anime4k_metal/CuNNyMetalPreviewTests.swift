@@ -10,12 +10,25 @@ import Metal
     private static let rgbaInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
 
     private static func writeInput(_ golden: CuNNyGolden, to url: URL, space: CGColorSpace, rgb: Bool = false) {
-        let bytes: [UInt8]
+        let count = golden.width * golden.height
+        var bytes = [UInt8](repeating: 255, count: count * 4)
         if rgb, let input = golden.rgbInput {
-            precondition(input.count == golden.width * golden.height * 3)
-            bytes = stride(from:0, to:input.count, by:3).flatMap { [input[$0], input[$0+1], input[$0+2], 255] }
+            precondition(input.count == count * 3)
+            for i in 0..<count {
+                let src = i * 3
+                let dst = i * 4
+                bytes[dst] = input[src]
+                bytes[dst + 1] = input[src + 1]
+                bytes[dst + 2] = input[src + 2]
+            }
         } else {
-            bytes = golden.input.flatMap { [$0, $0, $0, 255] }
+            for i in 0..<count {
+                let dst = i * 4
+                let y = golden.input[i]
+                bytes[dst] = y
+                bytes[dst + 1] = y
+                bytes[dst + 2] = y
+            }
         }
         let rgba = Data(bytes)
         guard let provider = CGDataProvider(data: rgba as CFData),

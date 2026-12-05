@@ -48,7 +48,7 @@ class _Polls {
 
 class _Fixture {
   _Fixture(NextAiring initial) : airing = ValueNotifier(initial);
-  final airing;
+  final ValueNotifier<NextAiring> airing;
   final boundary = GlobalKey();
   final navigator = GlobalKey<NavigatorState>();
 
