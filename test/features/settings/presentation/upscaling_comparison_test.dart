@@ -136,15 +136,28 @@ void main() {
       await pick(tester, 'engine-cunnyDs');
       await pick(tester, 'preset-balanced');
       await pick(tester, '1x');
-      await pick(tester, 'sharpness-light');
-      await pick(tester, 'sharpness-medium');
+      for (final (option, label) in const [
+        (CunnyDsSharpness.original, 'بدون'),
+        (CunnyDsSharpness.light, 'خفيفة'),
+        (CunnyDsSharpness.medium, 'متوسطة'),
+        (CunnyDsSharpness.strong, 'قوية'),
+        (CunnyDsSharpness.veryStrong, 'قوية جدًا'),
+      ]) {
+        final button = tester.widget<ChoiceChip>(
+          key('sharpness-${option.name}'),
+        );
+        expect((button.label as Text).data, label);
+        expect(button.selected, option == CunnyDsSharpness.original);
+      }
+      await pick(tester, 'sharpness-strong');
+      await pick(tester, 'sharpness-veryStrong');
       await ready(tester, width: 32);
       expect(renderer.calls, hasLength(4));
       final ds = renderer.calls.last.request;
       expect(ds.engine, UpscalingEngine.cunnyDs);
       expect(ds.cunnyPreset, CunnyPreset.balanced);
       expect(ds.nativeSize, isTrue);
-      expect(ds.sharpness, CunnyDsSharpness.medium);
+      expect(ds.sharpness, CunnyDsSharpness.veryStrong);
       expect(
         renderer.calls.every(
           (call) => identical(
@@ -162,7 +175,7 @@ void main() {
         hasLength(4),
         reason: 'revisits calibrated SOFT from bounded session cache',
       );
-      expect(key('sharpness-medium'), findsNothing);
+      expect(key('sharpness-veryStrong'), findsNothing);
       expect(key('1x'), findsNothing);
       await pick(tester, 'engine-cunnyDs');
       await ready(tester, width: 32);
@@ -175,7 +188,15 @@ void main() {
       await ready(tester, width: 64);
       expect(renderer.calls, hasLength(5));
       expect(renderer.calls.last.request.nativeSize, isFalse);
-      expect(renderer.calls.last.request.sharpness, CunnyDsSharpness.medium);
+      expect(
+        renderer.calls.last.request.sharpness,
+        CunnyDsSharpness.veryStrong,
+      );
+      await pick(tester, 'sharpness-original');
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(6));
+      expect(renderer.calls.last.request.engine, UpscalingEngine.cunnyDs);
+      expect(renderer.calls.last.request.sharpness, CunnyDsSharpness.original);
       expect(tester.takeException(), isNull);
     },
   );

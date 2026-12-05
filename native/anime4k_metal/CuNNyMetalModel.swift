@@ -3,8 +3,8 @@ import Foundation
 
 enum CuNNyError: Error { case invalidModel, unsupported, outOfMemory, failedGPU, badGolden }
 
-enum CuNNyDsSharpness: String, Decodable, Equatable {
-    case original, light, medium
+enum CuNNyDsSharpness: String, Decodable, Equatable, CaseIterable {
+    case original, light, medium, strong, veryStrong
 
     // Amount and maximum correction in the same normalized luma space as
     // the DS output. Never sharpen chroma or invent a second scaling stage.
@@ -13,6 +13,8 @@ enum CuNNyDsSharpness: String, Decodable, Equatable {
         case .original: return nil
         case .light: return SIMD2(0.30, 0.025)
         case .medium: return SIMD2(0.55, 0.04)
+        case .strong: return SIMD2(0.85, 0.06)
+        case .veryStrong: return SIMD2(1.20, 0.085)
         }
     }
 }

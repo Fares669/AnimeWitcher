@@ -47,7 +47,9 @@ enum CunnyPreset {
 enum CunnyDsSharpness {
   original(0.0, 0.0),
   light(0.30, 0.025),
-  medium(0.55, 0.04);
+  medium(0.55, 0.04),
+  strong(0.85, 0.06),
+  veryStrong(1.20, 0.085);
 
   const CunnyDsSharpness(this.amount, this.maxCorrection);
 
@@ -59,6 +61,8 @@ enum CunnyDsSharpness {
   static CunnyDsSharpness fromStored(Object? value) => switch (value) {
     'light' => light,
     'medium' => medium,
+    'strong' => strong,
+    'veryStrong' => veryStrong,
     _ => original,
   };
 }

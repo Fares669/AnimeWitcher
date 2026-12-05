@@ -22,8 +22,10 @@ extension CunnyPresetLabel on CunnyPreset {
 
 extension CunnyDsSharpnessLabel on CunnyDsSharpness {
   String label(AppLocalizations strings) => switch (this) {
-    CunnyDsSharpness.original => strings.cunnyDsSharpnessOriginal,
+    CunnyDsSharpness.original => strings.cunnyDsSharpnessOff,
     CunnyDsSharpness.light => strings.cunnyDsSharpnessLight,
     CunnyDsSharpness.medium => strings.cunnyDsSharpnessMedium,
+    CunnyDsSharpness.strong => strings.cunnyDsSharpnessStrong,
+    CunnyDsSharpness.veryStrong => strings.cunnyDsSharpnessVeryStrong,
   };
 }

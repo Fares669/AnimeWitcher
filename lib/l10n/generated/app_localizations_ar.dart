@@ -1328,7 +1328,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get cunnyDsSharpness => 'قوة الحدة';
 
   @override
-  String get cunnyDsSharpnessOriginal => 'أصلية';
+  String get cunnyDsSharpnessOff => 'بدون';
 
   @override
   String get cunnyDsSharpnessLight => 'خفيفة';
@@ -1337,7 +1337,14 @@ class AppLocalizationsAr extends AppLocalizations {
   String get cunnyDsSharpnessMedium => 'متوسطة';
 
   @override
-  String get cunnyDsSharpnessHint => '«أصلية» تستخدم حدة نموذج DS دون زيادة.';
+  String get cunnyDsSharpnessStrong => 'قوية';
+
+  @override
+  String get cunnyDsSharpnessVeryStrong => 'قوية جدًا';
+
+  @override
+  String get cunnyDsSharpnessHint =>
+      '«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.';
 
   @override
   String get cunnySoftHint =>

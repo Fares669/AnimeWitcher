@@ -2524,11 +2524,11 @@ abstract class AppLocalizations {
   /// **'قوة الحدة'**
   String get cunnyDsSharpness;
 
-  /// No description provided for @cunnyDsSharpnessOriginal.
+  /// Off (no additional sharpening; CuNNy DS remains selected).
   ///
   /// In ar, this message translates to:
-  /// **'أصلية'**
-  String get cunnyDsSharpnessOriginal;
+  /// **'بدون'**
+  String get cunnyDsSharpnessOff;
 
   /// No description provided for @cunnyDsSharpnessLight.
   ///
@@ -2542,10 +2542,22 @@ abstract class AppLocalizations {
   /// **'متوسطة'**
   String get cunnyDsSharpnessMedium;
 
+  /// No description provided for @cunnyDsSharpnessStrong.
+  ///
+  /// In ar, this message translates to:
+  /// **'قوية'**
+  String get cunnyDsSharpnessStrong;
+
+  /// No description provided for @cunnyDsSharpnessVeryStrong.
+  ///
+  /// In ar, this message translates to:
+  /// **'قوية جدًا'**
+  String get cunnyDsSharpnessVeryStrong;
+
   /// No description provided for @cunnyDsSharpnessHint.
   ///
   /// In ar, this message translates to:
-  /// **'«أصلية» تستخدم حدة نموذج DS دون زيادة.'**
+  /// **'«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.'**
   String get cunnyDsSharpnessHint;
 
   /// No description provided for @cunnySoftHint.

@@ -44,21 +44,18 @@ class DsSharpnessTests(unittest.TestCase):
             for size, base in (("nativeSize", g["nativeExpected"][ds]),
                                ("upscaled", g["expected"][ds])):
                 p = np.asarray(base)
-                l = np.asarray(outputs["light"][size])
-                m = np.asarray(outputs["medium"][size])
-                self.assertEqual(l.shape, p.shape)
-                self.assertEqual(m.shape, p.shape)
-                # The actual Metal gate allows two codes numerical error.
-                # Demand a witness outside that tolerance for an ignored mode
-                # and outside tolerance even after simulated FP16 storage
-                # is given to a wrongly selected sharpen amount.
-                self.assertGreater(np.abs(l - p).max(), 2)
-                self.assertGreater(np.abs(m - p).max(), 2)
                 mixed = mixed1x if size == "nativeSize" else mixed2x
-                for mode, ok, wrong in (("light", l, m), ("medium", m, l)):
+                prior = p
+                previous_magnitude = 0
+                for mode in DS_SHARPNESS:
+                    ok = np.asarray(outputs[mode][size])
+                    self.assertEqual(ok.shape, p.shape)
                     quantized = np.rint(sharpen_ds_y(mixed, mode).clip(0, 1)*255).astype(int).ravel()
                     self.assertLessEqual(np.abs(quantized - ok).max(), 1)
-                    self.assertGreater(np.abs(quantized - wrong).max(), 2)
+                    self.assertGreater(np.abs(quantized - prior).max(), 2)
+                    magnitude = np.abs(ok - p).sum()
+                    self.assertGreater(magnitude, previous_magnitude)
+                    prior, previous_magnitude = ok, magnitude
 
     def test_tile_span_covers_axial_and_fractional_neighbors(self):
         sizes = [(n, n) for n in range(1, 257)]

@@ -329,7 +329,7 @@ void main() {
 
   final realMpv = Platform.environment['ANIMEWITCHER_TEST_PREVIEW_MPV'];
   test(
-    'real EGL readback: Anime4K, SOFT, 1x/2x DS and both sharpening levels',
+    'real EGL readback: Anime4K, SOFT, 1x/2x DS at every sharpness level',
     () async {
       final asset = await rootBundle.load('assets/images/anime4k_sample.jpg');
       final input = asset.buffer.asUint8List(
@@ -352,10 +352,9 @@ void main() {
       final cases = [
         (UpscalingEngine.anime4k, false, CunnyDsSharpness.original),
         (UpscalingEngine.cunny, false, CunnyDsSharpness.original),
-        (UpscalingEngine.cunnyDs, false, CunnyDsSharpness.light),
-        (UpscalingEngine.cunnyDs, true, CunnyDsSharpness.original),
-        (UpscalingEngine.cunnyDs, true, CunnyDsSharpness.light),
-        (UpscalingEngine.cunnyDs, true, CunnyDsSharpness.medium),
+        for (final native in [false, true])
+          for (final sharpness in CunnyDsSharpness.values)
+            (UpscalingEngine.cunnyDs, native, sharpness),
       ];
       final hashes = <int>{};
       Uint8List? nativeControl;

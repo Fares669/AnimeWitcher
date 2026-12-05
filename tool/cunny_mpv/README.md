@@ -8,8 +8,8 @@ packages. For headless Mesa use
 This requires a surfaceless EGL OpenGL 4.3+ renderer with working GPU timers.
 Software rendering checks correctness, not hardware time or battery life.
 
-The harness first exports the application's 35 real shader paths (five SOFT;
-five DS models each at 2x and at native size, with Original, Light and Medium)
+The harness first exports the application's 55 real shader paths (five SOFT;
+five DS models each at 2x and at native size, with Off (no added sharpening), Light, Medium, Strong and Very Strong)
 using its Flutter materializer and checksum-verified assets. Then it exercises
 actual libmpv user hooks and render
 callbacks into a real RGBA8 FBO using the non-advanced GL API used by media_kit.
@@ -25,12 +25,12 @@ For deterministic FFV1 YUV frames the checks include:
 - Neutral SDR parity: compare native DS with the box average of the four RGB
   phases rendered by the ordinary upstream 2x DS on a neutral, unclipped
   fixture, allowing at most two 8-bit levels for framebuffer rounding.
-- The optional Light and Medium passes at both DS resolutions match an
+- The four optional sharpening levels at both DS resolutions match an
   independent bounded four-neighbor SDR luma reference within two 8-bit
   quantization levels and don't add new local extrema. A muted chroma fixture
   verifies RGB differences are an equal luma shift within quantization error.
   The ordinary 2x graph still skips at 1x, including with sharpness selected.
-- A 1920×1080 decoded frame in a 1920×1080 FBO compares Off and the three DS
+- A 1920×1080 decoded frame in a 1920×1080 FBO compares engine Off and the five DS
   settings. No 4K framebuffer or fake viewport. `--quick` omits this last
   full-size test only.
 
@@ -53,7 +53,7 @@ sharpening adds one luma-only pass at the model output resolution, without
 changing chroma, touching model weights or resizing the video surface. It
 replicates borders and limits the adjustment both to a small code-value
 correction and to the range of its five-sample neighborhood. Each route and
-strength has exact timing evidence; changing back to Original restores the
+strength has exact timing evidence; selecting no extra sharpness restores the
 original shader bytes and omits the extra pass. Tests independently verify
 coefficient parity. On an active
 gpu-next Vulkan context, the unmodified float hook selects the arithmetic

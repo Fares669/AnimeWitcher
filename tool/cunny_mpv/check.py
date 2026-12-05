@@ -16,7 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PRESETS = ("ultraPerformance", "performance", "balanced", "quality", "ultraQuality")
 SOFT = ("veryfast", "faster", "fast", "4x12", "4x16")
 DS = ("faster", "fast", "2x12", "4x12", "4x16")
-SHARPNESS = {"light": (0.30, 0.025), "medium": (0.55, 0.04)}
+SHARPNESS = {
+    "light": (0.30, 0.025),
+    "medium": (0.55, 0.04),
+    "strong": (0.85, 0.06),
+    "veryStrong": (1.20, 0.085),
+}
 
 
 def compile_smoke(d):
@@ -234,7 +239,7 @@ def check(binary, d, prepared, full_hd):
             f"{b}: 1x {changed(base1, n)} of {len(base1)} channels differ vs Off; "
             f"2x {a} and {b} confirmed"
         )
-    for mode in ("soft", "ds", "ds-light", "ds-medium"):
+    for mode in ("soft", "ds", *(f"ds-{level}" for level in SHARPNESS)):
         if base1 != render(prepared / mode / "ultraPerformance.glsl", small, set()):
             raise RuntimeError(f"{mode} conditional 2x unexpectedly changed a 1x frame")
     down = (48, 36)
@@ -285,7 +290,7 @@ def check(binary, d, prepared, full_hd):
                 error = check_sharpness(original, output, target, level)
                 magnitude = sum(abs(a - b) for a, b in zip(original, output))
                 if magnitude <= prev_magnitude:
-                    raise RuntimeError("medium is not visibly stronger than light")
+                    raise RuntimeError(f"{level} is not visibly stronger than the previous level")
                 prev_magnitude = magnitude
                 print(
                     f"{stem}/{mode}/{level}: {count} changed RGB channels, "
@@ -299,8 +304,8 @@ def check(binary, d, prepared, full_hd):
         small, small, required(stem, True),
     )
     muted_sharp = capture(
-        binary, d, muted, prepared / "ds-native-medium/ultraPerformance.glsl",
-        small, small, required(stem, True, "medium"),
+        binary, d, muted, prepared / "ds-native-veryStrong/ultraPerformance.glsl",
+        small, small, required(stem, True, "veryStrong"),
     )
     print(f"Non-neutral SDR: RGB delta spread ≤ {check_unchanged_chroma(muted_base, muted_sharp)}/255")
 

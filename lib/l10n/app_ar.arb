@@ -609,10 +609,15 @@
   "cunnyUltraQuality": "أقصى جودة",
   "cunnyDsHint": "يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.",
   "cunnyDsSharpness": "قوة الحدة",
-  "cunnyDsSharpnessOriginal": "أصلية",
+  "cunnyDsSharpnessOff": "بدون",
+  "@cunnyDsSharpnessOff": {
+    "description": "Off (no additional sharpening; CuNNy DS remains selected)."
+  },
   "cunnyDsSharpnessLight": "خفيفة",
   "cunnyDsSharpnessMedium": "متوسطة",
-  "cunnyDsSharpnessHint": "«أصلية» تستخدم حدة نموذج DS دون زيادة.",
+  "cunnyDsSharpnessStrong": "قوية",
+  "cunnyDsSharpnessVeryStrong": "قوية جدًا",
+  "cunnyDsSharpnessHint": "«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.",
   "cunnySoftHint": "ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.",
   "cunnyDsStatusNative": "CuNNy DS نشط بالدقة الأصلية، دون تكبير.",
   "previewLocalAnime4k": "معاينة شيدرات Anime4K المحلية",

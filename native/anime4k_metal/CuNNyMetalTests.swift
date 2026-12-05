@@ -100,11 +100,11 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
             if id.hasSuffix("-DS") {
                 try test.verify(program:p,weights:w,model:id,nativeResolutionDS:true)
                 print("PASS native-size DS Metal vs FP32 golden: \(model.lastPathComponent)")
-                for sharpness in [CuNNyDsSharpness.light, .medium] {
+                for sharpness in CuNNyDsSharpness.allCases where sharpness != .original {
                     try test.verify(program:p,weights:w,model:id,sharpness:sharpness)
                     try test.verify(program:p,weights:w,model:id,nativeResolutionDS:true,sharpness:sharpness)
                 }
-                print("PASS 1x and 2x DS optional Light/Medium Metal vs FP32 golden: \(model.lastPathComponent)")
+                print("PASS 1x and 2x DS four optional sharpening levels in Metal vs FP32 golden: \(model.lastPathComponent)")
             }
             print("PASS 2x Metal vs FP32 golden: \(model.lastPathComponent)")
         }
@@ -130,10 +130,11 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         let soft1x = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         nativeCfg["modelPath"] = dir.appendingPathComponent(ds.model + ".cny").path
         let ds1x = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
-        nativeCfg["dsSharpness"] = "light"
-        let dsLight = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
-        nativeCfg["dsSharpness"] = "medium"
-        let dsMedium = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
+        let dsSharpened: [String] = try CuNNyDsSharpness.allCases.filter { $0 != .original }.map { mode in
+            var config = nativeCfg
+            config["dsSharpness"] = mode.rawValue
+            return String(decoding:try JSONSerialization.data(withJSONObject:config),as:UTF8.self)
+        }
         nativeCfg["dsSharpness"] = "unknown"
         let invalidSharpDS = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         precondition(animewitcherCuNNyConfigure(key,json) == 0) // fake / SW handles have no lifecycle.
@@ -145,8 +146,9 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
                 precondition(animewitcherCuNNyStatus(key) == 1)
                 precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
                 precondition(animewitcherCuNNyStatus(key) == 1)
-                precondition(animewitcherCuNNyConfigure(key,dsLight) == 1)
-                precondition(animewitcherCuNNyConfigure(key,dsMedium) == 1)
+                for config in dsSharpened {
+                    precondition(animewitcherCuNNyConfigure(key,config) == 1)
+                }
                 precondition(animewitcherCuNNyConfigure(key,invalidSharpDS) == 0)
                 precondition(animewitcherCuNNyStatus(key) == 0)
                 precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
@@ -162,6 +164,6 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         }
         precondition(done.wait(timeout:.now()+60) == .success)
         CuNNyMetalRegistry.shared.detach(surface,h)
-        print("PASS real C ABI SOFT 2x → DS 1x → DS Light/Medium, invalid requests, disable/reopen and detached-handle fallback")
+        print("PASS real C ABI SOFT 2x → DS 1x → all DS sharpening levels, invalid requests, disable/reopen and detached-handle fallback")
     }
 }

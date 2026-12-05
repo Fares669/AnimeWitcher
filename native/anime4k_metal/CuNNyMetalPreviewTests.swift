@@ -53,13 +53,17 @@ import Metal
         _ = compare(png, width: golden.width, height: golden.height, expected: golden.input, space: space)
 
         let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT"
-        let cases: [(String, Bool, String, [UInt8])] = [
+        var previewCases: [(String, Bool, String, [UInt8])] = [
             (soft, false, "original", golden.expected[soft]!),
-            (ds, false, "medium", golden.sharpExpected![ds]!["medium"]!.upscaled),
+            (ds, false, "original", golden.expected[ds]!),
             (ds, true, "original", golden.nativeExpected![ds]!),
-            (ds, true, "light", golden.sharpExpected![ds]!["light"]!.nativeSize),
-            (ds, true, "medium", golden.sharpExpected![ds]!["medium"]!.nativeSize),
         ]
+        for mode in CuNNyDsSharpness.allCases where mode != .original {
+            let expected = golden.sharpExpected![ds]![mode.rawValue]!
+            previewCases.append((ds, false, mode.rawValue, expected.upscaled))
+            previewCases.append((ds, true, mode.rawValue, expected.nativeSize))
+        }
+        let cases = previewCases
         let worker = DispatchQueue.global(qos: .userInitiated)
         let done = DispatchSemaphore(value: 0)
         // Observe an already opened real surface; preview must not switch,

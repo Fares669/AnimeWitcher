@@ -50,7 +50,7 @@ import Foundation
         let soft = "CuNNy-fast-SOFT.cny"
         precondition(sharp(nil,soft,26,18).eligible && sharp(nil,soft,26,18).sharpness.parameters == nil)
         precondition(!sharp(.light,soft,26,18).eligible && !sharp(.medium,soft,13,9,native:true).eligible)
-        for mode in [CuNNyDsSharpness.light, .medium] {
+        for mode in CuNNyDsSharpness.allCases where mode != .original {
             precondition(sharp(mode,ds,13,9,native:true).eligible)
             precondition(sharp(mode,ds,17,12).eligible)
             precondition(sharp(mode,ds,26,18).eligible)
@@ -59,6 +59,8 @@ import Foundation
         }
         precondition(CuNNyDsSharpness.light.parameters == SIMD2<Float>(0.30,0.025))
         precondition(CuNNyDsSharpness.medium.parameters == SIMD2<Float>(0.55,0.04))
+        precondition(CuNNyDsSharpness.strong.parameters == SIMD2<Float>(0.85,0.06))
+        precondition(CuNNyDsSharpness.veryStrong.parameters == SIMD2<Float>(1.20,0.085))
         print("PASS CNY1/CNY2 strict parser (\(paths.count) models), native size, explicit DS-only sharpness, scale and color eligibility")
     }
 }

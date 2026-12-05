@@ -359,51 +359,55 @@ void main() {
       }
 
       final original = strength(CunnyDsSharpness.original);
-      final light = strength(CunnyDsSharpness.light);
-      final medium = strength(CunnyDsSharpness.medium);
+      final veryStrong = strength(CunnyDsSharpness.veryStrong);
       expect(find.text('قوة الحدة'), findsOneWidget);
       expect(tester.widget<ChoiceChip>(original).selected, isTrue);
       expect(storage.writes, isEmpty);
-      await tap(light);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'light');
-      expect(tester.widget<ChoiceChip>(light).selected, isTrue);
-      await tap(medium);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
-      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+      for (final (option, label) in const [
+        (CunnyDsSharpness.original, 'بدون'),
+        (CunnyDsSharpness.light, 'خفيفة'),
+        (CunnyDsSharpness.medium, 'متوسطة'),
+        (CunnyDsSharpness.strong, 'قوية'),
+        (CunnyDsSharpness.veryStrong, 'قوية جدًا'),
+      ]) {
+        final choice = strength(option);
+        expect((tester.widget<ChoiceChip>(choice).label as Text).data, label);
+        if (option == CunnyDsSharpness.original) continue;
+        await tap(choice);
+        expect(storage.settings[CunnyDsSharpness.storageKey], option.name);
+        expect(tester.widget<ChoiceChip>(choice).selected, isTrue);
+      }
       expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
-      expect(storage.writes, [
-        CunnyDsSharpness.storageKey,
-        CunnyDsSharpness.storageKey,
-      ]);
+      expect(storage.writes, List.filled(4, CunnyDsSharpness.storageKey));
 
       final writes = List<String>.of(storage.writes);
       expect(find.byType(UpscalingComparisonDialog), findsNothing);
       await tap(find.byKey(const ValueKey('open-cunny-comparison')));
-      final previewMedium = find.byKey(
-        const ValueKey('preview-sharpness-medium'),
+      final previewVeryStrong = find.byKey(
+        const ValueKey('preview-sharpness-veryStrong'),
       );
-      final previewLight = find.byKey(
-        const ValueKey('preview-sharpness-light'),
+      final previewStrong = find.byKey(
+        const ValueKey('preview-sharpness-strong'),
       );
-      expect(tester.widget<ChoiceChip>(previewMedium).selected, isTrue);
-      await tap(previewLight);
-      expect(tester.widget<ChoiceChip>(previewLight).selected, isTrue);
-      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
+      expect(tester.widget<ChoiceChip>(previewVeryStrong).selected, isTrue);
+      await tap(previewStrong);
+      expect(tester.widget<ChoiceChip>(previewStrong).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(veryStrong).selected, isTrue);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'veryStrong');
       await tap(find.byKey(const ValueKey('preview-engine-cunny')));
-      expect(previewLight, findsNothing);
+      expect(previewStrong, findsNothing);
       expect(storage.writes, writes);
       await tap(engine(UpscalingEngine.cunny));
       expect(find.text('قوة الحدة'), findsNothing);
-      expect(medium, findsNothing);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
+      expect(veryStrong, findsNothing);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'veryStrong');
       await tap(engine(UpscalingEngine.cunnyDs));
-      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(veryStrong).selected, isTrue);
 
       storage.failWrites = true;
       await tap(original);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
-      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'veryStrong');
+      expect(tester.widget<ChoiceChip>(veryStrong).selected, isTrue);
       final error = find.text('تعذّر حفظ الإعداد. حاول مرة أخرى.');
       expect(error, findsOneWidget);
       await tester.ensureVisible(error);
@@ -412,6 +416,7 @@ void main() {
       await tap(original);
       expect(error, findsNothing);
       expect(storage.settings[CunnyDsSharpness.storageKey], 'original');
+      expect(storage.settings[UpscalingEngine.storageKey], 'cunnyDs');
       expect(tester.widget<ChoiceChip>(original).selected, isTrue);
       expect(tester.takeException(), isNull);
     },

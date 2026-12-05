@@ -639,21 +639,31 @@ void main() {
       Finder strength(CunnyDsSharpness value) =>
           find.descendant(of: picker, matching: find.byKey(ValueKey(value)));
       final original = strength(CunnyDsSharpness.original);
-      final medium = strength(CunnyDsSharpness.medium);
-      final light = strength(CunnyDsSharpness.light);
+      final veryStrong = strength(CunnyDsSharpness.veryStrong);
       await tester.ensureVisible(original);
       expect(find.text('قوة الحدة'), findsOneWidget);
+      for (final (option, label) in const [
+        (CunnyDsSharpness.original, 'بدون'),
+        (CunnyDsSharpness.light, 'خفيفة'),
+        (CunnyDsSharpness.medium, 'متوسطة'),
+        (CunnyDsSharpness.strong, 'قوية'),
+        (CunnyDsSharpness.veryStrong, 'قوية جدًا'),
+      ]) {
+        expect(
+          find.descendant(of: strength(option), matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
       expect(tester.widget<Semantics>(original).properties.selected, isTrue);
-      expect(tester.widget<Semantics>(medium).properties.selected, isFalse);
-      expect(light, findsOneWidget);
-      await tester.ensureVisible(medium);
-      expect(medium.hitTestable(), findsOneWidget);
-      await tester.tap(medium);
+      expect(tester.widget<Semantics>(veryStrong).properties.selected, isFalse);
+      await tester.ensureVisible(veryStrong);
+      expect(veryStrong.hitTestable(), findsOneWidget);
+      await tester.tap(veryStrong);
       await tester.pumpAndSettle();
-      expect(tester.widget<Semantics>(medium).properties.selected, isTrue);
+      expect(tester.widget<Semantics>(veryStrong).properties.selected, isTrue);
       expect(
         prefs.read(playerSettingsProvider).requireValue.cunnyDsSharpness,
-        CunnyDsSharpness.medium,
+        CunnyDsSharpness.veryStrong,
       );
       await settings.setUpscalingEngine(UpscalingEngine.cunny);
       await tester.pumpAndSettle();
@@ -673,11 +683,11 @@ void main() {
       expect(saved.upscalingEngine, UpscalingEngine.off);
       expect(saved.cunnyDsPreset, CunnyPreset.ultraQuality);
       expect(saved.cunnyPreset, CunnyPreset.balanced);
-      expect(saved.cunnyDsSharpness, CunnyDsSharpness.medium);
-      expect(medium, findsNothing);
+      expect(saved.cunnyDsSharpness, CunnyDsSharpness.veryStrong);
+      expect(veryStrong, findsNothing);
       await settings.setUpscalingEngine(UpscalingEngine.cunnyDs);
       await tester.pumpAndSettle();
-      expect(tester.widget<Semantics>(medium).properties.selected, isTrue);
+      expect(tester.widget<Semantics>(veryStrong).properties.selected, isTrue);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

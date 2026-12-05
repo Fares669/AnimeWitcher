@@ -230,11 +230,18 @@ void _registerCunnyCases({
         expect(f.sizes, [(width: 2560, height: 1440)]);
         final resized = f.sizes.length;
         expect(driver.sharpnesses.last, CunnyDsSharpness.light);
-        await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.medium);
-        await flush(); // The real settings listener owns the live swap.
-        await f.ctrl.applyAnime4kShaders();
-        expect(f.sizes.length, resized);
-        expect(driver.sharpnesses.last, CunnyDsSharpness.medium);
+        for (final level in [
+          CunnyDsSharpness.medium,
+          CunnyDsSharpness.strong,
+          CunnyDsSharpness.veryStrong,
+          CunnyDsSharpness.original,
+        ]) {
+          await f.prefs.setCunnyDsSharpness(level);
+          await flush(); // The real settings listener owns the live swap.
+          await f.ctrl.applyAnime4kShaders();
+          expect(f.sizes.length, resized);
+          expect(driver.sharpnesses.last, level);
+        }
         // Same preset string is not the same shader. Retain the drawable but
         // replace one shader slot when changing families (or DS preset).
         f.prefs.selectEngine(UpscalingEngine.cunny, CunnyPreset.balanced);
