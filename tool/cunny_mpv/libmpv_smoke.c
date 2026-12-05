@@ -26,10 +26,10 @@ static double now(void) {
     return t.tv_sec + t.tv_nsec / 1e9;
 }
 int main(int argc, char **argv) {
-    // args: deterministic 64x48 YUV clip, shader, target width, target height, output.ppm
+    // args: deterministic YUV clip, shader, true FBO width/height, output.ppm
     if (argc != 6) return 2;
     const int width = atoi(argv[3]), height = atoi(argv[4]);
-    if (width <= 0 || height <= 0 || width > 512 || height > 512) return 2;
+    if (width <= 0 || height <= 0 || width > 1920 || height > 1080) return 2;
     EGLDisplay d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     EGLint major, minor, count;
     if (!eglInitialize(d, &major, &minor) || !eglBindAPI(EGL_OPENGL_API)) return 3;
@@ -47,8 +47,17 @@ int main(int argc, char **argv) {
     if (!mpv) return 3;
     if (mpv_set_option_string(mpv,"config","no") < 0 ||
         mpv_set_option_string(mpv,"vo","libmpv") < 0 ||
+        mpv_set_option_string(mpv,"scale","bilinear") < 0 ||
+        mpv_set_option_string(mpv,"dscale","bilinear") < 0 ||
+        mpv_set_option_string(mpv,"cscale","bilinear") < 0 ||
+        mpv_set_option_string(mpv,"sigmoid-upscaling","no") < 0 ||
+        mpv_set_option_string(mpv,"linear-downscaling","no") < 0 ||
+        mpv_set_option_string(mpv,"linear-upscaling","no") < 0 ||
         mpv_set_option_string(mpv,"ao","null") < 0 ||
         mpv_set_option_string(mpv,"hwdec","no") < 0 ||
+        mpv_set_option_string(mpv,"vd-lavc-dr","no") < 0 ||
+        mpv_set_option_string(mpv,"vd-lavc-threads","1") < 0 ||
+        mpv_set_option_string(mpv,"load-scripts","no") < 0 ||
         mpv_set_option_string(mpv,"osc","no") < 0 ||
         mpv_set_option_string(mpv,"osd-level","0") < 0 ||
         mpv_set_option_string(mpv,"dither-depth","no") < 0 ||
@@ -73,15 +82,45 @@ int main(int argc, char **argv) {
     glGenFramebuffers(1,&tfbo); glBindFramebuffer(GL_FRAMEBUFFER,tfbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
     if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) return 3;
+    glBindFramebuffer(GL_FRAMEBUFFER,0); glBindTexture(GL_TEXTURE_2D,0);
     mpv_opengl_fbo fbo={(int)tfbo,width,height,GL_RGBA8};
     mpv_render_param out[]={{MPV_RENDER_PARAM_OPENGL_FBO,&fbo},{MPV_RENDER_PARAM_FLIP_Y,&flip},{0}};
-    double end=now()+25.0;
+    // GL timers arrive asynchronously. A full-size software test needs a
+    // longer deadline, not a fake oversized drawable or synthetic timings.
+    const int goal=24;
+    double end=now()+(width > 512 || height > 512 ? 100.0 : 25.0);
+    // A render update can also be the initial black redraw or file loop/EOF,
+    // not a decoded video frame. Capture two identical, non-flat frames of
+    // this deterministic repeated still and keep those bytes; do not score
+    // an arbitrary final FBO (which can be an unrelated clear).
+    size_t bytes=(size_t)width*height*3;
+    unsigned char *rgb=malloc(bytes), *scratch=malloc(bytes);
+    int captures=0;
+    if (!rgb || !scratch) return 3;
     int frames=0, failed=0;
-    while(now()<end && frames<32){
+    while(now()<end && frames<goal){
         if(mpv_render_context_update(r)&MPV_RENDER_UPDATE_FRAME) {
             if(mpv_render_context_render(r,out)<0) { failed=1; break; }
             mpv_render_context_report_swap(r);
             frames++;
+            if (frames>=4 && captures<2) {
+                GLint prev;
+                glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&prev);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER,tfbo);
+                glReadBuffer(GL_COLOR_ATTACHMENT0); glPixelStorei(GL_PACK_ALIGNMENT,1);
+                glReadPixels(0,0,width,height,GL_RGB,GL_UNSIGNED_BYTE,scratch);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER,(GLuint)prev);
+                glPixelStorei(GL_PACK_ALIGNMENT,4);
+                unsigned char seen[256]={0};
+                int levels=0;
+                for(size_t i=0;i<bytes && levels<16;i++)
+                    if(!seen[scratch[i]]){ seen[scratch[i]]=1; levels++; }
+                if(levels>=16){
+                    if(!captures) memcpy(rgb,scratch,bytes);
+                    else if(memcmp(rgb,scratch,bytes)){ fprintf(stderr,"nonidentical fixture frames\n"); failed=1; }
+                    captures++;
+                }
+            }
         }
         for(int n=0;n<8192;n++){
             mpv_event *ev=mpv_wait_event(weak,0);
@@ -102,22 +141,22 @@ int main(int argc, char **argv) {
         if(failed) break;
         usleep(3000);
     }
-    if(!failed && frames==32) {
-        size_t bytes=(size_t)width*height*3;
-        unsigned char *rgb=malloc(bytes);
-        if (!rgb) return 3;
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, tfbo); glReadBuffer(GL_COLOR_ATTACHMENT0);
-        glPixelStorei(GL_PACK_ALIGNMENT,1); glReadPixels(0,0,width,height,GL_RGB,GL_UNSIGNED_BYTE,rgb);
+    if(captures!=2) { fprintf(stderr,"no stable decoded-frame readback\n"); failed=1; }
+    if(!failed && frames==goal) {
         FILE *out_file=fopen(argv[5],"wb");
         if (!out_file) return 3;
         fprintf(out_file,"P6\n%d %d\n255\n",width,height);
         if(fwrite(rgb,1,bytes,out_file)!=bytes||fclose(out_file)) return 3;
-        free(rgb);
     }
-    fprintf(stderr, "frames=%d, renderer_error=%d\n",frames,failed);
+    free(rgb); free(scratch);
+    int64_t sw=0, sh=0;
+    if (mpv_get_property(mpv,"video-params/w",MPV_FORMAT_INT64,&sw)<0 ||
+        mpv_get_property(mpv,"video-params/h",MPV_FORMAT_INT64,&sh)<0) failed=1;
+    fprintf(stderr,"decoded=%lldx%lld, FBO=%dx%d, frames=%d, renderer_error=%d\n",
+            (long long)sw,(long long)sh,width,height,frames,failed);
     mpv_destroy(weak); mpv_render_context_free(r); mpv_terminate_destroy(mpv);
     glDeleteFramebuffers(1,&tfbo); glDeleteTextures(1,&tex);
     eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
     eglDestroyContext(d,glctx); eglDestroySurface(d,surface); eglTerminate(d);
-    return failed || frames!=32;
+    return failed || frames!=goal;
 }

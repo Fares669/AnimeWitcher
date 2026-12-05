@@ -1,63 +1,270 @@
 #!/usr/bin/env python3
-"""Check executed libmpv stages *and* actual pixel changes at 2x.
-No download, reference quality claim or GPU-speed measurement. Linux/EGL.
-Usage: python3 tool/cunny_mpv/check.py [--binary /path/to/compiled/smoke]
-Requires a software or hardware OpenGL 4.3+ context; see README.md.
+"""Real libmpv EGL rendering of the application's bundled SOFT and DS shaders.
+
+No network, GPU-speed claim, screenshots or simulated FBO size. The temporary
+export is from the production Dart materializer, not a second GLSL translator.
 """
-import argparse, pathlib, re, subprocess, tempfile
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-SHADERS = ROOT / "assets/cunny/soft/float"
 
-def fp32(text):
-    # Equivalent to cunnyLegacyGlSource: the Flutter unit suite checks the
-    # actual materialized files. Do not remove arbitrary preprocessor blocks.
-    ext = "#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable\n"
-    half = "#ifdef GL_EXT_shader_explicit_arithmetic_types_float16\n"
-    half += "#\tdefine V4 f16vec4\n#\tdefine M4 f16mat4\n#\tdefine F float16_t\n"
-    std = "#\tdefine V4 vec4\n#\tdefine M4 mat4\n#\tdefine F float"
-    template = ext + half + "#else\n" + std + "\n#endif"
-    if text.count(template) != text.count("//!COMPUTE "):
-        raise ValueError("unrecognized upstream float hook")
-    return text.replace(template, std)
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import re
+import subprocess as sp
+import tempfile
 
-def run(binary, directory, fixture, shader, name, size):
-    ppm=directory / (name+".ppm")
-    result=subprocess.run([binary,fixture,shader,*map(str,size),ppm],capture_output=True,timeout=40)
-    if result.returncode:
-        raise RuntimeError(result.stderr.decode(errors="replace")[-2000:])
-    print(result.stderr.decode().strip())
-    stages=set(re.findall(r"pass 'user shader: (CuNNy-[\w-]+) \(luma\)': last [1-9]\d*us",result.stdout.decode()))
-    data=ppm.read_bytes().split(b'\n',3)[-1]
-    if len(set(data))<16: raise RuntimeError("empty/flat output")
-    return stages,data
+ROOT = Path(__file__).resolve().parents[2]
+PRESETS = ("ultraPerformance", "performance", "balanced", "quality", "ultraQuality")
+SOFT = ("veryfast", "faster", "fast", "4x12", "4x16")
+DS = ("faster", "fast", "2x12", "4x12", "4x16")
+
+
+def compile_smoke(d):
+    flags = sp.check_output(
+        ["pkg-config", "--cflags", "--libs", "mpv", "egl", "gl"], text=True
+    ).split()
+    binary = d / "smoke"
+    sp.run(
+        [
+            "cc",
+            "-Wall",
+            "-Wextra",
+            ROOT / "tool/cunny_mpv/libmpv_smoke.c",
+            *flags,
+            "-o",
+            binary,
+        ],
+        check=True,
+    )
+    return binary
+
+
+def fixture(d, size, gray=False):
+    w, h = size
+    label = "gray" if gray else "color"
+    video = d / f"{w}x{h}-{label}.mkv"
+    vf = r"select=eq(n\,0)"
+    if gray:
+        # Limited contrast, constant neutral Cb/Cr. This avoids clipping
+        # and RGB/chroma resampling obscuring the luma phase-average oracle.
+        vf += ",geq=lum='96+20*sin(X*0.8)*cos(Y*0.55)+14*mod(floor(X/4)+floor(Y/3),2)':cb=128:cr=128"
+    vf += ",loop=loop=-1:size=1:start=0,setpts=N/(24*TB)"
+    sp.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=s={w}x{h}:r=24",
+            "-vf",
+            vf,
+            "-t",
+            "1.5",
+            "-threads",
+            "2",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            str(video),
+        ],
+        check=True,
+        timeout=40,
+    )
+    return video
+
+
+def timed_stages(log):
+    return set(
+        re.findall(r"pass 'user shader: (CuNNy-[\w-]+) \(luma\)': last [1-9]\d*us", log)
+    )
+
+
+def required(stem, native=False):
+    depth = 4 if stem.split("-")[1] in ("4x12", "4x16") else 2
+    return {
+        f"{stem}-in",
+        *(f"{stem}-conv{i}" for i in range(1, depth + 1)),
+        f"{stem}-out-{'native' if native else 'shuffle'}",
+    }
+
+
+def capture(binary, d, video, shader, src, fbo, labels):
+    out = d / "last.ppm"
+    p = sp.run(
+        [str(binary), str(video), str(shader or ""), *map(str, fbo), str(out)],
+        capture_output=True,
+        timeout=115,
+    )
+    err = p.stderr.decode(errors="replace")
+    witness = f"decoded={src[0]}x{src[1]}, FBO={fbo[0]}x{fbo[1]},"
+    if p.returncode or witness not in err:
+        raise RuntimeError(
+            f"render failure or unexpected source/target sizes: {err[-2000:]}"
+        )
+    stages = timed_stages(p.stdout.decode())
+    if stages != labels:
+        raise RuntimeError(f"expected stages {labels}, got {stages}: {err}")
+    data = out.read_bytes().split(b"\n", 3)[-1]
+    # Both the color bars and neutral sinusoid cover this same-aspect FBO.
+    # A one-row sliver can have many levels: sample every 37th pixel to
+    # reject partially black driver readback, not merely an all-black frame.
+    probe = range(0, len(data) - 2, 3 * 37)
+    visible = sum(max(data[i], data[i + 1], data[i + 2]) > 12 for i in probe)
+    if (
+        len(data) != fbo[0] * fbo[1] * 3
+        or len(set(data)) < 16
+        or visible < 0.9 * len(probe)
+    ):
+        raise RuntimeError("empty, flat, partial or truncated RGB readback")
+    return data
+
+
+def changed(before, after):
+    changes = sum(a != b for a, b in zip(before, after))
+    if not changes:
+        raise RuntimeError("active timed stages, but RGB identical to Off")
+    return changes
+
+
+def check_parity(up2, native, size):
+    """Compare native RGB to an independently rendered ordinary DS 2x result.
+
+    For unclipped neutral grayscale, a box average on encoded luma commutes
+    with the fixed display transfer used here (no color management or HDR).
+    Small rounding error is expected from the two RGBA8 framebuffer readbacks.
+    """
+    w, h = size
+    worst = 0
+    for y in range(h):
+        for x in range(w):
+            i = ((y * 2) * w * 2 + x * 2) * 3
+            j = (y * w + x) * 3
+            for c in range(3):
+                mean = sum(up2[k + c] for k in (i, i + 3, i + w * 6, i + w * 6 + 3)) / 4
+                worst = max(worst, abs(native[j + c] - mean))
+    if worst > 2:
+        raise RuntimeError(
+            f"native vs mean of upstream 2x phases: max RGB error {worst}"
+        )
+    return worst
+
+
+def check(binary, d, prepared, full_hd):
+    small, large = (64, 48), (128, 96)
+    fixture1 = fixture(d, small)
+
+    def render(path, target, stages):
+        return capture(binary, d, fixture1, path, small, target, stages)
+
+    base2 = render(None, large, set())
+    base1 = render(None, small, set())
+    for i, p in enumerate(PRESETS):
+        soft = prepared / "soft" / f"{p}.glsl"
+        ds = prepared / "ds" / f"{p}.glsl"
+        native = prepared / "ds-native" / f"{p}.glsl"
+        a, b = f"CuNNy-{SOFT[i]}-SOFT", f"CuNNy-{DS[i]}-DS"
+        # Standard assets stay conditional even for DS. Native resolution is
+        # a separately selected plan; an old 2x trace cannot admit it.
+        for shader, stem in ((soft, a), (ds, b)):
+            changed(base2, render(shader, large, required(stem)))
+        n = render(native, small, required(b, True))
+        print(
+            f"{b}: 1x {changed(base1, n)} of {len(base1)} channels differ vs Off; "
+            f"2x {a} and {b} confirmed"
+        )
+    for mode in ("soft", "ds"):
+        if base1 != render(prepared / mode / "ultraPerformance.glsl", small, set()):
+            raise RuntimeError(f"{mode} conditional 2x unexpectedly changed a 1x frame")
+    down = (48, 36)
+    changed(
+        render(None, down, set()),
+        render(
+            prepared / "ds-native/ultraPerformance.glsl",
+            down,
+            required("CuNNy-faster-DS", True),
+        ),
+    )
+    print("0.75x FBO: native DS executed; output differs from Off")
+
+    gray = fixture(d, small, gray=True)
+    for i, p in enumerate(PRESETS):
+        stem = f"CuNNy-{DS[i]}-DS"
+        full = capture(
+            binary, d, gray, prepared / "ds" / f"{p}.glsl", small, large, required(stem)
+        )
+        one = capture(
+            binary,
+            d,
+            gray,
+            prepared / "ds-native" / f"{p}.glsl",
+            small,
+            small,
+            required(stem, True),
+        )
+        print(
+            f"{stem}: max 1x error vs 2x phase mean = {check_parity(full, one, small)}/255"
+        )
+    if full_hd:
+        size = (1920, 1080)
+        hd = fixture(d, size)
+        base = capture(binary, d, hd, None, size, size, set())
+        native = capture(
+            binary,
+            d,
+            hd,
+            prepared / "ds-native/ultraPerformance.glsl",
+            size,
+            size,
+            required("CuNNy-faster-DS", True),
+        )
+        print(
+            f"1080p→1080p (unscaled FBO): {changed(base, native)}/{len(base)} channels differ; "
+            f"Off={sha256(base).hexdigest()}, DS={sha256(native).hexdigest()}"
+        )
+
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary",type=pathlib.Path)
-    args=parser.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--binary", type=Path, help="already built libmpv_smoke executable"
+    )
+    parser.add_argument(
+        "--prepared-dir", type=Path, help="output of export_shaders_test.dart"
+    )
+    parser.add_argument("--flutter", default="flutter")
+    parser.add_argument(
+        "--quick", action="store_true", help="omit only the full-size 1080p test"
+    )
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        d=pathlib.Path(work)
-        executable=args.binary
-        if not executable:
-            executable=d/"smoke"
-            flags=subprocess.check_output(["pkg-config","--cflags","--libs","mpv","egl","gl"],text=True).split()
-            subprocess.run(["cc","-Wall","-Wextra",ROOT/"tool/cunny_mpv/libmpv_smoke.c",*flags,"-o",executable],check=True)
-        fixture=d/"still.mkv"
-        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=64x48:r=24","-vf","select=eq(n\\,0),loop=loop=-1:size=1:start=0,setpts=N/(24*TB)","-t","2","-c:v","ffv1","-pix_fmt","yuv420p",fixture],check=True,timeout=20)
-        off,base=run(executable,d,fixture,"","off",(128,96))
-        assert not off
-        for source in sorted(SHADERS.glob("*.glsl")):
-            text=source.read_text()
-            shader=d/source.name
-            shader.write_text(fp32(text))
-            required=set(re.findall(r"^//!DESC ([\w-]+)",text,re.M))
-            stages,output=run(executable,d,fixture,shader,source.stem,(128,96))
-            if stages!=required or output==base: raise RuntimeError(source.name)
-            print(f"{source.stem}: {len(stages)} timed stages; {sum(a!=b for a,b in zip(base,output))}/{len(base)} output bytes differ from Off")
-        off1,pixels=run(executable,d,fixture,"","off1",(64,48))
-        bypass,same=run(executable,d,fixture,shader,"bypass",(64,48))
-        if off1 or bypass or pixels!=same: raise RuntimeError("1x bypass regression")
-        print("1x bypass: no neural stages, RGB identical to Off")
+        d = Path(work)
+        prepared = args.prepared_dir
+        if not prepared:
+            prepared = d / "export"
+            prepared.mkdir()
+            sp.run(
+                [
+                    args.flutter,
+                    "test",
+                    "--no-pub",
+                    f"--dart-define=CUNNY_TEST_EXPORT={prepared}",
+                    "tool/cunny_mpv/export_shaders_test.dart",
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+        check(args.binary or compile_smoke(d), d, prepared, not args.quick)
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     main()
