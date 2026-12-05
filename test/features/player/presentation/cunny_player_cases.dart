@@ -7,6 +7,7 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
   int releases = 0;
   bool supports = true;
   final routes = <({CunnyPreset preset, bool ds, bool nativeSize})>[];
+  final sharpnesses = <CunnyDsSharpness>[];
   Completer<void>? wait;
   final entered = Completer<void>();
   @override
@@ -16,11 +17,13 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
     required CunnyPreset preset,
     bool ds = false,
     bool nativeSize = false,
+    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
     required bool Function() isCurrent,
     media.NativePlayer? nativePlatform,
   }) async {
     installs++;
     routes.add((preset: preset, ds: ds, nativeSize: nativeSize));
+    sharpnesses.add(sharpness);
     if (!entered.isCompleted) entered.complete();
     await wait?.future;
     if (!isCurrent() || !supports) return false;
@@ -205,6 +208,13 @@ void _registerCunnyCases({
         player().formats.add(fhd);
         await f.ctrl.applyAnime4kShaders();
         expect(driver.installs, 1);
+        expect(driver.sharpnesses.single, CunnyDsSharpness.original);
+        await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.light);
+        await f.ctrl.applyAnime4kShaders();
+        expect(driver.routes.last.nativeSize, isTrue);
+        expect(driver.sharpnesses.last, CunnyDsSharpness.light);
+        expect(driver.installs, 2);
+        expect(f.sizes, isEmpty);
 
         width = 2560;
         height = 1440;
@@ -218,6 +228,11 @@ void _registerCunnyCases({
         ));
         expect(f.sizes, [(width: 2560, height: 1440)]);
         final resized = f.sizes.length;
+        expect(driver.sharpnesses.last, CunnyDsSharpness.light);
+        await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.medium);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.sizes.length, resized);
+        expect(driver.sharpnesses.last, CunnyDsSharpness.medium);
         // Same preset string is not the same shader. Retain the drawable but
         // replace one shader slot when changing families (or DS preset).
         f.prefs.selectEngine(UpscalingEngine.cunny, CunnyPreset.balanced);
@@ -228,9 +243,15 @@ void _registerCunnyCases({
           nativeSize: false,
         ));
         expect(f.mpv.shaderWrites.last, 'fixture-CuNNy-balanced.glsl');
+        expect(driver.sharpnesses.last, CunnyDsSharpness.original);
+        final installsWithSoft = driver.installs;
+        await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.light);
+        await flush();
+        expect(driver.installs, installsWithSoft);
         f.prefs.selectEngine(UpscalingEngine.cunnyDs, CunnyPreset.performance);
         await f.ctrl.applyAnime4kShaders();
         expect(f.mpv.shaderWrites.last, 'fixture-CuNNy-performance-DS.glsl');
+        expect(driver.sharpnesses.last, CunnyDsSharpness.light);
         expect(f.sizes.length, resized);
 
         width = 960;

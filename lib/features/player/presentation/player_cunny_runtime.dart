@@ -150,6 +150,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     CunnyPreset preset,
     bool Function() live, {
     required bool ds,
+    required CunnyDsSharpness sharpness,
   }) async {
     final platform = player.platform;
     if (platform is! NativePlayer || currentState.useExoPlayer) {
@@ -199,7 +200,13 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     final activeStatus = nativeSize
         ? CunnyPlaybackStatus.activeNativeSize
         : CunnyPlaybackStatus.active;
-    final key = (params: params, target: target, preset: preset, ds: ds);
+    final key = (
+      params: params,
+      target: target,
+      preset: preset,
+      ds: ds,
+      sharpness: sharpness,
+    );
     final previous = _cunny;
     if (!_hidden &&
         !owner.state.completed &&
@@ -219,7 +226,9 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         view == previous.surface &&
         previous.key.params == params &&
         previous.key.target == target &&
-        (previous.key.preset != preset || previous.key.ds != ds)) {
+        (previous.key.preset != preset ||
+            previous.key.ds != ds ||
+            previous.key.sharpness != sharpness)) {
       // A quality change at the same size only changes the shader slot. In
       // particular, don't rebind Android's SurfaceProducer twice (its plugin
       // restores playback position on a WID change) just to select a model.
@@ -237,6 +246,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               preset: preset,
               ds: ds,
               nativeSize: nativeSize,
+              sharpness: sharpness,
               isCurrent: live,
             ) &&
             live();
@@ -340,6 +350,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           matrix: matrix!,
           range: range,
           nativeResolutionDS: nativeSize,
+          sharpness: sharpness,
         );
       } else {
         // Android's entry point may rebind the Surface/seek; never use it on
@@ -391,6 +402,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           preset: preset,
           ds: ds,
           nativeSize: nativeSize,
+          sharpness: sharpness,
           isCurrent: live,
         );
       }
@@ -411,7 +423,14 @@ class _CunnyLease {
   final NativePlayer platform;
   final CunnySurface surface;
   final CunnySize source;
-  ({VideoParams params, CunnySize? target, CunnyPreset preset, bool ds}) key;
+  ({
+    VideoParams params,
+    CunnySize? target,
+    CunnyPreset preset,
+    bool ds,
+    CunnyDsSharpness sharpness,
+  })
+  key;
   bool active = false;
   bool retired = false;
   bool resized = false;

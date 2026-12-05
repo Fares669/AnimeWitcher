@@ -59,9 +59,11 @@ void main() {
       final first = open();
       final initial = await first.read(playerSettingsProvider.future);
       expect(initial.cunnyDsPreset, CunnyPreset.ultraPerformance);
+      expect(initial.cunnyDsSharpness, CunnyDsSharpness.original);
       final set = first.read(playerSettingsProvider.notifier);
       await set.setUpscalingEngine(UpscalingEngine.cunnyDs);
       await set.setCunnyDsPreset(CunnyPreset.balanced);
+      await set.setCunnyDsSharpness(CunnyDsSharpness.medium);
       await set.setAnime4kEnabled(false);
       expect(
         first.read(playerSettingsProvider).requireValue.upscalingEngine,
@@ -74,6 +76,7 @@ void main() {
       expect(restored.upscalingEngine, UpscalingEngine.cunnyDs);
       expect(restored.cunnyPreset, CunnyPreset.quality);
       expect(restored.cunnyDsPreset, CunnyPreset.balanced);
+      expect(restored.cunnyDsSharpness, CunnyDsSharpness.medium);
       expect(restored.anime4kEnabled, isFalse);
       second.dispose();
     },

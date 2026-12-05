@@ -57,7 +57,8 @@ class PlayerController extends base.PlayerController
         (next.upscalingEngine == UpscalingEngine.cunny &&
             previous.cunnyPreset != next.cunnyPreset) ||
         (next.upscalingEngine == UpscalingEngine.cunnyDs &&
-            previous.cunnyDsPreset != next.cunnyDsPreset) ||
+            (previous.cunnyDsPreset != next.cunnyDsPreset ||
+                previous.cunnyDsSharpness != next.cunnyDsSharpness)) ||
         previous.anime4kEnabled != next.anime4kEnabled ||
         previous.anime4kMode != next.anime4kMode ||
         previous.anime4kQuality != next.anime4kQuality ||
@@ -192,6 +193,9 @@ class PlayerController extends base.PlayerController
               ds ? settings.cunnyDsPreset : settings.cunnyPreset,
               live,
               ds: ds,
+              sharpness: ds
+                  ? settings.cunnyDsSharpness
+                  : CunnyDsSharpness.original,
             );
             return;
           }

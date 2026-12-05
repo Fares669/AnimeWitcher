@@ -109,6 +109,15 @@ admits the chosen model only after a reference check. It reconstructs
 SDR luma/chroma from the BGRA renderer surface; the real-device parity and
 sustained playback check remain required.
 
+DS offers three independent sharpness levels: Original applies no extra
+filter, Light and Medium add bounded detail enhancement to the reconstructed
+luma. The filter uses the axial neighbor average, limits the correction
+and local overshoot, and leaves chroma unchanged. Neither level changes the
+model weights or decides whether video is upscaled. Extra sharpening is
+opt-in, persists separately from the DS model preset, and is never applied
+to SOFT or Anime4K. On an unsupported output the existing renderer fallback
+still applies. The static comparison shows the model's original sharpness.
+
 The unified settings comparison always uses the same bundled sample and
 does not toggle playback or open another player. Pick Anime4K, CuNNy SOFT
 or CuNNy DS and scrub between the original and the selected processed

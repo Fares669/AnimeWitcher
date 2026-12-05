@@ -42,3 +42,23 @@ enum CunnyPreset {
     _ => ultraPerformance,
   };
 }
+
+/// Extra, bounded luma sharpening after DS; never modifies model weights.
+enum CunnyDsSharpness {
+  original(0.0, 0.0),
+  light(0.30, 0.025),
+  medium(0.55, 0.04);
+
+  const CunnyDsSharpness(this.amount, this.maxCorrection);
+
+  static const storageKey = 'player_cunny_ds_sharpness';
+
+  final double amount;
+  final double maxCorrection;
+
+  static CunnyDsSharpness fromStored(Object? value) => switch (value) {
+    'light' => light,
+    'medium' => medium,
+    _ => original,
+  };
+}

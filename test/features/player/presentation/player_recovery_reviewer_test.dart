@@ -403,6 +403,11 @@ class _Settings extends PlayerSettingsNotifier {
     ));
   }
 
+  @override
+  Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {
+    state = AsyncData(state.requireValue.copyWith(cunnyDsSharpness: value));
+  }
+
   void useShaderFixture(String directory) {
     state = AsyncData(state.requireValue.copyWith(
       anime4kEnabled: true,
