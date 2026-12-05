@@ -13,6 +13,8 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from nvl import PROFILES
+
 
 @dataclass
 class Layer:
@@ -39,30 +41,38 @@ def parse_glsl(source: str) -> list[Layer]:
     stages = source.split("//!DESC ")[1:]
     if not stages:
         raise ValueError("no named CuNNy stages")
-    # Gen 2 has a real RGB network, not 4x16 DS/SOFT with new labels.
     rgb = "//!HOOK MAIN\n" in stages[0]
     hook = "MAIN" if rgb else "LUMA"
-    if rgb:
-        dims = [(3, 16)] + [(16, 16)] * 4 + [(16, 12)]
-        tags = ["in", "conv1", "conv2", "conv3", "conv4", "out-shuffle"]
-        names = [f"CuNNy-4x16-NVL : {t} ({i}x{o})" for t, (i,o) in zip(tags, dims)]
+    first_tag = stages[0].split("\n", 1)[0]
+    nvl = rgb or "-NVL" in first_tag
+    dims = []
+    if nvl:
+        model = re.fullmatch(r"CuNNy-([a-z0-9]+)-NVL : in \(\d+x\d+\)", first_tag)
+        profile = PROFILES.get(model[1]) if model else None
+        if profile is None or profile.rgb != rgb:
+            raise ValueError("unrecognized CuNNy2 graph")
+        dims = list(zip(profile.channels, profile.channels[1:]))
+        tags = ["in", *(f"conv{i}" for i in range(1, len(dims) - 1)), "out-shuffle"]
+        names = [f"CuNNy-{profile.model}-NVL : {t} ({i}x{o})"
+                 for t, (i, o) in zip(tags, dims)]
         if [stage.split("\n", 1)[0] for stage in stages] != names:
-            raise ValueError("unrecognized RGB CuNNy2 graph")
+            raise ValueError("unrecognized CuNNy2 stage sequence")
         # Layout is channel-major, then phase (TL/TR/BL/BR); never assume
-        # that the twelve residuals are interleaved as [phase][channel].
+        # that the twelve RGB residuals are interleaved as [phase][channel].
         for y in range(2):
             for x in range(2):
                 c = "xyzw"[2*y+x]
-                store = (f"imageStore(out_image, opos + ivec2({x}, {y}), "
-                         f"vec4(vec3(r0.{c}, r1.{c}, r2.{c}) + "
-                         f"MAIN_tex(fpos + vec2({x}.0, {y}.0) * opt).rgb, 1.0));")
+                add = f"vec3(r0.{c}, r1.{c}, r2.{c})" if rgb else f"r0.{c}"
+                sample = f"{hook}_tex(fpos + vec2({x}.0, {y}.0) * opt).{'rgb' if rgb else 'r'}"
+                tail = "1.0" if rgb else "0.0, 0.0, 1.0"
+                store = f"imageStore(out_image, opos + ivec2({x}, {y}), vec4({add} + {sample}, {tail}));"
                 if stages[-1].count(store) != 1:
-                    raise ValueError("unrecognized RGB shuffle/skip")
+                    raise ValueError("unrecognized CuNNy2 shuffle/skip")
     layers = []
     for no, stage in enumerate(stages):
         final = no == len(stages) - 1
         if (f"//!HOOK {hook}\n" not in stage or "spirv_instruction" in stage
-                or (not rgb and ("-out-shuffle\n" in stage) != final)):
+                or (not nvl and ("-out-shuffle\n" in stage) != final)):
             raise ValueError(f"not supported floating-point CuNNy {hook} pass {no}")
         groups = re.search(r"shared (V4|V3|F) G\[(\d+)\]\[10\]\[10\];", stage)
         registers = re.search(r"^\s*V4 (r0(?:, r\d+)*);", stage, re.M)
@@ -70,8 +80,8 @@ def parse_glsl(source: str) -> list[Layer]:
             raise ValueError(f"unrecognized feature-tile shape in pass {no}")
         cin = int(groups[2]) * {"F": 1, "V3": 3, "V4": 4}[groups[1]]
         cout = 4 * len(registers[1].split(","))
-        if rgb and (cin, cout) != dims[no]:
-            raise ValueError("RGB layer dimensions do not match exporter trace")
+        if nvl and (cin, cout) != dims[no]:
+            raise ValueError("CuNNy2 dimensions do not match exporter trace")
         if cin != (layers[-1].cout if no else (3 if rgb else 1)) or (final and cout != (12 if rgb else 4)):
             raise ValueError("unsupported layer chain")
         terms = {}
@@ -108,7 +118,8 @@ def parse_glsl(source: str) -> list[Layer]:
         if set(terms) != expected:
             raise ValueError(f"incomplete 3x3 tensor in pass {no}; refusing to guess")
         if (set(acts) != (set() if final else set(range(cout // 4)))
-                or len(set(acts.values())) > 1):
+                or len(set(acts.values())) > 1
+                or (nvl and not final and set(acts.values()) != {"clamp"})):
             raise ValueError("unsupported/missing activation")
         bias_values = [v for i in range(cout // 4) for v in biases.get(i, [0.0] * 4)]
         layers.append(Layer(cin, cout, next(iter(acts.values()), "linear"), bias_values, terms))
@@ -128,10 +139,11 @@ def pack_metal(layers: list[Layer]) -> bytes:
         raise ValueError("expected uniformly clipped or ReLU hidden layers and a linear residual")
     magic = b"CNY1" if hidden == {"clamp"} else b"CNY2"
     if layers[0].cin == 3:
-        if ([layer.cout for layer in layers] != [16, 16, 16, 16, 16, 12]
-                or [layer.cin for layer in layers] != [3, 16, 16, 16, 16, 16]
-                or hidden != {"clamp"}):
-            raise ValueError("CNY3 requires the pinned clipped RGB NVL graph")
+        dims = tuple((layer.cin, layer.cout) for layer in layers)
+        if hidden != {"clamp"} or not any(
+                p.rgb and dims == tuple(zip(p.channels, p.channels[1:]))
+                for p in PROFILES.values()):
+            raise ValueError("CNY3 requires a pinned clipped RGB NVL graph")
         magic = b"CNY3"
     elif layers[0].cin != 1 or layers[-1].cout != 4:
         raise ValueError("unexpected luma graph dimensions")

@@ -60,11 +60,14 @@ def process(repo: Path | None, write: bool):
             if b"version 3.0 of the License, or (at your option) any later version." not in raw:
                 raise ValueError(f"unrecognized license: {base}")
             check_file(f"assets/cunny/metal/{base}.cny", pack_metal(parse_glsl(raw.decode())))
-    raw = nvl.generate(repo) if repo is not None else (ROOT / nvl.SOURCE).read_bytes()
-    if hashlib.sha256(raw).hexdigest() != nvl.SOURCE_SHA256:
-        raise ValueError("NVL shader differs from the pinned export")
-    check_file(nvl.SOURCE, raw)
-    check_file(f"assets/cunny/metal/{nvl.STEM}.cny", pack_metal(parse_glsl(raw.decode())))
+    for profile in nvl.PROFILES.values():
+        raw = nvl.generate(repo, profile) if repo is not None else (ROOT / profile.source).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != profile.source_sha256:
+            raise ValueError(f"{profile.stem} shader differs from the pinned export")
+        if b"version 3.0 of the License, or (at your option) any later version." not in raw:
+            raise ValueError(f"unrecognized license: {profile.stem}")
+        check_file(profile.source, raw)
+        check_file(f"assets/cunny/metal/{profile.stem}.cny", pack_metal(parse_glsl(raw.decode())))
     original("LICENSE", "assets/cunny/licenses/COPYING.LESSER")
     # Witness data are verified numerically in goldens.py; fingerprint for the runtime loader.
     golden_path = "assets/cunny/metal/goldens.json"
