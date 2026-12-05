@@ -27,6 +27,7 @@ jobs:
           sudo apt-get update -o Acquire::Retries=5
           sudo apt-get install -y --no-install-recommends clang pkg-config libgtk-3-dev libx11-dev libxi-dev ruby
       - name: Resolve dependencies and generate sources
+        id: generate
         run: |
           flutter pub get --enforce-lockfile
           flutter gen-l10n
@@ -40,6 +41,7 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-warnings --no-fatal-infos
       - name: Test players and settings
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player test/features/settings/presentation
 
   build:
@@ -77,13 +79,25 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=5
           sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev
+      - name: Cache Android Gradle dependencies
+        if: matrix.platform == 'apk'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-cunny-gradle-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle*') }}
+          restore-keys: |
+            ${{ runner.os }}-cunny-gradle-
       - name: Resolve dependencies and generate sources
+        id: generate
         shell: bash
         run: |
           flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
       - name: Prepare media_kit iOS headers
+        id: ios_headers
         if: matrix.platform == 'ios'
         run: bash scripts/prepare_media_kit_ios_headers.sh
       - name: Syntax and pod-patch checks on the real locked plugin
@@ -102,5 +116,6 @@ jobs:
           fi
           bash scripts/test_cunny_metal.sh
       - name: Build Flutter application
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' && (matrix.platform != 'ios' || steps.ios_headers.outcome == 'success') }}
         shell: bash
         run: flutter build ${{ matrix.platform }} --debug --no-pub ${{ matrix.extra }} --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key

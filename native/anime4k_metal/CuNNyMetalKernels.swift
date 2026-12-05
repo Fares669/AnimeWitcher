@@ -17,7 +17,7 @@ enum CuNNyMetalKernels {
                            device const float4 *weights [[buffer(0)]],
                            device const float4 *bias [[buffer(1)]],
                            constant Color &c [[buffer(2)]],
-                           uint3 g [[thread_position_in_grid]], uint2 l [[thread_position_in_threadgroup]],
+                           uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
                            uint3 group [[threadgroup_position_in_grid]]) {
         threadgroup float tile[100];
         int2 size = int2(src.get_width(), src.get_height());
@@ -39,7 +39,7 @@ enum CuNNyMetalKernels {
                           device const float4 *weights [[buffer(0)]],
                           device const float4 *bias [[buffer(1)]],
                           constant Layer &p [[buffer(2)]],
-                          uint3 g [[thread_position_in_grid]], uint2 l [[thread_position_in_threadgroup]],
+                          uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
                           uint3 group [[threadgroup_position_in_grid]]) {
         threadgroup float4 tile[100];
         int2 size = int2(src.get_width(), src.get_height());
