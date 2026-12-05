@@ -68,7 +68,7 @@ void main() {
     expect(
       compactCompatibility,
       contains(
-        '["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6"].contains(version ?? "")',
+        '["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6", "9.6.8"].contains(version ?? "")',
       ),
     );
     expect(compactQueue, contains('let installed = installation.rangePromotionAvailable'));
