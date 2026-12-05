@@ -16,6 +16,10 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/cunny_mpv_backend.dart';
+import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
+import 'package:animewitcher/features/player/data/upscaling_runtime.dart';
+import 'package:animewitcher/features/player/presentation/player_controller.dart' as enhanced;
 import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_teardown.dart';
@@ -35,6 +39,8 @@ import 'package:media_kit/media_kit.dart' as media;
 // Set the platform facade directly so integration files stay in the fixture.
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+part 'cunny_player_cases.dart';
 
 class _ReadCountEpisode extends Episode {
   _ReadCountEpisode(
@@ -71,6 +77,9 @@ class _ReadCountStream extends StreamResult {
 }
 
 class _Player extends Fake implements media.Player {
+  final formats = StreamController<media.VideoParams>.broadcast(sync: true);
+  final ends = StreamController<bool>.broadcast(sync: true);
+  final plays = StreamController<bool>.broadcast(sync: true);
   final positions = StreamController<Duration>.broadcast(sync: true);
   final durations = StreamController<Duration>.broadcast(sync: true);
   final errors = StreamController<String>.broadcast(sync: true);
@@ -104,6 +113,9 @@ class _Player extends Fake implements media.Player {
     durations.stream,
     errors.stream,
     buffers.stream,
+    formats.stream,
+    ends.stream,
+    plays.stream,
   );
   @override
   media.PlatformPlayer? get platform => native;
@@ -158,6 +170,9 @@ class _Player extends Fake implements media.Player {
   }
 
   Future<void> close() async {
+    await formats.close();
+    await ends.close();
+    await plays.close();
     await positions.close();
     await durations.close();
     await errors.close();
@@ -270,15 +285,17 @@ class _ShaderProbeNative extends _ReadinessNative {
 }
 
 class _Streams extends Fake implements media.PlayerStream {
-  _Streams(this.position, this.duration, this.error, this.buffering);
+  _Streams(this.position, this.duration, this.error, this.buffering, this.videoParams, this.completed, this.playing);
+  @override
+  final Stream<media.VideoParams> videoParams;
   @override
   final Stream<Duration> position;
   @override
   final Stream<Duration> duration;
   @override
-  Stream<bool> get playing => const Stream.empty();
+  final Stream<bool> playing;
   @override
-  Stream<bool> get completed => const Stream.empty();
+  final Stream<bool> completed;
   @override
   final Stream<bool> buffering;
   @override
@@ -377,6 +394,10 @@ class _Extensions extends ExtensionManager {
 class _Settings extends PlayerSettingsNotifier {
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
+
+  void selectEngine(UpscalingEngine engine, [CunnyPreset? preset]) {
+    state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine, cunnyPreset: preset));
+  }
 
   void useShaderFixture(String directory) {
     state = AsyncData(state.requireValue.copyWith(
@@ -749,6 +770,7 @@ void main() {
   });
 
   late ProviderContainer container;
+  late _CunnyDriver gpuFixture;
   late PlayerController controller;
   late _Catalog catalog;
   late _Player player;
@@ -786,8 +808,10 @@ void main() {
     aniSkip = _AniSkip();
     introDb = _IntroDb();
     skipCache = _SkipCache();
+    gpuFixture = _CunnyDriver();
     container = ProviderContainer(
       overrides: [
+        enhanced.cunnyMpvBackendFactoryProvider.overrideWithValue(() => gpuFixture),
         extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
         activeProviderProvider.overrideWithValue(catalog),
         playerSettingsProvider.overrideWith(_Settings.new),
@@ -830,6 +854,13 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
   }
+
+  _registerCunnyCases(
+    container: () => container,
+    player: () => player,
+    gpu: () => gpuFixture,
+    flush: flush,
+  );
 
   Future<void> startSource({
     bool local = false,

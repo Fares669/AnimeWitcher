@@ -597,5 +597,30 @@
         "type": "int"
       }
     }
-  }
+  },
+  "videoUpscaling": "تكبير الفيديو",
+  "upscalingEngine": "محرك تكبير الفيديو",
+  "upscalingPreferenceHint": "احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.",
+  "cunnyPreset": "إعداد CuNNy",
+  "cunnyUltraPerformance": "أقصى أداء",
+  "cunnyPerformance": "أداء",
+  "cunnyBalanced": "متوازن",
+  "cunnyQuality": "جودة",
+  "cunnyUltraQuality": "أقصى جودة",
+  "cunnyPresetHint": "هذه إعدادات تجريبية. يختلف أثرها على الصورة والبطارية باختلاف الجهاز.",
+  "upscalingPreview": "مقارنة الصورة",
+  "cunnyPreviewCaption": "لقطة مرسومة للاختبار، كُبّرت من 480p إلى 720p. اختر طريقة التكبير على اليسار وقارنها بنتيجة CuNNy veryfast SOFT على اليمين. هذه ليست معاينة للحلقة الحالية أو قياسًا لأداء جهازك.",
+  "upscalingOriginal": "بدون تحسين",
+  "cunnyPreviewSlider": "نسبة الصورة الأصلية",
+  "upscalingSetupAnime4k": "إعدادات Anime4K",
+  "upscalingAnime4kNeedsShaders": "يحتاج Anime4K إلى ملفات الشيدرات. افتح إعداداته لتنزيلها أو لاختيار مجلدها.",
+  "upscalingSaveFailed": "تعذّر حفظ الإعداد. حاول مرة أخرى.",
+  "upscalingPreviewUnavailable": "تعذّر تحميل صورة المقارنة.",
+  "cunnyStatusInactive": "CuNNy غير نشط لهذه اللقطة.",
+  "cunnyStatusChecking": "جارٍ التحقق من دعم المحرك…",
+  "cunnyStatusActive": "CuNNy نشط أثناء التشغيل.",
+  "cunnyStatusNotNeeded": "لا تحتاج الصورة إلى التكبير بهذا الحجم.",
+  "cunnyStatusUnsupported": "لا يمكن تطبيق CuNNy على مسار العرض الحالي. يستمر التشغيل العادي.",
+  "cunnyLicense": "ترخيص CuNNy",
+  "cunnyLicenseUnavailable": "تعذّر فتح نص الترخيص."
 }

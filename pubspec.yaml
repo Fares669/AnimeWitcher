@@ -109,6 +109,14 @@ flutter:
   generate: true
   assets:
     - assets/images/anime4k_sample.jpg
+    # Bundle just these verified crops; other benchmark outputs stay out of the app.
+    - docs/cunny/benchmarks/visual/off.png
+    - docs/cunny/benchmarks/visual/anime4k.png
+    - docs/cunny/benchmarks/visual/cunny.png
+    - assets/cunny/models.json
+    - assets/cunny/licenses/
+    - assets/cunny/soft/float/
+    - assets/cunny/metal/
 
   shaders:
     - shaders/progressive_header_blur.frag

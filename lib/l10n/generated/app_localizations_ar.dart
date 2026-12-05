@@ -1291,4 +1291,84 @@ class AppLocalizationsAr extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get videoUpscaling => 'تكبير الفيديو';
+
+  @override
+  String get upscalingEngine => 'محرك تكبير الفيديو';
+
+  @override
+  String get upscalingPreferenceHint =>
+      'احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.';
+
+  @override
+  String get cunnyPreset => 'إعداد CuNNy';
+
+  @override
+  String get cunnyUltraPerformance => 'أقصى أداء';
+
+  @override
+  String get cunnyPerformance => 'أداء';
+
+  @override
+  String get cunnyBalanced => 'متوازن';
+
+  @override
+  String get cunnyQuality => 'جودة';
+
+  @override
+  String get cunnyUltraQuality => 'أقصى جودة';
+
+  @override
+  String get cunnyPresetHint =>
+      'هذه إعدادات تجريبية. يختلف أثرها على الصورة والبطارية باختلاف الجهاز.';
+
+  @override
+  String get upscalingPreview => 'مقارنة الصورة';
+
+  @override
+  String get cunnyPreviewCaption =>
+      'لقطة مرسومة للاختبار، كُبّرت من 480p إلى 720p. اختر طريقة التكبير على اليسار وقارنها بنتيجة CuNNy veryfast SOFT على اليمين. هذه ليست معاينة للحلقة الحالية أو قياسًا لأداء جهازك.';
+
+  @override
+  String get upscalingOriginal => 'بدون تحسين';
+
+  @override
+  String get cunnyPreviewSlider => 'نسبة الصورة الأصلية';
+
+  @override
+  String get upscalingSetupAnime4k => 'إعدادات Anime4K';
+
+  @override
+  String get upscalingAnime4kNeedsShaders =>
+      'يحتاج Anime4K إلى ملفات الشيدرات. افتح إعداداته لتنزيلها أو لاختيار مجلدها.';
+
+  @override
+  String get upscalingSaveFailed => 'تعذّر حفظ الإعداد. حاول مرة أخرى.';
+
+  @override
+  String get upscalingPreviewUnavailable => 'تعذّر تحميل صورة المقارنة.';
+
+  @override
+  String get cunnyStatusInactive => 'CuNNy غير نشط لهذه اللقطة.';
+
+  @override
+  String get cunnyStatusChecking => 'جارٍ التحقق من دعم المحرك…';
+
+  @override
+  String get cunnyStatusActive => 'CuNNy نشط أثناء التشغيل.';
+
+  @override
+  String get cunnyStatusNotNeeded => 'لا تحتاج الصورة إلى التكبير بهذا الحجم.';
+
+  @override
+  String get cunnyStatusUnsupported =>
+      'لا يمكن تطبيق CuNNy على مسار العرض الحالي. يستمر التشغيل العادي.';
+
+  @override
+  String get cunnyLicense => 'ترخيص CuNNy';
+
+  @override
+  String get cunnyLicenseUnavailable => 'تعذّر فتح نص الترخيص.';
 }

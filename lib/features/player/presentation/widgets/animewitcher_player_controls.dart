@@ -41,7 +41,8 @@ import '../player_chrome_actions.dart';
 import '../player_gesture_handler.dart';
 import 'player_metadata_scrim.dart';
 import '../../data/anime4k.dart';
-import 'anime4k_player_sheet.dart';
+import '../../../settings/presentation/widgets/upscaling_dialog.dart';
+import '../../data/upscaling_preferences.dart';
 
 class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
   final Player player;
@@ -1168,7 +1169,7 @@ class AnimeWitcherPlayerControlsState
       playerSettingsProvider.select((snapshot) {
         final settings = snapshot.asData?.value ?? const PlayerSettings();
         return (
-          anime4kEnabled: settings.anime4kEnabled,
+          upscalingEngine: settings.upscalingEngine,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
           showResize: settings.showResize,
@@ -1176,10 +1177,14 @@ class AnimeWitcherPlayerControlsState
         );
       }),
     );
+    final showUpscaling =
+        playerSettings.showAnime4kButton && _nativeUpscalingPreferences;
     return PlayerSettingsPanel(
+      upscalingLabel: playerSettings.upscalingEngine.label(l10n),
+      onOpenUpscaling: showUpscaling ? _showUpscalingSettings : null,
       showAnime4k:
-          playerSettings.anime4kEnabled &&
-          playerSettings.showAnime4kButton &&
+          showUpscaling &&
+          playerSettings.upscalingEngine == UpscalingEngine.anime4k &&
           _anime4kSupported(),
       anime4kMode: playerSettings.anime4kMode,
       onAnime4kMode: (mode) async {
@@ -1379,13 +1384,21 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
+  void _showUpscalingSettings() => showUpscalingSettings(
+    context,
+    playbackStatus: ref
+        .read(playerControllerProvider.notifier)
+        .cunnyPlaybackStatus,
+  );
+
+  // Preferences can be changed even on an unsupported/adaptive video.
+  // Only the runtime can decide whether this renderer actually upsamples.
+  bool get _nativeUpscalingPreferences =>
+      Platform.isMacOS || Platform.isWindows || Platform.isLinux ||
+      Platform.isAndroid || Platform.isIOS;
+
   bool _anime4kSupported() => anime4kAvailableOn(
-    isNativePlatform:
-        Platform.isMacOS ||
-        Platform.isWindows ||
-        Platform.isLinux ||
-        Platform.isAndroid ||
-        Platform.isIOS,
+    isNativePlatform: _nativeUpscalingPreferences,
     usingAdaptiveBackend: ref.watch(
       playerControllerProvider.select((s) => s.useExoPlayer),
     ),
@@ -2008,7 +2021,7 @@ class AnimeWitcherPlayerControlsState
           showEpisodes: settings.showEpisodes,
           showResize: settings.showResize,
           showFullscreen: settings.showFullscreen,
-          anime4kEnabled: settings.anime4kEnabled,
+          upscalingEngine: settings.upscalingEngine,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
           anime4kQuality: settings.anime4kQuality,
@@ -2205,16 +2218,9 @@ class AnimeWitcherPlayerControlsState
       hasEpisodePicker: hasEpisodePicker,
       showResize: playerSettings.showResize,
       isDesktop: isDesktop && playerSettings.showFullscreen,
-      // The button follows the feature, not the mode. Choosing "off"
-      // from its own list must not retire the control that chose it.
-      anime4kOn:
-          playerSettings.anime4kEnabled && playerSettings.showAnime4kButton,
-      anime4kSupported: anime4kAvailableOn(
-        isNativePlatform: isDesktop || Platform.isAndroid || Platform.isIOS,
-        usingAdaptiveBackend: ref.watch(
-          playerControllerProvider.select((s) => s.useExoPlayer),
-        ),
-      ),
+      // Off is a selectable engine. Do not hide its picker with the effect.
+      anime4kOn: playerSettings.showAnime4kButton,
+      anime4kSupported: _nativeUpscalingPreferences,
     );
 
     // The compact row below serves touch and desktop. Build this full
@@ -2260,21 +2266,11 @@ class AnimeWitcherPlayerControlsState
           PlayerChromeAction.anime4k => PlayerIconButton(
             key: const ValueKey<String>('playerAnime4kButton'),
             icon: LucideIcons200.sparkles,
-            tooltip:
-                'Anime4K · ${playerSettings.anime4kMode.label} '
-                '(${playerSettings.anime4kQuality.suffix})',
-            onPressed: () => Anime4kPlayerSheet.show(
-              context: context,
-              currentMode: playerSettings.anime4kMode,
-              onModeSelected: (mode) async {
-                await ref
-                    .read(playerSettingsProvider.notifier)
-                    .setAnime4kMode(mode);
-                await ref
-                    .read(playerControllerProvider.notifier)
-                    .applyAnime4kShaders();
-              },
-            ),
+            tooltip: playerSettings.upscalingEngine == UpscalingEngine.anime4k
+                ? 'Anime4K · ${playerSettings.anime4kMode.label} '
+                      '(${playerSettings.anime4kQuality.suffix})'
+                : '${l10n.videoUpscaling} · ${playerSettings.upscalingEngine.label(l10n)}',
+            onPressed: _showUpscalingSettings,
             isTv: _isTv,
           ),
           PlayerChromeAction.resize => PlayerIconButton(

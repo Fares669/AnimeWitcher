@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
@@ -27,9 +28,14 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.speed,
     required this.maxSpeed,
     required this.onSpeed,
+    this.upscalingLabel,
+    this.onOpenUpscaling,
     this.qualityLabel,
     this.loadQualityChoices,
   });
+
+  final String? upscalingLabel;
+  final VoidCallback? onOpenUpscaling;
 
   final bool showAnime4k;
   final Anime4kMode anime4kMode;
@@ -186,7 +192,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   StreamSourceAudioType? _sourceAudioType;
 
   List<_Tab> get _tabs => [
-    if (widget.showAnime4k || widget.showResize || widget.qualityLabel != null)
+    if (widget.showAnime4k ||
+        widget.showResize ||
+        widget.qualityLabel != null ||
+        widget.onOpenUpscaling != null)
       _Tab.picture,
     if (widget.showSpeed) _Tab.speed,
   ];
@@ -262,6 +271,12 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     ),
                     ...switch (_tab) {
                       _Tab.picture => [
+                        if (widget.onOpenUpscaling != null)
+                          _ValueRow(
+                            label: AppLocalizations.of(context)!.videoUpscaling,
+                            value: widget.upscalingLabel ?? '',
+                            onTap: widget.onOpenUpscaling!,
+                          ),
                         if (widget.showAnime4k) ...[
                           _RowLabel('Anime4K'),
                           _Chips<Anime4kMode>(

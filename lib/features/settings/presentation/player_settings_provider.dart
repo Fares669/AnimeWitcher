@@ -4,6 +4,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/storage/settings_repository.dart';
 import '../../player/data/anime4k.dart';
+import '../../player/data/upscaling_preferences.dart';
 
 part 'player_settings_provider.g.dart';
 
@@ -145,7 +146,10 @@ class PlayerSettings {
   /// "off" from the player's mode list should stop the shaders without
   /// retiring the button that chose them — conflating the two hid the only
   /// control that could bring them back.
-  final bool anime4kEnabled;
+  bool get anime4kEnabled => upscalingEngine == UpscalingEngine.anime4k;
+
+  final UpscalingEngine upscalingEngine;
+  final CunnyPreset cunnyPreset;
 
   /// Which Anime4K pipeline to run while it is enabled.
   final Anime4kMode anime4kMode;
@@ -161,7 +165,9 @@ class PlayerSettings {
   const PlayerSettings({
     this.fillerBehaviour = FillerBehaviour.note,
     this.prefetchNextEpisode = true,
-    this.anime4kEnabled = false,
+    bool anime4kEnabled = false,
+    UpscalingEngine? upscalingEngine,
+    this.cunnyPreset = CunnyPreset.ultraPerformance,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
     this.anime4kShaderDirectory = '',
@@ -208,7 +214,9 @@ class PlayerSettings {
     this.skipSegmentsEnabled = true,
     this.autoSkipIntro = false,
     this.autoSkipCredits = false,
-  });
+  }) : upscalingEngine =
+           upscalingEngine ??
+           (anime4kEnabled ? UpscalingEngine.anime4k : UpscalingEngine.off);
 
   PlayerSettings copyWith({
     int? seekDuration,
@@ -256,6 +264,8 @@ class PlayerSettings {
     FillerBehaviour? fillerBehaviour,
     bool? prefetchNextEpisode,
     bool? anime4kEnabled,
+    UpscalingEngine? upscalingEngine,
+    CunnyPreset? cunnyPreset,
     Anime4kMode? anime4kMode,
     Anime4kQuality? anime4kQuality,
     String? anime4kShaderDirectory,
@@ -316,7 +326,14 @@ class PlayerSettings {
       skipSegmentsEnabled: skipSegmentsEnabled ?? this.skipSegmentsEnabled,
       fillerBehaviour: fillerBehaviour ?? this.fillerBehaviour,
       prefetchNextEpisode: prefetchNextEpisode ?? this.prefetchNextEpisode,
-      anime4kEnabled: anime4kEnabled ?? this.anime4kEnabled,
+      upscalingEngine:
+          upscalingEngine ??
+          (anime4kEnabled == null
+              ? this.upscalingEngine
+              : anime4kEnabled
+              ? UpscalingEngine.anime4k
+              : UpscalingEngine.off),
+      cunnyPreset: cunnyPreset ?? this.cunnyPreset,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
       anime4kShaderDirectory:
@@ -641,7 +658,13 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       fillerBehaviour: fillerBehaviour,
       prefetchNextEpisode: prefetchNextEpisode,
       autoSkipCredits: autoSkipCredits,
-      anime4kEnabled: anime4kEnabled,
+      upscalingEngine: UpscalingEngine.fromStored(
+        storage.getPlayerSetting<Object>(UpscalingEngine.storageKey),
+        legacyAnime4kEnabled: anime4kEnabled,
+      ),
+      cunnyPreset: CunnyPreset.fromStored(
+        storage.getPlayerSetting<Object>(CunnyPreset.storageKey),
+      ),
       anime4kMode: anime4kMode,
       anime4kQuality: anime4kQuality,
       anime4kShaderDirectory: anime4kShaderDirectory,
@@ -831,9 +854,26 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     state = AsyncData(state.requireValue.copyWith(prefetchNextEpisode: val));
   }
 
+  /// Old setup screens and onboarding use this entry point. There is only
+  /// one active engine; changing it does not erase Anime4K's saved pipeline.
   Future<void> setAnime4kEnabled(bool val) async {
     await _repository.setPlayerSetting('player_anime4k_enabled', val);
-    state = AsyncData(state.requireValue.copyWith(anime4kEnabled: val));
+    if (!val && state.requireValue.upscalingEngine == UpscalingEngine.cunny) {
+      return;
+    }
+    await setUpscalingEngine(
+      val ? UpscalingEngine.anime4k : UpscalingEngine.off,
+    );
+  }
+
+  Future<void> setUpscalingEngine(UpscalingEngine engine) async {
+    await _repository.setPlayerSetting(UpscalingEngine.storageKey, engine.name);
+    state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine));
+  }
+
+  Future<void> setCunnyPreset(CunnyPreset preset) async {
+    await _repository.setPlayerSetting(CunnyPreset.storageKey, preset.name);
+    state = AsyncData(state.requireValue.copyWith(cunnyPreset: preset));
   }
 
   Future<void> setAnime4kMode(Anime4kMode val) async {

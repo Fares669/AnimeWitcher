@@ -1,0 +1,39 @@
+/// Independent from GPU capability: a preference is not a claim that the
+/// currently bound renderer can run the selected effect.
+enum UpscalingEngine {
+  off,
+  anime4k,
+  cunny;
+
+  static const storageKey = 'player_upscaling_engine';
+
+  /// Migrate without writing any settings at startup. Never opt an existing
+  /// viewer into CuNNy or accidentally enable shaders for an unknown value.
+  static UpscalingEngine fromStored(
+    Object? value, {
+    required bool legacyAnime4kEnabled,
+  }) => switch (value) {
+    null => legacyAnime4kEnabled ? anime4k : off,
+    'anime4k' => anime4k,
+    'cunny' => cunny,
+    _ => off,
+  };
+}
+
+enum CunnyPreset {
+  ultraPerformance,
+  performance,
+  balanced,
+  quality,
+  ultraQuality;
+
+  static const storageKey = 'player_cunny_preset';
+
+  static CunnyPreset fromStored(Object? value) => switch (value) {
+    'performance' => performance,
+    'balanced' => balanced,
+    'quality' => quality,
+    'ultraQuality' => ultraQuality,
+    _ => ultraPerformance,
+  };
+}

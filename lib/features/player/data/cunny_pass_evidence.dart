@@ -1,0 +1,88 @@
+import 'dart:convert';
+
+import 'cunny_model_profiles.dart';
+import 'upscaling_preferences.dart';
+
+Set<String> cunnyRequiredPasses(CunnyPreset preset) {
+  final stem = cunnyModelStem(preset);
+  final depth = cunnyModelForPreset(preset).startsWith('4x') ? 4 : 2;
+  return {
+    '$stem-in',
+    for (int n = 1; n <= depth; n++) '$stem-conv$n',
+    '$stem-out-shuffle',
+  };
+}
+
+bool _positive(Object? value) => value is num && value.isFinite && value > 0;
+final _stagePattern = RegExp(r'CuNNy-[a-zA-Z0-9-]+');
+
+/// mpv's string representation of its NODE property is JSON. The string
+/// property glsl-shaders, in contrast, just echoes what was requested.
+bool cunnyTimedPasses(String value, Set<String> requiredPasses) {
+  if (value.isEmpty || requiredPasses.isEmpty) return false;
+  try {
+    final node = jsonDecode(value);
+    if (node is! Map || node['fresh'] is! List) return false;
+    final found = <String>{};
+    for (final pass in node['fresh'] as List) {
+      if (pass is! Map ||
+          !_positive(pass['last']) ||
+          !_positive(pass['count']) ||
+          pass['desc'] is! String) {
+        continue;
+      }
+      found.addAll(
+        _stagePattern.allMatches(pass['desc'] as String).map((m) => m[0]!),
+      );
+    }
+    return found.containsAll(requiredPasses);
+  } on FormatException {
+    return false;
+  }
+}
+
+/// Recognize measured legacy mpv passes, not "registering hook" or a compiler
+/// echo. Failed shader compilation still prints the pass name with zero time.
+class CunnyTraceEvidence {
+  CunnyTraceEvidence(this.requiredPasses);
+  final Set<String> requiredPasses;
+  final _seen = <String>{};
+  bool _failed = false;
+  bool get accepted =>
+      !_failed &&
+      requiredPasses.isNotEmpty &&
+      _seen.containsAll(requiredPasses);
+  bool get failed => _failed;
+
+  static final _timing = RegExp(r"^pass '([^']+)': last ([0-9]+)us ");
+  void record({
+    required String prefix,
+    required int level,
+    required String line,
+  }) {
+    if (prefix == 'overflow') {
+      _failed = true;
+      return;
+    }
+    if (!isRenderer(prefix)) return;
+    if (level > 0 && level <= 20) {
+      _failed = true;
+      return;
+    }
+    if (level != 70 || !line.startsWith('pass ')) return;
+    final match = _timing.firstMatch(line);
+    if (match == null || int.tryParse(match[2]!) == 0) return;
+    _seen.addAll(
+      _stagePattern
+          .allMatches(match[1]!)
+          .map((m) => m[0]!)
+          .where(requiredPasses.contains),
+    );
+  }
+
+  static bool isRenderer(String prefix) =>
+      prefix == 'libmpv_render' ||
+      prefix.startsWith('libmpv_render/') ||
+      prefix == 'vo/gpu' ||
+      prefix.startsWith('vo/gpu/');
+}

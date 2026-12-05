@@ -354,6 +354,19 @@ class PlayerController extends Notifier<PlayerState> {
   Player get player => _player;
   VideoController? get videoViewController => _videoViewController;
   bool get isDisposed => _isDisposed;
+  bool get hasInitializedPlayer => _isInitialized;
+
+  /// Optional enhanced-playback implementations use these ownership boundaries.
+  /// The stock player adds no asynchronous work, listeners or property reads.
+  @protected
+  Future<void>? beforeUpscalingSourceChange() => null;
+  @protected
+  void upscalingPlaybackOpened() {}
+  @protected
+  void releaseOptionalUpscaling() {}
+  @protected
+  void disableActiveAnime4kMetal() => _disableAnime4kMetal();
+
   bool get hasConfirmedPlaybackFrame => _hasConfirmedPlaybackFrame;
   bool get isInPip => _isInPip;
 
@@ -777,6 +790,7 @@ class PlayerController extends Notifier<PlayerState> {
       _completedEpisodeLookup.clear();
       _externalSubtitleInventory.clear();
       _isDisposed = true;
+      releaseOptionalUpscaling();
       _clearVideoViewListeners();
       _skipDuration.cancel();
       _pendingContinueCheckpoint = null;
@@ -865,6 +879,7 @@ class PlayerController extends Notifier<PlayerState> {
     _externalSubtitleInventory.clear();
     _localPlaybackReady = localPlaybackReady;
     _cancelAutoSubtitleSelection();
+    if (_isInitialized && !_isDisposed) releaseOptionalUpscaling();
     _isDisposed = false;
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
@@ -2964,6 +2979,11 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
     final player = _player;
+    final retiring = beforeUpscalingSourceChange();
+    if (retiring != null) {
+      await retiring;
+      if (!_isCurrentSourceSession(sourceSessionId)) return;
+    }
     if (useVideoView) {
       // Pause media_kit so it stops consuming bandwidth while video_view plays.
       // (media_kit.open() will replace it if the user switches back.)
@@ -3030,6 +3050,7 @@ class PlayerController extends Notifier<PlayerState> {
       // This backend dispatches open; position is the later readiness signal.
       final isLivePlayback = state.isLive || _detectResolvedLiveState(playUrl);
       state = state.copyWith(useExoPlayer: true, isSeekable: !isLivePlayback);
+      upscalingPlaybackOpened();
       _scheduleAutoSubtitleSelection();
       return;
     }
@@ -3118,6 +3139,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     }
     state = state.copyWith(useExoPlayer: false, isSeekable: true);
+    upscalingPlaybackOpened();
     unawaited(applyAnime4kShaders());
     _scheduleAutoSubtitleSelection();
   }
@@ -3216,6 +3238,9 @@ class PlayerController extends Notifier<PlayerState> {
       return;
     }
 
+    final sourceOwner = _sourceSessionSerial;
+    bool ownsRenderer() => !_isDisposed &&
+        _sourceSessionSerial == sourceOwner && identical(_player.platform, platform);
     try {
       final settings = ref.read(playerSettingsProvider).asData?.value;
       final anime4kEnabled = settings?.anime4kEnabled ?? false;
@@ -3229,7 +3254,7 @@ class PlayerController extends Notifier<PlayerState> {
             quality: settings?.anime4kQuality ?? Anime4kQuality.m,
             directory: shaderDirectory,
           );
-      if (_isDisposed) return;
+      if (!ownsRenderer()) return;
 
       final isApple = Platform.isIOS || Platform.isMacOS;
       var metalState = Anime4kNativeMetalState.unavailable;
@@ -3240,7 +3265,7 @@ class PlayerController extends Notifier<PlayerState> {
         if (metalBridge != null) {
           metalHandle = await platform.handle;
           final dimensions = await _resolveAnime4kMetalDimensions(platform);
-          if (_isDisposed) return;
+          if (!ownsRenderer()) return;
           if (dimensions != null && shaderDirectory.isNotEmpty) {
             final shaderPaths = pipeline.files
                 .map((name) => p.join(shaderDirectory, name))
@@ -3298,6 +3323,7 @@ class PlayerController extends Notifier<PlayerState> {
       String currentVo = '';
       if (route.enableMpvShaders && !pipeline.isEmpty) {
         currentVo = (await platform.getProperty('current-vo')).trim();
+        if (!ownsRenderer()) return;
         if (!anime4kGpuRendererSupportsShaders(currentVo)) {
           await platform.setProperty('glsl-shaders', '');
           _anime4kApplied = '';
@@ -3348,7 +3374,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     } catch (e) {
       // Metal/GLSL setup is optional and must never take playback down.
-      _disableAnime4kMetal();
+      if (ownsRenderer()) _disableAnime4kMetal();
       if (kDebugMode) _debugPrint('Anime4K shaders not applied: $e');
     }
   }
@@ -4479,6 +4505,7 @@ class PlayerController extends Notifier<PlayerState> {
     _completedEpisodeLookup.clear();
     _externalSubtitleInventory.clear();
     _isDisposed = true;
+    releaseOptionalUpscaling();
     _clearVideoViewListeners();
     _skipDuration.cancel();
     _cancelAutoSubtitleSelection();

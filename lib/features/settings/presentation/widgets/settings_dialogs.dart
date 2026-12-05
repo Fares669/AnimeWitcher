@@ -809,7 +809,7 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
         ),
         (
           icon: Icons.auto_awesome_rounded,
-          label: t('Anime4K button', 'زر Anime4K'),
+          label: t('Video upscaling button', 'زر تكبير الفيديو'),
           value: settings.showAnime4kButton,
           set: notifier.setShowAnime4kButton,
         ),

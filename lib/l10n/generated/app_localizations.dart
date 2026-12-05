@@ -2457,6 +2457,156 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'{count, plural, =1{فصل} =2{فصلان} other{{count} فصول}}'**
   String mangaChapterCount(int count);
+
+  /// No description provided for @videoUpscaling.
+  ///
+  /// In ar, this message translates to:
+  /// **'تكبير الفيديو'**
+  String get videoUpscaling;
+
+  /// No description provided for @upscalingEngine.
+  ///
+  /// In ar, this message translates to:
+  /// **'محرك تكبير الفيديو'**
+  String get upscalingEngine;
+
+  /// No description provided for @upscalingPreferenceHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.'**
+  String get upscalingPreferenceHint;
+
+  /// No description provided for @cunnyPreset.
+  ///
+  /// In ar, this message translates to:
+  /// **'إعداد CuNNy'**
+  String get cunnyPreset;
+
+  /// No description provided for @cunnyUltraPerformance.
+  ///
+  /// In ar, this message translates to:
+  /// **'أقصى أداء'**
+  String get cunnyUltraPerformance;
+
+  /// No description provided for @cunnyPerformance.
+  ///
+  /// In ar, this message translates to:
+  /// **'أداء'**
+  String get cunnyPerformance;
+
+  /// No description provided for @cunnyBalanced.
+  ///
+  /// In ar, this message translates to:
+  /// **'متوازن'**
+  String get cunnyBalanced;
+
+  /// No description provided for @cunnyQuality.
+  ///
+  /// In ar, this message translates to:
+  /// **'جودة'**
+  String get cunnyQuality;
+
+  /// No description provided for @cunnyUltraQuality.
+  ///
+  /// In ar, this message translates to:
+  /// **'أقصى جودة'**
+  String get cunnyUltraQuality;
+
+  /// No description provided for @cunnyPresetHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'هذه إعدادات تجريبية. يختلف أثرها على الصورة والبطارية باختلاف الجهاز.'**
+  String get cunnyPresetHint;
+
+  /// No description provided for @upscalingPreview.
+  ///
+  /// In ar, this message translates to:
+  /// **'مقارنة الصورة'**
+  String get upscalingPreview;
+
+  /// No description provided for @cunnyPreviewCaption.
+  ///
+  /// In ar, this message translates to:
+  /// **'لقطة مرسومة للاختبار، كُبّرت من 480p إلى 720p. اختر طريقة التكبير على اليسار وقارنها بنتيجة CuNNy veryfast SOFT على اليمين. هذه ليست معاينة للحلقة الحالية أو قياسًا لأداء جهازك.'**
+  String get cunnyPreviewCaption;
+
+  /// No description provided for @upscalingOriginal.
+  ///
+  /// In ar, this message translates to:
+  /// **'بدون تحسين'**
+  String get upscalingOriginal;
+
+  /// No description provided for @cunnyPreviewSlider.
+  ///
+  /// In ar, this message translates to:
+  /// **'نسبة الصورة الأصلية'**
+  String get cunnyPreviewSlider;
+
+  /// No description provided for @upscalingSetupAnime4k.
+  ///
+  /// In ar, this message translates to:
+  /// **'إعدادات Anime4K'**
+  String get upscalingSetupAnime4k;
+
+  /// No description provided for @upscalingAnime4kNeedsShaders.
+  ///
+  /// In ar, this message translates to:
+  /// **'يحتاج Anime4K إلى ملفات الشيدرات. افتح إعداداته لتنزيلها أو لاختيار مجلدها.'**
+  String get upscalingAnime4kNeedsShaders;
+
+  /// No description provided for @upscalingSaveFailed.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر حفظ الإعداد. حاول مرة أخرى.'**
+  String get upscalingSaveFailed;
+
+  /// No description provided for @upscalingPreviewUnavailable.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر تحميل صورة المقارنة.'**
+  String get upscalingPreviewUnavailable;
+
+  /// No description provided for @cunnyStatusInactive.
+  ///
+  /// In ar, this message translates to:
+  /// **'CuNNy غير نشط لهذه اللقطة.'**
+  String get cunnyStatusInactive;
+
+  /// No description provided for @cunnyStatusChecking.
+  ///
+  /// In ar, this message translates to:
+  /// **'جارٍ التحقق من دعم المحرك…'**
+  String get cunnyStatusChecking;
+
+  /// No description provided for @cunnyStatusActive.
+  ///
+  /// In ar, this message translates to:
+  /// **'CuNNy نشط أثناء التشغيل.'**
+  String get cunnyStatusActive;
+
+  /// No description provided for @cunnyStatusNotNeeded.
+  ///
+  /// In ar, this message translates to:
+  /// **'لا تحتاج الصورة إلى التكبير بهذا الحجم.'**
+  String get cunnyStatusNotNeeded;
+
+  /// No description provided for @cunnyStatusUnsupported.
+  ///
+  /// In ar, this message translates to:
+  /// **'لا يمكن تطبيق CuNNy على مسار العرض الحالي. يستمر التشغيل العادي.'**
+  String get cunnyStatusUnsupported;
+
+  /// No description provided for @cunnyLicense.
+  ///
+  /// In ar, this message translates to:
+  /// **'ترخيص CuNNy'**
+  String get cunnyLicense;
+
+  /// No description provided for @cunnyLicenseUnavailable.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر فتح نص الترخيص.'**
+  String get cunnyLicenseUnavailable;
 }
 
 class _AppLocalizationsDelegate

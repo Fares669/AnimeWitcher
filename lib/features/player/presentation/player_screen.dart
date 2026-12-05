@@ -21,6 +21,8 @@ import '../../../core/providers/device_info_provider.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../features/settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
+import '../data/upscaling_preferences.dart';
+import '../data/upscaling_runtime.dart';
 import 'widgets/animewitcher_player_controls.dart';
 import 'widgets/player_ltr.dart';
 import 'widgets/player_subtitle_overlay.dart';
@@ -173,8 +175,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       stored: settingsStorage.getPlayerSetting<bool>('player_anime4k_enabled'),
       mode: storedAnime4kMode,
     );
+    final storedEngine = UpscalingEngine.fromStored(
+      settingsStorage.getPlayerSetting<Object>(UpscalingEngine.storageKey),
+      legacyAnime4kEnabled: storedAnime4kEnabled,
+    );
     final forceAnime4kGpuPath =
-        storedAnime4kEnabled &&
+        storedEngine != UpscalingEngine.off &&
         (Platform.isWindows ||
             Platform.isMacOS ||
             Platform.isLinux ||
@@ -237,11 +243,71 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         videoViewController: _videoViewController,
         localPlaybackReady: localPlaybackReady,
       );
+      _playerController.bindUpscalingSurface(_player, (
+        viewport: _readCunnyViewport,
+        resize: _resizeCunnyShaderTarget,
+      ));
+    });
+  }
+
+  CunnyViewport? _readCunnyViewport() {
+    if (!mounted || _isExiting) return null;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    final dpr = View.of(context).devicePixelRatio;
+    return (
+      width: (box.size.width * dpr).round(),
+      height: (box.size.height * dpr).round(),
+      cover: _videoFit.value == BoxFit.cover,
+    );
+  }
+
+  /// media_kit_video 2.0.1 implements public setSize on desktops. Its Android
+  /// renderer uses a SurfaceProducer and exposes SetSurfaceSize on its method
+  /// channel instead (the Dart setSize there throws UnsupportedError).
+  /// The plugin notifies the new texture id/WID/rect after resizing; never
+  /// manipulate WID or recreate the player's decoder from the UI.
+  Future<void> _resizeCunnyShaderTarget(CunnySize? size, CunnySize decoded) async {
+    if (!mounted || _isExiting) return;
+    if (Platform.isAndroid) {
+      final handle = await _player.handle;
+      if (!mounted || _isExiting) return;
+      var target = size ?? decoded;
+      if (size == null) {
+        // ABR may have changed the decoded size while shader teardown awaited.
+        final params = _player.state.videoParams;
+        final w = params.dw, h = params.dh;
+        if (w != null && h != null && w > 0 && h > 0) {
+          final swap = params.rotate == 90 || params.rotate == 270;
+          target = (width: swap ? h : w, height: swap ? w : h);
+        }
+      }
+      await const MethodChannel('com.alexmercerind/media_kit_video')
+          .invokeMethod<void>('VideoOutputManager.SetSurfaceSize', {
+        'handle': handle.toString(),
+        'width': target.width.toString(),
+        'height': target.height.toString(),
+      });
+    } else {
+      await _videoController.setSize(width: size?.width, height: size?.height);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    // Defer reading actual render bounds until the layout after a resize.
+    if (!_playerController.observesCunnyViewport) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isExiting) _playerController.upscalingViewportChanged(_player);
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused ||
+        state == AppLifecycleState.resumed) {
+      _playerController.setUpscalingHidden(_player, state != AppLifecycleState.resumed);
+    }
     // Desktop platforms (Windows, macOS, Linux) do not have mobile OS background
     // restrictions or socket freezes when minimized/unfocused; users expect playback
     // to continue in the background on desktop.
@@ -320,7 +386,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _updateResizeMode(BoxFit mode) {
-    if (mounted) _videoFit.value = mode;
+    if (mounted) {
+      _videoFit.value = mode;
+      _playerController.upscalingViewportChanged(_player);
+    }
   }
 
   @override

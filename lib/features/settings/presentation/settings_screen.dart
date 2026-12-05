@@ -40,6 +40,7 @@ import '../../home/presentation/latest_episodes_provider.dart';
 import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
 import 'widgets/anime4k_dialog.dart';
+import 'widgets/upscaling_dialog.dart';
 
 /// Turns Anime4K on or off from its row. Turning it on with no shaders yet
 /// opens the dialog, which is where they are downloaded; turning it on with
@@ -642,6 +643,17 @@ class _SettingsSectionView extends ConsumerWidget {
                           .read(playerSettingsProvider.notifier)
                           .setAnime4kMode(mode),
                     ),
+            ),
+          if (Platform.isWindows ||
+              Platform.isMacOS ||
+              Platform.isLinux ||
+              Platform.isAndroid ||
+              Platform.isIOS)
+            SettingsTile(
+              icon: Icons.hd_outlined,
+              title: l10n.videoUpscaling,
+              subtitle: playerSettings.upscalingEngine.label(l10n),
+              onTap: () => showUpscalingSettings(routeContext),
             ),
           SettingsTile(
             icon: Icons.tune_rounded,
