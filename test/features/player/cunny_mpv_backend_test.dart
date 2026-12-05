@@ -31,6 +31,7 @@ class _Mpv {
   final writes = <String>[];
   int loads = 0;
   bool? legacy;
+  final selected = <({bool ds, bool nativeSize})>[];
   Future<String> get(String k) async => switch (k) {
     'current-vo' => vo,
     'current-gpu-context' => context,
@@ -45,15 +46,26 @@ class _Mpv {
     writes.add(v);
   }
 
-  Future<String> asset(CunnyPreset p, {required bool legacyGl}) async {
+  Future<String> asset(
+    CunnyPreset p, {
+    required bool legacyGl,
+    required bool ds,
+    required bool nativeSize,
+  }) async {
+    selected.add((ds: ds, nativeSize: nativeSize));
     legacy = legacyGl;
     loads++;
-    return '/tmp/${cunnyModelStem(p)}.glsl';
+    return '/tmp/${nativeSize ? 'native' : 'upscale'}/${cunnyModelStem(p, ds: ds)}.glsl';
   }
 
-  String evidence(CunnyPreset p, {int last = 34}) => jsonEncode({
+  String evidence(
+    CunnyPreset p, {
+    int last = 34,
+    bool ds = false,
+    bool nativeSize = false,
+  }) => jsonEncode({
     'fresh': [
-      for (final n in cunnyRequiredPasses(p))
+      for (final n in cunnyRequiredPasses(p, ds: ds, nativeSize: nativeSize))
         {'desc': 'user shader: $n (luma)', 'last': last, 'count': 4},
     ],
     'redraw': <Object>[],
@@ -147,6 +159,69 @@ void main() {
     },
   );
 
+  test(
+    'source-size DS requires the selected DS model and native output stage',
+    () async {
+      final m = _Mpv(),
+          b = CunnyMpvBackend(
+            shader: m.asset,
+            admissionWindow: const Duration(milliseconds: 5),
+          );
+      Future<bool> apply({bool nativeSize = true, bool ds = true}) => b.apply(
+        getProperty: m.get,
+        setProperty: m.set,
+        preset: preset,
+        ds: ds,
+        nativeSize: nativeSize,
+        isCurrent: () => true,
+      );
+      // An echoed shader path or stale SOFT/2x-DS/wrong-model telemetry
+      // must not label a native-size frame as enhanced.
+      for (final stale in [
+        m.evidence(preset),
+        m.evidence(preset, ds: true),
+        m.evidence(CunnyPreset.quality, ds: true, nativeSize: true),
+      ]) {
+        m.telemetry = stale;
+        expect(await apply(), isFalse);
+        expect(m.writes.last, '');
+      }
+      m.telemetry = m.evidence(preset, ds: true, nativeSize: true);
+      expect(await apply(), isTrue);
+      expect(m.selected.last, (ds: true, nativeSize: true));
+      expect(m.writes.last, contains('native/CuNNy-fast-DS.glsl'));
+      expect(await apply(nativeSize: false), isFalse);
+      m.telemetry = m.evidence(preset, ds: true);
+      expect(await apply(nativeSize: false), isTrue);
+      expect(m.writes.last, contains('upscale/CuNNy-fast-DS.glsl'));
+      final count = m.writes.length, loads = m.loads;
+      expect(await apply(ds: false), isFalse);
+      expect(m.writes.length, count);
+      expect(m.loads, loads);
+    },
+  );
+
+  test('each DS preset has disjoint 2x / native and SOFT proof labels', () {
+    const models = ['faster', 'fast', '2x12', '4x12', '4x16'];
+    for (final (i, p) in CunnyPreset.values.indexed) {
+      final stem = 'CuNNy-${models[i]}-DS';
+      final labels = {
+        '$stem-in',
+        for (var k = 1; k <= (i < 3 ? 2 : 4); k++) '$stem-conv$k',
+      };
+      expect(cunnyRequiredPasses(p, ds: true), {
+        ...labels,
+        '$stem-out-shuffle',
+      });
+      expect(cunnyRequiredPasses(p, ds: true, nativeSize: true), {
+        ...labels,
+        '$stem-out-native',
+      });
+      expect(cunnyRequiredPasses(p, nativeSize: true), isEmpty);
+      expect(cunnyRequiredPasses(p).intersection(labels), isEmpty);
+    }
+  });
+
   test('wrong path readback disqualifies even when renderer reports old same-model telemetry', () async {
     final m = _Mpv()..accept = false;
     m.telemetry = m.evidence(preset);
@@ -167,7 +242,7 @@ void main() {
     final m = _Mpv();
     var live = true;
     final b = CunnyMpvBackend(
-      shader: (p, {required legacyGl}) async {
+      shader: (p, {required legacyGl, required ds, required nativeSize}) async {
         live = false;
         return '/old/late.glsl';
       },

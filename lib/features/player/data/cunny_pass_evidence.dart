@@ -3,13 +3,18 @@ import 'dart:convert';
 import 'cunny_model_profiles.dart';
 import 'upscaling_preferences.dart';
 
-Set<String> cunnyRequiredPasses(CunnyPreset preset) {
-  final stem = cunnyModelStem(preset);
-  final depth = cunnyModelForPreset(preset).startsWith('4x') ? 4 : 2;
+Set<String> cunnyRequiredPasses(
+  CunnyPreset preset, {
+  bool ds = false,
+  bool nativeSize = false,
+}) {
+  if (nativeSize && !ds) return const {};
+  final stem = cunnyModelStem(preset, ds: ds);
+  final depth = cunnyModelForPreset(preset, ds: ds).startsWith('4x') ? 4 : 2;
   return {
     '$stem-in',
     for (int n = 1; n <= depth; n++) '$stem-conv$n',
-    '$stem-out-shuffle',
+    if (nativeSize) '$stem-out-native' else '$stem-out-shuffle',
   };
 }
 

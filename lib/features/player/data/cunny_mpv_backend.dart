@@ -47,6 +47,8 @@ typedef CunnySetMpvProperty = Future<void> Function(String, String);
 typedef CunnyShaderPath = Future<String> Function(
   CunnyPreset, {
   required bool legacyGl,
+  required bool ds,
+  required bool nativeSize,
 });
 
 class CunnyMpvBackend {
@@ -67,12 +69,16 @@ class CunnyMpvBackend {
     required CunnyPreset preset,
     required bool Function() isCurrent,
     NativePlayer? nativePlatform,
+    bool ds = false,
+    bool nativeSize = false,
   }) async {
     CunnyMpvTrace? trace;
     var wrote = false;
     var accepted = false;
     try {
-      if (!isCurrent()) return false;
+      // Only DS has a native-resolution reconstruction shader. Do not send
+      // SOFT to the unguarded path or perform work on an invalid request.
+      if ((nativeSize && !ds) || !isCurrent()) return false;
       final vo = (await getProperty('current-vo')).trim();
       if (!const {'libmpv', 'gpu', 'gpu-next'}.contains(vo) || !isCurrent()) {
         return false;
@@ -86,9 +92,15 @@ class CunnyMpvBackend {
       final path = await _shader(
         preset,
         legacyGl: route == CunnyGlslRoute.portableFp32,
+        ds: ds,
+        nativeSize: nativeSize,
       );
       if (path.isEmpty || !isCurrent()) return false;
-      final requiredPasses = cunnyRequiredPasses(preset);
+      final requiredPasses = cunnyRequiredPasses(
+        preset,
+        ds: ds,
+        nativeSize: nativeSize,
+      );
       if (nativePlatform != null && vo == 'libmpv') {
         trace = await CunnyMpvTrace.start(
           nativePlatform,
