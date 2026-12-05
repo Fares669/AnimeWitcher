@@ -60,6 +60,7 @@ class CunnyMetalBridge {
     required int outputHeight,
     required String matrix,
     required String range,
+    bool nativeResolutionDS = false,
   }) async {
     if (handle <= 0 || modelPath.isEmpty) return false;
     final json = jsonEncode(<String, Object>{
@@ -70,6 +71,7 @@ class CunnyMetalBridge {
       'outputHeight': outputHeight,
       'colorMatrix': matrix,
       'videoRange': range,
+      if (nativeResolutionDS) 'nativeResolutionDS': true,
     });
     try {
       return await compute(_configureCunnyMetal, (handle: handle, json: json));

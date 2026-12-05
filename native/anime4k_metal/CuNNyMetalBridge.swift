@@ -96,7 +96,7 @@ final class CuNNyMetalSurface {
         else { throw CuNNyError.badGolden }
         let golden = try JSONDecoder().decode(CuNNyGolden.self, from:Data(contentsOf:goldenURL))
         guard current(token) else { return false }
-        try golden.verify(program:p, weights:model, model:modelName)
+        try golden.verify(program:p, weights:model, model:modelName, nativeResolutionDS:c.nativeResolutionDS == true)
         // Do not allocate a full-resolution working set after a route closes
         // while the actual-device probe was running.
         guard current(token) else { return false }

@@ -7,6 +7,9 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     let modelPath: String
     let sourceWidth, sourceHeight, outputWidth, outputHeight: Int
     let colorMatrix, videoRange: String
+    // Absent in older requests. Only an explicit native-size DS plan may
+    // bypass upstream's scale threshold; never reinterpret an undersized SOFT.
+    var nativeResolutionDS: Bool? = nil
 
     var color: SIMD4<Float>? {
         let k: SIMD3<Float>
@@ -23,8 +26,11 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     var eligible: Bool {
         guard color != nil, [sourceWidth, sourceHeight, outputWidth, outputHeight]
             .allSatisfy({ (1...8192).contains($0) }) else { return false }
-        // Match upstream's strict two-axis WHEN threshold. Never stretch an
-        // anamorphic/rotated input or apply the CNN to an already scaled FBO.
+        if nativeResolutionDS == true {
+            return outputWidth == sourceWidth && outputHeight == sourceHeight &&
+                URL(fileURLWithPath:modelPath).lastPathComponent.hasSuffix("-DS.cny")
+        }
+        // Match upstream's strict two-axis WHEN threshold for 2x inference.
         return 10 * outputWidth > 13 * sourceWidth &&
             10 * outputHeight > 13 * sourceHeight &&
             abs(outputWidth * sourceHeight - outputHeight * sourceWidth) <= max(sourceWidth, sourceHeight)
@@ -39,9 +45,15 @@ struct CuNNyWeights {
         let bias, weights: [Float]
     }
     let layers: [Layer]
+    // CNY1 encodes clipped hidden layers. Some original DS models (faster
+    // and fast) instead use an unbounded ReLU; CNY2 encodes that distinction
+    // without promoting or requantizing any of the original coefficients.
+    let relu: Bool
 
     init(_ data: Data) throws {
-        guard data.count >= 8, data.count <= 512 * 1024, data.starts(with: "CNY1".utf8)
+        guard data.count >= 8, data.count <= 512 * 1024 else { throw CuNNyError.invalidModel }
+        if data.starts(with: "CNY1".utf8) { relu = false }
+        else if data.starts(with: "CNY2".utf8) { relu = true }
         else { throw CuNNyError.invalidModel }
         let bytes = [UInt8](data)
         var at = 4

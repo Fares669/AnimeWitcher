@@ -14,4 +14,4 @@ xcrun -sdk macosx swiftc "$p/Anime4KMetalTelemetry.swift" "$p/CuNNyMetalModel.sw
 for sdk in macosx iphoneos; do
   xcrun -sdk "$sdk" metal -c "$tmp/cunny.metal" -o "$tmp/$sdk.air"
 done
-"$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json"
+"$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json"

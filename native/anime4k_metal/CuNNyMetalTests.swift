@@ -38,8 +38,11 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
     let weights = try CuNNyWeights(Data(contentsOf:url))
     let input = try makeInput(f)
     for t in f.tests {
+        let nativeDS = t.outputWidth == f.width && t.outputHeight == f.height
+        if nativeDS { precondition(f.model.hasSuffix("-DS") && t.rgb != f.inputRGB) }
         let config = CuNNyMetalConfiguration(modelPath:url.path,sourceWidth:f.width,sourceHeight:f.height,
-            outputWidth:t.outputWidth,outputHeight:t.outputHeight,colorMatrix:t.colorMatrix,videoRange:t.videoRange)
+            outputWidth:t.outputWidth,outputHeight:t.outputHeight,colorMatrix:t.colorMatrix,videoRange:t.videoRange,
+            nativeResolutionDS:nativeDS)
         let r = try CuNNyMetalRuntime(program:program,weights:weights,configuration:config)
         for _ in 0..<4 {
             let semaphore = DispatchSemaphore(value:0)
@@ -48,6 +51,7 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
                 guard let out, CVPixelBufferLockBaseAddress(out,.readOnly) == kCVReturnSuccess else { fatalError("no output") }
                 defer { CVPixelBufferUnlockBaseAddress(out,.readOnly) }
                 let base = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to:UInt8.self)
+                precondition(CVPixelBufferGetWidth(out) == t.outputWidth && CVPixelBufferGetHeight(out) == t.outputHeight)
                 var maximum = 0
                 for y in 0..<t.outputHeight {
                     for x in 0..<t.outputWidth {
@@ -82,15 +86,24 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         let test = try JSONDecoder().decode(CuNNyGolden.self,from:Data(contentsOf:dir.appendingPathComponent("goldens.json")))
         let files = try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil)
             .filter { $0.pathExtension == "cny" }.sorted { $0.path < $1.path }
-        precondition(files.count > 0)
+        precondition(files.filter { $0.lastPathComponent.hasSuffix("-DS.cny") }.count == 5)
+        precondition(files.filter { $0.lastPathComponent.hasSuffix("-SOFT.cny") }.count == 5)
         for model in files {
             let w = try CuNNyWeights(Data(contentsOf:model))
-            try test.verify(program:p,weights:w,model:model.deletingPathExtension().lastPathComponent)
-            print("PASS actual Metal vs FP32 golden: \(model.lastPathComponent)")
+            let id = model.deletingPathExtension().lastPathComponent
+            try test.verify(program:p,weights:w,model:id)
+            if id.hasSuffix("-DS") {
+                try test.verify(program:p,weights:w,model:id,nativeResolutionDS:true)
+                print("PASS native-size DS Metal vs FP32 golden: \(model.lastPathComponent)")
+            }
+            print("PASS 2x Metal vs FP32 golden: \(model.lastPathComponent)")
         }
-        let c = try JSONDecoder().decode(ColorFixture.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2])))
-        try checkColor(c,dir:dir,program:p)
-        print("PASS BT.601 limited 2x, BT.709 full fractional, repeated submissions, HDR bypass (\(device.name))")
+        func fixture(_ i: Int) throws -> ColorFixture {
+            try JSONDecoder().decode(ColorFixture.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[i])))
+        }
+        let c = try fixture(2), ds = try fixture(3)
+        try checkColor(c,dir:dir,program:p); try checkColor(ds,dir:dir,program:p)
+        print("PASS native DS, fractional and 2x color fixtures; repeated submissions; HDR bypass (\(device.name))")
         let h = OpaquePointer(bitPattern:UInt(2))!
         let surface = CuNNyMetalSurface()
         let key = UInt64(UInt(bitPattern:h))
@@ -99,6 +112,12 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
             "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
         ]
         let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
+        var nativeCfg = cfg
+        nativeCfg["nativeResolutionDS"] = true
+        nativeCfg["outputWidth"] = cfg["sourceWidth"]; nativeCfg["outputHeight"] = cfg["sourceHeight"]
+        let soft1x = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
+        nativeCfg["modelPath"] = dir.appendingPathComponent(ds.model + ".cny").path
+        let ds1x = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         precondition(animewitcherCuNNyConfigure(key,json) == 0) // fake / SW handles have no lifecycle.
         CuNNyMetalRegistry.shared.attach(surface,h)
         let done = DispatchSemaphore(value:0)
@@ -106,6 +125,11 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
             for _ in 0..<3 {
                 precondition(animewitcherCuNNyConfigure(key,json) == 1)
                 precondition(animewitcherCuNNyStatus(key) == 1)
+                precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
+                precondition(animewitcherCuNNyStatus(key) == 1)
+                precondition(animewitcherCuNNyConfigure(key,soft1x) == 0)
+                precondition(animewitcherCuNNyStatus(key) == 0)
+                precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
                 animewitcherCuNNyDisable(key)
                 precondition(animewitcherCuNNyStatus(key) == 0)
             }
@@ -113,6 +137,6 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         }
         precondition(done.wait(timeout:.now()+60) == .success)
         CuNNyMetalRegistry.shared.detach(surface,h)
-        print("PASS real C ABI configure/disable/reopen and detached-handle fallback")
+        print("PASS real C ABI SOFT 2x → DS 1x, invalid SOFT at 1x, disable/reopen and detached-handle fallback")
     }
 }

@@ -9,13 +9,18 @@ struct CuNNyGolden: Decodable {
     let schema, width, height: Int
     let input: [UInt8]
     let expected: [String: [UInt8]]
+    let nativeExpected: [String: [UInt8]]?
 
-    func verify(program: CuNNyMetalProgram, weights: CuNNyWeights, model: String) throws {
+    func verify(program: CuNNyMetalProgram, weights: CuNNyWeights, model: String,
+                nativeResolutionDS: Bool = false) throws {
+        let expectedPixels = nativeResolutionDS ? nativeExpected?[model] : expected[model]
         guard schema == 1, (3...32).contains(width), (3...32).contains(height),
-              input.count == width * height, let reference = expected[model],
-              reference.count == 4 * width * height else { throw CuNNyError.badGolden }
-        let config = CuNNyMetalConfiguration(modelPath: "", sourceWidth: width, sourceHeight: height,
-            outputWidth: 2 * width, outputHeight: 2 * height, colorMatrix: "bt.709", videoRange: "full")
+              input.count == width * height, let reference = expectedPixels else { throw CuNNyError.badGolden }
+        let ow = nativeResolutionDS ? width : width * 2, oh = nativeResolutionDS ? height : height * 2
+        guard reference.count == ow * oh else { throw CuNNyError.badGolden }
+        let config = CuNNyMetalConfiguration(modelPath: model + ".cny", sourceWidth: width, sourceHeight: height,
+            outputWidth: ow, outputHeight: oh, colorMatrix: "bt.709", videoRange: "full",
+            nativeResolutionDS: nativeResolutionDS)
         let runtime = try CuNNyMetalRuntime(program: program, weights: weights, configuration: config)
         var buffer: CVPixelBuffer?
         let attrs: [String: Any] = [kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -37,16 +42,17 @@ struct CuNNyGolden: Decodable {
         }
         let ready = DispatchSemaphore(value: 0)
         let result = CuNNyGoldenResult()
-        let submitted = try runtime.submit(b) { [self] output in
+        let submitted = try runtime.submit(b) { output in
             defer { ready.signal() }
             guard let out = output, CVPixelBufferLockBaseAddress(out, .readOnly) == kCVReturnSuccess else { return }
             defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
             guard let base = CVPixelBufferGetBaseAddress(out)?.assumingMemoryBound(to: UInt8.self) else { return }
             var maxError = 0
             let stride = CVPixelBufferGetBytesPerRow(out)
-            for y in 0..<(height * 2) {
-                for x in 0..<(width * 2) {
-                    let v = Int(reference[y * width * 2 + x])
+            guard CVPixelBufferGetWidth(out) == ow, CVPixelBufferGetHeight(out) == oh else { return }
+            for y in 0..<oh {
+                for x in 0..<ow {
+                    let v = Int(reference[y * ow + x])
                     let i = y * stride + 4 * x
                     // All channels + alpha also catch BGRA channel/stride errors.
                     guard base[i+3] == 255 else { return }

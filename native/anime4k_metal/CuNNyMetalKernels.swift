@@ -17,6 +17,7 @@ enum CuNNyMetalKernels {
                            device const float4 *weights [[buffer(0)]],
                            device const float4 *bias [[buffer(1)]],
                            constant Color &c [[buffer(2)]],
+                           constant uint &relu [[buffer(3)]],
                            uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
                            uint3 group [[threadgroup_position_in_grid]]) {
         threadgroup float tile[100];
@@ -30,10 +31,11 @@ enum CuNNyMetalKernels {
         float4 a = 0;
         for (uint y = 0; y < 3; y++) for (uint x = 0; x < 3; x++)
             a += weights[g.z * 9 + y * 3 + x] * tile[(l.y + y) * 10 + l.x + x];
-        dst.write(clamp(a + bias[g.z], 0.f, 1.f), g.xy, g.z);
+        a += bias[g.z];
+        dst.write(relu ? max(a, 0.f) : clamp(a, 0.f, 1.f), g.xy, g.z);
     }
 
-    struct Layer { uint inGroups; uint last; };
+    struct Layer { uint inGroups; uint activation; }; // 0 clipped, 1 linear, 2 ReLU
     kernel void cunnyConv(texture2d_array<float, access::read> src [[texture(0)]],
                           texture2d_array<float, access::write> dst [[texture(1)]],
                           device const float4 *weights [[buffer(0)]],
@@ -59,7 +61,7 @@ enum CuNNyMetalKernels {
         }
         if (any(g.xy >= uint2(size))) return;
         a += bias[g.z];
-        dst.write(p.last ? a : clamp(a, 0.f, 1.f), g.xy, g.z);
+        dst.write(p.activation == 1 ? a : (p.activation == 2 ? max(a, 0.f) : clamp(a, 0.f, 1.f)), g.xy, g.z);
     }
 
     // Resample the *shuffled* luma at the requested destination instead of
@@ -87,6 +89,18 @@ enum CuNNyMetalKernels {
         if (all(size == uint2(doubled))) {
             uint phase = (g.x & 1u) + ((g.y & 1u) << 1);
             yNew = yOld + residual.read(g >> 1, 0)[phase];
+        } else if (all(size == uint2(src.get_width(), src.get_height()))) {
+            // Explicit DS restoration at native size, equal to a 2x2 box
+            // reduction of the upstream shuffled LUMA BEFORE display clipping.
+            // All four phase residuals belong to this single source texel.
+            // Source RGB samples reproduce LUMA_tex at upstream's 4 centres;
+            // taking just sourceY + mean(residual) would not be equivalent.
+            float2 d = 0.25f / float2(size);
+            float3 avg = (src.sample(linearClamp, uv - d).rgb
+                        + src.sample(linearClamp, uv + float2(d.x, -d.y)).rgb
+                        + src.sample(linearClamp, uv + float2(-d.x, d.y)).rgb
+                        + src.sample(linearClamp, uv + d).rgb) * 0.25f;
+            yNew = dot(avg, c.y.xyz) + c.y.w + dot(residual.read(g, 0), float4(0.25f));
         } else {
             float2 p = uv * float2(doubled) - 0.5f, f = fract(p);
             int2 lo = int2(floor(p));

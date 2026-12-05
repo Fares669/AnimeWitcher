@@ -60,10 +60,12 @@ final class CuNNyMetalRuntime {
     private var busy = false
     private let width, height, outputW, outputH: Int
     private let color: SIMD4<Float>
+    private let hiddenActivation: UInt32 // 0 = clipped 0...1; 2 = ReLU
 
     init(program: CuNNyMetalProgram, weights: CuNNyWeights, configuration c: CuNNyMetalConfiguration) throws {
         guard c.eligible, let color = c.color else { throw CuNNyError.unsupported }
         self.color = color
+        hiddenActivation = weights.relu ? 2 : 0
         self.program = program
         width = c.sourceWidth; height = c.sourceHeight
         outputW = c.outputWidth; outputH = c.outputHeight
@@ -158,9 +160,13 @@ final class CuNNyMetalRuntime {
                 enc.setTexture(scratch[i % 2], index: 1)
                 enc.setBuffer(l.weights, offset:0, index:0)
                 enc.setBuffer(l.bias, offset:0, index:1)
-                if i == 0 { enc.setBytes(&k, length:16, index:2) }
+                if i == 0 {
+                    enc.setBytes(&k, length:16, index:2)
+                    var activation = hiddenActivation
+                    enc.setBytes(&activation, length:4, index:3)
+                }
                 else {
-                    var p = SIMD2<UInt32>(UInt32(l.inGroups), UInt32(i == layers.count - 1 ? 1 : 0))
+                    var p = SIMD2<UInt32>(UInt32(l.inGroups), i == layers.count - 1 ? 1 : hiddenActivation)
                     enc.setBytes(&p, length:8, index:2)
                 }
                 enc.dispatchThreadgroups(MTLSize(width:(width+7)/8, height:(height+7)/8, depth:l.outGroups),
