@@ -187,13 +187,18 @@ class PlayerController extends base.PlayerController
         final settings = await _readAnime4kSettingsReady();
         if (!live()) return;
         if (settings != null) {
-          final ds = settings.upscalingEngine == UpscalingEngine.cunnyDs;
-          if (ds || settings.upscalingEngine == UpscalingEngine.cunny) {
+          final family = settings.upscalingEngine.cunnyFamily;
+          if (family != null) {
             await _applyCunny(
-              ds ? settings.cunnyDsPreset : settings.cunnyPreset,
+              switch (family) {
+                CunnyFamily.ds => settings.cunnyDsPreset,
+                CunnyFamily.soft => settings.cunnyPreset,
+                // Fixed model, independent of stored SOFT and DS qualities.
+                CunnyFamily.nvl => CunnyPreset.ultraQuality,
+              },
               live,
-              ds: ds,
-              sharpness: ds
+              family: family,
+              sharpness: family == CunnyFamily.ds
                   ? settings.cunnyDsSharpness
                   : CunnyDsSharpness.original,
             );

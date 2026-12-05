@@ -25,18 +25,33 @@ String cunnyLegacyGlSource(String original) {
       '#ifdef GL_EXT_shader_explicit_arithmetic_types_float16\n'
       '#\tdefine V4 f16vec4\n#\tdefine M4 f16mat4\n#\tdefine F float16_t\n'
       '#else\n#\tdefine V4 vec4\n#\tdefine M4 mat4\n#\tdefine F float\n#endif';
+  // The upstream RGB input additionally declares a 3-vector and a 3×4
+  // matrix. Preserve those types in the exact FP32 fallback. Do not select
+  // the luma template for RGB or substitute any weights.
+  final rgbBlock = block
+      .replaceFirst(
+        '#else',
+        '#\tdefine M3x4 f16mat3x4\n#\tdefine V3 f16vec3\n#else',
+      )
+      .replaceFirst(
+        '#endif',
+        '#\tdefine M3x4 mat3x4\n#\tdefine V3 vec3\n#endif',
+      );
   final normalized = original.replaceAll('\r\n', '\n');
   final passes = RegExp(
     r'^//!COMPUTE ',
     multiLine: true,
   ).allMatches(normalized).length;
-  if (passes < 1 || block.allMatches(normalized).length != passes) {
+  final rgbInputs = rgbBlock.allMatches(normalized).length;
+  if (passes < 1 ||
+      rgbInputs != (normalized.contains('//!HOOK MAIN\n') ? 1 : 0) ||
+      block.allMatches(normalized).length + rgbInputs != passes) {
     throw const FormatException('Unknown CuNNy hook format');
   }
-  final result = normalized.replaceAll(
-    block,
-    '#define V4 vec4\n#define M4 mat4\n#define F float',
-  );
+  const fp32 = '#define V4 vec4\n#define M4 mat4\n#define F float';
+  final result = normalized
+      .replaceAll(rgbBlock, '$fp32\n#define M3x4 mat3x4\n#define V3 vec3')
+      .replaceAll(block, fp32);
   if (result.contains('#extension')) {
     throw const FormatException('Unexpected GLSL extension directive');
   }
@@ -235,24 +250,28 @@ class CunnyModelAssets {
   Future<String> shader(
     CunnyPreset preset, {
     required bool legacyGl,
-    bool ds = false,
+    CunnyFamily family = CunnyFamily.soft,
     bool nativeSize = false,
     CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) {
+    final ds = family == CunnyFamily.ds;
     if (nativeSize && !ds) {
       throw ArgumentError('Only DS supports native-size processing');
     }
     return _file(
-      '$_root/${ds ? 'ds' : 'soft'}/float/${cunnyModelStem(preset, ds: ds)}.glsl',
+      '$_root/${family.name}/float/${cunnyAssetStem(family, preset)}.glsl',
       legacyGl: legacyGl,
       nativeSize: nativeSize,
       sharpness: ds ? sharpness : CunnyDsSharpness.original,
     );
   }
 
-  Future<String> metal(CunnyPreset preset, {bool ds = false}) async {
+  Future<String> metal(
+    CunnyPreset preset, {
+    CunnyFamily family = CunnyFamily.soft,
+  }) async {
     await _file('$_root/metal/goldens.json');
-    return _file('$_root/metal/${cunnyModelStem(preset, ds: ds)}.cny');
+    return _file('$_root/metal/${cunnyAssetStem(family, preset)}.cny');
   }
 }
 
@@ -313,10 +332,10 @@ String _publish(
 
 Future<String?> resolveCunnyMetalModel(
   CunnyPreset preset, {
-  bool ds = false,
+  CunnyFamily family = CunnyFamily.soft,
 }) async {
   try {
-    return await CunnyModelAssets().metal(preset, ds: ds);
+    return await CunnyModelAssets().metal(preset, family: family);
   } on Exception {
     return null;
   }

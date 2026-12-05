@@ -49,14 +49,15 @@ class _Mpv {
   Future<String> asset(
     CunnyPreset p, {
     required bool legacyGl,
-    required bool ds,
+    required CunnyFamily family,
     required bool nativeSize,
     required CunnyDsSharpness sharpness,
   }) async {
+    final ds = family == CunnyFamily.ds;
     selected.add((ds: ds, nativeSize: nativeSize, sharpness: sharpness));
     legacy = legacyGl;
     loads++;
-    return '/tmp/${nativeSize ? 'native' : 'upscale'}/${cunnyModelStem(p, ds: ds)}.glsl';
+    return '/tmp/${nativeSize ? 'native' : 'upscale'}/${cunnyAssetStem(family, p)}.glsl';
   }
 
   String evidence(
@@ -69,7 +70,7 @@ class _Mpv {
     'fresh': [
       for (final n in cunnyRequiredPasses(
         p,
-        ds: ds,
+        family: ds ? CunnyFamily.ds : CunnyFamily.soft,
         nativeSize: nativeSize,
         sharpness: sharpness,
       ))
@@ -178,7 +179,7 @@ void main() {
         getProperty: m.get,
         setProperty: m.set,
         preset: preset,
-        ds: ds,
+        family: ds ? CunnyFamily.ds : CunnyFamily.soft,
         nativeSize: nativeSize,
         isCurrent: () => true,
       );
@@ -220,11 +221,11 @@ void main() {
         '$stem-in',
         for (var k = 1; k <= (i < 3 ? 2 : 4); k++) '$stem-conv$k',
       };
-      expect(cunnyRequiredPasses(p, ds: true), {
+      expect(cunnyRequiredPasses(p, family: CunnyFamily.ds), {
         ...labels,
         '$stem-out-shuffle',
       });
-      expect(cunnyRequiredPasses(p, ds: true, nativeSize: true), {
+      expect(cunnyRequiredPasses(p, family: CunnyFamily.ds, nativeSize: true), {
         ...labels,
         '$stem-out-native',
       });
@@ -253,7 +254,7 @@ void main() {
         setProperty: m.set,
         preset: preset,
         isCurrent: () => true,
-        ds: ds,
+        family: ds ? CunnyFamily.ds : CunnyFamily.soft,
         nativeSize: nativeSize,
         sharpness: s,
       );
@@ -313,7 +314,7 @@ void main() {
           (
             p, {
             required legacyGl,
-            required ds,
+            required family,
             required nativeSize,
             required sharpness,
           }) async {
@@ -378,6 +379,126 @@ void main() {
     expect(witness.accepted, isFalse);
   });
 
+  test('NVL admits only the six measured RGB passes, never old luma or malformed stages', () async {
+    const nvl = CunnyFamily.nvl;
+    final labels = cunnyRequiredPasses(preset, family: nvl);
+    expect(labels, hasLength(6));
+    expect(
+      labels,
+      containsAll([
+        'CuNNy-4x16-NVL : in (3x16)',
+        'CuNNy-4x16-NVL : out-shuffle (16x12)',
+      ]),
+    );
+    String metrics(Iterable<String> names) => jsonEncode({
+      'fresh': [
+        for (final name in names)
+          {'desc': 'user shader: $name (main)', 'last': 32, 'count': 3},
+      ],
+    });
+    final mpv = _Mpv();
+    final backend = CunnyMpvBackend(
+      shader: mpv.asset,
+      admissionWindow: const Duration(milliseconds: 5),
+    );
+    Future<bool> apply({bool native = false}) => backend.apply(
+      getProperty: mpv.get,
+      setProperty: mpv.set,
+      preset: preset,
+      family: nvl,
+      nativeSize: native,
+      isCurrent: () => true,
+    );
+    for (final bad in [
+      mpv.evidence(preset),
+      metrics(labels.skip(1)),
+      metrics(labels).replaceFirst('(16x12)', '(16x4)'),
+      metrics(labels).replaceFirst('conv1 ', 'conv10 '),
+    ]) {
+      mpv.telemetry = bad;
+      expect(await apply(), isFalse);
+      expect(mpv.writes.last, isEmpty);
+    }
+    mpv.telemetry = metrics(labels);
+    expect(await apply(), isTrue);
+    expect(mpv.writes.last, contains('CuNNy2-4x16-NVL'));
+    final count = mpv.writes.length;
+    expect(await apply(native: true), isFalse);
+    expect(mpv.writes.length, count);
+    final trace = CunnyTraceEvidence(labels);
+    for (final name in labels) {
+      trace.record(
+        prefix: 'libmpv_render',
+        level: 70,
+        line: "pass 'user shader: $name (main)': last 248us avg 248us",
+      );
+    }
+    expect(trace.accepted, isTrue);
+  });
+
+  test('NVL materializes only its selected RGB assets; legacy FP32 keeps weights and dimensions', () async {
+    final temp = await Directory.systemTemp.createTemp('cunny2-asset-');
+    addTearDown(() => temp.delete(recursive: true));
+    final bundle = _Bundle(),
+        assets = CunnyModelAssets(bundle: bundle, cache: () async => temp);
+    const family = CunnyFamily.nvl;
+    final orig = File(
+      await assets.shader(preset, legacyGl: false, family: family),
+    );
+    final gl = File(
+      await assets.shader(preset, legacyGl: true, family: family),
+    );
+    final raw = await orig.readAsString(), fp32 = await gl.readAsString();
+    expect(fp32, contains('#define M3x4 mat3x4'));
+    expect(fp32, contains('#define V3 vec3'));
+    expect(fp32, isNot(contains('#extension')));
+    final coeff = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
+    expect(
+      coeff.allMatches(fp32).map((m) => m[0]),
+      coeff.allMatches(raw).map((m) => m[0]),
+    );
+    expect(
+      RegExp(
+        r'^//!DESC (.+)$',
+        multiLine: true,
+      ).allMatches(fp32).map((m) => m[1]),
+      orderedEquals(cunnyRequiredPasses(preset, family: family)),
+    );
+    expect(
+      RegExp(r'^//!HOOK MAIN$', multiLine: true).allMatches(fp32),
+      hasLength(6),
+    );
+    expect(
+      () => cunnyLegacyGlSource(raw.replaceFirst('f16mat3x4', 'unknown')),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      bundle.reads.every(
+        (key) => key.endsWith('models.json') || key.contains('/nvl/float/'),
+      ),
+      isTrue,
+    );
+    final otherPreset = await assets.shader(
+      CunnyPreset.quality,
+      legacyGl: true,
+      family: family,
+      sharpness: CunnyDsSharpness.veryStrong,
+    );
+    expect(otherPreset, gl.path);
+    expect(
+      () => assets.shader(
+        preset,
+        legacyGl: false,
+        family: family,
+        nativeSize: true,
+      ),
+      throwsArgumentError,
+    );
+    final metal = File(await assets.metal(preset, family: family));
+    expect(metal.path, endsWith('/CuNNy2-4x16-NVL.cny'));
+    expect(ascii.decode((await metal.readAsBytes()).sublist(0, 4)), 'CNY3');
+  });
+
   test('materializer is lazy; float32 transform and digest checks use bundled coefficients', () async {
     final temp = await Directory.systemTemp.createTemp('cunny-asset-test-');
     addTearDown(() => temp.delete(recursive: true));
@@ -430,7 +551,7 @@ void main() {
               final file = File(
                 await a.shader(
                   p,
-                  ds: true,
+                  family: CunnyFamily.ds,
                   nativeSize: nativeSize,
                   legacyGl: legacyGl,
                   sharpness: sharpness,
@@ -471,7 +592,7 @@ void main() {
                 orderedEquals(
                   cunnyRequiredPasses(
                     p,
-                    ds: true,
+                    family: CunnyFamily.ds,
                     nativeSize: nativeSize,
                     sharpness: sharpness,
                   ),

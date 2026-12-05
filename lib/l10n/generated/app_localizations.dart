@@ -2560,6 +2560,12 @@ abstract class AppLocalizations {
   /// **'«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.'**
   String get cunnyDsSharpnessHint;
 
+  /// No description provided for @cunny2Hint.
+  ///
+  /// In ar, this message translates to:
+  /// **'يعالج قنوات الألوان الثلاث عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.'**
+  String get cunny2Hint;
+
   /// No description provided for @cunnySoftHint.
   ///
   /// In ar, this message translates to:

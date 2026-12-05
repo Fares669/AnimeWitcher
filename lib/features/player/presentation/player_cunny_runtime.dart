@@ -104,8 +104,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           .asData
           ?.value
           .upscalingEngine;
-      if (engine != UpscalingEngine.cunny &&
-          engine != UpscalingEngine.cunnyDs) {
+      if (engine?.isCunny != true) {
         return;
       }
       // AVPlayer/ExoPlayer own this stream. No shader path is available and
@@ -149,9 +148,10 @@ mixin _OptionalCunnyRendering on base.PlayerController {
   Future<void> _applyCunny(
     CunnyPreset preset,
     bool Function() live, {
-    required bool ds,
+    required CunnyFamily family,
     required CunnyDsSharpness sharpness,
   }) async {
+    final ds = family == CunnyFamily.ds;
     final platform = player.platform;
     if (platform is! NativePlayer || currentState.useExoPlayer) {
       await _releaseCunny();
@@ -204,7 +204,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       params: params,
       target: target,
       preset: preset,
-      ds: ds,
+      family: family,
       sharpness: sharpness,
     );
     final previous = _cunny;
@@ -227,7 +227,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         previous.key.params == params &&
         previous.key.target == target &&
         (previous.key.preset != preset ||
-            previous.key.ds != ds ||
+            previous.key.family != family ||
             previous.key.sharpness != sharpness)) {
       // A quality change at the same size only changes the shader slot. In
       // particular, don't rebind Android's SurfaceProducer twice (its plugin
@@ -244,7 +244,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               getProperty: platform.getProperty,
               setProperty: platform.setProperty,
               preset: preset,
-              ds: ds,
+              family: family,
               nativeSize: nativeSize,
               sharpness: sharpness,
               isCurrent: live,
@@ -336,7 +336,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         if (metal == null) return;
         final handle = await platform.handle;
         if (!live() || handle <= 0) return;
-        final model = await resolveCunnyMetalModel(preset, ds: ds);
+        final model = await resolveCunnyMetalModel(preset, family: family);
         if (model == null || !live()) return;
         lease.metal = metal;
         lease.handle = handle;
@@ -400,7 +400,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           getProperty: platform.getProperty,
           setProperty: platform.setProperty,
           preset: preset,
-          ds: ds,
+          family: family,
           nativeSize: nativeSize,
           sharpness: sharpness,
           isCurrent: live,
@@ -427,7 +427,7 @@ class _CunnyLease {
     VideoParams params,
     CunnySize? target,
     CunnyPreset preset,
-    bool ds,
+    CunnyFamily family,
     CunnyDsSharpness sharpness,
   })
   key;

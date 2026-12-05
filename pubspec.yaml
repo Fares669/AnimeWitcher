@@ -112,6 +112,7 @@ flutter:
     - assets/anime4k-preview/Anime4K_v4.0.zip
     - assets/cunny/models.json
     - assets/cunny/licenses/
+    - assets/cunny/nvl/float/
     - assets/cunny/ds/float/
     - assets/cunny/soft/float/
     - assets/cunny/metal/

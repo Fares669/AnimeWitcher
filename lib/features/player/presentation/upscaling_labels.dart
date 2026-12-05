@@ -7,6 +7,7 @@ extension UpscalingEngineLabel on UpscalingEngine {
     UpscalingEngine.anime4k => 'Anime4K',
     UpscalingEngine.cunny => 'CuNNy SOFT',
     UpscalingEngine.cunnyDs => 'CuNNy DS',
+    UpscalingEngine.cunny2 => 'CuNNy2 NVL',
   };
 }
 

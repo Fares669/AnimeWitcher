@@ -423,6 +423,68 @@ void main() {
   );
 
   testWidgets(
+    'CuNNy2 uses a fixed model, preserves old settings and offers comparison only on demand',
+    (tester) async {
+      final storage = _Storage()
+        ..settings[UpscalingEngine.storageKey] = 'cunnyDs'
+        ..settings[CunnyPreset.dsStorageKey] = 'quality'
+        ..settings[CunnyDsSharpness.storageKey] = 'strong'
+        ..settings[CunnyPreset.storageKey] = 'balanced';
+      await _pump(
+        tester,
+        storage,
+        const Scaffold(body: UpscalingSettingsDialog()),
+      );
+      Future<void> tap(String key) async {
+        final target = find.byKey(ValueKey(key));
+        await tester.ensureVisible(target);
+        await tester.pump();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('upscaling-engine-cunny2');
+      expect(storage.settings[UpscalingEngine.storageKey], 'cunny2');
+      expect(
+        UpscalingEngine.fromStored('cunny2', legacyAnime4kEnabled: true),
+        UpscalingEngine.cunny2,
+      );
+      expect(find.text('CuNNy2 4×16 NVL'), findsOneWidget);
+      expect(find.byKey(const ValueKey('cunny-preset-balanced')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('cunny-ds-sharpness-strong')),
+        findsNothing,
+      );
+      expect(find.byType(UpscalingComparisonDialog), findsNothing);
+      await tap('open-cunny-comparison');
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(const ValueKey('preview-engine-cunny2')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(
+        find.byKey(const ValueKey('preview-preset-quality')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('preview-1x')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('preview-sharpness-strong')),
+        findsNothing,
+      );
+      await tap('preview-engine-cunnyDs');
+      expect(storage.settings[UpscalingEngine.storageKey], 'cunny2');
+      expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'strong');
+      expect(storage.settings[CunnyPreset.storageKey], 'balanced');
+      expect(storage.writes, [UpscalingEngine.storageKey]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Anime4K redownload refreshes the comparison for an unchanged path',
     (tester) async {
       var reapplied = 0;

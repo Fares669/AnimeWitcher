@@ -1347,6 +1347,10 @@ class AppLocalizationsAr extends AppLocalizations {
       '«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.';
 
   @override
+  String get cunny2Hint =>
+      'يعالج قنوات الألوان الثلاث عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.';
+
+  @override
   String get cunnySoftHint =>
       'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.';
 

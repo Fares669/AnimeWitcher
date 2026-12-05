@@ -11,5 +11,13 @@ String cunnyModelForPreset(CunnyPreset preset, {bool ds = false}) =>
       CunnyPreset.ultraQuality => '4x16',
     };
 
+const cunny2ModelStem = 'CuNNy2-4x16-NVL';
+const cunny2DisplayName = 'CuNNy2 4×16 NVL';
+
+String cunnyAssetStem(CunnyFamily family, CunnyPreset preset) =>
+    family == CunnyFamily.nvl
+    ? cunny2ModelStem
+    : cunnyModelStem(preset, ds: family == CunnyFamily.ds);
+
 String cunnyModelStem(CunnyPreset preset, {bool ds = false}) =>
     'CuNNy-${cunnyModelForPreset(preset, ds: ds)}-${ds ? 'DS' : 'SOFT'}';

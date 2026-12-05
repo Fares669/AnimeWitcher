@@ -35,18 +35,19 @@ Future<bool> renderCunnyMetalPreview({
   required String inputPath,
   required String outputPath,
   required CunnyPreset preset,
-  bool ds = false,
+  CunnyFamily family = CunnyFamily.soft,
   bool nativeResolutionDS = false,
   CunnyDsSharpness sharpness = CunnyDsSharpness.original,
 }) async {
   if ((!Platform.isIOS && !Platform.isMacOS) ||
       inputPath.isEmpty ||
       outputPath.isEmpty ||
-      (!ds && (nativeResolutionDS || sharpness != CunnyDsSharpness.original))) {
+      (family != CunnyFamily.ds &&
+          (nativeResolutionDS || sharpness != CunnyDsSharpness.original))) {
     return false;
   }
   try {
-    final path = await resolveCunnyMetalModel(preset, ds: ds);
+    final path = await resolveCunnyMetalModel(preset, family: family);
     if (path == null) return false;
     final json = jsonEncode(<String, Object>{
       'inputPath': inputPath,

@@ -47,7 +47,7 @@ typedef CunnySetMpvProperty = Future<void> Function(String, String);
 typedef CunnyShaderPath = Future<String> Function(
   CunnyPreset, {
   required bool legacyGl,
-  required bool ds,
+  required CunnyFamily family,
   required bool nativeSize,
   required CunnyDsSharpness sharpness,
 });
@@ -70,7 +70,7 @@ class CunnyMpvBackend {
     required CunnyPreset preset,
     required bool Function() isCurrent,
     NativePlayer? nativePlatform,
-    bool ds = false,
+    CunnyFamily family = CunnyFamily.soft,
     bool nativeSize = false,
     CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) async {
@@ -80,6 +80,7 @@ class CunnyMpvBackend {
     try {
       // Only DS has a native-resolution reconstruction shader. Do not send
       // SOFT to the unguarded path or perform work on an invalid request.
+      final ds = family == CunnyFamily.ds;
       if ((nativeSize && !ds) || !isCurrent()) return false;
       final vo = (await getProperty('current-vo')).trim();
       if (!const {'libmpv', 'gpu', 'gpu-next'}.contains(vo) || !isCurrent()) {
@@ -95,14 +96,14 @@ class CunnyMpvBackend {
       final path = await _shader(
         preset,
         legacyGl: route == CunnyGlslRoute.portableFp32,
-        ds: ds,
+        family: family,
         nativeSize: nativeSize,
         sharpness: level,
       );
       if (path.isEmpty || !isCurrent()) return false;
       final requiredPasses = cunnyRequiredPasses(
         preset,
-        ds: ds,
+        family: family,
         nativeSize: nativeSize,
         sharpness: level,
       );

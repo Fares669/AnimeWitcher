@@ -134,7 +134,9 @@ class _UpscalingComparisonDialogState
       anime4kQuality: anime4k ? _quality : Anime4kQuality.m,
       anime4kShaderDirectory: folder == '' ? null : folder,
       anime4kShaderRevision: anime4k ? widget.anime4kShaderRevision : 0,
-      cunnyPreset: anime4k
+      cunnyPreset: _engine == UpscalingEngine.cunny2
+          ? CunnyPreset.ultraQuality
+          : anime4k
           ? CunnyPreset.ultraPerformance
           : ds
           ? _ds
@@ -289,6 +291,7 @@ class _UpscalingComparisonDialogState
         'Anime4K · ${_mode.label} (${_quality.suffix})',
       UpscalingEngine.cunny => 'CuNNy $model SOFT',
       UpscalingEngine.cunnyDs => 'CuNNy $model DS',
+      UpscalingEngine.cunny2 => cunny2DisplayName,
     };
     final result = _result;
     final pair = result != null && result.unavailableReason == null
@@ -331,6 +334,7 @@ class _UpscalingComparisonDialogState
               UpscalingEngine.anime4k,
               UpscalingEngine.cunny,
               UpscalingEngine.cunnyDs,
+              UpscalingEngine.cunny2,
             ])
               chip(
                 'engine-${engine.name}',
@@ -364,7 +368,7 @@ class _UpscalingComparisonDialogState
                 ),
             ],
           ),
-        ] else ...[
+        ] else if (_engine != UpscalingEngine.cunny2) ...[
           Wrap(
             spacing: 4,
             runSpacing: 2,

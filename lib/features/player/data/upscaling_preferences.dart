@@ -4,11 +4,19 @@ enum UpscalingEngine {
   off,
   anime4k,
   cunny,
-  cunnyDs;
+  cunnyDs,
+  cunny2;
 
   static const storageKey = 'player_upscaling_engine';
 
-  bool get isCunny => this == cunny || this == cunnyDs;
+  CunnyFamily? get cunnyFamily => switch (this) {
+    cunny => CunnyFamily.soft,
+    cunnyDs => CunnyFamily.ds,
+    cunny2 => CunnyFamily.nvl,
+    off || anime4k => null,
+  };
+
+  bool get isCunny => cunnyFamily != null;
 
   /// Migrate without writing any settings at startup. Never opt an existing
   /// viewer into CuNNy or accidentally enable shaders for an unknown value.
@@ -20,9 +28,14 @@ enum UpscalingEngine {
     'anime4k' => anime4k,
     'cunny' => cunny,
     'cunnyDs' => cunnyDs,
+    'cunny2' => cunny2,
     _ => off,
   };
 }
+
+/// Only DS has a native-size restoration mode and an optional sharpening pass.
+/// CuNNy2 currently ships one independently trained, RGB 4x16 NVL model.
+enum CunnyFamily { soft, ds, nvl }
 
 enum CunnyPreset {
   ultraPerformance,

@@ -19,11 +19,24 @@ String cunnyDsSharpPass(
 
 Set<String> cunnyRequiredPasses(
   CunnyPreset preset, {
-  bool ds = false,
+  CunnyFamily family = CunnyFamily.soft,
   bool nativeSize = false,
   CunnyDsSharpness sharpness = CunnyDsSharpness.original,
 }) {
+  final ds = family == CunnyFamily.ds;
   if (nativeSize && !ds) return const {};
+  if (family == CunnyFamily.nvl) {
+    // Match the exact pinned RGB exporter descriptions, not an installed
+    // path, previous family’s telemetry, or a zero-time shader registration.
+    return const {
+      'CuNNy-4x16-NVL : in (3x16)',
+      'CuNNy-4x16-NVL : conv1 (16x16)',
+      'CuNNy-4x16-NVL : conv2 (16x16)',
+      'CuNNy-4x16-NVL : conv3 (16x16)',
+      'CuNNy-4x16-NVL : conv4 (16x16)',
+      'CuNNy-4x16-NVL : out-shuffle (16x12)',
+    };
+  }
   final stem = cunnyModelStem(preset, ds: ds);
   final depth = cunnyModelForPreset(preset, ds: ds).startsWith('4x') ? 4 : 2;
   final level = ds ? sharpness : CunnyDsSharpness.original;
@@ -37,7 +50,9 @@ Set<String> cunnyRequiredPasses(
 }
 
 bool _positive(Object? value) => value is num && value.isFinite && value > 0;
-final _stagePattern = RegExp(r'CuNNy-[a-zA-Z0-9-]+');
+final _stagePattern = RegExp(
+  r'CuNNy-4x16-NVL : (?:in|conv[1-4]|out-shuffle) \(\d+x\d+\)|CuNNy-[a-zA-Z0-9-]+',
+);
 
 /// mpv's string representation of its NODE property is JSON. The string
 /// property glsl-shaders, in contrast, just echoes what was requested.

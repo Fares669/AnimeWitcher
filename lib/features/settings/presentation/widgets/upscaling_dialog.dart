@@ -87,6 +87,7 @@ class _UpscalingSettingsDialogState
     final theme = Theme.of(context);
     final engine = current?.upscalingEngine ?? UpscalingEngine.off;
     final ds = engine == UpscalingEngine.cunnyDs;
+    final nvl = engine == UpscalingEngine.cunny2;
     final preset = ds ? current?.cunnyDsPreset : current?.cunnyPreset;
     return AlertDialog(
       title: Text(strings.upscalingEngine),
@@ -164,43 +165,53 @@ class _UpscalingSettingsDialogState
                           ),
                         ),
                       const Divider(height: 24),
+                      if (!nvl) ...[
+                        Text(
+                          strings.cunnyPreset,
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final option in CunnyPreset.values)
+                              ChoiceChip(
+                                key: ValueKey('cunny-preset-${option.name}'),
+                                label: Text(option.label(strings)),
+                                selected: preset == option,
+                                onSelected: _saving
+                                    ? null
+                                    : (_) {
+                                        if (option != preset) {
+                                          _save(
+                                            (notifier) => ds
+                                                ? notifier.setCunnyDsPreset(
+                                                    option,
+                                                  )
+                                                : notifier.setCunnyPreset(
+                                                    option,
+                                                  ),
+                                          );
+                                        }
+                                      },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       Text(
-                        strings.cunnyPreset,
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          for (final option in CunnyPreset.values)
-                            ChoiceChip(
-                              key: ValueKey('cunny-preset-${option.name}'),
-                              label: Text(option.label(strings)),
-                              selected: preset == option,
-                              onSelected: _saving
-                                  ? null
-                                  : (_) {
-                                      if (option != preset) {
-                                        _save(
-                                          (notifier) => ds
-                                              ? notifier.setCunnyDsPreset(
-                                                  option,
-                                                )
-                                              : notifier.setCunnyPreset(option),
-                                        );
-                                      }
-                                    },
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        cunnyModelStem(preset!, ds: ds),
+                        nvl
+                            ? cunny2DisplayName
+                            : cunnyModelStem(preset!, ds: ds),
                         textDirection: TextDirection.ltr,
                       ),
                       Text(
-                        ds ? strings.cunnyDsHint : strings.cunnySoftHint,
+                        nvl
+                            ? strings.cunny2Hint
+                            : ds
+                            ? strings.cunnyDsHint
+                            : strings.cunnySoftHint,
                         style: theme.textTheme.bodySmall,
                       ),
                       if (ds) ...[

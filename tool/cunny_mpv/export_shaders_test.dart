@@ -31,7 +31,7 @@ void main() {
           final path = await assets.shader(
             p,
             legacyGl: true,
-            ds: ds,
+            family: ds ? CunnyFamily.ds : CunnyFamily.soft,
             nativeSize: nativeSize,
             sharpness: sharpness,
           );
@@ -39,5 +39,12 @@ void main() {
         }
       }
     }
+    final nvl = await assets.shader(
+      CunnyPreset.ultraQuality,
+      legacyGl: true,
+      family: CunnyFamily.nvl,
+    );
+    final path = await Directory('${dir.path}/nvl').create();
+    await File(nvl).copy('${path.path}/4x16.glsl');
   }, skip: destination.isEmpty);
 }

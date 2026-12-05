@@ -139,7 +139,8 @@ final class DefaultUpscalingPreviewRenderer
     Directory? scratch;
     try {
       if (cancelled()) return _cancelled;
-      final ds = request.engine == UpscalingEngine.cunnyDs;
+      final family = request.engine.cunnyFamily;
+      final ds = family == CunnyFamily.ds;
       if (request.engine == UpscalingEngine.off ||
           (request.engine == UpscalingEngine.anime4k &&
               request.anime4kMode == Anime4kMode.off) ||
@@ -187,7 +188,7 @@ final class DefaultUpscalingPreviewRenderer
                   await _models.shader(
                     request.cunnyPreset,
                     legacyGl: true,
-                    ds: ds,
+                    family: family!,
                     nativeSize: request.nativeSize,
                     sharpness: request.sharpness,
                   ),
@@ -216,7 +217,7 @@ final class DefaultUpscalingPreviewRenderer
                 inputPath: input.path,
                 outputPath: output.path,
                 preset: request.cunnyPreset,
-                ds: ds,
+                family: family!,
                 nativeResolutionDS: request.nativeSize,
                 sharpness: request.sharpness,
               );
@@ -238,7 +239,7 @@ final class DefaultUpscalingPreviewRenderer
               ? const {}
               : cunnyRequiredPasses(
                   request.cunnyPreset,
-                  ds: ds,
+                  family: family!,
                   nativeSize: request.nativeSize,
                   sharpness: request.sharpness,
                 ),

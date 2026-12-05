@@ -202,6 +202,41 @@ void main() {
   );
 
   testWidgets(
+    'CuNNy2 comparison runs only the fixed 2× RGB network and reuses an exact cached pair',
+    (tester) async {
+      final renderer = _Renderer();
+      await tester.pumpWidget(
+        host(
+          renderer,
+          const UpscalingComparisonDialog(
+            initialEngine: UpscalingEngine.cunnyDs,
+            anime4kMode: Anime4kMode.a,
+            anime4kQuality: Anime4kQuality.s,
+            softPreset: CunnyPreset.performance,
+            dsPreset: CunnyPreset.balanced,
+            dsSharpness: CunnyDsSharpness.veryStrong,
+            initialNativeSize: true,
+          ),
+        ),
+      );
+      await ready(tester, width: 32);
+      await pick(tester, 'engine-cunny2');
+      await ready(tester, width: 64);
+      final req = renderer.calls.last.request;
+      expect(req.engine, UpscalingEngine.cunny2);
+      expect(req.nativeSize, isFalse);
+      expect(req.sharpness, CunnyDsSharpness.original);
+      expect(key('preset-quality'), findsNothing);
+      expect(key('1x'), findsNothing);
+      await pick(tester, 'engine-cunnyDs');
+      await ready(tester, width: 32);
+      await pick(tester, 'engine-cunny2');
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(2));
+    },
+  );
+
+  testWidgets(
     'new selection drains canceled work and never displays stale pixels',
     (tester) async {
       final jobs = <Completer<UpscalingPreviewResult>>[];

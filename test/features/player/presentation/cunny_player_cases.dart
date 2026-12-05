@@ -15,19 +15,24 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
     required Future<String> Function(String) getProperty,
     required Future<void> Function(String, String) setProperty,
     required CunnyPreset preset,
-    bool ds = false,
+    CunnyFamily family = CunnyFamily.soft,
     bool nativeSize = false,
     CunnyDsSharpness sharpness = CunnyDsSharpness.original,
     required bool Function() isCurrent,
     media.NativePlayer? nativePlatform,
   }) async {
     installs++;
+    final ds = family == CunnyFamily.ds;
     routes.add((preset: preset, ds: ds, nativeSize: nativeSize));
     sharpnesses.add(sharpness);
     if (!entered.isCompleted) entered.complete();
     await wait?.future;
     if (!isCurrent() || !supports) return false;
-    final suffix = ds ? (nativeSize ? '-DS-native' : '-DS') : '';
+    final suffix = family == CunnyFamily.nvl
+        ? '-NVL'
+        : ds
+        ? (nativeSize ? '-DS-native' : '-DS')
+        : '';
     await setProperty(
       'glsl-shaders',
       'fixture-CuNNy-${preset.name}$suffix.glsl',
@@ -288,6 +293,57 @@ void _registerCunnyCases({
         expect(f.sizes.length, 2);
         expect(player().formats.hasListener, isFalse);
         expect(player().opened, hasLength(1));
+      },
+    );
+  }
+
+  for (final local in [false, true]) {
+    test(
+      'CuNNy2 4x16 NVL: ${local ? 'downloaded' : 'streaming'} 720p→1080p and source-size bypass, isolated from DS',
+      () async {
+        const hd = media.VideoParams(
+          w: 1280,
+          h: 720,
+          dw: 1280,
+          dh: 720,
+          rotate: 0,
+          pixelformat: 'yuv420p',
+          gamma: 'bt.1886',
+          colormatrix: 'bt.709',
+          colorlevels: 'tv',
+        );
+        var width = 1920, height = 1080;
+        final f = await open(
+          local: local,
+          source: hd,
+          viewport: () => (width: width, height: height, cover: false),
+        );
+        final driver = gpu(), p = player();
+        f.prefs.selectEngine(UpscalingEngine.cunnyDs, CunnyPreset.ultraQuality);
+        await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.strong);
+        await f.ctrl.applyAnime4kShaders();
+        expect(driver.sharpnesses.last, CunnyDsSharpness.strong);
+        final previousResizes = f.sizes.length;
+        f.prefs.selectEngine(UpscalingEngine.cunny2);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.active);
+        expect(f.mpv.shaderWrites.last, 'fixture-CuNNy-ultraQuality-NVL.glsl');
+        expect(driver.sharpnesses.last, CunnyDsSharpness.original);
+        expect(f.sizes.length, previousResizes);
+        final installed = driver.installs;
+        await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.veryStrong);
+        await f.ctrl.applyAnime4kShaders();
+        expect(driver.installs, installed);
+        width = 1280;
+        height = 720;
+        f.ctrl.upscalingViewportChanged(p);
+        await f.ctrl.applyAnime4kShaders();
+        expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.notNeeded);
+        expect(f.mpv.shaderWrites.last, isEmpty);
+        expect(f.sizes.last, isNull);
+        f.prefs.selectEngine(UpscalingEngine.off);
+        await f.ctrl.applyAnime4kShaders();
+        expect(p.formats.hasListener, isFalse);
       },
     );
   }
