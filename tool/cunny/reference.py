@@ -55,3 +55,19 @@ def upscale_y(layers: list[Layer], luma: np.ndarray, *, half_storage: bool = Fal
             base = (9*luma + 3*shifted(dy, 0) + 3*shifted(0, dx) + shifted(dy, dx)) / 16
             result[sy::2, sx::2] = base + src[:, :, sy*2+sx]
     return result
+
+
+DS_SHARPNESS = {"light": (0.30, 0.025), "medium": (0.55, 0.04)}
+
+
+def sharpen_ds_y(luma: np.ndarray, name: str) -> np.ndarray:
+    """CPU reference on the unquantized 1x or 2x DS luma lattice."""
+    if name == "original":
+        return luma
+    amount, limit = DS_SHARPNESS[name]
+    border = np.pad(luma, 1, mode="edge")
+    axial = np.stack((border[:-2, 1:-1], border[2:, 1:-1],
+                      border[1:-1, :-2], border[1:-1, 2:]))
+    delta = np.clip(amount * (luma - axial.mean(axis=0)), -limit, limit)
+    return np.clip(luma + delta, np.minimum(luma, axial.min(axis=0)),
+                   np.maximum(luma, axial.max(axis=0)))

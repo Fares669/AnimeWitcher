@@ -9,10 +9,13 @@ private struct ColorFixture: Decodable {
     let model: String
     let width, height: Int
     let inputRGB: [UInt8]
+    let inputAlpha: [UInt8]?
     struct Case: Decodable {
         let outputWidth, outputHeight: Int
         let colorMatrix, videoRange: String
         let rgb: [UInt8]
+        let alpha: [UInt8]?
+        let dsSharpness: CuNNyDsSharpness?
     }
     let tests: [Case]
 }
@@ -27,8 +30,9 @@ private func makeInput(_ f: ColorFixture) throws -> CVPixelBuffer {
     guard let p = CVPixelBufferGetBaseAddress(b)?.assumingMemoryBound(to:UInt8.self) else { throw CuNNyError.badGolden }
     for y in 0..<f.height {
         for x in 0..<f.width {
-            let i = y * CVPixelBufferGetBytesPerRow(b) + 4*x, j = 3*(y*f.width+x)
-            p[i] = f.inputRGB[j+2]; p[i+1] = f.inputRGB[j+1]; p[i+2] = f.inputRGB[j]; p[i+3] = 255
+            let i = y * CVPixelBufferGetBytesPerRow(b) + 4*x, j = y*f.width+x
+            p[i] = f.inputRGB[3*j+2]; p[i+1] = f.inputRGB[3*j+1]; p[i+2] = f.inputRGB[3*j]
+            p[i+3] = f.inputAlpha?[j] ?? 255
         }
     }
     return b
@@ -42,7 +46,7 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         if nativeDS { precondition(f.model.hasSuffix("-DS") && t.rgb != f.inputRGB) }
         let config = CuNNyMetalConfiguration(modelPath:url.path,sourceWidth:f.width,sourceHeight:f.height,
             outputWidth:t.outputWidth,outputHeight:t.outputHeight,colorMatrix:t.colorMatrix,videoRange:t.videoRange,
-            nativeResolutionDS:nativeDS)
+            nativeResolutionDS:nativeDS,dsSharpness:t.dsSharpness)
         let r = try CuNNyMetalRuntime(program:program,weights:weights,configuration:config)
         for _ in 0..<4 {
             let semaphore = DispatchSemaphore(value:0)
@@ -55,9 +59,10 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
                 var maximum = 0
                 for y in 0..<t.outputHeight {
                     for x in 0..<t.outputWidth {
-                        let j = 3*(y*t.outputWidth+x), i = y*CVPixelBufferGetBytesPerRow(out)+4*x
-                        for c in 0...2 { maximum = max(maximum,abs(Int(base[i+2-c])-Int(t.rgb[j+c]))) }
-                        precondition(base[i+3] == 255)
+                        let j = y*t.outputWidth+x, i = y*CVPixelBufferGetBytesPerRow(out)+4*x
+                        for c in 0...2 { maximum = max(maximum,abs(Int(base[i+2-c])-Int(t.rgb[3*j+c]))) }
+                        let expectedAlpha = t.alpha?[j] ?? 255
+                        precondition(abs(Int(base[i+3])-Int(expectedAlpha)) <= (t.alpha == nil ? 0 : 1))
                     }
                 }
                 precondition(maximum <= 2, "color / phase / resample mismatch: \(maximum)")
@@ -95,6 +100,11 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
             if id.hasSuffix("-DS") {
                 try test.verify(program:p,weights:w,model:id,nativeResolutionDS:true)
                 print("PASS native-size DS Metal vs FP32 golden: \(model.lastPathComponent)")
+                for sharpness in [CuNNyDsSharpness.light, .medium] {
+                    try test.verify(program:p,weights:w,model:id,sharpness:sharpness)
+                    try test.verify(program:p,weights:w,model:id,nativeResolutionDS:true,sharpness:sharpness)
+                }
+                print("PASS 1x and 2x DS optional Light/Medium Metal vs FP32 golden: \(model.lastPathComponent)")
             }
             print("PASS 2x Metal vs FP32 golden: \(model.lastPathComponent)")
         }
@@ -103,7 +113,7 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         }
         let c = try fixture(2), ds = try fixture(3)
         try checkColor(c,dir:dir,program:p); try checkColor(ds,dir:dir,program:p)
-        print("PASS native DS, fractional and 2x color fixtures; repeated submissions; HDR bypass (\(device.name))")
+        print("PASS native DS, fractional and 2x color/alpha fixtures with optional sharpening; repeated submissions; HDR bypass (\(device.name))")
         let h = OpaquePointer(bitPattern:UInt(2))!
         let surface = CuNNyMetalSurface()
         let key = UInt64(UInt(bitPattern:h))
@@ -112,12 +122,20 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
             "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
         ]
         let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
+        var sharpSoft = cfg; sharpSoft["dsSharpness"] = "light"
+        let invalidSharpSoft = String(decoding:try JSONSerialization.data(withJSONObject:sharpSoft),as:UTF8.self)
         var nativeCfg = cfg
         nativeCfg["nativeResolutionDS"] = true
         nativeCfg["outputWidth"] = cfg["sourceWidth"]; nativeCfg["outputHeight"] = cfg["sourceHeight"]
         let soft1x = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         nativeCfg["modelPath"] = dir.appendingPathComponent(ds.model + ".cny").path
         let ds1x = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
+        nativeCfg["dsSharpness"] = "light"
+        let dsLight = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
+        nativeCfg["dsSharpness"] = "medium"
+        let dsMedium = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
+        nativeCfg["dsSharpness"] = "unknown"
+        let invalidSharpDS = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         precondition(animewitcherCuNNyConfigure(key,json) == 0) // fake / SW handles have no lifecycle.
         CuNNyMetalRegistry.shared.attach(surface,h)
         let done = DispatchSemaphore(value:0)
@@ -127,6 +145,13 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
                 precondition(animewitcherCuNNyStatus(key) == 1)
                 precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
                 precondition(animewitcherCuNNyStatus(key) == 1)
+                precondition(animewitcherCuNNyConfigure(key,dsLight) == 1)
+                precondition(animewitcherCuNNyConfigure(key,dsMedium) == 1)
+                precondition(animewitcherCuNNyConfigure(key,invalidSharpDS) == 0)
+                precondition(animewitcherCuNNyStatus(key) == 0)
+                precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
+                precondition(animewitcherCuNNyConfigure(key,invalidSharpSoft) == 0)
+                precondition(animewitcherCuNNyStatus(key) == 0)
                 precondition(animewitcherCuNNyConfigure(key,soft1x) == 0)
                 precondition(animewitcherCuNNyStatus(key) == 0)
                 precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
@@ -137,6 +162,6 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         }
         precondition(done.wait(timeout:.now()+60) == .success)
         CuNNyMetalRegistry.shared.detach(surface,h)
-        print("PASS real C ABI SOFT 2x → DS 1x, invalid SOFT at 1x, disable/reopen and detached-handle fallback")
+        print("PASS real C ABI SOFT 2x → DS 1x → DS Light/Medium, invalid requests, disable/reopen and detached-handle fallback")
     }
 }

@@ -6,21 +6,29 @@ import Foundation
 /// playback: the only CPU-visible pixels are generated test data, never video.
 /// Called on the configuration isolate, never from the render callback.
 struct CuNNyGolden: Decodable {
+    struct Sharp: Decodable {
+        let nativeSize, upscaled: [UInt8]
+    }
+
     let schema, width, height: Int
     let input: [UInt8]
     let expected: [String: [UInt8]]
     let nativeExpected: [String: [UInt8]]?
+    let sharpExpected: [String: [String: Sharp]]?
 
     func verify(program: CuNNyMetalProgram, weights: CuNNyWeights, model: String,
-                nativeResolutionDS: Bool = false) throws {
-        let expectedPixels = nativeResolutionDS ? nativeExpected?[model] : expected[model]
+                nativeResolutionDS: Bool = false, sharpness: CuNNyDsSharpness = .original) throws {
+        let standard = nativeResolutionDS ? nativeExpected?[model] : expected[model]
+        let sharpened = sharpExpected?[model]?[sharpness.rawValue]
+        let expectedPixels = sharpness == .original ? standard :
+            (nativeResolutionDS ? sharpened?.nativeSize : sharpened?.upscaled)
         guard schema == 1, (3...32).contains(width), (3...32).contains(height),
               input.count == width * height, let reference = expectedPixels else { throw CuNNyError.badGolden }
         let ow = nativeResolutionDS ? width : width * 2, oh = nativeResolutionDS ? height : height * 2
         guard reference.count == ow * oh else { throw CuNNyError.badGolden }
         let config = CuNNyMetalConfiguration(modelPath: model + ".cny", sourceWidth: width, sourceHeight: height,
             outputWidth: ow, outputHeight: oh, colorMatrix: "bt.709", videoRange: "full",
-            nativeResolutionDS: nativeResolutionDS)
+            nativeResolutionDS: nativeResolutionDS, dsSharpness: sharpness)
         let runtime = try CuNNyMetalRuntime(program: program, weights: weights, configuration: config)
         var buffer: CVPixelBuffer?
         let attrs: [String: Any] = [kCVPixelBufferMetalCompatibilityKey as String: true,

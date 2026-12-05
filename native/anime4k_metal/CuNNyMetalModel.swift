@@ -3,6 +3,20 @@ import Foundation
 
 enum CuNNyError: Error { case invalidModel, unsupported, outOfMemory, failedGPU, badGolden }
 
+enum CuNNyDsSharpness: String, Decodable, Equatable {
+    case original, light, medium
+
+    // Amount and maximum correction in the same normalized luma space as
+    // the DS output. Never sharpen chroma or invent a second scaling stage.
+    var parameters: SIMD2<Float>? {
+        switch self {
+        case .original: return nil
+        case .light: return SIMD2(0.30, 0.025)
+        case .medium: return SIMD2(0.55, 0.04)
+        }
+    }
+}
+
 struct CuNNyMetalConfiguration: Decodable, Equatable {
     let modelPath: String
     let sourceWidth, sourceHeight, outputWidth, outputHeight: Int
@@ -10,6 +24,8 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     // Absent in older requests. Only an explicit native-size DS plan may
     // bypass upstream's scale threshold; never reinterpret an undersized SOFT.
     var nativeResolutionDS: Bool? = nil
+    var dsSharpness: CuNNyDsSharpness? = nil
+    var sharpness: CuNNyDsSharpness { dsSharpness ?? .original }
 
     var color: SIMD4<Float>? {
         let k: SIMD3<Float>
@@ -26,9 +42,12 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     var eligible: Bool {
         guard color != nil, [sourceWidth, sourceHeight, outputWidth, outputHeight]
             .allSatisfy({ (1...8192).contains($0) }) else { return false }
+        let isDS = modelPath.hasSuffix("-DS.cny")
+        if sharpness != .original && (!isDS || outputWidth > 2 * sourceWidth || outputHeight > 2 * sourceHeight) {
+            return false
+        }
         if nativeResolutionDS == true {
-            return outputWidth == sourceWidth && outputHeight == sourceHeight &&
-                URL(fileURLWithPath:modelPath).lastPathComponent.hasSuffix("-DS.cny")
+            return outputWidth == sourceWidth && outputHeight == sourceHeight && isDS
         }
         // Match upstream's strict two-axis WHEN threshold for 2x inference.
         return 10 * outputWidth > 13 * sourceWidth &&

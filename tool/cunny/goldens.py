@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from reference import load_glsl, upscale_y
+from reference import DS_SHARPNESS, load_glsl, sharpen_ds_y, upscale_y
 
 ROOT = Path(__file__).resolve().parents[2]
 # Asymmetric row-major top-to-bottom values: range ends, dark gradients, thin
@@ -21,6 +21,7 @@ def golden():
     result = {}
     luma = np.asarray(INPUT, dtype=np.float32) / 255
     native = {}
+    sharp = {}
     def quant(y):
         return np.rint(np.clip(y, 0, 1)*255).astype(np.uint8).ravel().tolist()
 
@@ -31,9 +32,17 @@ def golden():
             # Arithmetic mean of the four unquantized output phases of the original
             # 2x model, then (not before!) quantize the single destination sample.
             h, w = luma.shape
-            native[shader.stem] = quant(y2.reshape(h, 2, w, 2).mean(axis=(1,3)))
+            y1 = y2.reshape(h, 2, w, 2).mean(axis=(1,3))
+            native[shader.stem] = quant(y1)
+            # Sharpen *before* display clipping/quantization. Clipped golden
+            # bytes can't be used as input without corrupting local extrema.
+            sharp[shader.stem] = {
+                name: dict(nativeSize=quant(sharpen_ds_y(y1, name)),
+                           upscaled=quant(sharpen_ds_y(y2, name)))
+                for name in DS_SHARPNESS
+            }
     return dict(schema=1, width=7, height=5, input=list(map(int, np.asarray(INPUT).ravel())),
-                expected=result, nativeExpected=native)
+                expected=result, nativeExpected=native, sharpExpected=sharp)
 
 
 if __name__ == "__main__":

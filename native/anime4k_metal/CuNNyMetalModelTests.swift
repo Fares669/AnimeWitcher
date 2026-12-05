@@ -43,6 +43,22 @@ import Foundation
         precondition(!native(1920,1080,1920,1080,"bt.709","unknown",ds,true))
         precondition(!native(1920,1080,1920,1081,"bt.709","limited",ds,true))
         precondition(!native(1920,1080,1280,720,"bt.709","limited",ds,true))
-        print("PASS CNY1/CNY2 strict parser (\(paths.count) models), explicit DS-only native size, scale and color eligibility")
+        func sharp(_ mode: CuNNyDsSharpness?, _ name: String, _ w: Int, _ h: Int, native: Bool = false) -> CuNNyMetalConfiguration {
+            CuNNyMetalConfiguration(modelPath:name,sourceWidth:13,sourceHeight:9,
+                outputWidth:w,outputHeight:h,colorMatrix:"bt.709",videoRange:"full",nativeResolutionDS:native,dsSharpness:mode)
+        }
+        let soft = "CuNNy-fast-SOFT.cny"
+        precondition(sharp(nil,soft,26,18).eligible && sharp(nil,soft,26,18).sharpness.parameters == nil)
+        precondition(!sharp(.light,soft,26,18).eligible && !sharp(.medium,soft,13,9,native:true).eligible)
+        for mode in [CuNNyDsSharpness.light, .medium] {
+            precondition(sharp(mode,ds,13,9,native:true).eligible)
+            precondition(sharp(mode,ds,17,12).eligible)
+            precondition(sharp(mode,ds,26,18).eligible)
+            precondition(!sharp(mode,ds,27,19).eligible)
+            precondition(!sharp(mode,ds,13,9).eligible)
+        }
+        precondition(CuNNyDsSharpness.light.parameters == SIMD2<Float>(0.30,0.025))
+        precondition(CuNNyDsSharpness.medium.parameters == SIMD2<Float>(0.55,0.04))
+        print("PASS CNY1/CNY2 strict parser (\(paths.count) models), native size, explicit DS-only sharpness, scale and color eligibility")
     }
 }

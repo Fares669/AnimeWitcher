@@ -8,23 +8,39 @@ final class CuNNyMetalProgram {
     let queue: MTLCommandQueue
     let input, conv, output: MTLComputePipelineState
     let cache: CVMetalTextureCache
+    private let pipelineLock = NSLock()
+    private var sharpPipeline: MTLComputePipelineState?
+
+    private static func makeLibrary(device: MTLDevice, source: String) throws -> MTLLibrary {
+        let options = MTLCompileOptions()
+        options.fastMathEnabled = false
+        return try device.makeLibrary(source:source, options:options)
+    }
+
+    private static func pipeline(_ library: MTLLibrary, _ name: String) throws -> MTLComputePipelineState {
+        guard let f = library.makeFunction(name:name) else { throw CuNNyError.unsupported }
+        let p = try library.device.makeComputePipelineState(function:f)
+        guard p.maxTotalThreadsPerThreadgroup >= 64 else { throw CuNNyError.unsupported }
+        return p
+    }
+
+    func sharpenOutput() throws -> MTLComputePipelineState {
+        pipelineLock.lock(); defer { pipelineLock.unlock() }
+        if let sharpPipeline { return sharpPipeline }
+        let lib = try Self.makeLibrary(device:device, source:CuNNyMetalKernels.source)
+        let p = try Self.pipeline(lib,"cunnySharpOutput")
+        sharpPipeline = p
+        return p
+    }
 
     init(_ device: MTLDevice) throws {
         self.device = device
         guard let q = device.makeCommandQueue() else { throw CuNNyError.unsupported }
         queue = q
-        let options = MTLCompileOptions()
-        options.fastMathEnabled = false
-        let library = try device.makeLibrary(source: CuNNyMetalKernels.source, options: options)
-        func pipeline(_ name: String) throws -> MTLComputePipelineState {
-            guard let f = library.makeFunction(name: name) else { throw CuNNyError.unsupported }
-            let p = try device.makeComputePipelineState(function: f)
-            guard p.maxTotalThreadsPerThreadgroup >= 64 else { throw CuNNyError.unsupported }
-            return p
-        }
-        input = try pipeline("cunnyInput")
-        conv = try pipeline("cunnyConv")
-        output = try pipeline("cunnyOutput")
+        let lib = try Self.makeLibrary(device:device, source:CuNNyMetalKernels.baseSource)
+        input = try Self.pipeline(lib,"cunnyInput")
+        conv = try Self.pipeline(lib,"cunnyConv")
+        output = try Self.pipeline(lib,"cunnyOutput")
         var c: CVMetalTextureCache?
         guard CVMetalTextureCacheCreate(nil, nil, device, nil, &c) == kCVReturnSuccess, let c
         else { throw CuNNyError.unsupported }
@@ -61,10 +77,14 @@ final class CuNNyMetalRuntime {
     private let width, height, outputW, outputH: Int
     private let color: SIMD4<Float>
     private let hiddenActivation: UInt32 // 0 = clipped 0...1; 2 = ReLU
+    private let finalPipeline: MTLComputePipelineState
+    private let sharpen: SIMD2<Float>?
 
     init(program: CuNNyMetalProgram, weights: CuNNyWeights, configuration c: CuNNyMetalConfiguration) throws {
         guard c.eligible, let color = c.color else { throw CuNNyError.unsupported }
         self.color = color
+        sharpen = c.sharpness.parameters
+        finalPipeline = sharpen == nil ? program.output : try program.sharpenOutput()
         hiddenActivation = weights.relu ? 2 : 0
         self.program = program
         width = c.sourceWidth; height = c.sourceHeight
@@ -174,10 +194,11 @@ final class CuNNyMetalRuntime {
                 enc.endEncoding()
             }
             guard let enc = cb.makeComputeCommandEncoder() else { throw CuNNyError.failedGPU }
-            enc.label = "CuNNy shuffle + color reconstruction"
-            enc.setComputePipelineState(program.output)
+            enc.label = sharpen == nil ? "CuNNy shuffle + color reconstruction" : "CuNNy DS sharpen + color reconstruction"
+            enc.setComputePipelineState(finalPipeline)
             enc.setTexture(src, index:0); enc.setTexture(scratch[(layers.count - 1) % 2], index:1)
             enc.setTexture(dst, index:2); enc.setBytes(&k, length:16, index:0)
+            if var p = sharpen { enc.setBytes(&p, length:8, index:1) }
             enc.dispatchThreadgroups(MTLSize(width:(outputW+7)/8,height:(outputH+7)/8,depth:1),
                                      threadsPerThreadgroup:threads)
             enc.endEncoding()

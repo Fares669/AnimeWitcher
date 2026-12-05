@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
+import 'upscaling_preferences.dart';
+
 typedef _ConfigureNative = Int32 Function(Uint64, Pointer<Utf8>);
 typedef _ConfigureDart = int Function(int, Pointer<Utf8>);
 typedef _StatusNative = Int32 Function(Uint64);
@@ -61,6 +63,7 @@ class CunnyMetalBridge {
     required String matrix,
     required String range,
     bool nativeResolutionDS = false,
+    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) async {
     if (handle <= 0 || modelPath.isEmpty) return false;
     final json = jsonEncode(<String, Object>{
@@ -72,6 +75,7 @@ class CunnyMetalBridge {
       'colorMatrix': matrix,
       'videoRange': range,
       if (nativeResolutionDS) 'nativeResolutionDS': true,
+      if (sharpness != CunnyDsSharpness.original) 'dsSharpness': sharpness.name,
     });
     try {
       return await compute(_configureCunnyMetal, (handle: handle, json: json));

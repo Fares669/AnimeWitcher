@@ -3,7 +3,8 @@
 // shuffle, not an Anime4K shader translation. The separate model payloads
 // carry their original upstream notices; no network or CPU frame copies.
 enum CuNNyMetalKernels {
-    static let source = """
+    static var source: String { baseSource + "\n" + sharpening }
+    static let baseSource = """
     #include <metal_stdlib>
     using namespace metal;
 
@@ -113,6 +114,72 @@ enum CuNNyMetalKernels {
         // are preserved exactly until the final SDR display quantisation.
         float scale = c.y.x + c.y.y + c.y.z;
         dst.write(float4(base.rgb + (yNew - yOld) / scale, base.a), g);
+    }
+    """
+
+    private static let sharpening = """
+    // Optional DS sharpening, fused into the final reconstruction. Each
+    // output group needs at most ceil(7 * 2/1.3) + 4 = 15 pixels across the
+    // reconstruction lattice: eight output centres + bilinear/axial halo.
+    // A native-sized plan uses an exact 1x lattice; 2x inference otherwise.
+    // Use float tile data before SDR clipping and leave chroma/alpha alone.
+    inline float cunnyNativeLuma(uint2 p, texture2d<float, access::sample> src,
+                                texture2d_array<float, access::read> residual, float4 coeff) {
+        const float2 size(src.get_width(), src.get_height());
+        const float2 uv = (float2(p) + 0.5f) / size, d = 0.25f / size;
+        const float3 avg = (src.sample(linearClamp, uv - d).rgb
+                          + src.sample(linearClamp, uv + float2(d.x, -d.y)).rgb
+                          + src.sample(linearClamp, uv + float2(-d.x, d.y)).rgb
+                          + src.sample(linearClamp, uv + d).rgb) * 0.25f;
+        return dot(avg, coeff.xyz) + coeff.w + dot(residual.read(p, 0), float4(0.25f));
+    }
+
+    inline float cunnySharpSample(threadgroup const float *tile, int2 point, float2 p) {
+        int i = point.y * 16 + point.x;
+        float c = tile[i], n = tile[i-16], s = tile[i+16], w = tile[i-1], e = tile[i+1];
+        float delta = clamp(p.x * (c - (n+s+w+e)*0.25f), -p.y, p.y);
+        float lo = min(c, min(min(n, s), min(w, e)));
+        float hi = max(c, max(max(n, s), max(w, e)));
+        return clamp(c + delta, lo, hi);
+    }
+
+    kernel void cunnySharpOutput(texture2d<float, access::sample> src [[texture(0)]],
+                                 texture2d_array<float, access::read> residual [[texture(1)]],
+                                 texture2d<float, access::write> dst [[texture(2)]],
+                                 constant Color &c [[buffer(0)]], constant float2 &sharp [[buffer(1)]],
+                                 uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
+                                 uint3 group [[threadgroup_position_in_grid]]) {
+        const uint2 size(dst.get_width(), dst.get_height()), source(src.get_width(), src.get_height());
+        const bool native = all(size == source);
+        const int2 lattice = int2(source) * (native ? 1 : 2);
+        const bool identity = all(size == uint2(lattice));
+        const float2 ratio = float2(lattice) / float2(size);
+        const uint2 first = group.xy * 8, last = min(first + uint2(7), size - 1);
+        const int2 lo = int2(floor((float2(first) + 0.5f) * ratio - 0.5f)) - 1;
+        const int2 hi = int2(floor((float2(last) + 0.5f) * ratio - 0.5f)) + (identity ? 1 : 2);
+        const uint2 span = uint2(hi - lo + 1);
+        threadgroup float tile[16 * 16];
+        for (uint i = l.y * 8 + l.x; i < span.x * span.y; i += 64) {
+            uint2 q(i % span.x, i / span.x);
+            int2 at = clamp(lo + int2(q), int2(0), lattice - 1);
+            tile[q.y * 16 + q.x] = native ? cunnyNativeLuma(uint2(at), src, residual, c.y)
+                                         : cunnyY(at, lattice, src, residual, c.y);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (any(g.xy >= size)) return;
+        const float2 xy = (float2(g.xy) + 0.5f) * ratio - 0.5f;
+        const int2 center = int2(floor(xy)) - lo;
+        float yNew = cunnySharpSample(tile, center, sharp);
+        if (!identity) {
+            float2 f = fract(xy);
+            yNew = mix(mix(yNew, cunnySharpSample(tile, center + int2(1,0), sharp), f.x),
+                       mix(cunnySharpSample(tile, center + int2(0,1), sharp),
+                           cunnySharpSample(tile, center + 1, sharp), f.x), f.y);
+        }
+        float4 base = src.sample(linearClamp, (float2(g.xy) + 0.5f) / float2(size));
+        float oldY = dot(base.rgb, c.y.xyz) + c.y.w;
+        float scale = c.y.x + c.y.y + c.y.z;
+        dst.write(float4(base.rgb + (yNew - oldY) / scale, base.a), g.xy);
     }
     """
 }
