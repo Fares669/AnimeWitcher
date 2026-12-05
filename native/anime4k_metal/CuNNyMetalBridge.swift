@@ -9,13 +9,26 @@ import Metal
 final class CuNNyMetalRegistry {
     static let shared = CuNNyMetalRegistry()
     private let lock = NSLock()
-    private struct WeakSurface { weak var value: CuNNyMetalSurface? }
+    private struct WeakSurface {
+        weak var value: CuNNyMetalSurface?
+        let requestRedraw: (() -> Void)?
+    }
     private var entries = [UInt:WeakSurface]()
     private weak var cachedProgram: CuNNyMetalProgram?
     private let compileLock = NSLock()
 
-    func attach(_ surface: CuNNyMetalSurface, _ handle: OpaquePointer) {
-        lock.lock(); entries[UInt(bitPattern:handle)] = WeakSurface(value:surface); lock.unlock()
+    func attach(_ surface: CuNNyMetalSurface, _ handle: OpaquePointer, requestRedraw: (() -> Void)? = nil) {
+        lock.lock()
+        entries[UInt(bitPattern:handle)] = WeakSurface(value:surface, requestRedraw:requestRedraw)
+        lock.unlock()
+    }
+    func redrawIfChanged(_ surface: CuNNyMetalSurface, key: UInt, previous: UInt64?) {
+        guard surface.activeRevision != previous else { return }
+        lock.lock()
+        let entry = entries[key]
+        let request = entry?.value === surface ? entry?.requestRedraw : nil
+        lock.unlock()
+        request?()
     }
     func detach(_ surface: CuNNyMetalSurface, _ handle: OpaquePointer) {
         let key = UInt(bitPattern:handle)
@@ -52,6 +65,8 @@ final class CuNNyMetalSurface {
     private var displayed: (CVPixelBuffer,CVPixelBuffer)?
 
     var active: CuNNyMetalRuntime? { lock.lock(); defer { lock.unlock() }; return runtime }
+    /// Observing a change must not retain an obsolete, full-size GPU plan during a switch.
+    var activeRevision: UInt64? { lock.lock(); defer { lock.unlock() }; return runtime == nil ? nil : generation }
 
     func enhanced(for source: CVPixelBuffer) -> CVPixelBuffer? {
         lock.lock(); defer { lock.unlock() }
@@ -110,7 +125,10 @@ final class CuNNyMetalSurface {
 
 @_cdecl("animewitcher_cunny_metal_configure")
 public func animewitcherCuNNyConfigure(_ key: UInt64, _ json: UnsafePointer<CChar>?) -> Int32 {
-    guard let s = CuNNyMetalRegistry.shared.surface(UInt(key)) else { return 0 }
+    let registry = CuNNyMetalRegistry.shared
+    guard let s = registry.surface(UInt(key)) else { return 0 }
+    let previous = s.activeRevision
+    defer { registry.redrawIfChanged(s, key:UInt(key), previous:previous) }
     guard let json, let config = try? JSONDecoder().decode(CuNNyMetalConfiguration.self,
         from:Data(String(cString:json).utf8)) else { s.disable(); return 0 }
     do {
@@ -119,7 +137,13 @@ public func animewitcherCuNNyConfigure(_ key: UInt64, _ json: UnsafePointer<CCha
     } catch { return 0 }
 }
 @_cdecl("animewitcher_cunny_metal_disable")
-public func animewitcherCuNNyDisable(_ key: UInt64) { CuNNyMetalRegistry.shared.surface(UInt(key))?.disable() }
+public func animewitcherCuNNyDisable(_ key: UInt64) {
+    let registry = CuNNyMetalRegistry.shared
+    guard let s = registry.surface(UInt(key)) else { return }
+    let previous = s.activeRevision
+    s.disable()
+    registry.redrawIfChanged(s, key:UInt(key), previous:previous)
+}
 
 @_cdecl("animewitcher_cunny_metal_status")
 public func animewitcherCuNNyStatus(_ key: UInt64) -> Int32 {

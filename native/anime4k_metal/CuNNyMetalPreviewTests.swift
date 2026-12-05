@@ -9,8 +9,15 @@ import Metal
 @main struct CuNNyMetalPreviewTests {
     private static let rgbaInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
 
-    private static func writeInput(_ golden: CuNNyGolden, to url: URL, space: CGColorSpace) {
-        let rgba = Data(golden.input.flatMap { [$0, $0, $0, 255] })
+    private static func writeInput(_ golden: CuNNyGolden, to url: URL, space: CGColorSpace, rgb: Bool = false) {
+        let bytes: [UInt8]
+        if rgb, let input = golden.rgbInput {
+            precondition(input.count == golden.width * golden.height * 3)
+            bytes = stride(from:0, to:input.count, by:3).flatMap { [input[$0], input[$0+1], input[$0+2], 255] }
+        } else {
+            bytes = golden.input.flatMap { [$0, $0, $0, 255] }
+        }
+        let rgba = Data(bytes)
         guard let provider = CGDataProvider(data: rgba as CFData),
               let image = CGImage(width: golden.width, height: golden.height, bitsPerComponent: 8,
                   bitsPerPixel: 32, bytesPerRow: 4 * golden.width, space: space,
@@ -25,7 +32,9 @@ import Metal
     private static func compare(_ url: URL, width: Int, height: Int, expected: [UInt8], space: CGColorSpace) -> [UInt8] {
         let source = CGImageSourceCreateWithURL(url as CFURL, nil)!
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
-        precondition(image.width == width && image.height == height && expected.count == width * height)
+        let count = width * height
+        let channels = expected.count == count * 3 ? 3 : 1
+        precondition(image.width == width && image.height == height && expected.count == count * channels)
         var rgba = [UInt8](repeating: 0, count: 4 * width * height)
         rgba.withUnsafeMutableBytes { p in
             let ctx = CGContext(data:p.baseAddress, width:width, height:height, bitsPerComponent:8,
@@ -34,10 +43,14 @@ import Metal
             ctx.setBlendMode(.copy)
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
-        let maxDiff = expected.indices.map { ix -> Int in
+        var maxDiff = 0
+        for ix in 0..<count {
             precondition(rgba[4 * ix + 3] == 255, "unexpected transparency")
-            return (0...2).map { abs(Int(expected[ix]) - Int(rgba[4 * ix + $0])) }.max()!
-        }.max()!
+            for c in 0...2 {
+                let reference = expected[ix * channels + (channels == 1 ? 0 : c)]
+                maxDiff = max(maxDiff, abs(Int(reference) - Int(rgba[4 * ix + c])))
+            }
+        }
         precondition(maxDiff <= 2, "Metal preview PNG differs from independent FP32 golden (\(maxDiff))")
         return rgba
     }
@@ -52,7 +65,10 @@ import Metal
         writeInput(golden, to: png, space: space)
         _ = compare(png, width: golden.width, height: golden.height, expected: golden.input, space: space)
 
-        let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT"
+        let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT", nvl = "CuNNy2-4x16-NVL"
+        let rgbPng = tmp.appendingPathComponent("rgb.png")
+        writeInput(golden, to:rgbPng, space:space, rgb:true)
+        _ = compare(rgbPng, width:golden.width, height:golden.height, expected:golden.rgbInput!, space:space)
         var previewCases: [(String, Bool, String, [UInt8])] = [
             (soft, false, "original", golden.expected[soft]!),
             (ds, false, "original", golden.expected[ds]!),
@@ -106,7 +122,13 @@ import Metal
                 precondition(surface.active === previous)
             }
 
+            let rgbOut = tmp.appendingPathComponent("rgb2x.png")
+            precondition(invoke(input:rgbPng, output:rgbOut, model:nvl, native:false, sharpness:"original") == 1)
+            _ = compare(rgbOut, width:golden.width*2, height:golden.height*2, expected:golden.rgbExpected![nvl]!, space:space)
+            precondition(surface.active === previous)
             let rejected = tmp.appendingPathComponent("rejected.png")
+            precondition(invoke(input:rgbPng, output:rejected, model:nvl, native:true, sharpness:"original") == 0)
+            precondition(invoke(input:rgbPng, output:rejected, model:nvl, native:false, sharpness:"strong") == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: true, sharpness: "original") == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: false, sharpness: "light") == 0)
             precondition(invoke(input: png, output: rejected, model: ds, native: false, sharpness: "invalid") == 0)
@@ -117,6 +139,6 @@ import Metal
             precondition(surface.active === previous)
         }
         precondition(done.wait(timeout: .now() + 100) == .success)
-        print("PASS one-shot CuNNy Metal PNG vs FP32: SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
+        print("PASS one-shot CuNNy Metal PNG vs FP32: NVL RGB 2x, SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
     }
 }

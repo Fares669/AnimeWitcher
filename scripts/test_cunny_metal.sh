@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Apple SDK + real Metal gate; does not silently pass a machine without a GPU.
+# SDK compilation never requires a live GPU. On ordinary invocations absence
+# of a Metal device returns 77. CI may request an explicitly reported skip.
 set -euo pipefail
+case "${1:-}" in
+  ""|--allow-no-device) ;;
+  *) echo "usage: $0 [--allow-no-device]" >&2; exit 2 ;;
+esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 p="$root/native/anime4k_metal"
 tmp="$(mktemp -d)"
@@ -15,12 +20,20 @@ xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalTests.swift" -o "$tmp/tes
 for sdk in macosx iphoneos; do
   xcrun -sdk "$sdk" metal -c "$tmp/cunny.metal" -o "$tmp/$sdk.air"
 done
-"$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json"
 xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalPreviewTests.swift" -o "$tmp/preview"
-"$tmp/preview" "$root/assets/cunny/metal" "$tmp"
 # The shared comparison also exercises Anime4K's existing one-shot ABI with
 # both its legacy sizing and the new bounded 2× output.
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
   "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
-"$tmp/anime4k-preview"
+if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json"; then
+  "$tmp/preview" "$root/assets/cunny/metal" "$tmp"
+  "$tmp/anime4k-preview"
+else
+  status=$?
+  if [[ "$status" == 77 && "${1:-}" == --allow-no-device ]]; then
+    echo "::notice::Both SDK shader compilations and Swift binaries passed. No Metal device; GPU numerical execution and iPhone playback remain unverified."
+    exit 0
+  fi
+  exit "$status"
+fi

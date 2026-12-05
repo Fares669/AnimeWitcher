@@ -77,6 +77,12 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
     }
 }
 
+private final class RedrawCount {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+    func record() { lock.lock(); value += 1; lock.unlock() }
+}
 @main struct CuNNyMetalTests {
     static func main() throws {
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--emit-msl" {
@@ -91,6 +97,8 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         let test = try JSONDecoder().decode(CuNNyGolden.self,from:Data(contentsOf:dir.appendingPathComponent("goldens.json")))
         let files = try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil)
             .filter { $0.pathExtension == "cny" }.sorted { $0.path < $1.path }
+        let nvl = "CuNNy2-4x16-NVL"
+        precondition(files.contains { $0.lastPathComponent == nvl + ".cny" })
         precondition(files.filter { $0.lastPathComponent.hasSuffix("-DS.cny") }.count == 5)
         precondition(files.filter { $0.lastPathComponent.hasSuffix("-SOFT.cny") }.count == 5)
         for model in files {
@@ -111,6 +119,20 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         func fixture(_ i: Int) throws -> ColorFixture {
             try JSONDecoder().decode(ColorFixture.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[i])))
         }
+        // This fixture contains chroma detail but no luma contrast. Comparing
+        // all channels catches luma substitutions, output phase, and BGRA order.
+        guard let input = test.rgbInput, let rgb2x = test.rgbExpected?[nvl],
+              let fractional = test.rgbFractionalExpected?[nvl] else { throw CuNNyError.badGolden }
+        let rgbTests = [
+            ColorFixture.Case(outputWidth: test.width*2, outputHeight: test.height*2, colorMatrix:"bt.601",
+                videoRange:"limited",rgb:rgb2x,alpha:nil,dsSharpness:nil),
+            ColorFixture.Case(outputWidth:fractional.width,outputHeight:fractional.height,colorMatrix:"bt.709",
+                videoRange:"full",rgb:fractional.rgb,alpha:nil,dsSharpness:nil)
+        ]
+        let colored = ColorFixture(model:nvl,width:test.width,height:test.height,inputRGB:input,
+            inputAlpha:(0..<(test.width*test.height)).map { UInt8(truncatingIfNeeded:$0*23) },tests:rgbTests)
+        try checkColor(colored,dir:dir,program:p)
+        print("PASS NVL RGB 2x / fractional vs independent equal-luma chroma reference; opaque output; HDR bypass")
         let c = try fixture(2), ds = try fixture(3)
         try checkColor(c,dir:dir,program:p); try checkColor(ds,dir:dir,program:p)
         print("PASS native DS, fractional and 2x color/alpha fixtures with optional sharpening; repeated submissions; HDR bypass (\(device.name))")
@@ -122,6 +144,12 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
             "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
         ]
         let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
+        var rgbCfg = cfg
+        rgbCfg["modelPath"] = dir.appendingPathComponent(nvl + ".cny").path
+        let rgb2xConfig = String(decoding:try JSONSerialization.data(withJSONObject:rgbCfg),as:UTF8.self)
+        rgbCfg["outputWidth"] = cfg["sourceWidth"]; rgbCfg["outputHeight"] = cfg["sourceHeight"]
+        let rgb1xConfig = String(decoding:try JSONSerialization.data(withJSONObject:rgbCfg),as:UTF8.self)
+
         var sharpSoft = cfg; sharpSoft["dsSharpness"] = "light"
         let invalidSharpSoft = String(decoding:try JSONSerialization.data(withJSONObject:sharpSoft),as:UTF8.self)
         var nativeCfg = cfg
@@ -138,11 +166,19 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         nativeCfg["dsSharpness"] = "unknown"
         let invalidSharpDS = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         precondition(animewitcherCuNNyConfigure(key,json) == 0) // fake / SW handles have no lifecycle.
-        CuNNyMetalRegistry.shared.attach(surface,h)
+        let redraws = RedrawCount()
+        CuNNyMetalRegistry.shared.attach(surface,h) { redraws.record() }
         let done = DispatchSemaphore(value:0)
         DispatchQueue.global().async {
             for _ in 0..<3 {
-                precondition(animewitcherCuNNyConfigure(key,json) == 1)
+                let initial = redraws.count
+                precondition(animewitcherCuNNyConfigure(key,rgb2xConfig) == 1 && redraws.count == initial + 1)
+                precondition(animewitcherCuNNyConfigure(key,rgb2xConfig) == 1 && redraws.count == initial + 1)
+                precondition(animewitcherCuNNyConfigure(key,rgb1xConfig) == 0 && redraws.count == initial + 2)
+                animewitcherCuNNyDisable(key)
+                precondition(redraws.count == initial + 2)
+                precondition(animewitcherCuNNyConfigure(key,rgb2xConfig) == 1 && redraws.count == initial + 3)
+                precondition(animewitcherCuNNyConfigure(key,json) == 1 && redraws.count == initial + 4)
                 precondition(animewitcherCuNNyStatus(key) == 1)
                 precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
                 precondition(animewitcherCuNNyStatus(key) == 1)
@@ -164,6 +200,6 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         }
         precondition(done.wait(timeout:.now()+60) == .success)
         CuNNyMetalRegistry.shared.detach(surface,h)
-        print("PASS real C ABI SOFT 2x → DS 1x → all DS sharpening levels, invalid requests, disable/reopen and detached-handle fallback")
+        print("PASS real C ABI NVL 2x/1x rejection, redraw on change only, SOFT 2x → DS 1x → all DS sharpening levels, invalid requests, disable/reopen and detached-handle fallback")
     }
 }

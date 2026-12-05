@@ -10,6 +10,7 @@ final class CuNNyMetalProgram {
     let cache: CVMetalTextureCache
     private let pipelineLock = NSLock()
     private var sharpPipeline: MTLComputePipelineState?
+    private var cachedRGB: (input: MTLComputePipelineState, output: MTLComputePipelineState)?
 
     private static func makeLibrary(device: MTLDevice, source: String) throws -> MTLLibrary {
         let options = MTLCompileOptions()
@@ -27,10 +28,19 @@ final class CuNNyMetalProgram {
     func sharpenOutput() throws -> MTLComputePipelineState {
         pipelineLock.lock(); defer { pipelineLock.unlock() }
         if let sharpPipeline { return sharpPipeline }
-        let lib = try Self.makeLibrary(device:device, source:CuNNyMetalKernels.source)
+        let lib = try Self.makeLibrary(device:device, source:CuNNyMetalKernels.sharpSource)
         let p = try Self.pipeline(lib,"cunnySharpOutput")
         sharpPipeline = p
         return p
+    }
+
+    func rgbPipelines() throws -> (input: MTLComputePipelineState, output: MTLComputePipelineState) {
+        pipelineLock.lock(); defer { pipelineLock.unlock() }
+        if let pair = cachedRGB { return pair }
+        let lib = try Self.makeLibrary(device:device, source:CuNNyMetalKernels.rgbSource)
+        let pair = (input: try Self.pipeline(lib,"cunnyRGBInput"), output: try Self.pipeline(lib,"cunnyRGBOutput"))
+        cachedRGB = pair
+        return pair
     }
 
     init(_ device: MTLDevice) throws {
@@ -77,14 +87,24 @@ final class CuNNyMetalRuntime {
     private let width, height, outputW, outputH: Int
     private let color: SIMD4<Float>
     private let hiddenActivation: UInt32 // 0 = clipped 0...1; 2 = ReLU
-    private let finalPipeline: MTLComputePipelineState
+    private let isRGB: Bool
+    private let inputPipeline, finalPipeline: MTLComputePipelineState
     private let sharpen: SIMD2<Float>?
 
     init(program: CuNNyMetalProgram, weights: CuNNyWeights, configuration c: CuNNyMetalConfiguration) throws {
         guard c.eligible, let color = c.color else { throw CuNNyError.unsupported }
         self.color = color
+        isRGB = weights.isRGB
         sharpen = c.sharpness.parameters
-        finalPipeline = sharpen == nil ? program.output : try program.sharpenOutput()
+        if weights.isRGB {
+            guard c.nativeResolutionDS != true && c.sharpness == .original else { throw CuNNyError.unsupported }
+            let rgb = try program.rgbPipelines()
+            inputPipeline = rgb.input
+            finalPipeline = rgb.output
+        } else {
+            inputPipeline = program.input
+            finalPipeline = sharpen == nil ? program.output : try program.sharpenOutput()
+        }
         hiddenActivation = weights.relu ? 2 : 0
         self.program = program
         width = c.sourceWidth; height = c.sourceHeight
@@ -175,15 +195,17 @@ final class CuNNyMetalRuntime {
             for (i, l) in layers.enumerated() {
                 guard let enc = cb.makeComputeCommandEncoder() else { throw CuNNyError.failedGPU }
                 enc.label = "CuNNy layer " + String(i)
-                enc.setComputePipelineState(i == 0 ? program.input : program.conv)
+                enc.setComputePipelineState(i == 0 ? inputPipeline : program.conv)
                 enc.setTexture(i == 0 ? src : scratch[(i - 1) % 2], index: 0)
                 enc.setTexture(scratch[i % 2], index: 1)
                 enc.setBuffer(l.weights, offset:0, index:0)
                 enc.setBuffer(l.bias, offset:0, index:1)
                 if i == 0 {
-                    enc.setBytes(&k, length:16, index:2)
-                    var activation = hiddenActivation
-                    enc.setBytes(&activation, length:4, index:3)
+                    if !isRGB {
+                        enc.setBytes(&k, length:16, index:2)
+                        var activation = hiddenActivation
+                        enc.setBytes(&activation, length:4, index:3)
+                    }
                 }
                 else {
                     var p = SIMD2<UInt32>(UInt32(l.inGroups), i == layers.count - 1 ? 1 : hiddenActivation)
@@ -197,7 +219,8 @@ final class CuNNyMetalRuntime {
             enc.label = sharpen == nil ? "CuNNy shuffle + color reconstruction" : "CuNNy DS sharpen + color reconstruction"
             enc.setComputePipelineState(finalPipeline)
             enc.setTexture(src, index:0); enc.setTexture(scratch[(layers.count - 1) % 2], index:1)
-            enc.setTexture(dst, index:2); enc.setBytes(&k, length:16, index:0)
+            enc.setTexture(dst, index:2)
+            if !isRGB { enc.setBytes(&k, length:16, index:0) }
             if var p = sharpen { enc.setBytes(&p, length:8, index:1) }
             enc.dispatchThreadgroups(MTLSize(width:(outputW+7)/8,height:(outputH+7)/8,depth:1),
                                      threadsPerThreadgroup:threads)

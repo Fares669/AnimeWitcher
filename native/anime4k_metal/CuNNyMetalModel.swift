@@ -70,12 +70,17 @@ struct CuNNyWeights {
     // and fast) instead use an unbounded ReLU; CNY2 encodes that distinction
     // without promoting or requantizing any of the original coefficients.
     let relu: Bool
+    // CNY3 is the six-layer CuNNy2 4x16 NVL RGB graph (not luma CNY2).
+    let isRGB: Bool
 
     init(_ data: Data) throws {
         guard data.count >= 8, data.count <= 512 * 1024 else { throw CuNNyError.invalidModel }
-        if data.starts(with: "CNY1".utf8) { relu = false }
-        else if data.starts(with: "CNY2".utf8) { relu = true }
-        else { throw CuNNyError.invalidModel }
+        switch String(decoding: data.prefix(4), as: UTF8.self) {
+        case "CNY1": isRGB = false; relu = false
+        case "CNY2": isRGB = false; relu = true
+        case "CNY3": isRGB = true; relu = false
+        default: throw CuNNyError.invalidModel
+        }
         let bytes = [UInt8](data)
         var at = 4
         func word() throws -> UInt32 {
@@ -96,12 +101,15 @@ struct CuNNyWeights {
             return v
         }
         let count = Int(try word())
-        guard (2...12).contains(count) else { throw CuNNyError.invalidModel }
+        guard (2...12).contains(count), !isRGB || count == 6 else { throw CuNNyError.invalidModel }
         var result = [Layer]()
         for i in 0..<count {
             let ins = Int(try word()), outs = Int(try word())
-            guard ins == (result.last?.outputs ?? 1), (4...32).contains(outs),
-                  outs % 4 == 0, i < count-1 || outs == 4 else { throw CuNNyError.invalidModel }
+            let last = i == count - 1
+            guard ins == (result.last?.outputs ?? (isRGB ? 3 : 1)),
+                  (4...32).contains(outs), outs % 4 == 0,
+                  !last || outs == (isRGB ? 12 : 4),
+                  !isRGB || last || outs == 16 else { throw CuNNyError.invalidModel }
             result.append(Layer(inputs: ins, outputs: outs, bias: try values(outs),
                                 weights: try values(9 * ins * outs)))
         }

@@ -3,14 +3,18 @@
 // shuffle, not an Anime4K shader translation. The separate model payloads
 // carry their original upstream notices; no network or CPU frame copies.
 enum CuNNyMetalKernels {
-    static var source: String { baseSource + "\n" + sharpening }
-    static let baseSource = """
+    static var source: String { baseSource + "\n" + sharpening + "\n" + rgbKernels }
+    static var rgbSource: String { common + "\n" + rgbKernels }
+    static var sharpSource: String { baseSource + "\n" + sharpening }
+    private static let common = """
     #include <metal_stdlib>
     using namespace metal;
 
     struct Color { float4 y; }; // rgb coefficients include legal-range scale, w = offset
     constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
 
+    """
+    static let baseSource = common + "\n" + """
     // Every 8x8 workgroup cooperatively loads its 10x10 clamped halo before
     // using it. Padded edge lanes take all barriers even when not writing.
     kernel void cunnyInput(texture2d<float, access::read> src [[texture(0)]],
@@ -114,6 +118,69 @@ enum CuNNyMetalKernels {
         // are preserved exactly until the final SDR display quantisation.
         float scale = c.y.x + c.y.y + c.y.z;
         dst.write(float4(base.rgb + (yNew - yOld) / scale, base.a), g);
+    }
+    """
+
+    // CuNNy2's upstream MAIN hook operates on gamma-encoded RGB after the
+    // host's YUV/range conversion. Do not recover video-range luma or feed it
+    // to the three fitted input channels. BGRA Metal textures read as RGBA.
+    private static let rgbKernels = """
+    kernel void cunnyRGBInput(texture2d<float, access::read> src [[texture(0)]],
+                              texture2d_array<float, access::write> dst [[texture(1)]],
+                              device const float4 *weights [[buffer(0)]],
+                              device const float4 *bias [[buffer(1)]],
+                              uint3 g [[thread_position_in_grid]], uint3 l [[thread_position_in_threadgroup]],
+                              uint3 group [[threadgroup_position_in_grid]]) {
+        threadgroup float3 tile[100];
+        int2 size = int2(src.get_width(), src.get_height());
+        for (uint i = l.y * 8 + l.x; i < 100; i += 64) {
+            int2 at = clamp(int2(group.xy * 8) + int2(i % 10, i / 10) - 1, int2(0), size - 1);
+            tile[i] = src.read(uint2(at)).rgb;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (any(g.xy >= uint2(size))) return;
+        float4 a = 0;
+        for (uint y = 0; y < 3; y++) for (uint x = 0; x < 3; x++) {
+            float3 v = tile[(l.y + y) * 10 + l.x + x];
+            uint b = (g.z * 9 + y * 3 + x) * 3;
+            a += weights[b] * v.r + weights[b+1] * v.g + weights[b+2] * v.b;
+        }
+        dst.write(clamp(a + bias[g.z], 0.f, 1.f), g.xy, g.z);
+    }
+
+    // One array slice of four row-major shuffle phases per output channel.
+    // Reconstruct from the original RGB skip at EACH lattice point, including
+    // edge replication. No additional full-sized RGB intermediate or readback.
+    inline float3 cunnyRGBAt(int2 at, int2 doubled, texture2d<float, access::sample> src,
+                             texture2d_array<float, access::read> residual) {
+        uint2 q = uint2(clamp(at, int2(0), doubled - 1));
+        uint2 cell = q >> 1;
+        uint phase = (q.x & 1u) + ((q.y & 1u) << 1);
+        float3 value(residual.read(cell, 0)[phase], residual.read(cell, 1)[phase],
+                     residual.read(cell, 2)[phase]);
+        return src.sample(linearClamp, (float2(q) + 0.5f) / float2(doubled)).rgb + value;
+    }
+    kernel void cunnyRGBOutput(texture2d<float, access::sample> src [[texture(0)]],
+                               texture2d_array<float, access::read> residual [[texture(1)]],
+                               texture2d<float, access::write> dst [[texture(2)]],
+                               uint2 g [[thread_position_in_grid]]) {
+        uint2 size(dst.get_width(), dst.get_height());
+        if (any(g >= size)) return;
+        int2 doubled = int2(src.get_width(), src.get_height()) * 2;
+        float3 result;
+        if (all(size == uint2(doubled))) {
+            result = cunnyRGBAt(int2(g), doubled, src, residual);
+        } else {
+            float2 xy = (float2(g) + 0.5f) * float2(doubled) / float2(size) - 0.5f;
+            int2 lo = int2(floor(xy));
+            float2 f = fract(xy);
+            result = mix(mix(cunnyRGBAt(lo, doubled, src, residual),
+                             cunnyRGBAt(lo + int2(1,0), doubled, src, residual), f.x),
+                         mix(cunnyRGBAt(lo + int2(0,1), doubled, src, residual),
+                             cunnyRGBAt(lo + 1, doubled, src, residual), f.x), f.y);
+        }
+        // The upstream RGB output sets opaque alpha, even on nonopaque input.
+        dst.write(float4(result, 1.f), g);
     }
     """
 

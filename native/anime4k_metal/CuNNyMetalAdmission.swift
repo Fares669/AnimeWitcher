@@ -15,17 +15,30 @@ struct CuNNyGolden: Decodable {
     let expected: [String: [UInt8]]
     let nativeExpected: [String: [UInt8]]?
     let sharpExpected: [String: [String: Sharp]]?
+    // Interleaved R,G,B: a gray-only witness would not detect a luma
+    // substitution, a BGRA swizzle, or crossed RGB residual channels.
+    let rgbInput: [UInt8]?
+    let rgbExpected: [String: [UInt8]]?
+    struct RGBFractional: Decodable {
+        let width, height: Int
+        let rgb: [UInt8]
+    }
+    let rgbFractionalExpected: [String: RGBFractional]?
 
     func verify(program: CuNNyMetalProgram, weights: CuNNyWeights, model: String,
                 nativeResolutionDS: Bool = false, sharpness: CuNNyDsSharpness = .original) throws {
-        let standard = nativeResolutionDS ? nativeExpected?[model] : expected[model]
+        let rgb = weights.isRGB
+        let channels = rgb ? 3 : 1
+        let standard = rgb ? rgbExpected?[model] : (nativeResolutionDS ? nativeExpected?[model] : expected[model])
         let sharpened = sharpExpected?[model]?[sharpness.rawValue]
         let expectedPixels = sharpness == .original ? standard :
             (nativeResolutionDS ? sharpened?.nativeSize : sharpened?.upscaled)
         guard schema == 1, (3...32).contains(width), (3...32).contains(height),
-              input.count == width * height, let reference = expectedPixels else { throw CuNNyError.badGolden }
+              !rgb || (!nativeResolutionDS && sharpness == .original),
+              let samples = rgb ? rgbInput : input,
+              samples.count == width * height * channels, let reference = expectedPixels else { throw CuNNyError.badGolden }
         let ow = nativeResolutionDS ? width : width * 2, oh = nativeResolutionDS ? height : height * 2
-        guard reference.count == ow * oh else { throw CuNNyError.badGolden }
+        guard reference.count == ow * oh * channels else { throw CuNNyError.badGolden }
         let config = CuNNyMetalConfiguration(modelPath: model + ".cny", sourceWidth: width, sourceHeight: height,
             outputWidth: ow, outputHeight: oh, colorMatrix: "bt.709", videoRange: "full",
             nativeResolutionDS: nativeResolutionDS, dsSharpness: sharpness)
@@ -43,8 +56,11 @@ struct CuNNyGolden: Decodable {
             for y in 0..<height {
                 for x in 0..<width {
                     let i = y * CVPixelBufferGetBytesPerRow(b) + 4 * x
-                    let v = input[y * width + x]
-                    base[i] = v; base[i+1] = v; base[i+2] = v; base[i+3] = 255
+                    let j = (y * width + x) * channels
+                    base[i] = samples[j + (rgb ? 2 : 0)]
+                    base[i+1] = samples[j + (rgb ? 1 : 0)]
+                    base[i+2] = samples[j]
+                    base[i+3] = 255
                 }
             }
         }
@@ -60,11 +76,12 @@ struct CuNNyGolden: Decodable {
             guard CVPixelBufferGetWidth(out) == ow, CVPixelBufferGetHeight(out) == oh else { return }
             for y in 0..<oh {
                 for x in 0..<ow {
-                    let v = Int(reference[y * ow + x])
-                    let i = y * stride + 4 * x
-                    // All channels + alpha also catch BGRA channel/stride errors.
+                    let j = (y * ow + x) * channels, i = y * stride + 4 * x
                     guard base[i+3] == 255 else { return }
-                    for k in 0...2 { maxError = max(maxError, abs(v - Int(base[i+k]))) }
+                    for k in 0...2 {
+                        let v = Int(reference[j + (rgb ? k : 0)])
+                        maxError = max(maxError, abs(v - Int(base[i+2-k])))
+                    }
                 }
             }
             result.set(maxError)

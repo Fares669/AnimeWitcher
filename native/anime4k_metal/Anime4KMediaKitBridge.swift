@@ -76,6 +76,13 @@ final class Anime4KMediaKitBridge {
         }
     }
 
+    /// Other opt-in engines on the same MediaKit hardware texture use the
+    /// existing per-player worker/pause check, not a seek or a new observer.
+    func requestCurrentFrameRedraw(handle: OpaquePointer) {
+        let request = lock.anime4kWithLock { redrawObservers[handleKey(handle)]?.request }
+        request?()
+    }
+
     func unregisterRedrawObserver(handle: OpaquePointer, owner: ObjectIdentifier) {
         let key = handleKey(handle)
         lock.anime4kWithLock {
