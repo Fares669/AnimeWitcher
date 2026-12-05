@@ -97,7 +97,7 @@ void main() {
         'native-ds-faster.webp',
         'native-original.webp',
       ]);
-      await decoded(tester, 128);
+      await decoded(tester, 256);
       await pick(tester, 'preset-balanced');
       expect(photoNames(tester), [
         'native-ds-2x12.webp',
@@ -106,7 +106,7 @@ void main() {
       await pick(tester, 'engine-cunny');
       expect(photoNames(tester), ['soft-veryfast.webp', 'original.webp']);
       expect(key('1x'), findsNothing);
-      await decoded(tester, 256);
+      await decoded(tester, 512);
       expect(tester.takeException(), isNull);
     },
   );
@@ -116,7 +116,7 @@ void main() {
     (tester) async {
       await tester.pumpWidget(host(_defaultPreview));
       await tester.pumpAndSettle();
-      await decoded(tester, 256);
+      await decoded(tester, 512);
       final cache = PaintingBinding.instance.imageCache;
       final config = createLocalImageConfiguration(
         tester.element(inSample(Image).first),
@@ -147,7 +147,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(fraction(), closeTo(.6, .015));
       await pick(tester, 'engine-cunnyDs');
-      await decoded(tester, 256);
+      await decoded(tester, 512);
       final newKey = await tester
           .widget<Image>(inSample(Image).first)
           .image
