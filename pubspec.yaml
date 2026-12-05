@@ -20,11 +20,11 @@ dependencies:
   hooks_riverpod: ^3.5.0
   riverpod_annotation: ^4.0.8
   collection: ^1.19.1
-  go_router: ^18.1.4
+  go_router: ^18.1.5
   dio: ^5.11.1
   google_fonts: ^9.0.0
-  cached_network_image: ^4.0.7
-  octo_image: ^2.1.5
+  cached_network_image: ^4.1.1
+  octo_image: ^2.3.0
   file: ^7.0.1
   clock: ^1.1.3
   package_info_plus: ^10.2.2
@@ -37,9 +37,9 @@ dependencies:
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
   media_kit_libs_video: ^1.0.7
-  screen_brightness: ^2.1.11
+  screen_brightness: ^2.1.12
   flutter_volume_controller: ^2.0.2
-  window_manager: ^0.7.0
+  window_manager: ^0.7.2
   device_info_plus: ^13.3.0
   crypto: ^3.0.8
   ffi: ^2.2.0
@@ -57,7 +57,7 @@ dependencies:
   open_file: ^4.0.0
   flutter_displaymode: ^0.7.0
   intl: ^0.20.3
-  flutter_svg: ^2.5.0
+  flutter_svg: ^2.5.1
   dpad: ^3.3.0
   shimmer: ^4.0.0
   super_sliver_list: ^0.4.1
@@ -69,12 +69,12 @@ dependencies:
   html: ^0.15.7
   html_unescape: ^2.0.0
   # Native completion hooks are validated against this exact upstream version.
-  background_downloader: 9.6.6
+  background_downloader: 9.6.8
   flutter_hooks: ^0.21.4
-  talker_flutter: ^5.2.0
+  talker_flutter: ^5.3.0
   visibility_detector: ^0.4.0+2
   flutter_secure_storage: ^11.2.0
-  lucide_icons_flutter: ^4.0.3
+  lucide_icons_flutter: ^4.0.5
   webview_flutter: ^4.14.1
   webview_flutter_android: ^4.14.1
   webview_flutter_wkwebview: ^3.27.2
@@ -96,7 +96,7 @@ dev_dependencies:
   riverpod_lint: ^3.2.0
   riverpod_generator: ^4.0.10
   build_runner: ^2.17.1
-  go_router_builder: ^4.5.3
+  go_router_builder: ^4.5.4
 
 flutter:
   config:
