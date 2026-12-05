@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One-shot PNG → native inference → PNG, through the same ABI as Flutter.
+import CoreGraphics
+import Darwin
+import Foundation
+import ImageIO
+import Metal
+
+@main struct CuNNyMetalPreviewTests {
+    private static let rgbaInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+
+    private static func writeInput(_ golden: CuNNyGolden, to url: URL, space: CGColorSpace) {
+        let rgba = Data(golden.input.flatMap { [$0, $0, $0, 255] })
+        guard let provider = CGDataProvider(data: rgba as CFData),
+              let image = CGImage(width: golden.width, height: golden.height, bitsPerComponent: 8,
+                  bitsPerPixel: 32, bytesPerRow: 4 * golden.width, space: space,
+                  bitmapInfo: CGBitmapInfo(rawValue: rgbaInfo), provider: provider,
+                  decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let dst = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+        else { fatalError("cannot create smoke input PNG") }
+        CGImageDestinationAddImage(dst, image, nil)
+        precondition(CGImageDestinationFinalize(dst))
+    }
+
+    private static func compare(_ url: URL, width: Int, height: Int, expected: [UInt8], space: CGColorSpace) -> [UInt8] {
+        let source = CGImageSourceCreateWithURL(url as CFURL, nil)!
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        precondition(image.width == width && image.height == height && expected.count == width * height)
+        var rgba = [UInt8](repeating: 0, count: 4 * width * height)
+        rgba.withUnsafeMutableBytes { p in
+            let ctx = CGContext(data:p.baseAddress, width:width, height:height, bitsPerComponent:8,
+                                bytesPerRow:4 * width, space:space, bitmapInfo:rgbaInfo)!
+            ctx.interpolationQuality = .none
+            ctx.setBlendMode(.copy)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let maxDiff = expected.indices.map { ix -> Int in
+            precondition(rgba[4 * ix + 3] == 255, "unexpected transparency")
+            return (0...2).map { abs(Int(expected[ix]) - Int(rgba[4 * ix + $0])) }.max()!
+        }.max()!
+        precondition(maxDiff <= 2, "Metal preview PNG differs from independent FP32 golden (\(maxDiff))")
+        return rgba
+    }
+
+    static func main() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { exit(77) }
+        let models = URL(fileURLWithPath: CommandLine.arguments[1])
+        let tmp = URL(fileURLWithPath: CommandLine.arguments[2])
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let golden = try JSONDecoder().decode(CuNNyGolden.self, from: Data(contentsOf: models.appendingPathComponent("goldens.json")))
+        let png = tmp.appendingPathComponent("sample.png")
+        writeInput(golden, to: png, space: space)
+        _ = compare(png, width: golden.width, height: golden.height, expected: golden.input, space: space)
+
+        let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT"
+        let cases: [(String, Bool, String, [UInt8])] = [
+            (soft, false, "original", golden.expected[soft]!),
+            (ds, false, "medium", golden.sharpExpected![ds]!["medium"]!.upscaled),
+            (ds, true, "original", golden.nativeExpected![ds]!),
+            (ds, true, "light", golden.sharpExpected![ds]!["light"]!.nativeSize),
+            (ds, true, "medium", golden.sharpExpected![ds]!["medium"]!.nativeSize),
+        ]
+        let worker = DispatchQueue.global(qos: .userInitiated)
+        let done = DispatchSemaphore(value: 0)
+        // Observe an already opened real surface; preview must not switch,
+        // resize, disable or clear its configured plan.
+        let handle = OpaquePointer(bitPattern: UInt(37))!
+        let key = UInt64(UInt(bitPattern: handle))
+        let surface = CuNNyMetalSurface()
+        CuNNyMetalRegistry.shared.attach(surface, handle)
+        defer { CuNNyMetalRegistry.shared.detach(surface, handle) }
+        worker.async {
+            defer { done.signal() }
+            let live = CuNNyMetalConfiguration(modelPath: models.appendingPathComponent(soft + ".cny").path,
+                sourceWidth: golden.width, sourceHeight: golden.height, outputWidth: 2 * golden.width,
+                outputHeight: 2 * golden.height, colorMatrix: "bt.709", videoRange: "full")
+            precondition((try? surface.configure(live)) == true && animewitcherCuNNyStatus(key) == 1)
+            let previous = surface.active
+            func invoke(input: URL, output: URL, model: String, native: Bool, sharpness: String) -> Int32 {
+                let request: [String: Any] = [
+                    "inputPath": input.path, "outputPath": output.path,
+                    "modelPath": models.appendingPathComponent(model + ".cny").path,
+                    "nativeResolutionDS": native, "dsSharpness": sharpness,
+                ]
+                let json = String(decoding: try! JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+                return json.withCString { animewitcherCuNNyPreview($0) }
+            }
+            var lastNative: [UInt8]?
+            for (i, (model, native, sharpness, expected)) in cases.enumerated() {
+                let out = tmp.appendingPathComponent("sample-\(i).png")
+                precondition(invoke(input: png, output: out, model: model, native: native, sharpness: sharpness) == 1)
+                let scale = native ? 1 : 2
+                let pixels = compare(out, width: golden.width * scale, height: golden.height * scale,
+                                     expected: expected, space: space)
+                if native {
+                    precondition(pixels != lastNative, "DS native-size sharpness did not affect the rendered sample")
+                    lastNative = pixels
+                }
+                let saved = try! Data(contentsOf: out)
+                precondition(invoke(input: png, output: out, model: model, native: native, sharpness: sharpness) == 0)
+                precondition((try! Data(contentsOf: out)) == saved, "existing output was overwritten")
+                precondition(surface.active === previous)
+            }
+
+            let rejected = tmp.appendingPathComponent("rejected.png")
+            precondition(invoke(input: png, output: rejected, model: soft, native: true, sharpness: "original") == 0)
+            precondition(invoke(input: png, output: rejected, model: soft, native: false, sharpness: "light") == 0)
+            precondition(invoke(input: png, output: rejected, model: ds, native: false, sharpness: "invalid") == 0)
+            let malformed = tmp.appendingPathComponent("malformed.png")
+            try! Data("not a PNG".utf8).write(to: malformed)
+            precondition(invoke(input: malformed, output: rejected, model: ds, native: true, sharpness: "light") == 0)
+            precondition(!FileManager.default.fileExists(atPath: rejected.path))
+            precondition(surface.active === previous)
+        }
+        precondition(done.wait(timeout: .now() + 100) == .success)
+        print("PASS one-shot CuNNy Metal PNG vs FP32: SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
+    }
+}
