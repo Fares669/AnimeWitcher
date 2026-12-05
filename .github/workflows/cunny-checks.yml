@@ -106,16 +106,10 @@ jobs:
         run: |
           ruby scripts/test_anime4k_mpv_pacing_patch.rb
           ruby scripts/test_cunny_media_kit_patch.rb "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/media_kit_video-2.0.1"
-      - name: Check native CuNNy Metal when a Metal device is exposed
+      - name: Compile native CuNNy Metal and validate when a device is exposed
         if: matrix.platform == 'macos'
         shell: bash
-        run: |
-          available="$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')"
-          if [[ "$available" != true ]]; then
-            echo '::notice::No Metal device on this runner. A physical-device numerical run is still required.'
-            exit 0
-          fi
-          bash scripts/test_cunny_metal.sh
+        run: bash scripts/test_cunny_metal.sh --allow-no-device
       - name: Build Flutter application
         if: ${{ !cancelled() && steps.generate.outcome == 'success' && ((matrix.platform != 'ios' && matrix.platform != 'macos') || steps.apple_headers.outcome == 'success') }}
         shell: bash
