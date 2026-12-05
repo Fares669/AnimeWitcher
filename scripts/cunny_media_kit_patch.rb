@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'anime4k_media_kit_patch'
+require_relative 'anime4k_paused_redraw_patch'
 
 # Extend the *already patched* 2.0.1 package; never replace the Anime4K
 # implementation, its frame ownership, or mpv's target-time pacing.
@@ -21,28 +21,44 @@ def install_cunny_metal(plugin_root:, native_dir:, platform:)
   tex = File.read(texture_file)
   video = File.read(video_file)
   files = [tex, video]
-  if files.count { |s| s.include?('AnimeWitcherCuNNyMetalV1') } == 1
+  if files.any? { |s| s.include?('AnimeWitcherCuNNyMetalV1') }
+    raise 'CuNNy: obsolete renderer patch; restore locked media_kit_video package and retry'
+  end
+  unless files.all? { |s| s.include?(ANIME4K_PAUSED_REDRAW_MARKER) }
+    raise 'CuNNy: paused redraw patch must be installed first'
+  end
+  if files.count { |s| s.include?('AnimeWitcherCuNNyMetalV2') } == 1
     raise 'CuNNy: partial renderer patch; restore locked media_kit_video package and retry'
   end
-  unless tex.include?('AnimeWitcherCuNNyMetalV1')
+  unless tex.include?('AnimeWitcherCuNNyMetalV2')
     tex = cunny_replace(tex, '  private let handle: OpaquePointer', <<~'SWIFT'.lines.map { |s| "  #{s}" }.join.rstrip)
-      // AnimeWitcherCuNNyMetalV1
+      // AnimeWitcherCuNNyMetalV2
       private let cunnySurface = CuNNyMetalSurface()
       private let handle: OpaquePointer
     SWIFT
-    tex = cunny_replace(tex, '    self.initMPV()', "    self.initMPV()\n    CuNNyMetalRegistry.shared.attach(cunnySurface, handle)")
+    tex = cunny_replace(tex, '    self.initMPV()', <<~'SWIFT'.lines.map { |s| "    #{s}" }.join.rstrip)
+      self.initMPV()
+      CuNNyMetalRegistry.shared.attach(cunnySurface, handle) { [handle = self.handle] in
+        Anime4KMediaKitBridge.shared.requestCurrentFrameRedraw(handle: handle)
+      }
+    SWIFT
     tex = cunny_replace(tex, '  deinit {', "  deinit {\n    CuNNyMetalRegistry.shared.detach(cunnySurface, handle)")
     tex = cunny_replace(tex, '    return Unmanaged.passRetained(textureContext!.pixelBuffer)', <<~'SWIFT'.lines.map { |s| "    #{s}" }.join.rstrip)
       let original = textureContext!.pixelBuffer
       return Unmanaged.passRetained(cunnySurface.enhanced(for: original) ?? original)
     SWIFT
-    tex = cunny_replace(tex, "    render(size, completion: {})", "    render(size, allowCuNNy: false, completion: {})")
+    tex = cunny_replace(tex, "    render(size, completion: {})", "    render(size, forceRedraw: false, allowCuNNy: false, completion: {})")
     # Keep mpv's duplicate-frame/redraw logic, FIFO publication and A/V clock
     # alive for both engines. Only one owner gets an input frame.
     tex = cunny_replace(tex, "    let anime4kMetalReady =\n", <<~'SWIFT'.lines.map { |s| "  #{s}" }.join)
-        render(size, allowCuNNy: true, completion: completion)
+        render(size, forceRedraw: forceRedraw, allowCuNNy: true, completion: completion)
       }
-      private func render(_ size: CGSize, allowCuNNy: Bool, completion: @escaping () -> Void) {
+      private func render(
+        _ size: CGSize,
+        forceRedraw: Bool,
+        allowCuNNy: Bool,
+        completion: @escaping () -> Void
+      ) {
         let cunnyPlan = allowCuNNy ? cunnySurface.active : nil
         let anime4kMetalReady = cunnyPlan != nil ||
     SWIFT
@@ -82,23 +98,15 @@ def install_cunny_metal(plugin_root:, native_dir:, platform:)
         completion: { publish({}) }
       ) { return }
     SWIFT
-    video = cunny_replace(video, '  private var anime4kRenderInFlight: Bool = false', <<~'SWIFT'.lines.map { |s| "  #{s}" }.join.rstrip)
-      // AnimeWitcherCuNNyMetalV1
-      private var cunnyInFlight = false
-      private var anime4kRenderInFlight: Bool = false
-    SWIFT
-    video = cunny_replace(video, '  private func _updateCallback() {', <<~'SWIFT'.lines.map { |s| "  #{s}" }.join.rstrip)
-      private func _updateCallback() {
-        // A superseded GPU frame still owns its old GL source. Coalesce before
-        // resize / engine switch, not after replacing the source buffer pool.
-        if cunnyInFlight { anime4kRenderPending = true; return }
-    SWIFT
-    video = cunny_replace(video, '    if Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready {', <<~'SWIFT'.lines.map { |s| "    #{s}" }.join.rstrip)
+    # The paused-redraw implementation already coalesces all async jobs,
+    # including a forced redraw queued while a CuNNy command buffer is active.
+    video = cunny_replace(video,
+      '    if forceAnime4kRedraw || Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready {',
+      <<~'SWIFT'.lines.map { |s| "    #{s}" }.join.rstrip)
+      // AnimeWitcherCuNNyMetalV2
       let cunnyReady = CuNNyMetalRegistry.shared.surface(UInt(bitPattern: handle))?.active != nil
-      if cunnyReady || Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready {
+      if forceAnime4kRedraw || cunnyReady || Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready {
     SWIFT
-    video = cunny_replace(video, '      anime4kRenderInFlight = true', "      cunnyInFlight = cunnyReady\n      anime4kRenderInFlight = true")
-    video = cunny_replace(video, 'that.anime4kRenderInFlight = false', "that.cunnyInFlight = false\n            that.anime4kRenderInFlight = false")
     File.write(texture_file, tex)
     File.write(video_file, video)
   end

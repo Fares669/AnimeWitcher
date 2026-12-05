@@ -18,6 +18,7 @@ Dir.mktmpdir('cunny-patch') do |copy|
     opts = { plugin_root: copy, platform: platform }
     patch_anime4k_media_kit_video(**opts, native_dir: native)
     patch_anime4k_mpv_render_pacing(**opts)
+    patch_anime4k_paused_redraw(**opts)
     install_cunny_metal(**opts, native_dir: native)
     sources = %w[TextureHW.swift common/VideoOutput.swift].map { |file| File.read(File.join(to, file)) }
     tex, video = sources
@@ -27,9 +28,17 @@ Dir.mktmpdir('cunny-patch') do |copy|
     raise 'source IOSurface not synchronized before compute' unless tex.index('glFinish()') < tex.index('try plan.submit')
     raise 'Metal/Flutter publication order changed' unless tex.index('installEnhanced()') < tex.index('strongSelf.textureContexts.pushAsReady')
     raise 'CuNNy results detached from source buffer' unless tex.include?('cunnySurface.enhanced(for: original) ?? original')
-    raise 'resize can invalidate in-flight surface' unless video.index('if cunnyInFlight') < video.index('let size = videoSize')
+    raise 'resize can invalidate in-flight surface' unless video.index('if anime4kRenderInFlight') < video.index('let size = videoSize')
+    raise 'paused redraw not sent to texture' unless video.include?('texture.render(size, forceRedraw: forceAnime4kRedraw)') &&
+      tex.include?('forceRedraw: forceRedraw, allowCuNNy: true') &&
+      tex.include?('guard forceRedraw || anime4kUpdateFlags') &&
+      tex.include?('requestCurrentFrameRedraw(handle: handle)')
+    raise 'forced redraw can be dropped during CuNNy rendering' unless video.include?('if forceAnime4kRedraw || cunnyReady') &&
+      video.include?('anime4kForcedRedrawPending = anime4kForcedRedrawPending || forceAnime4kRedraw') &&
+      video.include?('that._updateCallback(forceAnime4kRedraw: forceRedraw)')
     raise 'Anime4K fallback removed' unless tex.include?('Anime4KMediaKitBridge.shared.process(')
     raise 'missing sources' unless CUNNY_METAL_SOURCES.all? { |name| File.exist?(File.join(to, 'anime4k', "#{name}.swift")) }
+    patch_anime4k_paused_redraw(**opts)
     install_cunny_metal(**opts, native_dir: native)
     raise 'not idempotent' unless sources == %w[TextureHW.swift common/VideoOutput.swift].map { |n| File.read(File.join(to, n)) }
     puts "PASS #{platform}: real locked source; render ownership, output and idempotence"
