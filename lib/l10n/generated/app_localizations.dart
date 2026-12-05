@@ -2479,7 +2479,7 @@ abstract class AppLocalizations {
   /// No description provided for @cunnyPreset.
   ///
   /// In ar, this message translates to:
-  /// **'إعداد CuNNy'**
+  /// **'جودة النموذج'**
   String get cunnyPreset;
 
   /// No description provided for @cunnyUltraPerformance.
@@ -2560,17 +2560,29 @@ abstract class AppLocalizations {
   /// **'«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.'**
   String get cunnyDsSharpnessHint;
 
-  /// No description provided for @cunny2Hint.
+  /// No description provided for @hybridEngine.
   ///
   /// In ar, this message translates to:
-  /// **'يرفع الدقة عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.'**
-  String get cunny2Hint;
+  /// **'هجين (Hybrid)'**
+  String get hybridEngine;
 
-  /// No description provided for @cunnySoftHint.
+  /// Anime4K restores lines first. CuNNy2 runs afterward only when enlargement is needed. At native size, only restoration runs.
   ///
   /// In ar, this message translates to:
-  /// **'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.'**
-  String get cunnySoftHint;
+  /// **'يستعيد Anime4K الخطوط أولًا. إذا احتاج العرض إلى التكبير، يرفع CuNNy2 الدقة بعد ذلك. عند الدقة الأصلية تعمل استعادة الخطوط وحدها.'**
+  String get hybridHint;
+
+  /// No description provided for @hybridStatusActive.
+  ///
+  /// In ar, this message translates to:
+  /// **'استعادة الخطوط بـ Anime4K والتكبير بـ CuNNy2 نشطان.'**
+  String get hybridStatusActive;
+
+  /// No description provided for @hybridStatusRestoreOnly.
+  ///
+  /// In ar, this message translates to:
+  /// **'استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.'**
+  String get hybridStatusRestoreOnly;
 
   /// No description provided for @cunnyDsStatusNative.
   ///
@@ -2623,7 +2635,7 @@ abstract class AppLocalizations {
   /// No description provided for @cunnyStatusInactive.
   ///
   /// In ar, this message translates to:
-  /// **'CuNNy غير نشط لهذه اللقطة.'**
+  /// **'محرك التحسين غير نشط لهذه اللقطة.'**
   String get cunnyStatusInactive;
 
   /// No description provided for @cunnyStatusChecking.
@@ -2647,13 +2659,13 @@ abstract class AppLocalizations {
   /// No description provided for @cunnyStatusUnsupported.
   ///
   /// In ar, this message translates to:
-  /// **'لا يمكن تطبيق CuNNy على مسار العرض الحالي. يستمر التشغيل العادي.'**
+  /// **'مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.'**
   String get cunnyStatusUnsupported;
 
   /// No description provided for @cunnyLicense.
   ///
   /// In ar, this message translates to:
-  /// **'ترخيص CuNNy'**
+  /// **'تراخيص النماذج'**
   String get cunnyLicense;
 
   /// No description provided for @cunnyLicenseUnavailable.

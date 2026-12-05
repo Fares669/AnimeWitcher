@@ -87,13 +87,8 @@ class _UpscalingSettingsDialogState
     final theme = Theme.of(context);
     final engine = current?.upscalingEngine ?? UpscalingEngine.off;
     final ds = engine == UpscalingEngine.cunnyDs;
-    final nvl = engine == UpscalingEngine.cunny2;
-    final preset = switch (engine.cunnyFamily) {
-      CunnyFamily.soft => current?.cunnyPreset,
-      CunnyFamily.ds => current?.cunnyDsPreset,
-      CunnyFamily.nvl => current?.cunnyNvlPreset,
-      null => null,
-    };
+    final hybrid = engine == UpscalingEngine.hybrid;
+    final preset = hybrid ? current?.cunnyNvlPreset : current?.cunnyDsPreset;
     return AlertDialog(
       title: Text(strings.upscalingEngine),
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -159,9 +154,13 @@ class _UpscalingSettingsDialogState
                               CunnyPlaybackStatus.checking =>
                                 strings.cunnyStatusChecking,
                               CunnyPlaybackStatus.active =>
-                                strings.cunnyStatusActive,
+                                hybrid
+                                    ? strings.hybridStatusActive
+                                    : strings.cunnyStatusActive,
                               CunnyPlaybackStatus.activeNativeSize =>
-                                strings.cunnyDsStatusNative,
+                                hybrid
+                                    ? strings.hybridStatusRestoreOnly
+                                    : strings.cunnyDsStatusNative,
                               CunnyPlaybackStatus.notNeeded =>
                                 strings.cunnyStatusNotNeeded,
                               CunnyPlaybackStatus.unsupported =>
@@ -189,17 +188,9 @@ class _UpscalingSettingsDialogState
                                   : (selected) {
                                       if (!selected || option == preset) return;
                                       _save(
-                                        (
-                                          notifier,
-                                        ) => switch (engine.cunnyFamily) {
-                                          CunnyFamily.nvl =>
-                                            notifier.setCunnyNvlPreset(option),
-                                          CunnyFamily.ds =>
-                                            notifier.setCunnyDsPreset(option),
-                                          CunnyFamily.soft =>
-                                            notifier.setCunnyPreset(option),
-                                          null => Future<void>.value(),
-                                        },
+                                        (notifier) => hybrid
+                                            ? notifier.setCunnyNvlPreset(option)
+                                            : notifier.setCunnyDsPreset(option),
                                       );
                                     },
                             ),
@@ -207,17 +198,13 @@ class _UpscalingSettingsDialogState
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        nvl
-                            ? cunny2ModelDisplayName(preset!)
+                        hybrid
+                            ? hybridPipelineLabel(preset!)
                             : cunnyModelStem(preset!, ds: ds),
                         textDirection: TextDirection.ltr,
                       ),
                       Text(
-                        nvl
-                            ? strings.cunny2Hint
-                            : ds
-                            ? strings.cunnyDsHint
-                            : strings.cunnySoftHint,
+                        hybrid ? strings.hybridHint : strings.cunnyDsHint,
                         style: theme.textTheme.bodySmall,
                       ),
                       if (ds) ...[
@@ -261,9 +248,12 @@ class _UpscalingSettingsDialogState
                       ],
                       TextButton(
                         key: const ValueKey('open-cunny-license'),
-                        onPressed: () => _showModelLicense(context),
-                        child: const Text(
-                          'CuNNy © 2024 funnyplanter · LGPL-3.0-or-later',
+                        onPressed: () =>
+                            _showModelLicense(context, hybrid: hybrid),
+                        child: Text(
+                          hybrid
+                              ? 'Anime4K · MIT / CuNNy · LGPL-3.0-or-later'
+                              : 'CuNNy © 2024 funnyplanter · LGPL-3.0-or-later',
                         ),
                       ),
                     ],
@@ -292,14 +282,13 @@ class _UpscalingSettingsDialogState
                         embedded: true,
                         initialEngine: engine,
                         initialNativeSize:
-                            ds &&
+                            engine.isCunny &&
                             widget.playbackStatus?.value ==
                                 CunnyPlaybackStatus.activeNativeSize,
                         anime4kMode: current.anime4kMode,
                         anime4kQuality: current.anime4kQuality,
                         anime4kShaderDirectory: current.anime4kShaderDirectory,
                         anime4kShaderRevision: _anime4kShaderRevision,
-                        softPreset: current.cunnyPreset,
                         dsPreset: current.cunnyDsPreset,
                         nvlPreset: current.cunnyNvlPreset,
                         dsSharpness: current.cunnyDsSharpness,
@@ -352,11 +341,16 @@ class _UpscalingSettingsDialogState
   }
 }
 
-Future<void> _showModelLicense(BuildContext context) {
+Future<void> _showModelLicense(BuildContext context, {required bool hybrid}) {
   final strings = AppLocalizations.of(context)!;
   // Do not register an eager bundle read at application startup.
   final license = Future.wait([
-    for (final name in const ['NOTICE.txt', 'COPYING.LESSER', 'COPYING'])
+    for (final name in [
+      if (hybrid) 'Anime4K-Restore-MIT.txt',
+      'NOTICE.txt',
+      'COPYING.LESSER',
+      'COPYING',
+    ])
       rootBundle.loadString('assets/cunny/licenses/$name', cache: false),
   ]).then((parts) => parts.join('\n\n'));
   return showDialog<void>(

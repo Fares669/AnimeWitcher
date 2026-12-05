@@ -18,6 +18,7 @@ private struct ColorFixture: Decodable {
         let dsSharpness: CuNNyDsSharpness?
     }
     let tests: [Case]
+    var hybridRestore: Bool? = nil
 }
 private func makeInput(_ f: ColorFixture) throws -> CVPixelBuffer {
     let attrs: [String:Any] = [kCVPixelBufferMetalCompatibilityKey as String:true,
@@ -46,7 +47,7 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         if nativeDS { precondition(f.model.hasSuffix("-DS") && t.rgb != f.inputRGB) }
         let config = CuNNyMetalConfiguration(modelPath:url.path,sourceWidth:f.width,sourceHeight:f.height,
             outputWidth:t.outputWidth,outputHeight:t.outputHeight,colorMatrix:t.colorMatrix,videoRange:t.videoRange,
-            nativeResolutionDS:nativeDS,dsSharpness:t.dsSharpness)
+            nativeResolutionDS:nativeDS,dsSharpness:t.dsSharpness,hybridRestore:f.hybridRestore)
         let r = try CuNNyMetalRuntime(program:program,weights:weights,configuration:config)
         for _ in 0..<4 {
             let semaphore = DispatchSemaphore(value:0)
@@ -86,7 +87,8 @@ private final class RedrawCount {
 @main struct CuNNyMetalTests {
     static func main() throws {
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--emit-msl" {
-            try CuNNyMetalKernels.source.write(toFile:CommandLine.arguments[2],atomically:true,encoding:.utf8)
+            let all = CuNNyMetalKernels.source + "\n" + CuNNyMetalHybrid.source
+            try all.write(toFile:CommandLine.arguments[2],atomically:true,encoding:.utf8)
             return
         }
         guard let device = MTLCreateSystemDefaultDevice() else {
@@ -109,6 +111,10 @@ private final class RedrawCount {
             let w = try CuNNyWeights(Data(contentsOf:model))
             let id = model.deletingPathExtension().lastPathComponent
             try test.verify(program:p,weights:w,model:id)
+            if nvlModels.contains(id) {
+                try test.verify(program:p,weights:w,model:id,hybridRestore:true)
+                print("PASS Restore CNN S → \(id) vs combined upstream FP32 witness")
+            }
             if id.hasSuffix("-DS") {
                 try test.verify(program:p,weights:w,model:id,nativeResolutionDS:true)
                 print("PASS native-size DS Metal vs FP32 golden: \(model.lastPathComponent)")
@@ -139,6 +145,14 @@ private final class RedrawCount {
             try checkColor(colored,dir:dir,program:p)
             print("PASS \(nvl) RGB 2x / fractional vs independent equal-luma chroma reference; opaque output; HDR bypass")
         }
+        let hybridURL = URL(fileURLWithPath:CommandLine.arguments[4])
+        let hybridCases = try JSONDecoder().decode([ColorFixture].self, from:Data(contentsOf:hybridURL))
+        precondition(Set(hybridCases.map(\.model)) == Set(nvlModels))
+        for f in hybridCases {
+            precondition(f.hybridRestore == true)
+            try checkColor(f,dir:dir,program:p)
+        }
+        print("PASS all Hybrid grades repeated, odd geometry, limited/601, full/709, fractional, alpha, HDR bypass")
         let c = try fixture(2), ds = try fixture(3)
         try checkColor(c,dir:dir,program:p); try checkColor(ds,dir:dir,program:p)
         print("PASS native DS, fractional and 2x color/alpha fixtures with optional sharpening; repeated submissions; HDR bypass (\(device.name))")
@@ -150,7 +164,7 @@ private final class RedrawCount {
             "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
         ]
         let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
-        func nvlConfig(_ name: String, native: Bool = false, sharpness: String? = nil) throws -> String {
+        func nvlConfig(_ name: String, native: Bool = false, sharpness: String? = nil, hybrid: Bool = false) throws -> String {
             var value = cfg
             value["modelPath"] = dir.appendingPathComponent(name + ".cny").path
             if native {
@@ -158,9 +172,12 @@ private final class RedrawCount {
                 value["outputWidth"] = cfg["sourceWidth"]; value["outputHeight"] = cfg["sourceHeight"]
             }
             value["dsSharpness"] = sharpness
+            if hybrid { value["hybridRestore"] = true }
             return String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self)
         }
         let nvl2x = try nvlModels.map { try nvlConfig($0) }
+        let hybrid2x = try nvlModels.map { try nvlConfig($0, hybrid:true) }
+        let invalidHybrid = try nvlConfig(ds.model, hybrid:true)
         let nvl1x = try nvlModels.map { try nvlConfig($0, native:true) }
         let nvlSharp = try nvlModels.map { try nvlConfig($0, sharpness:"medium") }
 
@@ -180,10 +197,22 @@ private final class RedrawCount {
         nativeCfg["dsSharpness"] = "unknown"
         let invalidSharpDS = String(decoding:try JSONSerialization.data(withJSONObject:nativeCfg),as:UTF8.self)
         precondition(animewitcherCuNNyConfigure(key,json) == 0) // fake / SW handles have no lifecycle.
+        precondition(animewitcherCuNNyHybridVersion() >= 1 && animewitcherCuNNyHybridSurface(key) == 0)
         let redraws = RedrawCount()
         CuNNyMetalRegistry.shared.attach(surface,h) { redraws.record() }
+        precondition(animewitcherCuNNyHybridSurface(key) == 1)
         let done = DispatchSemaphore(value:0)
         DispatchQueue.global().async {
+            for i in hybrid2x.indices {
+                precondition(animewitcherCuNNyConfigure(key,nvl2x[i]) == 1)
+                let bytes = surface.active!.estimatedImageBytes
+                let before = redraws.count
+                precondition(animewitcherCuNNyConfigure(key,hybrid2x[i]) == 1 && redraws.count == before + 1)
+                precondition(surface.active!.estimatedImageBytes == bytes + 8 * 7 * 5)
+                precondition(animewitcherCuNNyConfigure(key,hybrid2x[i]) == 1 && redraws.count == before + 1)
+            }
+            precondition(animewitcherCuNNyConfigure(key,invalidHybrid) == 0 && animewitcherCuNNyStatus(key) == 0)
+            print("PASS switching NVL → Hybrid, single paused redraw, DS + Hybrid rejected, one source-sized extra texture")
             for _ in 0..<3 {
                 // Changing the selected grade must replace the active plan
                 // and request one redraw; reapplying it must not.
@@ -226,8 +255,9 @@ private final class RedrawCount {
             }
             done.signal()
         }
-        precondition(done.wait(timeout:.now()+60) == .success)
+        precondition(done.wait(timeout:.now()+120) == .success)
         CuNNyMetalRegistry.shared.detach(surface,h)
+        precondition(animewitcherCuNNyHybridSurface(key) == 0)
         print("PASS real C ABI: 5 NVL grades, DS-only modes rejected, redraw on change only, SOFT 2x → DS 1x → all DS sharpening levels, disable/reopen and detached-handle fallback")
     }
 }

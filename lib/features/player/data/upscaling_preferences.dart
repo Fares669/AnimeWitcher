@@ -3,16 +3,14 @@
 enum UpscalingEngine {
   off,
   anime4k,
-  cunny,
   cunnyDs,
-  cunny2;
+  hybrid;
 
   static const storageKey = 'player_upscaling_engine';
 
   CunnyFamily? get cunnyFamily => switch (this) {
-    cunny => CunnyFamily.soft,
     cunnyDs => CunnyFamily.ds,
-    cunny2 => CunnyFamily.nvl,
+    hybrid => CunnyFamily.nvl,
     off || anime4k => null,
   };
 
@@ -26,9 +24,8 @@ enum UpscalingEngine {
   }) => switch (value) {
     null => legacyAnime4kEnabled ? anime4k : off,
     'anime4k' => anime4k,
-    'cunny' => cunny,
     'cunnyDs' => cunnyDs,
-    'cunny2' => cunny2,
+    'cunny' || 'cunny2' || 'hybrid' => hybrid,
     _ => off,
   };
 }
@@ -51,6 +48,22 @@ enum CunnyPreset {
   // Preserve the model used by the first CuNNy2 preview for installations
   // selecting NVL before quality was configurable.
   static const nvlDefault = ultraQuality;
+  // New Hybrid users start with the least expensive NVL architecture. This
+  // is a conservative opt-in default, not a measured hardware ranking.
+  static const hybridDefault = ultraPerformance;
+
+  static CunnyPreset hybridFromStored({
+    required Object? engine,
+    required Object? nvl,
+    required Object? soft,
+  }) => fromStored(
+    nvl,
+    fallback: switch (engine) {
+      'cunny2' => nvlDefault,
+      'cunny' => fromStored(soft),
+      _ => hybridDefault,
+    },
+  );
 
   static CunnyPreset fromStored(
     Object? value, {

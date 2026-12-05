@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'cunny_model_profiles.dart';
 import 'cunny_pass_evidence.dart';
 import 'upscaling_preferences.dart';
+import 'verified_video_asset.dart';
 
 const _root = 'assets/cunny';
 const _upstreamRevision = '906031bb00c15dd6a6bbbaa21c0eb0b724ca8437';
@@ -310,29 +311,7 @@ String _publish(
     bytes = original;
   }
   final expected = adapted ? sha256.convert(bytes).toString() : digest;
-  final file = File(path);
-  final dir = file.parent;
-  dir.createSync(recursive: true);
-  bool valid() =>
-      file.existsSync() &&
-      file.lengthSync() == bytes.length &&
-      sha256.convert(file.readAsBytesSync()).toString() == expected;
-  if (valid()) return path;
-  // Same filesystem, unique staging directory, atomic rename, no partial
-  // shader can be seen even by a second, simultaneously mounting player.
-  final stage = dir.createTempSync('.staging-');
-  try {
-    try {
-      final tmp = File(p.join(stage.path, 'asset'));
-      tmp.writeAsBytesSync(bytes, flush: true);
-      tmp.renameSync(path);
-    } on FileSystemException {
-      if (!valid()) rethrow;
-    }
-  } finally {
-    stage.deleteSync(recursive: true);
-  }
-  return path;
+  return publishVerifiedVideoAsset(path, bytes, expected);
 }
 
 Future<String?> resolveCunnyMetalModel(

@@ -446,6 +446,10 @@ final class _Mpv {
         'gpu-hwdec-interop': 'no',
         'vd-lavc-dr': 'no',
         'vd-lavc-threads': '1',
+        // The private Y4M still was encoded as full-range BT.601. The Y4M
+        // header cannot express its matrix; don't let mpv guess it from
+        // dimensions. This format filter tags the samples, not a conversion.
+        'vf': 'format=colormatrix=bt.601:colorlevels=full',
         'scale': 'bilinear',
         'dscale': 'bilinear',
         'cscale': 'bilinear',

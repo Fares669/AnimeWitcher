@@ -27,6 +27,9 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     // bypass upstream's scale threshold; never reinterpret an undersized SOFT.
     var nativeResolutionDS: Bool? = nil
     var dsSharpness: CuNNyDsSharpness? = nil
+    // Optional on the wire, so older DS clients retain exactly their prior path.
+    // A native-sized Hybrid is routed to the original Restore-only engine.
+    var hybridRestore: Bool? = nil
     var sharpness: CuNNyDsSharpness { dsSharpness ?? .original }
 
     var color: SIMD4<Float>? {
@@ -45,6 +48,11 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
         guard color != nil, [sourceWidth, sourceHeight, outputWidth, outputHeight]
             .allSatisfy({ (1...8192).contains($0) }) else { return false }
         let isDS = modelPath.hasSuffix("-DS.cny")
+        if hybridRestore == true {
+            let model = URL(fileURLWithPath: modelPath).lastPathComponent
+            guard model.hasPrefix("CuNNy2-"), model.hasSuffix("-NVL.cny"),
+                  nativeResolutionDS != true && sharpness == .original else { return false }
+        }
         if sharpness != .original && (!isDS || outputWidth > 2 * sourceWidth || outputHeight > 2 * sourceHeight) {
             return false
         }

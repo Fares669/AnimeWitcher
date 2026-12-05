@@ -38,6 +38,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/cunny-python"
           "$RUNNER_TEMP/cunny-python/bin/pip" install numpy
           OPENBLAS_NUM_THREADS=1 "$RUNNER_TEMP/cunny-python/bin/python" -m unittest discover -s tool/cunny -v
+          OPENBLAS_NUM_THREADS=1 "$RUNNER_TEMP/cunny-python/bin/python" scripts/generate_cunny_hybrid_metal.py --check
+          unzip -p assets/anime4k-preview/Anime4K_v4.0.zip Anime4K_Restore_CNN_S.glsl | cmp - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl
       - name: Analyze
         run: flutter analyze --no-fatal-warnings --no-fatal-infos
       - name: Test players and settings

@@ -26,10 +26,15 @@ struct CuNNyGolden: Decodable {
     let rgbFractionalExpected: [String: RGBFractional]?
 
     func verify(program: CuNNyMetalProgram, weights: CuNNyWeights, model: String,
-                nativeResolutionDS: Bool = false, sharpness: CuNNyDsSharpness = .original) throws {
-        let rgb = weights.isRGB
+                nativeResolutionDS: Bool = false, sharpness: CuNNyDsSharpness = .original,
+                hybridRestore: Bool = false) throws {
+        // The completed Hybrid graph gets its own colored upstream FP32 witness
+        // (also for the luma NVLs). A plain-NVL admission cannot catch bypass,
+        // reversed stages, or using the un-restored source for the residual.
+        let rgb = weights.isRGB || hybridRestore
         let channels = rgb ? 3 : 1
-        let standard = rgb ? rgbExpected?[model] : (nativeResolutionDS ? nativeExpected?[model] : expected[model])
+        let standard = hybridRestore ? CuNNyMetalHybridTables.reference(model) :
+            (rgb ? rgbExpected?[model] : (nativeResolutionDS ? nativeExpected?[model] : expected[model]))
         let sharpened = sharpExpected?[model]?[sharpness.rawValue]
         let expectedPixels = sharpness == .original ? standard :
             (nativeResolutionDS ? sharpened?.nativeSize : sharpened?.upscaled)
@@ -41,7 +46,7 @@ struct CuNNyGolden: Decodable {
         guard reference.count == ow * oh * channels else { throw CuNNyError.badGolden }
         let config = CuNNyMetalConfiguration(modelPath: model + ".cny", sourceWidth: width, sourceHeight: height,
             outputWidth: ow, outputHeight: oh, colorMatrix: "bt.709", videoRange: "full",
-            nativeResolutionDS: nativeResolutionDS, dsSharpness: sharpness)
+            nativeResolutionDS: nativeResolutionDS, dsSharpness: sharpness, hybridRestore: hybridRestore)
         let runtime = try CuNNyMetalRuntime(program: program, weights: weights, configuration: config)
         var buffer: CVPixelBuffer?
         let attrs: [String: Any] = [kCVPixelBufferMetalCompatibilityKey as String: true,

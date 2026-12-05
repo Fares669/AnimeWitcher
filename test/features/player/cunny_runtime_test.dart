@@ -1,9 +1,56 @@
 import 'dart:async';
 
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:animewitcher/features/player/data/cunny_metal_ffi.dart';
+import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/data/upscaling_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('only opt-in legacy engines migrate to Hybrid; former NVL and SOFT tiers survive', () {
+    for (final (old, legacy, result) in <(Object?, bool, UpscalingEngine)>[
+      ('cunny', false, UpscalingEngine.hybrid),
+      ('cunny2', false, UpscalingEngine.hybrid),
+      ('hybrid', false, UpscalingEngine.hybrid),
+      ('cunnyDs', true, UpscalingEngine.cunnyDs),
+      ('off', true, UpscalingEngine.off),
+      (null, false, UpscalingEngine.off),
+      (null, true, UpscalingEngine.anime4k),
+      ('corrupt', true, UpscalingEngine.off),
+    ]) {
+      expect(
+        UpscalingEngine.fromStored(old, legacyAnime4kEnabled: legacy),
+        result,
+      );
+    }
+    for (final (engine, nvl, soft, result)
+        in <(Object?, Object?, Object?, CunnyPreset)>[
+          ('cunny2', null, 'performance', CunnyPreset.ultraQuality),
+          ('cunny2', 'quality', 'performance', CunnyPreset.quality),
+          ('cunny', null, 'balanced', CunnyPreset.balanced),
+          ('cunny', 'performance', 'quality', CunnyPreset.performance),
+          ('off', null, null, CunnyPreset.ultraPerformance),
+          (null, null, null, CunnyPreset.ultraPerformance),
+          ('hybrid', 'balanced', null, CunnyPreset.balanced),
+        ]) {
+      expect(
+        CunnyPreset.hybridFromStored(engine: engine, nvl: nvl, soft: soft),
+        result,
+      );
+    }
+  });
+
+  test(
+    'a library missing the Hybrid ABI cannot accept a plain NVL result as Hybrid',
+    () {
+      expect(cunnyMetalHybridSupported(DynamicLibrary.executable()), isFalse);
+    },
+    skip: !Platform.isLinux
+        ? 'Linux test executable does not export the Apple ABI'
+        : false,
+  );
   test(
     'physical fitted target honors DAR, the exact shader predicate and 2x cap',
     () {
@@ -35,32 +82,35 @@ void main() {
       ));
     },
   );
-  test('DS restores the source grid when regular upscaling is not needed', () {
-    const src = (width: 1920, height: 1080);
-    CunnySize? route(int w, int h, {bool ds = true, int? rotation = 0}) =>
-        cunnyTarget(
-          decoded: src,
-          displayWidth: src.width,
-          displayHeight: src.height,
-          rotation: rotation,
-          viewport: (width: w, height: h, cover: false),
-          ds: ds,
-        );
-    for (final (w, h) in [
-      (1920, 1080),
-      (1280, 720),
-      (2560, 1080), // pillarboxing: fitted size remains 1080p
-      (2496, 1404), // 1.3x exactly, standard shader would be bypassed
-    ]) {
-      expect(route(w, h), src);
-      expect(route(w, h, ds: false), isNull);
-    }
-    expect(route(2560, 1440), (width: 2560, height: 1440));
-    expect(route(4096, 2304), (width: 3840, height: 2160));
-    expect(route(1920, 0), isNull);
-    expect(route(1920, 1080, rotation: null), isNull);
-    expect(route(1920, 1080, rotation: 90), isNull);
-  });
+  test(
+    'DS and Hybrid restore the source grid when upscaling is not needed',
+    () {
+      const src = (width: 1920, height: 1080);
+      CunnySize? route(int w, int h, {bool ds = true, int? rotation = 0}) =>
+          cunnyTarget(
+            decoded: src,
+            displayWidth: src.width,
+            displayHeight: src.height,
+            rotation: rotation,
+            viewport: (width: w, height: h, cover: false),
+            restoreAtSourceSize: ds,
+          );
+      for (final (w, h) in [
+        (1920, 1080),
+        (1280, 720),
+        (2560, 1080), // pillarboxing: fitted size remains 1080p
+        (2496, 1404), // 1.3x exactly, standard shader would be bypassed
+      ]) {
+        expect(route(w, h), src);
+        expect(route(w, h, ds: false), isNull);
+      }
+      expect(route(2560, 1440), (width: 2560, height: 1440));
+      expect(route(4096, 2304), (width: 3840, height: 2160));
+      expect(route(1920, 0), isNull);
+      expect(route(1920, 1080, rotation: null), isNull);
+      expect(route(1920, 1080, rotation: 90), isNull);
+    },
+  );
   test(
     'unknown, rotated or anamorphic input leaves the standard renderer alone',
     () {

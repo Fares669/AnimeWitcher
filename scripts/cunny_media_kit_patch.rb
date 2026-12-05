@@ -4,9 +4,9 @@ require_relative 'anime4k_paused_redraw_patch'
 
 # Extend the *already patched* 2.0.1 package; never replace the Anime4K
 # implementation, its frame ownership, or mpv's target-time pacing.
-CUNNY_METAL_SOURCES = %w[CuNNyMetalModel CuNNyMetalKernels CuNNyMetalRuntime
+CUNNY_METAL_SOURCES = %w[CuNNyMetalModel CuNNyMetalKernels CuNNyMetalHybridTables CuNNyMetalHybrid CuNNyMetalRuntime
                          CuNNyMetalAdmission CuNNyMetalBridge CuNNyMetalPreview].freeze
-CUNNY_METAL_ABI = %w[configure disable status preview].freeze
+CUNNY_METAL_ABI = %w[configure disable status preview hybrid_version hybrid_surface].freeze
 
 def cunny_replace(source, needle, replacement)
   raise 'CuNNy: media_kit render path changed; update the patch' unless source.scan(needle).length == 1

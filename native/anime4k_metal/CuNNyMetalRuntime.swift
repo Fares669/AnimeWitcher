@@ -9,6 +9,7 @@ final class CuNNyMetalProgram {
     let input, conv, output: MTLComputePipelineState
     let cache: CVMetalTextureCache
     private let pipelineLock = NSLock()
+    private var cachedHybrid: CuNNyMetalHybrid?
     private var sharpPipeline: MTLComputePipelineState?
     private var cachedRGB: (input: MTLComputePipelineState, output: MTLComputePipelineState)?
 
@@ -23,6 +24,14 @@ final class CuNNyMetalProgram {
         let p = try library.device.makeComputePipelineState(function:f)
         guard p.maxTotalThreadsPerThreadgroup >= 64 else { throw CuNNyError.unsupported }
         return p
+    }
+
+    func hybridFrontEnd() throws -> CuNNyMetalHybrid {
+        pipelineLock.lock(); defer { pipelineLock.unlock() }
+        if let h = cachedHybrid { return h }
+        let h = try CuNNyMetalHybrid(device)
+        cachedHybrid = h
+        return h
     }
 
     func sharpenOutput() throws -> MTLComputePipelineState {
@@ -79,8 +88,11 @@ final class CuNNyMetalRuntime {
         let bias, weights: MTLBuffer
     }
     let program: CuNNyMetalProgram
+    let estimatedImageBytes: Int
     private let layers: [Layer]
     private let scratch: [MTLTexture]
+    private let hybrid: CuNNyMetalHybrid?
+    private let restored: MTLTexture?
     private let pool: CVPixelBufferPool
     private let lock = NSLock()
     private var busy = false
@@ -122,11 +134,27 @@ final class CuNNyMetalRuntime {
                                                 bias: try upload($0.bias), weights: try upload($0.weights)) }
         var depths = [1,1]
         for (i, l) in weights.layers.enumerated() { depths[i % 2] = max(depths[i % 2], l.outputs/4) }
-        let byteEstimate = width * height * 8 * (depths[0] + depths[1]) + outputW * outputH * 4 * 3
+        let wantsHybrid = c.hybridRestore == true
+        // The extra half-RGBA restored RGB texture must live through the last
+        // CuNNy residual; the restore front-end reuses both CuNNy scratch arrays.
+        let byteEstimate = width * height * 8 * (depths[0] + depths[1] + (wantsHybrid ? 1 : 0))
+            + outputW * outputH * 4 * 3
+        estimatedImageBytes = byteEstimate
         // Do not attempt a 256 MiB budget on a low-memory device. This
         // is an upper admission bound, not a measured total VRAM figure.
         let budget = min(UInt64(256 * 1024 * 1024), ProcessInfo.processInfo.physicalMemory / 16)
         guard UInt64(byteEstimate) <= budget else { throw CuNNyError.outOfMemory }
+        if wantsHybrid {
+            hybrid = try program.hybridFrontEnd()
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: c.sourceWidth,
+                                                               height: c.sourceHeight, mipmapped: false)
+            desc.usage = [.shaderRead, .shaderWrite]; desc.storageMode = .private
+            guard let t = d.makeTexture(descriptor: desc) else { throw CuNNyError.outOfMemory }
+            t.label = "Hybrid source-sized restored RGB"
+            restored = t
+        } else {
+            hybrid = nil; restored = nil
+        }
         var tmp = [MTLTexture]()
         for depth in depths {
             let desc = MTLTextureDescriptor()
@@ -189,14 +217,22 @@ final class CuNNyMetalRuntime {
             let (ir, src) = try program.view(input, usage: .shaderRead)
             let (orr, dst) = try program.view(out, usage: .shaderWrite)
             guard let cb = program.queue.makeCommandBuffer() else { throw CuNNyError.failedGPU }
-            cb.label = "CuNNy SDR"
+            let neuralInput: MTLTexture
+            if let hybrid, let restored {
+                cb.label = "Anime4K Restore CNN S + CuNNy2 NVL SDR"
+                try hybrid.encode(source: src, temporary: scratch, output: restored, into: cb)
+                neuralInput = restored
+            } else {
+                cb.label = "CuNNy SDR"
+                neuralInput = src
+            }
             let threads = MTLSize(width:8, height:8, depth:1)
             var k = color
             for (i, l) in layers.enumerated() {
                 guard let enc = cb.makeComputeCommandEncoder() else { throw CuNNyError.failedGPU }
                 enc.label = "CuNNy layer " + String(i)
                 enc.setComputePipelineState(i == 0 ? inputPipeline : program.conv)
-                enc.setTexture(i == 0 ? src : scratch[(i - 1) % 2], index: 0)
+                enc.setTexture(i == 0 ? neuralInput : scratch[(i - 1) % 2], index: 0)
                 enc.setTexture(scratch[i % 2], index: 1)
                 enc.setBuffer(l.weights, offset:0, index:0)
                 enc.setBuffer(l.bias, offset:0, index:1)
@@ -218,7 +254,7 @@ final class CuNNyMetalRuntime {
             guard let enc = cb.makeComputeCommandEncoder() else { throw CuNNyError.failedGPU }
             enc.label = sharpen == nil ? "CuNNy shuffle + color reconstruction" : "CuNNy DS sharpen + color reconstruction"
             enc.setComputePipelineState(finalPipeline)
-            enc.setTexture(src, index:0); enc.setTexture(scratch[(layers.count - 1) % 2], index:1)
+            enc.setTexture(neuralInput, index:0); enc.setTexture(scratch[(layers.count - 1) % 2], index:1)
             enc.setTexture(dst, index:2)
             if !isRGB { enc.setBytes(&k, length:16, index:0) }
             if var p = sharpen { enc.setBytes(&p, length:8, index:1) }

@@ -112,7 +112,7 @@ final class CuNNyMetalSurface {
         let golden = try JSONDecoder().decode(CuNNyGolden.self, from:Data(contentsOf:goldenURL))
         guard current(token) else { return false }
         try golden.verify(program:p, weights:model, model:modelName,
-            nativeResolutionDS:c.nativeResolutionDS == true, sharpness:c.sharpness)
+            nativeResolutionDS:c.nativeResolutionDS == true, sharpness:c.sharpness, hybridRestore:c.hybridRestore == true)
         // Do not allocate a full-resolution working set after a route closes
         // while the actual-device probe was running.
         guard current(token) else { return false }
@@ -148,4 +148,17 @@ public func animewitcherCuNNyDisable(_ key: UInt64) {
 @_cdecl("animewitcher_cunny_metal_status")
 public func animewitcherCuNNyStatus(_ key: UInt64) -> Int32 {
     CuNNyMetalRegistry.shared.surface(UInt(key))?.active != nil ? 1 : 0
+}
+
+// Older plugins ignore unknown JSON fields. Dart consults this capability
+// before dispatching Hybrid so a stale binary cannot show plain CuNNy2.
+@_cdecl("animewitcher_cunny_metal_hybrid_version")
+public func animewitcherCuNNyHybridVersion() -> Int32 { 1 }
+
+// The classic Anime4K configure call can precompile absent any player surface.
+// Source-size Hybrid still requires the actual media_kit hardware texture; this
+// read-only query neither creates a device nor uploads neural model resources.
+@_cdecl("animewitcher_cunny_metal_hybrid_surface")
+public func animewitcherCuNNyHybridSurface(_ key: UInt64) -> Int32 {
+    CuNNyMetalRegistry.shared.surface(UInt(key)) == nil ? 0 : 1
 }

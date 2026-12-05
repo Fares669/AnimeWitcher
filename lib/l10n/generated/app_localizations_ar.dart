@@ -1303,7 +1303,7 @@ class AppLocalizationsAr extends AppLocalizations {
       'احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.';
 
   @override
-  String get cunnyPreset => 'إعداد CuNNy';
+  String get cunnyPreset => 'جودة النموذج';
 
   @override
   String get cunnyUltraPerformance => 'أقصى أداء';
@@ -1347,12 +1347,19 @@ class AppLocalizationsAr extends AppLocalizations {
       '«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.';
 
   @override
-  String get cunny2Hint =>
-      'يرفع الدقة عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.';
+  String get hybridEngine => 'هجين (Hybrid)';
 
   @override
-  String get cunnySoftHint =>
-      'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.';
+  String get hybridHint =>
+      'يستعيد Anime4K الخطوط أولًا. إذا احتاج العرض إلى التكبير، يرفع CuNNy2 الدقة بعد ذلك. عند الدقة الأصلية تعمل استعادة الخطوط وحدها.';
+
+  @override
+  String get hybridStatusActive =>
+      'استعادة الخطوط بـ Anime4K والتكبير بـ CuNNy2 نشطان.';
+
+  @override
+  String get hybridStatusRestoreOnly =>
+      'استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.';
 
   @override
   String get cunnyDsStatusNative => 'CuNNy DS نشط بالدقة الأصلية، دون تكبير.';
@@ -1380,7 +1387,7 @@ class AppLocalizationsAr extends AppLocalizations {
   String get upscalingPreviewUnavailable => 'تعذّر تحميل صورة المقارنة.';
 
   @override
-  String get cunnyStatusInactive => 'CuNNy غير نشط لهذه اللقطة.';
+  String get cunnyStatusInactive => 'محرك التحسين غير نشط لهذه اللقطة.';
 
   @override
   String get cunnyStatusChecking => 'جارٍ التحقق من دعم المحرك…';
@@ -1393,10 +1400,10 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get cunnyStatusUnsupported =>
-      'لا يمكن تطبيق CuNNy على مسار العرض الحالي. يستمر التشغيل العادي.';
+      'مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.';
 
   @override
-  String get cunnyLicense => 'ترخيص CuNNy';
+  String get cunnyLicense => 'تراخيص النماذج';
 
   @override
   String get cunnyLicenseUnavailable => 'تعذّر فتح نص الترخيص.';

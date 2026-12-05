@@ -91,6 +91,20 @@ import Foundation
         let soft = "CuNNy-fast-SOFT.cny"
         precondition(sharp(nil,soft,26,18).eligible && sharp(nil,soft,26,18).sharpness.parameters == nil)
         precondition(!sharp(.light,soft,26,18).eligible && !sharp(.medium,soft,13,9,native:true).eligible)
+        for model in nvlShapes.keys {
+            var c = sharp(nil,model,26,18)
+            c.hybridRestore = true
+            precondition(c.eligible)
+            c.nativeResolutionDS = true
+            precondition(!c.eligible)
+            c.nativeResolutionDS = false; c.dsSharpness = .light
+            precondition(!c.eligible)
+        }
+        for model in [soft, ds] {
+            var c = sharp(nil,model,26,18)
+            c.hybridRestore = true
+            precondition(!c.eligible)
+        }
         for mode in CuNNyDsSharpness.allCases where mode != .original {
             precondition(nvlShapes.keys.allSatisfy { !sharp(mode,$0,26,18).eligible })
             precondition(sharp(mode,ds,13,9,native:true).eligible)

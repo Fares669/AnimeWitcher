@@ -13,6 +13,7 @@ private struct CuNNyMetalPreviewRequest: Decodable {
     let modelPath: String
     let nativeResolutionDS: Bool
     let dsSharpness: CuNNyDsSharpness
+    let hybridRestore: Bool?
 }
 
 private enum CuNNyMetalPreview {
@@ -112,7 +113,9 @@ private enum CuNNyMetalPreview {
         let scale = request.nativeResolutionDS ? 1 : 2
         let config = CuNNyMetalConfiguration(modelPath: modelURL.path, sourceWidth: w, sourceHeight: h,
             outputWidth: w * scale, outputHeight: h * scale, colorMatrix: "bt.709", videoRange: "full",
-            nativeResolutionDS: request.nativeResolutionDS, dsSharpness: request.dsSharpness)
+            nativeResolutionDS: request.nativeResolutionDS, dsSharpness: request.dsSharpness,
+            hybridRestore: request.hybridRestore)
+        guard config.eligible else { throw CuNNyError.unsupported }
         try checkFile(modelURL, bytes: 8...524288)
         let weights = try CuNNyWeights(Data(contentsOf: modelURL))
         let goldenURL = modelURL.deletingLastPathComponent().appendingPathComponent("goldens.json")
@@ -122,7 +125,8 @@ private enum CuNNyMetalPreview {
         // but allocate a separate, short-lived inference plan and pixel pool.
         let program = try CuNNyMetalRegistry.shared.program()
         try golden.verify(program: program, weights: weights, model: name,
-                          nativeResolutionDS: request.nativeResolutionDS, sharpness: request.dsSharpness)
+                          nativeResolutionDS: request.nativeResolutionDS, sharpness: request.dsSharpness,
+                          hybridRestore: request.hybridRestore == true)
         let runtime = try CuNNyMetalRuntime(program: program, weights: weights, configuration: config)
         let done = DispatchSemaphore(value: 0)
         let result = Result()

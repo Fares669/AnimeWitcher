@@ -152,6 +152,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     required CunnyDsSharpness sharpness,
   }) async {
     final ds = family == CunnyFamily.ds;
+    final hybrid = family == CunnyFamily.nvl;
+    assert(ds || hybrid, 'Retired CuNNy families cannot own playback.');
     final platform = player.platform;
     if (platform is! NativePlayer || currentState.useExoPlayer) {
       await _releaseCunny();
@@ -194,16 +196,19 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       displayHeight: params.dh,
       rotation: params.rotate,
       viewport: viewport,
-      ds: ds,
+      restoreAtSourceSize: ds || hybrid,
     );
-    final nativeSize = ds && target == src;
+    final nativeSize = target != null && target == src;
+    // At 1x Hybrid is exactly Restore S. The NVL quality is saved for the
+    // next enlargement; it does not identify a different source-size shader.
+    final activePreset = hybrid && nativeSize ? null : preset;
     final activeStatus = nativeSize
         ? CunnyPlaybackStatus.activeNativeSize
         : CunnyPlaybackStatus.active;
     final key = (
       params: params,
       target: target,
-      preset: preset,
+      preset: activePreset,
       family: family,
       sharpness: sharpness,
     );
@@ -226,7 +231,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         view == previous.surface &&
         previous.key.params == params &&
         previous.key.target == target &&
-        (previous.key.preset != preset ||
+        (previous.key.preset != activePreset ||
             previous.key.family != family ||
             previous.key.sharpness != sharpness)) {
       // A quality change at the same size only changes the shader slot. In
@@ -246,6 +251,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               preset: preset,
               family: family,
               nativeSize: nativeSize,
+              colorMatrix: params.colormatrix,
+              colorRange: params.colorlevels,
               sharpness: sharpness,
               isCurrent: live,
             ) &&
@@ -332,26 +339,40 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           _ => null,
         };
         if ((matrix != 'bt.601' && matrix != 'bt.709') || range == null) return;
-        final metal = CunnyMetalBridge.tryCreate();
-        if (metal == null) return;
         final handle = await platform.handle;
         if (!live() || handle <= 0) return;
-        final model = await resolveCunnyMetalModel(preset, family: family);
-        if (model == null || !live()) return;
-        lease.metal = metal;
         lease.handle = handle;
-        accepted = await metal.configure(
-          handle: handle,
-          modelPath: model,
-          sourceWidth: src.width,
-          sourceHeight: src.height,
-          outputWidth: target.width,
-          outputHeight: target.height,
-          matrix: matrix!,
-          range: range,
-          nativeResolutionDS: nativeSize,
-          sharpness: sharpness,
-        );
+        if (hybrid && nativeSize) {
+          final restore = HybridRestoreMetalBridge.tryCreate(handle);
+          if (restore == null) return;
+          final shader = await resolveHybridRestoreShader();
+          if (!live() || shader.isEmpty) return;
+          lease.metal = restore;
+          accepted = await restore.configure(
+            handle: handle,
+            shader: shader,
+            width: src.width,
+            height: src.height,
+          );
+        } else {
+          final metal = CunnyMetalBridge.tryCreate(hybridRestore: hybrid);
+          if (metal == null) return;
+          final model = await resolveCunnyMetalModel(preset, family: family);
+          if (model == null || !live()) return;
+          lease.metal = metal;
+          accepted = await metal.configure(
+            handle: handle,
+            modelPath: model,
+            sourceWidth: src.width,
+            sourceHeight: src.height,
+            outputWidth: target.width,
+            outputHeight: target.height,
+            matrix: matrix!,
+            range: range,
+            nativeResolutionDS: ds && nativeSize,
+            sharpness: sharpness,
+          );
+        }
       } else {
         // Android's entry point may rebind the Surface/seek; never use it on
         // live/non-seekable playback. Unsupported renderers stay unchanged.
@@ -361,7 +382,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
             return;
           if (!live()) return;
         }
-        // DS at source resolution writes the original luma grid; the renderer
+        // DS and Hybrid at source size restore the decoded grid; the renderer
         // presents it through the ordinary stock surface, including downscale.
         // Never rebind a live Android surface just to restore a 1:1 frame.
         if (!nativeSize) {
@@ -402,6 +423,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           preset: preset,
           family: family,
           nativeSize: nativeSize,
+          colorMatrix: params.colormatrix,
+          colorRange: params.colorlevels,
           sharpness: sharpness,
           isCurrent: live,
         );
@@ -426,7 +449,7 @@ class _CunnyLease {
   ({
     VideoParams params,
     CunnySize? target,
-    CunnyPreset preset,
+    CunnyPreset? preset,
     CunnyFamily family,
     CunnyDsSharpness sharpness,
   })
@@ -435,7 +458,7 @@ class _CunnyLease {
   bool retired = false;
   bool resized = false;
   int? handle;
-  CunnyMetalBridge? metal;
+  UpscalingMetalOwner? metal;
   CunnyMpvBackend? mpv;
 
   void disableNative() {

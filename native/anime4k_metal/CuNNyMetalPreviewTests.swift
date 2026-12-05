@@ -110,12 +110,13 @@ import Metal
                 outputHeight: 2 * golden.height, colorMatrix: "bt.709", videoRange: "full")
             precondition((try? surface.configure(live)) == true && animewitcherCuNNyStatus(key) == 1)
             let previous = surface.active
-            func invoke(input: URL, output: URL, model: String, native: Bool, sharpness: String) -> Int32 {
-                let request: [String: Any] = [
+            func invoke(input: URL, output: URL, model: String, native: Bool, sharpness: String, hybrid: Bool = false) -> Int32 {
+                var request: [String: Any] = [
                     "inputPath": input.path, "outputPath": output.path,
                     "modelPath": models.appendingPathComponent(model + ".cny").path,
                     "nativeResolutionDS": native, "dsSharpness": sharpness,
                 ]
+                if hybrid { request["hybridRestore"] = true }
                 let json = String(decoding: try! JSONSerialization.data(withJSONObject: request), as: UTF8.self)
                 return json.withCString { animewitcherCuNNyPreview($0) }
             }
@@ -139,6 +140,10 @@ import Metal
             let rejected = tmp.appendingPathComponent("rejected.png")
             for nvl in nvlModels {
                 let out = tmp.appendingPathComponent(nvl + ".png")
+                let combined = tmp.appendingPathComponent("Hybrid-" + nvl + ".png")
+                precondition(invoke(input:rgbPng, output:combined, model:nvl, native:false, sharpness:"original", hybrid:true) == 1)
+                _ = compare(combined, width:golden.width*2, height:golden.height*2,
+                            expected:CuNNyMetalHybridTables.reference(nvl)!, space:space)
                 let rgbExpected = golden.rgbExpected?[nvl]
                 let source = rgbExpected == nil ? png : rgbPng
                 let expected = rgbExpected ?? golden.expected[nvl]!
@@ -148,6 +153,7 @@ import Metal
                 precondition(invoke(input:source, output:rejected, model:nvl, native:true, sharpness:"original") == 0)
                 precondition(invoke(input:source, output:rejected, model:nvl, native:false, sharpness:"strong") == 0)
             }
+            precondition(invoke(input: png, output: rejected, model: ds, native: false, sharpness: "original", hybrid: true) == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: true, sharpness: "original") == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: false, sharpness: "light") == 0)
             precondition(invoke(input: png, output: rejected, model: ds, native: false, sharpness: "invalid") == 0)
@@ -158,6 +164,6 @@ import Metal
             precondition(surface.active === previous)
         }
         precondition(done.wait(timeout: .now() + 100) == .success)
-        print("PASS one-shot CuNNy Metal PNG vs FP32: all 5 NVL 2x grades, SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
+        print("PASS one-shot CuNNy Metal PNG vs FP32: all 5 Hybrid and plain NVL 2x grades, SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
     }
 }

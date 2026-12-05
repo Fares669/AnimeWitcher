@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/data/cunny_model_assets.dart';
+import 'package:animewitcher/features/player/data/hybrid_mpv_shader.dart';
+import 'package:animewitcher/features/player/data/upscaling_preview_mpv.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:flutter/services.dart';
@@ -61,15 +63,16 @@ void main() {
       );
       final malformed = await renderer.render(
         UpscalingPreviewRequest(
-          engine: UpscalingEngine.cunny,
+          engine: UpscalingEngine.hybrid,
           sourceImageBytes: Uint8List.fromList([0, 1, 2, 3]),
         ),
       );
       final impossible = await renderer.render(
         UpscalingPreviewRequest(
-          engine: UpscalingEngine.cunny,
+          engine: UpscalingEngine.hybrid,
           sourceImageBytes: _image(32, 24),
           nativeSize: true,
+          sharpness: CunnyDsSharpness.light,
         ),
       );
       final unsupported =
@@ -78,7 +81,7 @@ void main() {
             mpvLibrary: () => throw StateError('unavailable'),
           ).render(
             UpscalingPreviewRequest(
-              engine: UpscalingEngine.cunny,
+              engine: UpscalingEngine.hybrid,
               sourceImageBytes: _image(32, 24),
             ),
           );
@@ -163,6 +166,99 @@ void main() {
     },
     skip: !Platform.isLinux,
   );
+
+  test('Hybrid 1× never reads NVL; 2× proves Restore then the chosen NVL on the same input', () async {
+    final bundle = _AssetProbe();
+    final hybrid = HybridShaderAssets(
+      bundle: bundle,
+      cache: () async => models,
+    );
+    final original = _image(45, 37);
+    final calls =
+        <({int width, int height, String glsl, Set<String> passes})>[];
+    final renderer = DefaultUpscalingPreviewRenderer(
+      tempRoot: scratch,
+      hybridAssets: hybrid,
+      mpvLibrary: () => 'fake-mpv',
+      mpvRenderer:
+          ({
+            required libraryPath,
+            required inputPath,
+            required shaderChain,
+            required width,
+            required height,
+            required requiredPasses,
+          }) async {
+            calls.add((
+              width: width,
+              height: height,
+              glsl: await File(shaderChain).readAsString(),
+              passes: requiredPasses,
+            ));
+            return _image(width, height, offset: 7);
+          },
+    );
+    Future<UpscalingPreviewResult> run(bool native, CunnyPreset preset) =>
+        renderer.render(
+          UpscalingPreviewRequest(
+            engine: UpscalingEngine.hybrid,
+            nativeSize: native,
+            cunnyPreset: preset,
+            sourceImageBytes: original,
+          ),
+        );
+    final source = await run(true, CunnyPreset.ultraQuality);
+    expect(source.unavailableReason, isNull);
+    expect(bundle.reads, [hybridRestoreAsset]); // Not even an NVL manifest.
+    final first = calls.single;
+    expect((first.width, first.height), (45, 37));
+    expect(first.passes, {
+      for (final i in [1, 2, 3, 4]) 'AWHybrid-RestoreS-$i-Only',
+    });
+    expect(first.glsl, isNot(contains('//!COMPUTE')));
+    expect(source.originalPng, original);
+    for (final (tier, stem) in [
+      (CunnyPreset.performance, 'faster'),
+      (CunnyPreset.ultraQuality, '4x16'),
+    ]) {
+      bundle.reads.clear();
+      final scaled = await run(false, tier);
+      expect(scaled.unavailableReason, isNull);
+      final expectedNvl = 'CuNNy-$stem-NVL';
+      expect(bundle.reads.where((e) => e.contains('/float/')), hasLength(1));
+      expect(
+        bundle.reads.singleWhere((e) => e.contains('/float/')),
+        contains('$stem-NVL.glsl'),
+      );
+      final last = calls.last;
+      expect((last.width, last.height), (90, 74));
+      expect(
+        last.passes,
+        containsAll([for (var i = 1; i <= 4; i++) 'AWHybrid-RestoreS-$i']),
+      );
+      expect(
+        last.passes.where((e) => e.startsWith(expectedNvl)),
+        hasLength(tier == CunnyPreset.performance ? 4 : 6),
+      );
+      expect(
+        last.glsl.indexOf('//!DESC AWHybrid-RestoreS-4'),
+        lessThan(last.glsl.indexOf('//!DESC $expectedNvl')),
+      );
+      expect(last.glsl, isNot(contains('//!HOOK LUMA')));
+      if (tier == CunnyPreset.performance) {
+        expect(last.glsl, contains('vec3(0.299, 0.587, 0.114)'));
+      }
+    }
+    bundle.denyNvl = true;
+    final failed = await run(false, CunnyPreset.performance);
+    expect(failed.unavailableReason, UpscalingPreviewUnavailable.failed);
+    expect(failed.enhancedPng, isNull);
+    expect(
+      calls,
+      hasLength(3),
+    ); // No restore-only picture mislabeled as Hybrid 2×.
+    expect(scratch.listSync(), isEmpty);
+  }, skip: !Platform.isLinux);
 
   test('matches the original extent and rejects black, wrong-sized and fake output', () async {
     var attempt = 0;
@@ -331,8 +427,74 @@ void main() {
   // The highest NVL tier can finish its first draw after the polling deadline;
   // the preview must still complete the already-proven held-frame readback.
   final realMpv = Platform.environment['ANIMEWITCHER_TEST_PREVIEW_MPV'];
+  test('private Y4M preview round trips BT.601 full-range color without a guessed matrix', () async {
+    const colors = [
+      [212, 41, 28],
+      [24, 164, 42],
+      [58, 46, 201],
+      [24, 24, 24],
+      [220, 220, 220],
+    ];
+    final source = img.Image(width: 50, height: 20, numChannels: 3);
+    for (final pixel in source) {
+      final rgb = colors[pixel.x ~/ 10];
+      pixel.setRgb(rgb[0], rgb[1], rgb[2]);
+    }
+    final identity = File(p.join(root.path, 'preview-color-control.glsl'));
+    await identity.writeAsString(
+      '//!DESC PreviewColorControl\n//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return HOOKED_tex(HOOKED_pos); }\n',
+    );
+    Uint8List? measured;
+    final renderer = DefaultUpscalingPreviewRenderer(
+      tempRoot: scratch,
+      hybridAssets: HybridShaderAssets(cache: () async => models),
+      mpvLibrary: () => realMpv!,
+      mpvRenderer:
+          ({
+            required libraryPath,
+            required inputPath,
+            required shaderChain,
+            required width,
+            required height,
+            required requiredPasses,
+          }) async {
+            measured = await renderUpscalingMpvPreview(
+              libraryPath: libraryPath,
+              inputPath: inputPath,
+              shaderChain: identity.path,
+              width: width,
+              height: height,
+              requiredPasses: const {'PreviewColorControl'},
+            );
+            return null;
+          },
+    );
+    await renderer.render(
+      UpscalingPreviewRequest(
+        engine: UpscalingEngine.hybrid,
+        nativeSize: true,
+        sourceImageBytes: img.encodePng(source),
+      ),
+    );
+    expect(measured, isNotNull);
+    final decoded = img.decodePng(measured!)!;
+    for (var i = 0; i < colors.length; i++) {
+      final c = decoded.getPixel(i * 10 + 5, 10);
+      for (final (actual, expected) in [
+        (c.r, colors[i][0]),
+        (c.g, colors[i][1]),
+        (c.b, colors[i][2]),
+      ]) {
+        expect(
+          (actual - expected).abs(),
+          lessThanOrEqualTo(2),
+          reason: 'swatch $i',
+        );
+      }
+    }
+  }, skip: realMpv == null || !Platform.isLinux);
   test(
-    'real EGL readback: Anime4K, SOFT, five CuNNy2 presets, and 1x/2x DS at all sharpness levels',
+    'real EGL readback: Anime4K, 1× Restore, five Hybrid 2× tiers, and 1×/2× DS sharpness',
     () async {
       final asset = await rootBundle.load('assets/images/anime4k_sample.jpg');
       final input = asset.buffer.asUint8List(
@@ -350,13 +512,14 @@ void main() {
         models: CunnyModelAssets(cache: () async => models),
         tempRoot: scratch,
         mpvLibrary: () => realMpv!,
+        hybridAssets: HybridShaderAssets(cache: () async => models),
         bundledAnime4kDirectory: () async => anime.directory,
       );
       final cases = [
         (UpscalingEngine.anime4k, false, CunnyDsSharpness.original, null),
-        (UpscalingEngine.cunny, false, CunnyDsSharpness.original, null),
+        (UpscalingEngine.hybrid, true, CunnyDsSharpness.original, null),
         for (final preset in CunnyPreset.values)
-          (UpscalingEngine.cunny2, false, CunnyDsSharpness.original, preset),
+          (UpscalingEngine.hybrid, false, CunnyDsSharpness.original, preset),
         for (final native in [false, true])
           for (final sharpness in CunnyDsSharpness.values)
             (UpscalingEngine.cunnyDs, native, sharpness, null),
@@ -436,4 +599,17 @@ Uint8List _image(int width, int height, {int offset = 0}) {
     );
   }
   return img.encodePng(image, level: 2);
+}
+
+// Record production asset reads without replacing the shader bytes.
+final class _AssetProbe extends CachingAssetBundle {
+  final reads = <String>[];
+  bool denyNvl = false;
+
+  @override
+  Future<ByteData> load(String key) async {
+    reads.add(key);
+    if (denyNvl && key.contains('/nvl/')) throw StateError('missing NVL');
+    return rootBundle.load(key);
+  }
 }

@@ -44,3 +44,15 @@ Dir.mktmpdir('cunny-patch') do |copy|
     puts "PASS #{platform}: real locked source; render ownership, output and idempotence"
   end
 end
+
+# Both Flutter capabilities must remain exported from the final Apple binary;
+# older libraries must not be mistaken for a Hybrid implementation.
+config = Struct.new(:build_settings).new({})
+target = Struct.new(:name, :build_configurations).new('media_kit_video', [config])
+2.times { retain_cunny_metal_symbols(target) }
+flags = config.build_settings.fetch('OTHER_LDFLAGS')
+%w[hybrid_version hybrid_surface].each do |suffix|
+  flag = "-Wl,-u,_animewitcher_cunny_metal_#{suffix}"
+  raise "missing or duplicated #{flag}" unless flags.count(flag) == 1
+end
+puts 'PASS Hybrid capability/linker symbol retention'

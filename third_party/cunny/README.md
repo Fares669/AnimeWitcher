@@ -1,12 +1,16 @@
 # CuNNy model sources, notices and reproduction
 
-AnimeWitcher uses the **pre-exported SOFT and DS shaders** and **reproducibly exported CuNNy2 4×16 NVL shader** by funnyplanter from
+AnimeWitcher ships the **pre-exported DS shaders** and **five reproducibly
+exported CuNNy2 NVL checkpoints** by funnyplanter from
 [CuNNy, pinned at 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437).
-There is no remote model download at runtime, external inference service,
-PyTorch dependency in the player, or deserialization of an upstream pickle in the app.
-The complete tensor values used at inference are readable in
-the original, licensed shader sources for [SOFT](../../assets/cunny/soft/float),
-[DS](../../assets/cunny/ds/float) and [NVL](../../assets/cunny/nvl/float).
+Players can choose **CuNNy DS** or **Hybrid**; **CuNNy SOFT** and standalone
+**CuNNy2** are no longer playback engines. The [SOFT reference
+exports](../../assets/cunny/soft/float) are retained for offline reproduction
+but their shaders and Metal weights are excluded from the Flutter app bundle.
+The complete tensor values used at inference are readable in the original,
+licensed [DS](../../assets/cunny/ds/float) and [NVL](../../assets/cunny/nvl/float)
+shaders. No model is downloaded at runtime. There is no inference service,
+PyTorch dependency in the player, or upstream pickle deserialization in the app.
 No training data, checkpoint from another family, or weights reconstructed from
 screenshots are used.
 
@@ -23,11 +27,31 @@ and [training architecture](https://github.com/funnyplanter/CuNNy/blob/906031bb0
 explain the topology. The exporter is used only for the separate NVL family, not to rebuild the pre-exported SOFT/DS sources. The upstream B-series benchmark weights under `results/` are yet
 another family. Its published rankings are not benchmarks of this application.
 
-### CuNNy2 NVL quality levels
+### Hybrid: Anime4K Restore CNN S → CuNNy2 NVL
+
+Hybrid first runs the unmodified weights of [Anime4K Restore CNN S](../../assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl)
+at source resolution. This standalone restorer comes from the same
+[v4.0.1 release](https://github.com/bloc97/Anime4K/releases/tag/v4.0.1) as the pinned
+Anime4K bundle and retains its MIT notice. It does **not** run the full
+Anime4K mode or its upscaler a second time.
+
+* When fitted video dimensions are >1.3× the source on **both** axes,
+  the selected NVL checkpoint upscales the **restored** samples. The GPU
+  subsequently fits this 2× result to the actual output rectangle.
+* At or below that threshold only Restore S runs. No NVL weights or neural
+  2× target are needed for native-size line restoration. DS is independent
+  and retains its own sharpening and quality controls.
+* The on-demand comparison processes the same sample at 1× (Restore only)
+  or 2× (Restore then NVL). The original pane receives no neural filter.
+  Portable preview requires evidence for every stage before accepting a
+  result. Apple’s 2× preview requires the explicit Hybrid ABI and fails
+  closed rather than displaying a standalone NVL result from an old plugin.
+
+### NVL quality levels inside Hybrid
 
 The **CuNNy2** label follows [Magpie’s naming for the retrained family](https://github.com/Blinue/Magpie/pull/1147).
 The five positions use different original checkpoints, not intensity settings
-on the same model. Settings store the NVL choice independently of SOFT and DS.
+on the same model. Settings retain the NVL choice independently of DS.
 
 | Preset | NVL model | Neural input | Compute passes | Convolution MACs/source pixel |
 |---|---|---|---:|---:|
@@ -37,12 +61,16 @@ on the same model. Settings store the NVL choice independently of SOFT and DS.
 | Quality | 4×12 | RGB | 6 | 6,804 |
 | Ultra Quality | 4×16 | RGB | 6 | 11,376 |
 
-Ultra Quality is the previously shipped CuNNy2 checkpoint and remains the
-default quality **for users who select CuNNy2**. The app does not select
-CuNNy2 automatically. No performance number here is a wall-clock, GPU,
-battery or physical-device measurement.
+The table counts **only the NVL stage** (add the four Restore S shader passes
+for scaling). Ultra Performance is the conservative initial tier when newly
+opting into Hybrid; saved tiers are migrated instead of overwritten.
+No architecture count here is a wall-clock, GPU, battery or physical-device
+measurement.
 
-The three smaller checkpoints use LUMA hooks and leave chroma to the host.
+Upstream's three smaller checkpoints use LUMA hooks. In Hybrid, computing
+those before MAIN would bypass the restore. The portable adapter therefore
+evaluates their luma input from restored MAIN in the source matrix/range and
+applies the reconstructed residual to that restored base, preserving chroma.
 The six MAIN passes in 4×12 and 4×16 operate on nonlinear RGB values after
 host luma/chroma reconstruction. Four hidden convolution passes work on 12
 or 16 features per pixel. The last convolution emits twelve residuals
@@ -90,11 +118,12 @@ begin at the numbered models. HLSL/Magpie is not redistributed.
 
 ## What is shipped and how to verify it
 
-`assets/cunny/models.json` lists the shipped original shader/weight assets and
-SHA-256 of their exact bytes. The two five-preset columns, ordered from
-Ultra Performance to Ultra Quality, load independent trained weights:
+`assets/cunny/models.json` records SHA-256 values for the active assets **and**
+developer-only reference assets. The table below lists DS models shipped in
+the app alongside SOFT reference counterparts; the NVL checkpoints used by
+Hybrid are in the table above.
 
-| Preset | SOFT | DS |
+| Preset | SOFT (source-only) | DS (shipped) |
 |---|---|---|
 | Ultra Performance | veryfast | faster |
 | Performance | faster | fast |
@@ -102,8 +131,9 @@ Ultra Performance to Ultra Quality, load independent trained weights:
 | Quality | 4x12 | 4x12 |
 | Ultra Quality | 4x16 | 4x16 |
 
-CuNNy2 is a separate fixed 4×16 NVL choice, not five differently labeled copies of a model.
-The native derivatives and small numerical reference fixtures are included.
+The app includes native derivatives for DS and the five NVL checkpoints and
+a shared numerical reference fixture. The extra scalar fixtures for SOFT
+contain expected test pixels, not independently runnable models.
 There is no veryfast-DS mpv export at this revision. 4x32 and quantized Q
 weights are **not** payload dependencies: they can be independently evaluated
 from the pinned upstream tree. In

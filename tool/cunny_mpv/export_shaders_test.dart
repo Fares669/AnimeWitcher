@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:animewitcher/features/player/data/cunny_model_assets.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -15,7 +16,10 @@ void main() {
     expect(dir.existsSync(), isTrue);
     expect(dir.listSync(), isEmpty);
     final cache = await dir.createTemp('assets-');
-    final assets = CunnyModelAssets(cache: () async => cache);
+    final assets = CunnyModelAssets(
+      bundle: _ParityBundle(),
+      cache: () async => cache,
+    );
     for (final (name, family, nativeSize) in [
       ('soft', CunnyFamily.soft, false),
       ('ds', CunnyFamily.ds, false),
@@ -43,4 +47,15 @@ void main() {
       }
     }
   }, skip: destination.isEmpty);
+}
+
+// Retired SOFT shaders remain in the source checkout for offline numerical
+// regression checks; they are not installed as Flutter assets. All active
+// families must still resolve through the real packaged asset bundle.
+class _ParityBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async =>
+      key.startsWith('assets/cunny/soft/float/')
+      ? ByteData.sublistView(await File(key).readAsBytes())
+      : rootBundle.load(key);
 }

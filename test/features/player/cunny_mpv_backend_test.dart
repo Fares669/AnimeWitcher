@@ -6,6 +6,7 @@ import 'package:animewitcher/features/player/data/cunny_model_profiles.dart';
 import 'package:animewitcher/features/player/data/cunny_mpv_backend.dart';
 import 'package:animewitcher/features/player/data/cunny_pass_evidence.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
+import 'package:animewitcher/features/player/data/hybrid_mpv_shader.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -60,6 +61,18 @@ class _Mpv {
     return '/tmp/${nativeSize ? 'native' : 'upscale'}/${cunnyAssetStem(family, p)}.glsl';
   }
 
+  Future<String> hybridAsset(
+    CunnyPreset p, {
+    required bool legacyGl,
+    required bool nativeSize,
+    String? colorMatrix,
+    String? colorRange,
+  }) async {
+    return nativeSize
+        ? '/tmp/Hybrid-RestoreS.glsl'
+        : '/tmp/Hybrid-${cunnyAssetStem(CunnyFamily.nvl, p)}.glsl';
+  }
+
   String evidence(
     CunnyPreset p, {
     int last = 34,
@@ -84,6 +97,154 @@ class _Mpv {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const preset = CunnyPreset.performance;
+
+  test('Hybrid 1x verifies Restore S, loads no weights and repairs competing caches', () async {
+    final temp = await Directory.systemTemp.createTemp('hybrid-offline-');
+    addTearDown(() => temp.delete(recursive: true));
+    final bundle = _Bundle();
+    final assets = HybridShaderAssets(bundle: bundle, cache: () async => temp);
+    expect(bundle.reads, isEmpty);
+    final raw = File(await assets.restore());
+    expect(
+      await raw.readAsBytes(),
+      await File(hybridRestoreAsset).readAsBytes(),
+    );
+    final native = await Future.wait([
+      for (final p in CunnyPreset.values)
+        assets.shader(p, legacyGl: true, nativeSize: true),
+    ]);
+    expect(native.toSet(), hasLength(1));
+    expect(bundle.reads.toSet(), {hybridRestoreAsset});
+    final file = File(native.first);
+    final source = await file.readAsString();
+    expect(source, isNot(contains('//!COMPUTE')));
+    expect(source, isNot(contains(' : out-shuffle')));
+    expect(source, contains('Permission is hereby granted'));
+    expect(
+      RegExp(
+        r'^//!DESC (.+)$',
+        multiLine: true,
+      ).allMatches(source).map((m) => m[1]),
+      orderedEquals(hybridRequiredPasses(preset, nativeSize: true)),
+    );
+    await file.writeAsString('corrupted');
+    await Future.wait(
+      List.generate(
+        4,
+        (_) => assets.shader(preset, legacyGl: false, nativeSize: true),
+      ),
+    );
+    expect(await file.readAsString(), source);
+    await raw.writeAsString('corrupted');
+    await assets.restore();
+    expect(
+      await raw.readAsBytes(),
+      await File(hybridRestoreAsset).readAsBytes(),
+    );
+    bundle.corrupt = hybridRestoreAsset;
+    await expectLater(assets.restore(), throwsFormatException);
+    await expectLater(
+      assets.shader(preset, legacyGl: true, nativeSize: true),
+      throwsFormatException,
+    );
+  });
+
+  test('post-Restore NVL keeps all stages, guards, weights and exact full/limited-color contracts', () async {
+    final temp = await Directory.systemTemp.createTemp('hybrid-chain-');
+    addTearDown(() => temp.delete(recursive: true));
+    final assets = HybridShaderAssets(
+      bundle: _Bundle(),
+      cache: () async => temp,
+    );
+    final restore = await File(hybridRestoreAsset).readAsString();
+    final weights = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
+    for (final p in CunnyPreset.values) {
+      final original = await File(
+        'assets/cunny/nvl/float/${cunnyAssetStem(CunnyFamily.nvl, p)}.glsl',
+      ).readAsString();
+      final paths = <String>{};
+      for (final matrix in ['bt.601', 'bt.709']) {
+        for (final range in ['full', 'limited']) {
+          final path = await assets.shader(
+            p,
+            legacyGl: true,
+            nativeSize: false,
+            colorMatrix: matrix,
+            colorRange: range,
+          );
+          paths.add(path);
+          final chain = await File(path).readAsString();
+          expect(
+            RegExp(
+              r'^//!DESC (.+)$',
+              multiLine: true,
+            ).allMatches(chain).map((m) => m[1]),
+            orderedEquals(hybridRequiredPasses(p, nativeSize: false)),
+          );
+          expect(chain, contains('GNU Lesser General'));
+          expect(chain, isNot(contains('//!HOOK LUMA')));
+          final guard =
+              '//!WHEN OUTPUT.w MAIN.w / 1.3 > OUTPUT.h MAIN.h / 1.3 > *';
+          expect(
+            guard.allMatches(chain),
+            hasLength(cunny2UpstreamPasses(p).length),
+          );
+          expect(
+            weights.allMatches(chain).map((m) => m[0]),
+            orderedEquals(weights.allMatches(original).map((m) => m[0])),
+          );
+          if (hybridUsesLuma(p)) {
+            expect(
+              chain,
+              contains(
+                matrix == 'bt.601'
+                    ? 'vec3(0.299, 0.587, 0.114)'
+                    : 'vec3(0.2126, 0.7152, 0.0722)',
+              ),
+            );
+            expect(chain.contains('16.0 / 255.0'), range == 'limited');
+            expect(chain.contains('219.0 / 255.0'), range == 'limited');
+            // No intermediate RGB/luma conversion passes or 2x luma texture.
+            expect('//!COMPUTE '.allMatches(chain), hasLength(4));
+            expect(chain, contains('vec3(float(r0.w)'));
+            expect(
+              () => buildHybridShaderSource(
+                restore,
+                preset: p,
+                nvl: original,
+                colorMatrix: 'unknown',
+                colorRange: range,
+              ),
+              throwsFormatException,
+            );
+            expect(
+              () => buildHybridShaderSource(
+                restore,
+                preset: p,
+                nvl: original,
+                colorMatrix: matrix,
+                colorRange: 'unknown',
+              ),
+              throwsFormatException,
+            );
+          } else {
+            expect(chain, endsWith(cunnyLegacyGlSource(original)));
+          }
+        }
+      }
+      expect(paths, hasLength(hybridUsesLuma(p) ? 4 : 1));
+      expect(
+        () => buildHybridShaderSource(
+          restore,
+          preset: p,
+          nvl: original.replaceFirst('1.3 >', '1.2 >'),
+          colorMatrix: 'bt.601',
+          colorRange: 'full',
+        ),
+        throwsFormatException,
+      );
+    }
+  });
 
   test('never infer compute or DP4A from OS, gpu-api or requested context', () {
     for (final vo in ['null', 'mediacodec_embed', 'xv', 'metal', '']) {
@@ -380,11 +541,11 @@ void main() {
     expect(witness.accepted, isFalse);
   });
 
-  test('NVL admits only the six measured RGB passes, never old luma or malformed stages', () async {
+  test('Hybrid requires both complete networks in order and distinct native-only proof', () async {
     const nvl = CunnyFamily.nvl;
     const nvlPreset = CunnyPreset.ultraQuality;
     final labels = cunnyRequiredPasses(nvlPreset, family: nvl);
-    expect(labels, hasLength(6));
+    expect(labels, hasLength(10));
     expect(
       labels,
       containsAll([
@@ -401,6 +562,7 @@ void main() {
     final mpv = _Mpv();
     final backend = CunnyMpvBackend(
       shader: mpv.asset,
+      hybridShader: mpv.hybridAsset,
       admissionWindow: const Duration(milliseconds: 5),
     );
     Future<bool> apply({bool native = false}) => backend.apply(
@@ -416,6 +578,10 @@ void main() {
       metrics(cunnyRequiredPasses(CunnyPreset.quality, family: nvl)),
       metrics(cunnyRequiredPasses(CunnyPreset.balanced, family: nvl)),
       metrics(labels.skip(1)),
+      metrics(cunny2UpstreamPasses(nvlPreset)),
+      metrics(labels.take(4)),
+      metrics([...labels.skip(4), ...labels.take(4)]),
+      metrics([...labels].reversed),
       metrics(labels).replaceFirst('(16x12)', '(16x4)'),
       metrics(labels).replaceFirst('conv1 ', 'conv10 '),
     ]) {
@@ -426,9 +592,11 @@ void main() {
     mpv.telemetry = metrics(labels);
     expect(await apply(), isTrue);
     expect(mpv.writes.last, contains('CuNNy2-4x16-NVL'));
-    final count = mpv.writes.length;
     expect(await apply(native: true), isFalse);
-    expect(mpv.writes.length, count);
+    expect(mpv.writes.last, isEmpty);
+    mpv.telemetry = metrics(hybridRequiredPasses(nvlPreset, nativeSize: true));
+    expect(await apply(native: true), isTrue);
+    expect(mpv.writes.last, contains('Hybrid-RestoreS.glsl'));
     final trace = CunnyTraceEvidence(labels);
     for (final name in labels) {
       trace.record(
@@ -487,7 +655,7 @@ void main() {
             r'^//!DESC (.+)$',
             multiLine: true,
           ).allMatches(fp32).map((m) => m[1]),
-          orderedEquals(cunnyRequiredPasses(nvlPreset, family: family)),
+          orderedEquals(cunny2UpstreamPasses(nvlPreset)),
         );
         expect(
           (rgb
@@ -539,6 +707,7 @@ void main() {
         final mpv = _Mpv();
         final backend = CunnyMpvBackend(
           shader: mpv.asset,
+          hybridShader: mpv.hybridAsset,
           admissionWindow: const Duration(milliseconds: 3),
         );
         final other = nvlPreset == CunnyPreset.ultraQuality

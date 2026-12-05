@@ -17,7 +17,7 @@ const _defaultPreview = UpscalingComparisonDialog(
   initialEngine: UpscalingEngine.off,
   anime4kMode: Anime4kMode.off,
   anime4kQuality: Anime4kQuality.m,
-  softPreset: CunnyPreset.balanced,
+  nvlPreset: CunnyPreset.balanced,
   dsPreset: CunnyPreset.quality,
 );
 
@@ -123,11 +123,11 @@ void main() {
       expect(renderer.calls.last.request.anime4kMode, Anime4kMode.bb);
       expect(renderer.calls.last.request.anime4kQuality, Anime4kQuality.ul);
 
-      await pick(tester, 'engine-cunny');
+      await pick(tester, 'engine-hybrid');
       await pick(tester, 'preset-ultraPerformance');
       await ready(tester);
       expect(renderer.calls, hasLength(3));
-      expect(renderer.calls.last.request.engine, UpscalingEngine.cunny);
+      expect(renderer.calls.last.request.engine, UpscalingEngine.hybrid);
       expect(
         renderer.calls.last.request.cunnyPreset,
         CunnyPreset.ultraPerformance,
@@ -168,33 +168,40 @@ void main() {
         isTrue,
       );
 
-      await pick(tester, 'engine-cunny');
-      await ready(tester, width: 64);
-      expect(
-        renderer.calls,
-        hasLength(4),
-        reason: 'revisits calibrated SOFT from bounded session cache',
-      );
-      expect(key('sharpness-veryStrong'), findsNothing);
-      expect(key('1x'), findsNothing);
-      await pick(tester, 'engine-cunnyDs');
+      await pick(tester, 'engine-hybrid');
       await ready(tester, width: 32);
-      expect(
-        renderer.calls,
-        hasLength(4),
-        reason: 'revisits native DS at its exact strength',
-      );
+      expect(renderer.calls, hasLength(5));
+      expect(renderer.calls.last.request.nativeSize, isTrue);
+      expect(find.text('Anime4K Restore CNN S'), findsOneWidget);
+      expect(key('sharpness-veryStrong'), findsNothing);
+      expect(key('preset-ultraPerformance'), findsNothing);
+      // All families keep the same framing; 2× reuses the previously tested pair.
       await pick(tester, '2x');
       await ready(tester, width: 64);
       expect(renderer.calls, hasLength(5));
+      expect(
+        find.text('Anime4K Restore CNN S → CuNNy2 veryfast NVL'),
+        findsOneWidget,
+      );
+      await pick(tester, 'engine-cunnyDs');
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(6));
       expect(renderer.calls.last.request.nativeSize, isFalse);
       expect(
         renderer.calls.last.request.sharpness,
         CunnyDsSharpness.veryStrong,
       );
+      await pick(tester, '1x');
+      await ready(tester, width: 32);
+      expect(
+        renderer.calls,
+        hasLength(6),
+        reason: 'cached native DS at its exact strength',
+      );
+      await pick(tester, '2x');
       await pick(tester, 'sharpness-original');
       await ready(tester, width: 64);
-      expect(renderer.calls, hasLength(6));
+      expect(renderer.calls, hasLength(7));
       expect(renderer.calls.last.request.engine, UpscalingEngine.cunnyDs);
       expect(renderer.calls.last.request.sharpness, CunnyDsSharpness.original);
       expect(tester.takeException(), isNull);
@@ -202,7 +209,7 @@ void main() {
   );
 
   testWidgets(
-    'CuNNy2 comparison keeps separate presets and reuses exact cached pairs',
+    'Hybrid and DS share comparison size but never sharpness or model presets',
     (tester) async {
       final renderer = _Renderer();
       await tester.pumpWidget(
@@ -212,7 +219,6 @@ void main() {
             initialEngine: UpscalingEngine.cunnyDs,
             anime4kMode: Anime4kMode.a,
             anime4kQuality: Anime4kQuality.s,
-            softPreset: CunnyPreset.performance,
             dsPreset: CunnyPreset.balanced,
             nvlPreset: CunnyPreset.quality,
             dsSharpness: CunnyDsSharpness.veryStrong,
@@ -221,10 +227,14 @@ void main() {
         ),
       );
       await ready(tester, width: 32);
-      await pick(tester, 'engine-cunny2');
+      await pick(tester, 'engine-hybrid');
+      await ready(tester, width: 32);
+      expect(renderer.calls.last.request.nativeSize, isTrue);
+      expect(key('preset-quality'), findsNothing);
+      await pick(tester, '2x');
       await ready(tester, width: 64);
       final req = renderer.calls.last.request;
-      expect(req.engine, UpscalingEngine.cunny2);
+      expect(req.engine, UpscalingEngine.hybrid);
       expect(req.nativeSize, isFalse);
       expect(req.sharpness, CunnyDsSharpness.original);
       expect(req.cunnyPreset, CunnyPreset.quality);
@@ -243,13 +253,58 @@ void main() {
       );
       await pick(tester, 'preset-quality');
       await ready(tester, width: 64);
-      expect(key('1x'), findsNothing);
+      await pick(tester, '1x');
+      await ready(tester, width: 32);
       await pick(tester, 'engine-cunnyDs');
       await ready(tester, width: 32);
-      await pick(tester, 'engine-cunny2');
+      await pick(tester, 'engine-hybrid');
+      await ready(tester, width: 32);
+      await pick(tester, '2x');
       await ready(tester, width: 64);
-      expect(renderer.calls, hasLength(4));
+      expect(renderer.calls, hasLength(5));
       expect(tester.widget<ChoiceChip>(key('preset-quality')).selected, isTrue);
+    },
+  );
+
+  testWidgets(
+    'native Hybrid cache ignores the NVL tier, DS sharpness and Anime4K modes',
+    (tester) async {
+      final renderer = _Renderer();
+      Widget build(
+        CunnyPreset tier,
+        CunnyDsSharpness strength,
+        Anime4kMode mode,
+      ) => host(
+        renderer,
+        UpscalingComparisonDialog(
+          initialEngine: UpscalingEngine.hybrid,
+          initialNativeSize: true,
+          anime4kMode: mode,
+          anime4kQuality: Anime4kQuality.s,
+          nvlPreset: tier,
+          dsPreset: CunnyPreset.quality,
+          dsSharpness: strength,
+        ),
+      );
+      await tester.pumpWidget(
+        build(CunnyPreset.balanced, CunnyDsSharpness.strong, Anime4kMode.b),
+      );
+      await ready(tester, width: 32);
+      expect(find.text('Anime4K Restore CNN S'), findsOneWidget);
+      await tester.pumpWidget(
+        build(CunnyPreset.performance, CunnyDsSharpness.light, Anime4kMode.c),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(renderer.calls, hasLength(1));
+      expect(key('preset-performance'), findsNothing);
+      await pick(tester, '2x');
+      await ready(tester, width: 64);
+      expect(renderer.calls, hasLength(2));
+      expect(renderer.calls.last.request.cunnyPreset, CunnyPreset.performance);
+      expect(
+        find.text('Anime4K Restore CNN S → CuNNy2 faster NVL'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -267,7 +322,7 @@ void main() {
       await waitForCalls(tester, renderer, 1);
       expect(renderer.calls.first.cancelled(), isFalse);
 
-      await pick(tester, 'engine-cunny');
+      await pick(tester, 'engine-hybrid');
       await tester.pump(const Duration(milliseconds: 160));
       expect(
         renderer.calls,
@@ -281,7 +336,7 @@ void main() {
       expect(key('state-loading'), findsOneWidget);
       expect(key('divider'), findsNothing);
       final active = renderer.calls[1];
-      expect(active.request.engine, UpscalingEngine.cunny);
+      expect(active.request.engine, UpscalingEngine.hybrid);
       jobs[1].complete(pair(active.request));
       await ready(tester);
       await pick(tester, 'engine-anime4k');
@@ -400,7 +455,7 @@ void main() {
       expect(inSample(Image), findsOneWidget);
       expect(key('divider'), findsNothing);
 
-      await pick(tester, 'engine-cunny');
+      await pick(tester, 'engine-hybrid');
       await pumpUntil(
         tester,
         () => key('state-failed').evaluate().isNotEmpty,
@@ -434,7 +489,7 @@ void main() {
         SingleChildScrollView(
           child: UpscalingComparisonDialog(
             initialEngine: engine,
-            softPreset: CunnyPreset.quality,
+            nvlPreset: CunnyPreset.quality,
             dsPreset: ds,
             anime4kMode: Anime4kMode.ca,
             anime4kQuality: Anime4kQuality.l,
@@ -447,7 +502,7 @@ void main() {
         ),
       );
       await tester.pumpWidget(
-        embedded(UpscalingEngine.cunny, CunnyPreset.performance),
+        embedded(UpscalingEngine.hybrid, CunnyPreset.performance),
       );
       await ready(tester);
       expect(find.byType(AlertDialog), findsNothing);

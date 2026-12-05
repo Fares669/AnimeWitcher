@@ -7,22 +7,20 @@ descendant of this commit. This is the optimized Anime4K baseline, not
 
 ## Scope and compatibility
 
-CuNNy SOFT and CuNNy DS are separate opt-in real-time neural effects
-next to Off and Anime4K, with separate saved presets. A
-remembered engine and the backend actually processing video are distinct.
-If the chosen backend cannot run a supported model on the current video and
-renderer, use the normal video path. Do not silently run Anime4K in its
-place, and never stack two enhancement engines. Existing Anime4K users
-retain their settings.
+Off, Anime4K, Hybrid, and CuNNy DS are the selectable options. Hybrid is
+one opt-in pipeline: Anime4K Restore CNN S restores at source resolution,
+then CuNNy2 NVL runs only when both output axes exceed the 1.3× gate. In
+particular, native 1080p uses Restore S alone. The quality setting changes
+only the NVL stage. Saved CuNNy2 and SOFT selections migrate to Hybrid;
+Off, Anime4K and DS stay unchanged. No standalone CuNNy2 or SOFT option is
+shown. Unsupported rendering falls back to unenhanced playback.
 
 Upstream CuNNy models infer a **2× luma** grid. A request such as
 720p→1080p is not a native 1.5× inference: the renderer must resample the
 enhanced grid to the presentation size. Do not apply a second model pass to
 reach a target greater than 2×. Assess visible dimensions using the fitted
 video rectangle in physical pixels, not the entire Flutter window or
-letterbox. SOFT only activates when the fitted target is strictly above
-1.3× on both axes. DS uses normal 2× inference when it passes that same
-gate. Otherwise, DS reconstructs the denoised/sharpened luma at the source
+letterbox. DS uses normal 2× inference when it passes the same gate. Otherwise, DS reconstructs the denoised/sharpened luma at the source
 resolution; it averages the four 2× output phases within the last kernel
 rather than allocating a 4K intermediate for a 1080p input. Chroma remains
 at the original sampling on the native-resolution mpv route and is
@@ -94,7 +92,7 @@ a release or a certification of a storefront's terms.
 
 ## Implemented presets and backend gates
 
-| Preset | CuNNy SOFT | CuNNy DS |
+| Preset | Hybrid stage 2: CuNNy2 NVL | CuNNy DS |
 | --- | --- | --- |
 | Ultra Performance | veryfast | faster |
 | Performance | faster | fast |
@@ -103,7 +101,7 @@ a release or a certification of a storefront's terms.
 | Ultra Quality | 4×16 | 4×16 |
 
 The upstream project does not publish a veryfast DS model. DS faster and
-fast use the original unbounded ReLU; the other shipped DS and SOFT
+fast use the original unbounded ReLU; the other shipped DS
 profiles retain their upstream clipped activations. The Apple route
 admits the chosen model only after a reference check. It reconstructs
 SDR luma/chroma from the BGRA renderer surface; the real-device parity and
@@ -115,8 +113,23 @@ reconstructed luma. The filter uses the axial neighbor average, limits the corre
 and local overshoot, and leaves chroma unchanged. No level changes the
 model weights or decides whether video is upscaled. Extra sharpening is
 opt-in, persists separately from the DS model preset, and is never applied
-to SOFT or Anime4K. On an unsupported output the existing renderer fallback
+to Hybrid or Anime4K. On an unsupported output the existing renderer fallback
 still applies.
+
+On Apple Metal, Hybrid submits the four source-size Restore kernels and
+NVL in one command buffer. Restore reuses the inference scratch arrays and
+adds one source-sized RGBA16F texture (8 bytes per source pixel before
+driver alignment). Native-size Hybrid uses the existing Metal Restore S
+path and does not allocate the NVL model. On libmpv, the RGB grades read
+the restored RGB texture. For the luma grades the shader derives luma
+from that restored texture and adds the inferred luma residual back to
+restored RGB. Keeping the original luma hook would run NVL too early.
+
+The OpenGL software-renderer smoke test exercised all five grades,
+checking ordered Restore/NVL stage execution. For native-size 1080p the
+output matched standalone Restore S byte for byte and differed from Off.
+These results verify scheduling and output, not native GPU efficiency,
+battery or long-running phone playback.
 
 The unified settings comparison opens on demand and uses one bundled anime
 still rather than packaging a pre-rendered result for each engine and preset.

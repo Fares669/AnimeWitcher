@@ -13,6 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 xcrun swiftc "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalModelTests.swift" -o "$tmp/model"
 "$tmp/model" "$root/assets/cunny/metal"
 sources=("$p/Anime4KMetalTelemetry.swift" "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalKernels.swift"
+         "$p/CuNNyMetalHybridTables.swift" "$p/CuNNyMetalHybrid.swift"
          "$p/CuNNyMetalRuntime.swift" "$p/CuNNyMetalAdmission.swift" "$p/CuNNyMetalBridge.swift"
          "$p/CuNNyMetalPreview.swift")
 xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalTests.swift" -o "$tmp/test"
@@ -26,9 +27,30 @@ xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalPreviewTests.swift" -o "$
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
   "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
-if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json"; then
+if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json" "$p/CuNNyMetalHybridFixture.json"; then
   "$tmp/preview" "$root/assets/cunny/metal" "$tmp"
   "$tmp/anime4k-preview"
+  # Identical synthetic frame sequence, scale and NVL weights, isolated
+  # processes, both orders. NOT an iPhone, video decode or battery benchmark.
+  python3 - "$tmp/synthetic.bgra" <<'PYBENCH'
+import sys
+with open(sys.argv[1], 'wb') as f:
+    for frame in range(24):
+        row = bytearray(320 * 4)
+        for y in range(180):
+            for x in range(320):
+                i = x * 4
+                row[i:i+4] = bytes(((x + frame) % 256, (y*3 + x//3) % 256,
+                                    (40 + 140 * ((x//17 + y//13 + frame//2) % 2)) % 256, 255))
+            f.write(row)
+PYBENCH
+  echo 'Synthetic Apple offscreen compute only: 320x180 → 480x270, 24 frames, 8 warmups, alternating NVL / Hybrid'
+  AW_BENCH_PAIR=hybrid-nvl AW_BENCH_ORDER=ABBA bash "$root/scripts/bench_cunny_apple.sh" \
+    "$tmp/synthetic.bgra" 320 180 480 270 bt.709 full "$root/assets/cunny/metal/CuNNy2-fast-NVL.cny" || {
+      status=$?
+      if [[ "$status" != 77 ]]; then exit "$status"; fi
+      echo "::notice::Rendering passed; device did not expose Metal GPU timestamps."
+    }
 else
   status=$?
   if [[ "$status" == 77 && "${1:-}" == --allow-no-device ]]; then

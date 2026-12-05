@@ -36,9 +36,8 @@ class UpscalingComparisonDialog extends ConsumerStatefulWidget {
   const UpscalingComparisonDialog({
     super.key,
     required this.initialEngine,
-    required this.softPreset,
     required this.dsPreset,
-    this.nvlPreset = CunnyPreset.nvlDefault,
+    this.nvlPreset = CunnyPreset.hybridDefault,
     required this.anime4kMode,
     required this.anime4kQuality,
     this.embedded = false,
@@ -49,7 +48,6 @@ class UpscalingComparisonDialog extends ConsumerStatefulWidget {
   });
 
   final UpscalingEngine initialEngine;
-  final CunnyPreset softPreset;
   final CunnyPreset dsPreset;
   final CunnyPreset nvlPreset;
   final Anime4kMode anime4kMode;
@@ -72,7 +70,6 @@ class _UpscalingComparisonDialogState
   late UpscalingEngine _engine = _candidate(widget.initialEngine);
   late Anime4kMode _mode = _enabledMode(widget.anime4kMode);
   late Anime4kQuality _quality = widget.anime4kQuality;
-  late CunnyPreset _soft = widget.softPreset;
   late CunnyPreset _ds = widget.dsPreset;
   late CunnyPreset _nvl = widget.nvlPreset;
   late bool _nativeSize = widget.initialNativeSize;
@@ -113,7 +110,6 @@ class _UpscalingComparisonDialogState
     if (widget.initialNativeSize != oldWidget.initialNativeSize) {
       _nativeSize = widget.initialNativeSize;
     }
-    if (widget.softPreset != oldWidget.softPreset) _soft = widget.softPreset;
     if (widget.dsPreset != oldWidget.dsPreset) _ds = widget.dsPreset;
     if (widget.nvlPreset != oldWidget.nvlPreset) _nvl = widget.nvlPreset;
     if (widget.dsSharpness != oldWidget.dsSharpness) {
@@ -128,11 +124,11 @@ class _UpscalingComparisonDialogState
     _queue();
   }
 
-  CunnyPreset get _selectedPreset => switch (_engine.cunnyFamily) {
-    CunnyFamily.soft => _soft,
-    CunnyFamily.ds => _ds,
-    CunnyFamily.nvl => _nvl,
-    null => CunnyPreset.ultraPerformance,
+  CunnyPreset get _selectedPreset => switch (_engine) {
+    UpscalingEngine.cunnyDs => _ds,
+    UpscalingEngine.hybrid => _nvl,
+    UpscalingEngine.anime4k ||
+    UpscalingEngine.off => CunnyPreset.ultraPerformance,
   };
 
   _PreviewKey get _selection {
@@ -145,8 +141,11 @@ class _UpscalingComparisonDialogState
       anime4kQuality: anime4k ? _quality : Anime4kQuality.m,
       anime4kShaderDirectory: folder == '' ? null : folder,
       anime4kShaderRevision: anime4k ? widget.anime4kShaderRevision : 0,
-      cunnyPreset: _selectedPreset,
-      nativeSize: ds && _nativeSize,
+      // A restore-only frame is independent of every NVL checkpoint.
+      cunnyPreset: _engine == UpscalingEngine.hybrid && _nativeSize
+          ? CunnyPreset.ultraPerformance
+          : _selectedPreset,
+      nativeSize: _engine.isCunny && _nativeSize,
       sharpness: ds ? _sharpness : CunnyDsSharpness.original,
     );
   }
@@ -289,14 +288,14 @@ class _UpscalingComparisonDialogState
   Widget build(BuildContext context) {
     final s = AppLocalizations.of(context)!;
     final isDS = _engine == UpscalingEngine.cunnyDs;
-    final native = isDS && _nativeSize;
+    final hybrid = _engine == UpscalingEngine.hybrid;
+    final native = _engine.isCunny && _nativeSize;
     final label = switch (_engine) {
       UpscalingEngine.off || UpscalingEngine.anime4k =>
         'Anime4K · ${_mode.label} (${_quality.suffix})',
-      UpscalingEngine.cunny => 'CuNNy ${cunnyModelForPreset(_soft)} SOFT',
       UpscalingEngine.cunnyDs =>
         'CuNNy ${cunnyModelForPreset(_ds, ds: true)} DS',
-      UpscalingEngine.cunny2 => cunny2ModelDisplayName(_nvl),
+      UpscalingEngine.hybrid => hybridPipelineLabel(_nvl, restoreOnly: native),
     };
     final result = _result;
     final pair = result != null && result.unavailableReason == null
@@ -337,9 +336,8 @@ class _UpscalingComparisonDialogState
           children: [
             for (final engine in const [
               UpscalingEngine.anime4k,
-              UpscalingEngine.cunny,
               UpscalingEngine.cunnyDs,
-              UpscalingEngine.cunny2,
+              UpscalingEngine.hybrid,
             ])
               chip(
                 'engine-${engine.name}',
@@ -374,47 +372,57 @@ class _UpscalingComparisonDialogState
             ],
           ),
         ] else ...[
-          Wrap(
-            spacing: 4,
-            runSpacing: 2,
-            children: [
-              for (final p in CunnyPreset.values)
-                chip('preset-${p.name}', p.label(s), _selectedPreset == p, () {
-                  switch (_engine.cunnyFamily) {
-                    case CunnyFamily.nvl:
-                      _nvl = p;
-                    case CunnyFamily.ds:
-                      _ds = p;
-                    case CunnyFamily.soft:
-                      _soft = p;
-                    case null:
-                      break;
-                  }
-                }),
-            ],
-          ),
-          if (isDS) ...[
+          if (!(hybrid && native))
             Wrap(
               spacing: 4,
+              runSpacing: 2,
               children: [
-                chip(
-                  '2x',
-                  appText(context, english: '2× upscale', arabic: 'تكبير ٢×'),
-                  !native,
-                  () => _nativeSize = false,
-                ),
-                chip(
-                  '1x',
-                  appText(
-                    context,
-                    english: 'Native size (1×)',
-                    arabic: 'الدقة الأصلية (١×)',
+                for (final p in CunnyPreset.values)
+                  chip(
+                    'preset-${p.name}',
+                    p.label(s),
+                    _selectedPreset == p,
+                    () {
+                      if (hybrid) {
+                        _nvl = p;
+                      } else {
+                        _ds = p;
+                      }
+                    },
                   ),
-                  native,
-                  () => _nativeSize = true,
-                ),
               ],
             ),
+          Wrap(
+            spacing: 4,
+            children: [
+              chip(
+                '2x',
+                appText(context, english: '2× upscale', arabic: 'تكبير ٢×'),
+                !native,
+                () => _nativeSize = false,
+              ),
+              chip(
+                '1x',
+                appText(
+                  context,
+                  english: 'Native size (1×)',
+                  arabic: 'الدقة الأصلية (١×)',
+                ),
+                native,
+                () => _nativeSize = true,
+              ),
+            ],
+          ),
+          if (hybrid && native)
+            Text(
+              appText(
+                context,
+                english: 'Only line restoration is active. Select 2× to compare upscaling presets.',
+                arabic: 'تعمل استعادة الخطوط وحدها. اختر تكبير ٢× لمقارنة درجات التكبير.',
+              ),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          if (isDS) ...[
             Text(
               appText(
                 context,
@@ -497,9 +505,8 @@ class _UpscalingComparisonDialogState
       ),
       UpscalingPreviewUnavailable.shadersMissing => appText(
         context,
-        english:
-            'Anime4K preview shaders unavailable. Showing only the original.',
-        arabic: 'ملفات Anime4K اللازمة للمقارنة غير متوفرة. الصورة المعروضة بدون تحسين.',
+        english: 'The required preview shader files are unavailable. Showing only the original.',
+        arabic: 'ملفات المعالجة اللازمة للمقارنة غير متوفرة. الصورة المعروضة بدون تحسين.',
       ),
       UpscalingPreviewUnavailable.invalidInput ||
       UpscalingPreviewUnavailable.failed ||

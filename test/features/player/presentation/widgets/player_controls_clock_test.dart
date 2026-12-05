@@ -59,8 +59,8 @@ class _Settings extends PlayerSettingsNotifier {
   }
 
   @override
-  Future<void> setCunnyPreset(CunnyPreset value) async {
-    state = AsyncData(state.requireValue.copyWith(cunnyPreset: value));
+  Future<void> setCunnyNvlPreset(CunnyPreset value) async {
+    state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: value));
   }
 
   @override
@@ -609,7 +609,7 @@ void main() {
   });
 
 
-  testWidgets('landscape player adjusts DS but keeps SOFT separate', (
+  testWidgets('landscape player selects Hybrid upscaling grades independently of DS sharpness', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(844, 390));
@@ -634,7 +634,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(prefs.read(playerSettingsProvider).requireValue.cunnyDsPreset,
           CunnyPreset.ultraQuality);
-      expect(prefs.read(playerSettingsProvider).requireValue.cunnyPreset,
+      expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
           CunnyPreset.ultraPerformance);
       Finder strength(CunnyDsSharpness value) =>
           find.descendant(of: picker, matching: find.byKey(ValueKey(value)));
@@ -665,7 +665,7 @@ void main() {
         prefs.read(playerSettingsProvider).requireValue.cunnyDsSharpness,
         CunnyDsSharpness.veryStrong,
       );
-      await settings.setUpscalingEngine(UpscalingEngine.cunny);
+      await settings.setUpscalingEngine(UpscalingEngine.hybrid);
       await tester.pumpAndSettle();
       expect(find.text('قوة الحدة'), findsNothing);
       expect(original, findsNothing);
@@ -673,7 +673,7 @@ void main() {
       await tester.ensureVisible(balanced);
       await tester.tap(balanced);
       await tester.pumpAndSettle();
-      expect(prefs.read(playerSettingsProvider).requireValue.cunnyPreset,
+      expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
           CunnyPreset.balanced);
       final off = find.descendant(of: picker, matching: find.text('إيقاف'));
       await tester.ensureVisible(off);
@@ -682,7 +682,7 @@ void main() {
       final saved = prefs.read(playerSettingsProvider).requireValue;
       expect(saved.upscalingEngine, UpscalingEngine.off);
       expect(saved.cunnyDsPreset, CunnyPreset.ultraQuality);
-      expect(saved.cunnyPreset, CunnyPreset.balanced);
+      expect(saved.cunnyNvlPreset, CunnyPreset.balanced);
       expect(saved.cunnyDsSharpness, CunnyDsSharpness.veryStrong);
       expect(veryStrong, findsNothing);
       await settings.setUpscalingEngine(UpscalingEngine.cunnyDs);
@@ -705,7 +705,7 @@ void main() {
     final shortcut = find.byKey(shortcutKey);
     final top = find.byType(PlayerTopBar);
     final bottom = find.byType(PlayerBottomBar);
-    final choices = find.byKey(const ValueKey('upscaling-engine-cunny'));
+    final choices = find.byKey(const ValueKey('upscaling-engine-hybrid'));
     try {
       await _mount(
         tester,

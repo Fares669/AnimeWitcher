@@ -9,6 +9,7 @@ import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
 import '../data/cunny_metal_ffi.dart';
 import '../data/cunny_mpv_backend.dart';
+import '../data/hybrid_mpv_shader.dart' show resolveHybridRestoreShader;
 import '../data/upscaling_preferences.dart';
 import '../data/upscaling_runtime.dart';
 import '../data/anime4k_color_signal.dart';
@@ -54,12 +55,10 @@ class PlayerController extends base.PlayerController
     if (identical(previous, next)) return false;
     if (previous == null || next == null) return previous != next;
     return previous.upscalingEngine != next.upscalingEngine ||
-        (next.upscalingEngine == UpscalingEngine.cunny &&
-            previous.cunnyPreset != next.cunnyPreset) ||
         (next.upscalingEngine == UpscalingEngine.cunnyDs &&
             (previous.cunnyDsPreset != next.cunnyDsPreset ||
                 previous.cunnyDsSharpness != next.cunnyDsSharpness)) ||
-        (next.upscalingEngine == UpscalingEngine.cunny2 &&
+        (next.upscalingEngine == UpscalingEngine.hybrid &&
             previous.cunnyNvlPreset != next.cunnyNvlPreset) ||
         previous.anime4kEnabled != next.anime4kEnabled ||
         previous.anime4kMode != next.anime4kMode ||
@@ -192,11 +191,9 @@ class PlayerController extends base.PlayerController
           final family = settings.upscalingEngine.cunnyFamily;
           if (family != null) {
             await _applyCunny(
-              switch (family) {
-                CunnyFamily.ds => settings.cunnyDsPreset,
-                CunnyFamily.soft => settings.cunnyPreset,
-                CunnyFamily.nvl => settings.cunnyNvlPreset,
-              },
+              family == CunnyFamily.ds
+                  ? settings.cunnyDsPreset
+                  : settings.cunnyNvlPreset,
               live,
               family: family,
               sharpness: family == CunnyFamily.ds

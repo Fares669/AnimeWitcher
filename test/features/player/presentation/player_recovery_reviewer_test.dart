@@ -398,9 +398,8 @@ class _Settings extends PlayerSettingsNotifier {
   void selectEngine(UpscalingEngine engine, [CunnyPreset? preset]) {
     state = AsyncData(state.requireValue.copyWith(
       upscalingEngine: engine,
-      cunnyPreset: engine == UpscalingEngine.cunny ? preset : null,
       cunnyDsPreset: engine == UpscalingEngine.cunnyDs ? preset : null,
-      cunnyNvlPreset: engine == UpscalingEngine.cunny2 ? preset : null,
+      cunnyNvlPreset: engine == UpscalingEngine.hybrid ? preset : null,
     ));
   }
 

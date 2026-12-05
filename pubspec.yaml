@@ -110,12 +110,23 @@ flutter:
   assets:
     - assets/images/anime4k_sample.jpg
     - assets/anime4k-preview/Anime4K_v4.0.zip
+    - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl
     - assets/cunny/models.json
     - assets/cunny/licenses/
     - assets/cunny/nvl/float/
     - assets/cunny/ds/float/
-    - assets/cunny/soft/float/
-    - assets/cunny/metal/
+    # SOFT stays in source for offline parity checks, not in the distributed app.
+    - assets/cunny/metal/CuNNy-2x12-DS.cny
+    - assets/cunny/metal/CuNNy-4x12-DS.cny
+    - assets/cunny/metal/CuNNy-4x16-DS.cny
+    - assets/cunny/metal/CuNNy-fast-DS.cny
+    - assets/cunny/metal/CuNNy-faster-DS.cny
+    - assets/cunny/metal/CuNNy2-4x12-NVL.cny
+    - assets/cunny/metal/CuNNy2-4x16-NVL.cny
+    - assets/cunny/metal/CuNNy2-fast-NVL.cny
+    - assets/cunny/metal/CuNNy2-faster-NVL.cny
+    - assets/cunny/metal/CuNNy2-veryfast-NVL.cny
+    - assets/cunny/metal/goldens.json
 
   shaders:
     - shaders/progressive_header_blur.frag
