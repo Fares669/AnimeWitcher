@@ -15,7 +15,7 @@ import vendor
 def unpack_reference(blob, plane):
     """Independent scalar reading the native ABI exactly as a client would."""
     version, n = struct.unpack_from("<4sI", blob)
-    assert version == b"CNY1"
+    assert version in (b"CNY1", b"CNY2")
     off = 8
     height, width = plane.shape
     src = plane[:, :, np.newaxis]
@@ -41,7 +41,12 @@ def unpack_reference(blob, plane):
                                 pixel[4*group:4*group+4] += float(src[sy,sx,j]) * weights[
                                     group, j//4, dy, dx, j%4]
                 dst[y,x] = pixel + bias
-        src = np.clip(dst, 0, 1) if layer+1 < n else dst
+        if layer+1 == n:
+            src = dst
+        elif version == b"CNY1":
+            src = np.clip(dst, 0, 1)
+        else:
+            src = np.maximum(dst, 0)
     assert off == len(blob) and src.shape == (height, width, 4)
     phases = src.reshape(height, width, 2, 2).transpose(0, 2, 1, 3).reshape(height*2, width*2)
     for y in range(2*height):
@@ -58,6 +63,36 @@ def unpack_reference(blob, plane):
 class ModelTests(unittest.TestCase):
     def shader(self):
         return next((vendor.ROOT / "assets/cunny/soft/float").glob("*veryfast*"))
+
+    def ds_files(self):
+        return sorted((vendor.ROOT / "assets/cunny/ds/float").glob("*.glsl"))
+
+    def test_ds_models_do_not_substitute_soft_or_fake_a_veryfast_preset(self):
+        files = self.ds_files()
+        self.assertEqual({f.stem for f in files},
+                         {f"CuNNy-{model}-DS" for model in (
+                             "faster", "fast", "2x12", "4x12", "4x16")})
+        plane = np.array(INPUT, np.float32) / 255
+        for f in files:
+            layers = load_glsl(f)
+            packed = pack_metal(layers)
+            self.assertEqual(packed, (vendor.ROOT / "assets/cunny/metal" / (f.stem+".cny")).read_bytes())
+            self.assertEqual(packed[:4], b"CNY2" if f.stem in (
+                "CuNNy-faster-DS", "CuNNy-fast-DS") else b"CNY1")
+            np.testing.assert_allclose(upscale_y(layers, plane), unpack_reference(packed, plane),
+                                       atol=2e-6, rtol=0)
+
+    def test_native_size_is_box_of_the_float_model_before_quantization(self):
+        g = golden()
+        h, w = g["height"], g["width"]
+        self.assertEqual(set(g["nativeExpected"]), {f.stem for f in self.ds_files()})
+        for f in self.ds_files():
+            ref = unpack_reference(pack_metal(load_glsl(f)), np.array(INPUT, np.float32)/255)
+            pooled = sum(ref[dy::2, dx::2] for dy in (0, 1) for dx in (0, 1)) / 4
+            self.assertEqual(pooled.shape, (h, w))
+            expected = np.rint(pooled.clip(0, 1)*255).astype(int).ravel().tolist()
+            self.assertEqual(expected, g["nativeExpected"][f.stem])
+            self.assertNotEqual(expected, g["input"])
 
     def test_locked_assets(self):
         self.assertGreater(vendor.process(None, False), 0)
@@ -93,7 +128,7 @@ class ModelTests(unittest.TestCase):
         rng = np.random.default_rng(42)
         planes = [np.asarray(INPUT, np.float32)/255, rng.uniform(size=(17,13)).astype("f4"),
                   np.zeros((1,1), "f4"), np.ones((1,1), "f4")]
-        for f in (vendor.ROOT / "assets/cunny/soft/float").glob("*.glsl"):
+        for f in (vendor.ROOT / "assets/cunny").glob("*/float/*.glsl"):
             for plane in planes:
                 layers = load_glsl(f)
                 expected = upscale_y(layers, plane)

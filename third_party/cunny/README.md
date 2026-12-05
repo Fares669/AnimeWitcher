@@ -5,7 +5,8 @@ AnimeWitcher uses the **pre-exported mpv models** by funnyplanter from
 There is no remote model download at runtime, external inference service,
 PyTorch dependency in the player, or deserialization of an upstream pickle.
 The complete tensor values used at inference are readable in
-[the original, licensed shader source files](../../assets/cunny/soft/float).
+the original, licensed shader sources for [SOFT](../../assets/cunny/soft/float)
+and [DS](../../assets/cunny/ds/float).
 No training data, checkpoint from another family, or weights reconstructed from
 screenshots are used.
 
@@ -41,8 +42,8 @@ Neither MACs nor pass count establish hardware throughput or battery usage.
 Original SOFT shaders in this set perform an edge-clamped LUMA-only 3×3
 convolution, clip hidden features to [0,1], add a four-phase residual to the
 bilinear luma skip at 2× and leave chroma to the host. The DS fast/faster
-exports instead use an **unbounded ReLU**; the CNY1 generator rejects these
-rather than silently using the SOFT activation. The floating-point source
+exports instead use an **unbounded ReLU**; CNY2 encodes that distinction
+rather than silently using the clipped activation. The floating-point source
 requests optional FP16 with an FP32 alternative. Quantized Q exports encode
 packed signed integer dot products with SPIR-V, not merely half-width float
 coefficients. The SOFT subset above has Q exports at this pin; DS Q exports
@@ -51,10 +52,21 @@ begin at the numbered models. HLSL/Magpie is not redistributed.
 ## What is shipped and how to verify it
 
 `assets/cunny/models.json` lists the shipped original shader/weight assets and
-SHA-256 of their exact bytes. Five selectable SOFT float exports (veryfast,
-faster, fast, 4x12 and 4x16), their native derivatives and the numerical
-witness ship. The 4x32, DS and Q weights are **not** payload dependencies:
-they can be independently evaluated from the pinned upstream tree. In
+SHA-256 of their exact bytes. The two five-preset columns, ordered from
+Ultra Performance to Ultra Quality, load independent trained weights:
+
+| Preset | SOFT | DS |
+|---|---|---|
+| Ultra Performance | veryfast | faster |
+| Performance | faster | fast |
+| Balanced | fast | 2x12 |
+| Quality | 4x12 | 4x12 |
+| Ultra Quality | 4x16 | 4x16 |
+
+Their native derivatives and small numerical reference fixtures are included.
+There is no veryfast-DS mpv export at this revision. 4x32 and quantized Q
+weights are **not** payload dependencies: they can be independently evaluated
+from the pinned upstream tree. In
 particular, the pinned media_kit libmpv render context on Windows/Linux
 does not establish an active gpu-next/Vulkan DP4A route; fetching arbitrary
 DP4A weights would not provide that capability. `assets/cunny/licenses/` is distributed as a
@@ -66,20 +78,32 @@ standard shader's FP32 macro branch; they are marked as modified and retain
 the copyright notice. This avoids putting an optional extension directive in a
 host-generated shader after declarations; no coefficient is substituted.
 
+Opt-in native-size DS is an AnimeWitcher adaptation, not a purported
+upstream 1x model. The same trained model computes the four phase residuals
+and adds their bilinearly interpolated luma samples as usual. The final
+kernel instead writes their arithmetic mean **before** clipping/quantizing,
+one native-size luminance sample per source pixel. Neither backend needs a
+double-width × double-height luma intermediate for this mode, and chroma
+does not enter the neural network. On mpv, the [source adapter](../../lib/features/player/data/cunny_model_assets.dart)
+changes the dispatch/output extent of the final hook, removes the original
+minimum-upscale guards from the explicitly requested native DS chain, and
+preserves the original notice. SOFT retains its original guards. The cache
+keys for native-size DS, DS upscaling and legacy FP32 are separate.
+
 `assets/cunny/metal/*.cny` is an AnimeWitcher derivative under the same license,
 not an upstream format. It contains only the exported floating coefficients
 (represented as IEEE-754 binary32), dimensions and biases. Trained values are
 neither retrained nor requantized. Little-endian layout:
 
-* magic `CNY1`, uint32 layer count;
+* magic `CNY1` (clipped hidden layers) or `CNY2` (unbounded ReLU hidden layers), uint32 layer count;
 * for each layer, uint32 input/output channel counts, followed by float32
   biases (one per output), then float32 coefficients ordered
   `[outputGroup][inputGroup][kernelY][kernelX][inputLane][outputLane]`;
 * groups contain four channels except for the initial scalar luma input; kernel
   size is 3×3. The last outputs are residuals (top-left, top-right, bottom-left,
   bottom-right). The output bias is applied **before** the bilinear skip.
-* The format represents clipped [0,1] hidden layers only. Q shaders and
-  unclipped DS exports must not be fed to this packer.
+* A pack has one hidden activation throughout. Mixed, missing, or unknown
+  activations and Q shaders must not be fed to this packer.
 
 Rebuild/verify on a clean checkout (git + Python 3.10+; independent of Flutter):
 
@@ -119,8 +143,9 @@ floating-point kernel bodies with extension declarations placed in the
 prelude, then compares their direct output to an independent CPU calculation
 using dense, unpacked tensors. This is **not** the complete mpv pipeline. The
 Metal deployment witness is an asymmetric odd-sized 7×5 luma image; all 140
-expected clipped uint8 samples are row-major in `metal/goldens.json`. Actual
-Apple GPU comparison is still required. No training package is needed by these
+expected clipped uint8 samples per 2x model are row-major in `metal/goldens.json`.
+Each DS model also has 35 independently computed native-size reference samples.
+Actual Apple GPU and physical-player validation are separate from this check. No training package is needed by these
 checks, and no optional test dependencies are part of the app.
 
 ## Distribution checklist (not a platform-license certification)
@@ -174,3 +199,16 @@ models and four test planes (7×5 asymmetric, 17×13 deterministic noise, solid
 black and solid white), the worst float deviation from full FP32 was 0.000390,
 and the worst final uint8 deviation was one code point. This does not measure
 an FP16 shader's runtime or establish the accuracy of an actual Metal kernel.
+
+
+**Native-size DS validation.** On the same OpenGL software driver, the exact
+Dart-adapted DS final pass was separately checked against a dense FP32 run of
+the original 2x model **followed by** a 2×2 floating-point area average, on
+all three inputs above. All 15 (5 models × 3 inputs) matched byte-for-byte
+after 8-bit display quantization; the largest unquantized absolute luma
+difference was 2.39e-7. The 2x inputs of all ten bundled profiles (including
+DS 2x12) likewise matched the reference after display quantization. To check
+the adapted bodies, pass `--native-dir DIR` to `tool/cunny/check_gl.py`;
+`DIR/CuNNy-<model>-DS.glsl` must hold the actual
+`cunnyNativeSizeDsSource` outputs. No battery, RAM or device GPU claim
+follows from this numeric test.

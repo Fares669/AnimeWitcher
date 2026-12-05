@@ -95,11 +95,18 @@ def parse_glsl(source: str) -> list[Layer]:
 
 
 def pack_metal(layers: list[Layer]) -> bytes:
-    """CNY1 (little endian). Raw f32 source constants, no requantization."""
-    if not layers or any(layer.activation != ("linear" if i == len(layers)-1 else "clamp")
-                         for i, layer in enumerate(layers)):
-        raise ValueError("CNY1 supports only clipped hidden layers and a linear residual")
-    data = bytearray(b"CNY1" + struct.pack("<I", len(layers)))
+    """Little-endian FP32 constants. CNY1 = clipped, CNY2 = ReLU hidden layers.
+
+    The upstream faster/fast DS networks contain unbounded ReLUs. Represent
+    their activation explicitly; emitting a CNY1 file would silently change
+    the neural network, even if the kernel compiled and produced an image.
+    """
+    hidden = {layer.activation for layer in layers[:-1]}
+    if (len(layers) < 2 or layers[-1].activation != "linear"
+            or hidden not in ({"clamp"}, {"max"})):
+        raise ValueError("expected uniformly clipped or ReLU hidden layers and a linear residual")
+    magic = b"CNY1" if hidden == {"clamp"} else b"CNY2"
+    data = bytearray(magic + struct.pack("<I", len(layers)))
     for layer in layers:
         data.extend(struct.pack("<II", layer.cin, layer.cout))
         data.extend(struct.pack(f"<{layer.cout}f", *layer.bias))

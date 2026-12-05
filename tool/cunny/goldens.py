@@ -20,11 +20,20 @@ INPUT = [
 def golden():
     result = {}
     luma = np.asarray(INPUT, dtype=np.float32) / 255
-    for shader in sorted((ROOT / "assets/cunny/soft/float").glob("*.glsl")):
-        result[shader.stem] = np.rint(np.clip(upscale_y(load_glsl(shader), luma), 0, 1)
-                                       * 255).astype(np.uint8).ravel().tolist()
+    native = {}
+    def quant(y):
+        return np.rint(np.clip(y, 0, 1)*255).astype(np.uint8).ravel().tolist()
+
+    for shader in sorted((ROOT / "assets/cunny").glob("*/float/*.glsl")):
+        y2 = upscale_y(load_glsl(shader), luma)
+        result[shader.stem] = quant(y2)
+        if shader.stem.endswith("-DS"):
+            # Arithmetic mean of the four unquantized output phases of the original
+            # 2x model, then (not before!) quantize the single destination sample.
+            h, w = luma.shape
+            native[shader.stem] = quant(y2.reshape(h, 2, w, 2).mean(axis=(1,3)))
     return dict(schema=1, width=7, height=5, input=list(map(int, np.asarray(INPUT).ravel())),
-                expected=result)
+                expected=result, nativeExpected=native)
 
 
 if __name__ == "__main__":

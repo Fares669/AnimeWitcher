@@ -12,5 +12,10 @@ source and all inference coefficients. The .cny files are a machine-readable
 repacking of their floating-point coefficients for Metal, derived by
 AnimeWitcher contributors (2026); they are provided under the same license.
 
+AnimeWitcher modifications (2026): the optional native-size DS renderer
+combines the four output phases at each source pixel without enlarging the
+image; the legacy OpenGL renderer selects the upstream fallback precision.
+The original vendored shaders and coefficients have not been retuned.
+
 In the AnimeWitcher source distribution, see third_party/cunny/README.md and
 tool/cunny/ for provenance, source, replacement and rebuild instructions.

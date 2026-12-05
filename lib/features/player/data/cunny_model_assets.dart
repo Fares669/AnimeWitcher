@@ -40,6 +40,72 @@ String cunnyLegacyGlSource(String original) {
   return '// AnimeWitcher adaptation (2026-12-05): select upstream FP32 fallback.\n$result';
 }
 
+/// Native-size DS is a *presentation* of the original 2x neural model, not
+/// new "1x" weights. Every convolution and both the base and residual terms
+/// are retained. The final workgroup writes the area average of its four
+/// reconstructed phases, at the source sample coordinate. This avoids
+/// rounding each phase or allocating a 2x luma image to downsample it.
+/// Only our known, pinned DS templates are accepted.
+String cunnyNativeSizeDsSource(String original) {
+  final stages = original.replaceAll('\r\n', '\n').split('//!DESC ');
+  if (stages.length < 3) {
+    throw const FormatException('Unknown DS model');
+  }
+  final stemMatch = RegExp(r'^(CuNNy-(?:faster|fast|2x12|4x12|4x16)-DS)-in\n')
+      .firstMatch(stages[1]);
+  if (stemMatch == null) {
+    throw const FormatException('Not a shipped CuNNy DS model');
+  }
+  final stem = stemMatch.group(1)!;
+  final depth = stem.startsWith('CuNNy-4x') ? 4 : 2;
+  if (stages.length != depth + 3) {
+    throw const FormatException('Unexpected number of DS passes');
+  }
+  const threshold =
+      '//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *\n';
+  String once(String value, String from, String to) {
+    if (from.allMatches(value).length != 1) {
+      throw const FormatException('Unrecognized CuNNy DS shader template');
+    }
+    return value.replaceFirst(from, to);
+  }
+
+  for (var i = 1; i < stages.length; i++) {
+    final tag = i == 1
+        ? 'in'
+        : i == stages.length - 1
+        ? 'out-shuffle'
+        : 'conv${i - 1}';
+    if (!stages[i].startsWith('$stem-$tag\n//!HOOK LUMA\n')) {
+      throw const FormatException('Unexpected DS shader pass order');
+    }
+    stages[i] = once(stages[i], threshold, '');
+  }
+  var last = stages.last;
+  last = once(last, '$stem-out-shuffle\n', '$stem-out-native\n');
+  last = once(last, '//!COMPUTE 16 16 8 8\n', '//!COMPUTE 8 8 8 8\n');
+  last = once(last, '//!WIDTH LUMA.w 2 *\n', '//!WIDTH LUMA.w\n');
+  last = once(last, '//!HEIGHT LUMA.h 2 *\n', '//!HEIGHT LUMA.h\n');
+  // Keep the upstream 2x 'opos' and 'fpos': they address the four
+  // original bilinear base samples. Only the imageStore destination changes.
+  String base(int i) =>
+      'LUMA_tex(fpos + vec2(${i % 2}.0, ${i ~/ 2}.0) * opt).r';
+  final previous = [
+    for (var i = 0; i < 4; i++)
+      '\timageStore(out_image, opos + ivec2(${i % 2}, ${i ~/ 2}), '
+          'vec4(r0.${'xyzw'[i]} + ${base(i)}, 0.0, 0.0, 1.0));',
+  ].join('\n');
+  final replacement = [
+    // The local workgroup has finished its shared-memory barrier by here.
+    '\tif (any(greaterThan(pos, sz))) return;',
+    '\tvec4 phases = vec4(r0) + vec4(${[for (var i = 0; i < 4; i++) base(i)].join(', ')});',
+    '\timageStore(out_image, pos, vec4(dot(phases, vec4(0.25)), 0.0, 0.0, 1.0));',
+  ].join('\n');
+  stages[stages.length - 1] = once(last, previous, replacement);
+  return '// AnimeWitcher adaptation (2026-12-05): native-size DS output; '
+      'fused area reduction of four luma phases.\n${stages.join('//!DESC ')}';
+}
+
 /// Materialization is opt-in. mpv, like the Metal implementation, accepts a
 /// real file path. Check both bundled bytes and cached files and publish a
 /// complete file atomically. No models are read or unpacked at launch.
@@ -64,7 +130,11 @@ class CunnyModelAssets {
     return _digests = Map<String, String>.from(value['files'] as Map);
   }
 
-  Future<String> _file(String asset, {bool legacyGl = false}) async {
+  Future<String> _file(
+    String asset, {
+    bool legacyGl = false,
+    bool nativeSize = false,
+  }) async {
     final digest = (await _manifest())[asset];
     if (digest == null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
       throw const FormatException('Unknown CuNNy asset');
@@ -75,7 +145,8 @@ class CunnyModelAssets {
       data.lengthInBytes,
     );
     final cache = (await _cache()).path;
-    final group = legacyGl ? 'gl32-v1' : 'native-v1';
+    final precision = legacyGl ? 'gl32-v1' : 'native-v1';
+    final group = nativeSize ? 'ds-1x-v1-$precision' : precision;
     final dst = p.join(
       cache,
       'cunny',
@@ -83,28 +154,55 @@ class CunnyModelAssets {
       group,
       p.basename(asset),
     );
-    return Isolate.run(() => _publish(dst, digest, bytes, legacyGl));
+    return Isolate.run(
+      () => _publish(dst, digest, bytes, legacyGl, nativeSize),
+    );
   }
 
-  Future<String> shader(CunnyPreset preset, {required bool legacyGl}) => _file(
-    '$_root/soft/float/${cunnyModelStem(preset)}.glsl',
-    legacyGl: legacyGl,
-  );
+  Future<String> shader(
+    CunnyPreset preset, {
+    required bool legacyGl,
+    bool ds = false,
+    bool nativeSize = false,
+  }) {
+    if (nativeSize && !ds) {
+      throw ArgumentError('Only DS supports native-size processing');
+    }
+    return _file(
+      '$_root/${ds ? 'ds' : 'soft'}/float/${cunnyModelStem(preset, ds: ds)}.glsl',
+      legacyGl: legacyGl,
+      nativeSize: nativeSize,
+    );
+  }
 
-  Future<String> metal(CunnyPreset preset) async {
+  Future<String> metal(CunnyPreset preset, {bool ds = false}) async {
     await _file('$_root/metal/goldens.json');
-    return _file('$_root/metal/${cunnyModelStem(preset)}.cny');
+    return _file('$_root/metal/${cunnyModelStem(preset, ds: ds)}.cny');
   }
 }
 
-String _publish(String path, String digest, Uint8List original, bool legacy) {
+String _publish(
+  String path,
+  String digest,
+  Uint8List original,
+  bool legacy,
+  bool nativeSize,
+) {
   if (sha256.convert(original).toString() != digest) {
     throw const FormatException('CuNNy asset checksum mismatch');
   }
-  final bytes = legacy
-      ? utf8.encode(cunnyLegacyGlSource(utf8.decode(original)))
-      : original;
-  final expected = legacy ? sha256.convert(bytes).toString() : digest;
+  final List<int> bytes;
+  if (nativeSize || legacy) {
+    var glsl = utf8.decode(original);
+    if (nativeSize) glsl = cunnyNativeSizeDsSource(glsl);
+    if (legacy) glsl = cunnyLegacyGlSource(glsl);
+    bytes = utf8.encode(glsl);
+  } else {
+    bytes = original;
+  }
+  final expected = legacy || nativeSize
+      ? sha256.convert(bytes).toString()
+      : digest;
   final file = File(path);
   final dir = file.parent;
   dir.createSync(recursive: true);
@@ -130,9 +228,12 @@ String _publish(String path, String digest, Uint8List original, bool legacy) {
   return path;
 }
 
-Future<String?> resolveCunnyMetalModel(CunnyPreset preset) async {
+Future<String?> resolveCunnyMetalModel(
+  CunnyPreset preset, {
+  bool ds = false,
+}) async {
   try {
-    return await CunnyModelAssets().metal(preset);
+    return await CunnyModelAssets().metal(preset, ds: ds);
   } on Exception {
     return null;
   }

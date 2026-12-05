@@ -19,7 +19,12 @@ from models import pack_metal, parse_glsl
 
 ROOT = Path(__file__).resolve().parents[2]
 REVISION = "906031bb00c15dd6a6bbbaa21c0eb0b724ca8437"
-MODELS = ("veryfast", "faster", "fast", "4x12", "4x16")
+# Only pinned published models. There is deliberately no veryfast-DS:
+# the upstream revision has no such shader. Do not substitute SOFT weights.
+MODELS = {
+    "soft": ("veryfast", "faster", "fast", "4x12", "4x16"),
+    "ds": ("faster", "fast", "2x12", "4x12", "4x16"),
+}
 MANIFEST = ROOT / "assets/cunny/models.json"
 
 
@@ -45,12 +50,14 @@ def process(repo: Path | None, write: bool):
         check_file(dest, blob)
         return blob
 
-    for model in MODELS:
-        base = f"CuNNy-{model}-SOFT"
-        raw = original(f"mpv/soft/{base}.glsl", f"assets/cunny/soft/float/{base}.glsl")
-        if b"version 3.0 of the License, or (at your option) any later version." not in raw:
-            raise ValueError(f"unrecognized license: {base}")
-        check_file(f"assets/cunny/metal/{base}.cny", pack_metal(parse_glsl(raw.decode())))
+    for family, models in MODELS.items():
+        for model in models:
+            base = f"CuNNy-{model}-{family.upper()}"
+            raw = original(f"mpv/{family}/{base}.glsl",
+                           f"assets/cunny/{family}/float/{base}.glsl")
+            if b"version 3.0 of the License, or (at your option) any later version." not in raw:
+                raise ValueError(f"unrecognized license: {base}")
+            check_file(f"assets/cunny/metal/{base}.cny", pack_metal(parse_glsl(raw.decode())))
     original("LICENSE", "assets/cunny/licenses/COPYING.LESSER")
     # Witness data are verified numerically in goldens.py; fingerprint for the runtime loader.
     golden_path = "assets/cunny/metal/goldens.json"

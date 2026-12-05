@@ -83,6 +83,9 @@ def dispatch(context, source, luma):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shaders", nargs="*", type=Path)
+    parser.add_argument("--native-dir", type=Path, help=(
+        "also execute actual Dart-materialized native-size DS .glsl files from this directory; "
+        "expected basename CuNNy-{model}-DS.glsl"))
     args = parser.parse_args()
     ctx = moderngl.create_standalone_context(require=430, backend="egl")
     fp16 = 'GL_EXT_shader_explicit_arithmetic_types_float16' in ctx.extensions
@@ -92,7 +95,7 @@ def main():
     fixtures = [np.array(INPUT, np.float32)/255, np.zeros((1, 1), np.float32),
                 seed.uniform(size=(9, 17)).astype(np.float32)]
     bad = False
-    for shader in args.shaders or sorted((ROOT / "assets/cunny/soft/float").glob("*.glsl")):
+    for shader in args.shaders or sorted((ROOT / "assets/cunny").glob("*/float/*.glsl")):
         layers = load_glsl(shader)
         maximum = diff_u8 = 0
         for plane in fixtures:
@@ -106,6 +109,23 @@ def main():
         print(f"{shader.name}: {len(layers)} passes, max |float diff|={maximum:.8g},"
               f" max |u8 diff|={diff_u8}")
         bad |= (maximum > (2/255 if fp16 else 1e-4) or diff_u8 > (2 if fp16 else 1))
+        if args.native_dir and shader.stem.endswith("-DS"):
+            native_body = (args.native_dir / shader.name).read_text()
+            if "//!DESC "+shader.stem+"-out-native" not in native_body:
+                raise ValueError(f"{shader.name}: not the native-size output shader")
+            maximum = diff_u8 = 0
+            for plane in fixtures:
+                h,w = plane.shape
+                y2 = upscale_y(layers, plane)
+                expected = y2.reshape(h,2,w,2).mean(axis=(1,3))
+                actual = dispatch(ctx, native_body, plane)
+                if actual.shape != (h,w) or not np.isfinite(actual).all():
+                    raise RuntimeError(f"invalid native-size output: {shader}")
+                maximum = max(maximum, float(np.max(np.abs(actual-expected))))
+                diff_u8 = max(diff_u8, int(np.max(np.abs(u8(actual)-u8(expected)))))
+            print(f"{shader.name}: native-size vs FP32 2x-box ref: max |float diff|={maximum:.8g},"
+                  f" max |u8 diff|={diff_u8}")
+            bad |= (maximum > (2/255 if fp16 else 1e-4) or diff_u8 > (2 if fp16 else 1))
     return int(bad)
 
 
