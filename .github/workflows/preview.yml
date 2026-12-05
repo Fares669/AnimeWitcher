@@ -35,7 +35,7 @@ on:
         type: boolean
 
   push:
-    branches: [fix/download-manager-performance-v2]
+    branches: [preview/ios-cunny2-be863c22]
 
 jobs:
   android:
@@ -112,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || github.event.inputs.branch || github.ref_name }}
+          ref: be863c22a15f2ce54b4878d2a39a2d38a7d76410
       - name: Select Latest Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -124,7 +124,7 @@ jobs:
           
       - name: Install Dependencies
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
 
