@@ -114,6 +114,7 @@ class PlayerTopBar extends StatelessWidget {
   final VoidCallback? onBack;
   final bool isTv;
   final FocusNode? backFocusNode;
+  final Widget? trailing;
 
   const PlayerTopBar({
     super.key,
@@ -122,6 +123,7 @@ class PlayerTopBar extends StatelessWidget {
     this.onBack,
     this.isTv = false,
     this.backFocusNode,
+    this.trailing,
   });
 
   @override
@@ -184,6 +186,7 @@ class PlayerTopBar extends StatelessWidget {
                   ],
                 ),
               ),
+              ?trailing,
             ],
           ),
         ),

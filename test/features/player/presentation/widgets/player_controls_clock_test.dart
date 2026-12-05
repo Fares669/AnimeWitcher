@@ -38,6 +38,7 @@ class _Settings extends PlayerSettingsNotifier {
     double? subtitleSize,
     String? preferredPlayer,
     bool? showPlaybackSpeed,
+    bool? showAnime4kButton,
     int? seekDuration,
   }) {
     state = AsyncData(
@@ -45,6 +46,7 @@ class _Settings extends PlayerSettingsNotifier {
         subtitleSize: subtitleSize,
         preferredPlayer: preferredPlayer,
         showPlaybackSpeed: showPlaybackSpeed,
+        showAnime4kButton: showAnime4kButton,
         seekDuration: seekDuration,
       ),
     );
@@ -585,6 +587,87 @@ void main() {
     }
   });
 
+
+  testWidgets('TV upscaling is remote reachable without widening transport', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..tick(3723000, durationMs: 7322000);
+    final player = mk.Player(platformPlayer: source);
+    final visibility = <bool>[];
+    const shortcutKey = ValueKey<String>('playerUpscalingButton');
+    final shortcut = find.byKey(shortcutKey);
+    final top = find.byType(PlayerTopBar);
+    final bottom = find.byType(PlayerBottomBar);
+    final choices = find.byKey(const ValueKey('upscaling-engine-cunny'));
+    try {
+      await _mount(
+        tester,
+        player,
+        _Controller(),
+        tv: true,
+        onVisibilityChanged: visibility.add,
+      );
+      final settings = ProviderScope.containerOf(tester.element(top))
+          .read(playerSettingsProvider.notifier) as _Settings;
+      final transport = find.descendant(
+        of: bottom,
+        matching: find.byType(PlayerIconButton),
+      );
+      final oldBounds = [
+        for (final element in transport.evaluate())
+          tester.getRect(find.byWidget(element.widget)),
+      ];
+      expect(oldBounds, isNotEmpty);
+      expect(find.descendant(of: top, matching: shortcut), findsOneWidget);
+      expect(find.descendant(of: bottom, matching: shortcut), findsNothing);
+      settings.change(showAnime4kButton: false);
+      await tester.pumpAndSettle();
+      expect(shortcut, findsNothing);
+      expect([
+        for (final element in transport.evaluate())
+          tester.getRect(find.byWidget(element.widget)),
+      ], oldBounds);
+      settings.change(showAnime4kButton: true);
+      await tester.pumpAndSettle();
+      expect(find.text('1:02:03 / 2:02:02'), findsOneWidget);
+      final scrubber = tester.widget<PlayerProgressBar>(
+        find.byType(PlayerProgressBar),
+      ).focusNode!;
+      scrubber.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(tester.widget<PlayerTopBar>(top).backFocusNode!.hasPrimaryFocus,
+          isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      final shortcutFocus = FocusManager.instance.primaryFocus!;
+      expect(
+        shortcutFocus.context!
+            .findAncestorWidgetOfExactType<PlayerIconButton>()?.key,
+        shortcutKey,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(choices, findsOneWidget);
+      expect(
+        tester.widget<ChoiceChip>(
+          find.byKey(const ValueKey('upscaling-engine-off')),
+        ).selected,
+        isTrue,
+      );
+      await tester.pump(const Duration(seconds: 4));
+      expect(visibility.last, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(choices, findsNothing);
+      expect(shortcutFocus.hasPrimaryFocus, isTrue);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
 
   testWidgets('hour-long labels preserve elapsed, remaining, and changed runtime', (
     tester,

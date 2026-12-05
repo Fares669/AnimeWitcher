@@ -171,17 +171,23 @@ class AnimeWitcherPlayerControlsState
     String? caption,
     VoidCallback onBack,
     bool isTv,
+    String? upscalingTooltip,
     PlayerTopBar child,
   })? _topBar;
 
-  PlayerTopBar _topBarFor(String title, String? caption) {
+  PlayerTopBar _topBarFor(
+    String title,
+    String? caption, {
+    String? upscalingTooltip,
+  }) {
     final onBack = widget.onBackPointer ?? _popFromTopBar;
     final previous = _topBar;
     if (previous != null &&
         previous.title == title &&
         previous.caption == caption &&
         previous.onBack == onBack &&
-        previous.isTv == _isTv) {
+        previous.isTv == _isTv &&
+        previous.upscalingTooltip == upscalingTooltip) {
       return previous.child;
     }
     final child = PlayerTopBar(
@@ -190,12 +196,22 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       backFocusNode: _backFocusNode,
+      trailing: upscalingTooltip == null
+          ? null
+          : PlayerIconButton(
+              key: const ValueKey<String>('playerUpscalingButton'),
+              icon: LucideIcons200.sparkles,
+              tooltip: upscalingTooltip,
+              onPressed: _showUpscalingSettings,
+              isTv: true,
+            ),
     );
     _topBar = (
       title: title,
       caption: caption,
       onBack: onBack,
       isTv: _isTv,
+      upscalingTooltip: upscalingTooltip,
       child: child,
     );
     return child;
@@ -234,6 +250,7 @@ class AnimeWitcherPlayerControlsState
 
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
+  bool _upscalingDialogOpen = false;
 
   static const List<BoxFit> _resizeModes = <BoxFit>[
     BoxFit.contain,
@@ -917,8 +934,9 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _startHideTimer() {
-    // Hidden chrome and an active episode panel do not own an idle deadline.
-    if (!_isVisible || _panelOpen) {
+    // Hidden chrome and an active episode panel/modal do not own an idle
+    // deadline. On TV, hiding here would also pull focus out of the modal.
+    if (!_isVisible || _panelOpen || _upscalingDialogOpen) {
       _hideDeadline.cancel();
       return;
     }
@@ -1384,12 +1402,22 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
-  void _showUpscalingSettings() => showUpscalingSettings(
-    context,
-    playbackStatus: ref
-        .read(playerControllerProvider.notifier)
-        .cunnyPlaybackStatus,
-  );
+  Future<void> _showUpscalingSettings() async {
+    if (_upscalingDialogOpen) return;
+    _upscalingDialogOpen = true;
+    _cancelHideTimer();
+    try {
+      await showUpscalingSettings(
+        context,
+        playbackStatus: ref
+            .read(playerControllerProvider.notifier)
+            .cunnyPlaybackStatus,
+      );
+    } finally {
+      _upscalingDialogOpen = false;
+      if (mounted) _startHideTimer();
+    }
+  }
 
   // Preferences can be changed even on an unsupported/adaptive video.
   // Only the runtime can decide whether this renderer actually upsamples.
@@ -2021,10 +2049,7 @@ class AnimeWitcherPlayerControlsState
           showEpisodes: settings.showEpisodes,
           showResize: settings.showResize,
           showFullscreen: settings.showFullscreen,
-          upscalingEngine: settings.upscalingEngine,
           showAnime4kButton: settings.showAnime4kButton,
-          anime4kMode: settings.anime4kMode,
-          anime4kQuality: settings.anime4kQuality,
         );
       }),
     );
@@ -2222,12 +2247,19 @@ class AnimeWitcherPlayerControlsState
       anime4kOn: playerSettings.showAnime4kButton,
       anime4kSupported: _nativeUpscalingPreferences,
     );
+    // The title already flexes around the TV's Back button: reserve space
+    // there instead of adding to the fixed-width transport row (which also
+    // serves compact remote layouts). Touch/desktop use the picture panel.
+    final tvUpscalingTooltip =
+        _isTv && chromeActions.contains(PlayerChromeAction.anime4k)
+        ? l10n.videoUpscaling
+        : null;
 
     // The compact row below serves touch and desktop. Build this full
     // right-side action list only when the TV row actually needs it.
     late final actions = <Widget>[
       for (final action in chromeActions)
-        switch (action) {
+        ?switch (action) {
           PlayerChromeAction.playbackSpeed => PlayerIconButton(
             icon: LucideIcons200.gauge,
             tooltip:
@@ -2263,16 +2295,7 @@ class AnimeWitcherPlayerControlsState
             onPressed: openEpisodesPanel,
             isTv: _isTv,
           ),
-          PlayerChromeAction.anime4k => PlayerIconButton(
-            key: const ValueKey<String>('playerAnime4kButton'),
-            icon: LucideIcons200.sparkles,
-            tooltip: playerSettings.upscalingEngine == UpscalingEngine.anime4k
-                ? 'Anime4K · ${playerSettings.anime4kMode.label} '
-                      '(${playerSettings.anime4kQuality.suffix})'
-                : '${l10n.videoUpscaling} · ${playerSettings.upscalingEngine.label(l10n)}',
-            onPressed: _showUpscalingSettings,
-            isTv: _isTv,
-          ),
+          PlayerChromeAction.anime4k => null, // Already in the TV header.
           PlayerChromeAction.resize => PlayerIconButton(
             // A divided rectangle, which is what an aspect ratio is. The
             // overlapping squares this replaces read as two of something at
@@ -2312,7 +2335,13 @@ class AnimeWitcherPlayerControlsState
             duration: _animDuration,
             child: Column(
               children: [
-                _absorbGestures(_topBarFor(title, episodeLabel)),
+                _absorbGestures(
+                  _topBarFor(
+                    title,
+                    episodeLabel,
+                    upscalingTooltip: tvUpscalingTooltip,
+                  ),
+                ),
                 // Center zone stays empty: the touch play/pause is rendered as
                 // a screen-centered overlay in the root Stack (build()) so it
                 // lines up with the OSD / seek animations, instead of being
