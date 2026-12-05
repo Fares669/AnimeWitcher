@@ -1,45 +1,31 @@
-# In-app original/effect comparison
+# On-demand in-app original/effect comparison
 
-The unified picture settings compare **two recorded renders of the same sample still
-already bundled for the legacy Anime4K preview**. No episode, user file, or second player is opened.
-Changing the comparison does not write preferences or change active playback.
-The user can choose the evaluated family, model/tier, Anime4K mode, and
-playback-size scenario for DS. The live player status is separate.
+The unified picture settings start the renderer only when the comparison is
+opened. Both sides come from the same existing `assets/images/anime4k_sample.jpg`.
+They use matching dimensions and full framing. The input is prepared at
+256×256; Anime4K and CuNNy SOFT use 512×512 and CuNNy DS can also retain
+256×256. The current engine, model or Anime4K tier, DS scale, and DS
+sharpness select the render. Moving the divider changes the clip only: it
+does not rerender, decode a new file, or update playback settings.
 
-- The left side is always the **unfiltered** frame presented at the same size
-  as the right, not an inaccessible high-resolution reference. For 2×, Off uses
-  Spline36; for native size the source and presentation dimensions match.
-- The original `assets/images/anime4k_sample.jpg` (500×500) is resized
-  to a 256×256 limited-range BT.709 SDR input (centered 4:2:0). All
-  comparisons use the same input pixels and the full, square framing.
-  The pinned software Vulkan/libplacebo harness writes full 512×512 results
-  for 2× and full 256×256 results for native DS. Native DS uses the
-  Dart materializer's 1× GLSL output rather than a resized 2× screenshot.
-- All five SOFT models, five DS models, all six Anime4K modes across five
-  network sizes, and the five native-size DS models have measured outputs.
-  Each non-Off sample differs from its unfiltered reference. Some A/A+A or
-  B/B+B pairs have *identical* pixels because the production Anime4K resolver
-  de-duplicates repeat stages. No artificial differences are added.
-- Lossless WebP preserves the **exact** rendered RGB bytes. These are sample
-  renders of the official model/shader sets, not a live preview of an
-  arbitrary shader folder, the current episode, or the user's hardware.
-  Nothing here measures physical-device speed or battery consumption.
-- [Per-crop hashes and pass counts](preview-samples.json) include the
-  upstream revision, original sample and common input digests, exact output sizes, adapted
-  shader digest, decoded RGB hash, and encoded file hash. Only the current
-  pair is requested by the UI and released when no longer shown.
+The preview runs independently from the episode player. It uses the actual
+Metal kernels on supported Apple builds, or a separately admitted libmpv
+renderer when available. It does not paint a plain scaled image as if
+neural processing ran. Unsupported devices display an unavailable result.
+There is no network dependency: the Anime4K fallback cache is materialized
+from the exact pinned MIT release archive, outside the playback shader
+directory, without changing settings. The shader packs already bundled
+for CuNNy are used without substituting a preview model.
 
-Reproduce with the [main harness setup](README.md#reproduce-the-included-results)
-including the pinned official Anime4K release and CuNNy checkout, then:
+Only a bounded set of recent results is retained in the preview session.
+Changing selection invalidates stale results, closing releases preview
+state, and no effect is run per slider step. The static 47 WebP images
+(9,029,492 bytes) are no longer bundled. The added pinned Anime4K archive
+is 776,303 bytes; the original JPEG was already present. The net asset
+difference is 8,253,189 bytes before application compression, not a
+measured signed IPA or a device-performance result.
 
-```sh
-export PREPARED="$(mktemp -d)"
-flutter test --no-pub --dart-define="CUNNY_TEST_EXPORT=$PREPARED" tool/cunny_mpv/export_shaders_test.dart
-python tool/cunny_bench/preview.py --upstream /tmp/cunny-upstream --anime4k /tmp/anime4k --materialized "$PREPARED"
-python tool/cunny_bench/test_preview_assets.py
-flutter test test/features/settings/presentation/upscaling_comparison_test.dart
-```
-
-Recorded host: FFmpeg 7.1.5, Mesa llvmpipe 25.0.7 with LLVM 19.1.7.
-Changing the renderer/driver, coefficient pack, color pipeline or shader
-version may change the output bytes; never copy a different filter's result.
+Verify the archive and comparison behavior with
+`flutter test test/features/player/anime4k_preview_assets_test.dart test/features/settings/presentation/upscaling_comparison_test.dart`.
+Native runtime checks are separate from physical-device thermals and
+battery measurements.

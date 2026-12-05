@@ -116,14 +116,14 @@ and local overshoot, and leaves chroma unchanged. Neither level changes the
 model weights or decides whether video is upscaled. Extra sharpening is
 opt-in, persists separately from the DS model preset, and is never applied
 to SOFT or Anime4K. On an unsupported output the existing renderer fallback
-still applies. The static comparison shows the model's original sharpness.
+still applies.
 
-The unified settings comparison always uses the same bundled sample and
-does not toggle playback or open another player. Pick Anime4K, CuNNy SOFT
-or CuNNy DS and scrub between the original and the selected processed
-sample. Opening the comparison is not evidence that the effect is
-active on a currently playing video. The player panel offers direct
-settings for the selected effect.
+The unified settings comparison opens on demand and uses one bundled anime
+still rather than packaging a pre-rendered result for each engine and preset.
+Choose the same playback options, including DS sharpness, to render a pair
+independently of live playback. The divider only reveals the two already
+computed images. See the [on-demand comparison notes](cunny/benchmarks/preview.md)
+for eligibility, caching and package contents. Live status is separate.
 
 The current media_kit Windows/Linux backends use libmpv's OpenGL render
 context (or a software fallback), not gpu-next/Vulkan. The real classic
