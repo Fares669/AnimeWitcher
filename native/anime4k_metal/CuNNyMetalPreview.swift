@@ -17,7 +17,7 @@ private struct CuNNyMetalPreviewRequest: Decodable {
 
 private enum CuNNyMetalPreview {
     private static let png = "public.png" as CFString
-    private static let maxSide = 1024
+    private static let maxSide = 256
     private static let maxInputBytes = 8 * 1024 * 1024
     private static let workLock = NSLock()
     private static let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue

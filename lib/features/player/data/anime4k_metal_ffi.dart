@@ -20,11 +20,7 @@ typedef _ProcessPreviewDart = int Function(
 );
 typedef _StatusNative = Int32 Function(Uint64);
 typedef _StatusDart = int Function(int);
-typedef _TelemetryNative = Int32 Function(
-  Uint64,
-  Pointer<Uint8>,
-  Int32,
-);
+typedef _TelemetryNative = Int32 Function(Uint64, Pointer<Uint8>, Int32);
 typedef _TelemetryDart = int Function(int, Pointer<Uint8>, int);
 typedef _DisableNative = Void Function(Uint64);
 typedef _DisableDart = void Function(int);
@@ -104,13 +100,18 @@ class Anime4kMetalFfiBindings implements Anime4kMetalNativeBindings {
     required List<String> shaderPaths,
     required String pipelineHash,
     String precision = 'mixedFP16',
+    int? outputWidth,
+    int? outputHeight,
   }) {
     final processPreview = _processPreview;
     if (processPreview == null ||
         inputPath.isEmpty ||
         outputPath.isEmpty ||
         shaderPaths.isEmpty ||
-        pipelineHash.isEmpty) {
+        pipelineHash.isEmpty ||
+        (outputWidth == null) != (outputHeight == null) ||
+        (outputWidth != null && (outputWidth <= 0 || outputWidth > 512)) ||
+        (outputHeight != null && (outputHeight <= 0 || outputHeight > 512))) {
       return false;
     }
 
@@ -118,6 +119,8 @@ class Anime4kMetalFfiBindings implements Anime4kMetalNativeBindings {
       'shaderPaths': shaderPaths,
       'pipelineHash': pipelineHash,
       'precision': precision,
+      'outputWidth': ?outputWidth,
+      'outputHeight': ?outputHeight,
     });
     final nativeInputPath = inputPath.toNativeUtf8();
     final nativeOutputPath = outputPath.toNativeUtf8();

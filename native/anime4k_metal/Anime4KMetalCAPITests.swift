@@ -162,6 +162,29 @@ struct Anime4KMetalCAPITests {
         }
         precondition(Int(previewOutput.extent.width) == 16)
         precondition(Int(previewOutput.extent.height) == 12)
+
+        func previewAtExtent(_ dimensions: [String: Int]) throws -> Int32 {
+            let config = previewConfiguration.merging(dimensions) { _, rhs in rhs }
+            let data = try JSONSerialization.data(withJSONObject: config)
+            let json = String(decoding: data, as: UTF8.self)
+            return previewInputURL.path.withCString { inputPointer in
+                previewOutputURL.path.withCString { outputPointer in
+                    json.withCString { jsonPointer in
+                        animewitcherAnime4KMetalProcessPreview(
+                            inputPointer, outputPointer, jsonPointer
+                        )
+                    }
+                }
+            }
+        }
+        let doubled = try previewAtExtent(["outputWidth": 32, "outputHeight": 24])
+        precondition(doubled == 1, "comparison must run the same pipeline at 2×")
+        let doubleOutput = CIImage(contentsOf: previewOutputURL)
+        precondition(doubleOutput?.extent.size == CGSize(width: 32, height: 24))
+        let malformed = try previewAtExtent(["outputWidth": 32])
+        precondition(malformed == 0, "comparison requires both dimensions")
+        let mismatched = try previewAtExtent(["outputWidth": 32, "outputHeight": 12])
+        precondition(mismatched == 0, "comparison must keep the original aspect ratio")
         let missingInputResult = root.appendingPathComponent("missing.png").path
             .withCString { inputPointer in
                 previewOutputURL.path.withCString { outputPointer in
