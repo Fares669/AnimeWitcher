@@ -513,7 +513,18 @@ final class _Mpv {
       var sawShaderPass = false;
       var readbackAttempts = 0;
       final missing = requiredPasses.toSet();
-      while (clock.elapsed < const Duration(seconds: 4)) {
+      // A synchronous cold shader compile can finish just past the polling
+      // deadline. If that draw has already supplied the full pass evidence
+      // and the still is ready, allow exactly one held-frame draw/readback.
+      // Do not extend polling for a missing event or retry a late blank frame.
+      bool pendingProvenFrame() =>
+          playbackReady &&
+          !renderedReadyFrame &&
+          sawShaderPass &&
+          missing.isEmpty &&
+          readbackAttempts == 0;
+      while (clock.elapsed < const Duration(seconds: 4) ||
+          pendingProvenFrame()) {
         final pending = (update(api) & 1) != 0;
         if (pending || playbackReady && !renderedReadyFrame) {
           if (draw(api, args) < 0) {

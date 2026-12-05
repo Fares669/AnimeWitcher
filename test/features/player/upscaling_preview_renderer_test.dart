@@ -327,6 +327,9 @@ void main() {
     skip: !Platform.isLinux,
   );
 
+  // On Mesa, MESA_SHADER_CACHE_DISABLE=true also exercises cold compilation.
+  // The highest NVL tier can finish its first draw after the polling deadline;
+  // the preview must still complete the already-proven held-frame readback.
   final realMpv = Platform.environment['ANIMEWITCHER_TEST_PREVIEW_MPV'];
   test(
     'real EGL readback: Anime4K, SOFT, five CuNNy2 presets, and 1x/2x DS at all sharpness levels',
