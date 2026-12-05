@@ -25,6 +25,7 @@ end
 require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
 require_relative '../scripts/anime4k_media_kit_patch'
 require_relative '../scripts/anime4k_mpv_pacing_patch'
+require_relative '../scripts/anime4k_paused_redraw_patch'
 require_relative '../scripts/anime4k_metal_capi_install'
 require_relative '../scripts/media_kit_apple_frameworks'
 
@@ -52,6 +53,10 @@ pre_install do |_installer|
     platform: :macos
   )
   patch_anime4k_mpv_render_pacing(
+    plugin_root: anime4k_plugin_root,
+    platform: :macos
+  )
+  patch_anime4k_paused_redraw(
     plugin_root: anime4k_plugin_root,
     platform: :macos
   )
