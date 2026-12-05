@@ -42,3 +42,12 @@ are repackaged derivatives under the same license. See [provenance, rebuild
 instructions and distribution checklist](third_party/cunny/README.md).
 The [notice](assets/cunny/licenses/NOTICE.txt), [LGPL](assets/cunny/licenses/COPYING.LESSER)
 and [GPL](assets/cunny/licenses/COPYING) accompany the shader sources.
+
+## Anime4K preview shaders
+
+The on-demand comparison bundles the unmodified
+[Anime4K v4.0.1 shader archive](https://github.com/bloc97/Anime4K/releases/tag/v4.0.1)
+(© 2019–2021 bloc97, MIT). Its shader files include the copyright and MIT
+permission notice. The preview verifies the full archive and extracts only
+the existing pinned shader subset in its own cache, independently of the
+shader directory chosen for video playback.

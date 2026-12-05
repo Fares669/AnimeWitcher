@@ -1,7 +1,8 @@
 /// Fetches the Anime4K shaders so nobody has to go and find them.
 ///
-/// The shaders are a separate MIT-licensed project, not something this app
-/// ships. Asking a viewer to download a zip, find the `.glsl` files inside it
+/// Main playback installs the separate MIT-licensed project on demand.
+/// The comparison uses the same pinned release in a separate cache. Asking
+/// a viewer to download a zip, find the `.glsl` files inside it
 /// and point a file picker at them is three steps too many for a feature
 /// whose whole appeal is that it makes the picture better without thinking
 /// about it. So the app fetches the official release itself, on request.
@@ -45,10 +46,7 @@ const String anime4kProjectUrl = 'https://github.com/bloc97/Anime4K';
 /// We use the same construction for the release-asset bytes so verification is
 /// deterministic even where the release ZIP differs from the tagged Git tree.
 class Anime4kExpectedShader {
-  const Anime4kExpectedShader({
-    required this.size,
-    required this.gitBlobSha1,
-  });
+  const Anime4kExpectedShader({required this.size, required this.gitBlobSha1});
 
   final int size;
   final String gitBlobSha1;
@@ -180,7 +178,8 @@ String? anime4kExtractName(String entryName) {
 bool _unsafeArchivePath(String entryName) {
   final normalized = entryName.trim().replaceAll('\\', '/');
   if (normalized.isEmpty) return false;
-  if (normalized.startsWith('/') || RegExp(r'^[A-Za-z]:').hasMatch(normalized)) {
+  if (normalized.startsWith('/') ||
+      RegExp(r'^[A-Za-z]:').hasMatch(normalized)) {
     return true;
   }
   return normalized.split('/').contains('..');
@@ -266,6 +265,21 @@ class Anime4kDownloader {
       );
     }
 
+    return installVerifiedArchive(
+      bytes,
+      target: target,
+      expected: _expectedManifest,
+    );
+  }
+
+  /// Materialize an already available pinned archive in an explicitly chosen
+  /// directory. Preview callers use an isolated temp location, not the live
+  /// player's downloaded shader folder or preferences.
+  static Future<Anime4kDownloadResult> installVerifiedArchive(
+    Uint8List bytes, {
+    required Directory target,
+    Map<String, Anime4kExpectedShader> expected = anime4kV401ExpectedManifest,
+  }) async {
     final Archive archive;
     try {
       archive = ZipDecoder().decodeBytes(bytes);
@@ -275,7 +289,6 @@ class Anime4kDownloader {
       );
     }
 
-    final expected = _expectedManifest;
     if (expected.isEmpty) {
       throw const Anime4kDownloadException(
         'The Anime4K integrity manifest is empty.',
@@ -314,7 +327,7 @@ class Anime4kDownloader {
     }
   }
 
-  Future<int> _extractVerified({
+  static Future<int> _extractVerified({
     required Archive archive,
     required Directory staging,
     required Map<String, Anime4kExpectedShader> expected,
@@ -369,9 +382,8 @@ class Anime4kDownloader {
         );
       }
 
-      await File(
-        p.join(staging.path, required.key),
-      ).writeAsBytes(content, flush: true);
+      await File(p.join(staging.path, required.key))
+          .writeAsBytes(content, flush: true);
       written.add(required.key);
     }
 
@@ -384,7 +396,7 @@ class Anime4kDownloader {
     return written.length;
   }
 
-  Future<void> _activateAtomically({
+  static Future<void> _activateAtomically({
     required Directory staging,
     required Directory target,
   }) async {
@@ -398,9 +410,7 @@ class Anime4kDownloader {
       }
       await staging.rename(target.path);
     } catch (error) {
-      if (movedPrevious &&
-          !await target.exists() &&
-          await backup.exists()) {
+      if (movedPrevious && !await target.exists() && await backup.exists()) {
         try {
           await backup.rename(target.path);
         } catch (_) {

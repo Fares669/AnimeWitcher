@@ -109,6 +109,7 @@ flutter:
   generate: true
   assets:
     - assets/images/anime4k_sample.jpg
+    - assets/anime4k-preview/Anime4K_v4.0.zip
     # Bundle just these verified crops; other benchmark outputs stay out of the app.
     - assets/cunny/models.json
     - assets/cunny/licenses/
