@@ -1,0 +1,20 @@
+{
+  "files": {
+    "assets/cunny/licenses/COPYING.LESSER": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+    "assets/cunny/metal/CuNNy-4x12-SOFT.cny": "0d595e219112caed992a8094a49da8df6b921ee98a5d2f3b6774b2541d59768b",
+    "assets/cunny/metal/CuNNy-4x16-SOFT.cny": "40e87ee1739e4cad8a60f33c12d45c919f649c3fe60049db9cf3e494aa91825e",
+    "assets/cunny/metal/CuNNy-fast-SOFT.cny": "79b41cff1fe87edf2472c7f67669e071f78392124cb0c60bf59a2ecd6e6f31ab",
+    "assets/cunny/metal/CuNNy-faster-SOFT.cny": "4b48b9f6d81bd5e0ac5b1439a43e29491591319fcc1ea754ad7505664d3f044d",
+    "assets/cunny/metal/CuNNy-veryfast-SOFT.cny": "d140db08a38b2b94a1f83896d0049fd3e3ef32f5f7ecd372db14a17b44724814",
+    "assets/cunny/metal/goldens.json": "951c73ed6146bf6a57cbea1cedc741d582ef8861d607cf31a8b6862d2d804447",
+    "assets/cunny/soft/float/CuNNy-4x12-SOFT.glsl": "d9ff715f59f0679cdf0d811dfb1f8481e296b7943a0d742eaf56fe7403b10f0f",
+    "assets/cunny/soft/float/CuNNy-4x16-SOFT.glsl": "902fcac5db6e0577bc80fadd52497221b05c9054e316d6bf4427019c7d4ab1f4",
+    "assets/cunny/soft/float/CuNNy-fast-SOFT.glsl": "7f5077ebe18ac599f088e8d8c0401a195132bcc1b078c9f3bb2f1baf16a92c8c",
+    "assets/cunny/soft/float/CuNNy-faster-SOFT.glsl": "6166d08af2fb256e7d3510ede1a427c23e0580055ada4d9c835ae8bced3f9613",
+    "assets/cunny/soft/float/CuNNy-veryfast-SOFT.glsl": "9c63e86ef43322c31b6def499e937d79edd0d8311fc318b76769d14235ccac63"
+  },
+  "license": "LGPL-3.0-or-later",
+  "schema": 1,
+  "upstream": "https://github.com/funnyplanter/CuNNy",
+  "upstreamRevision": "906031bb00c15dd6a6bbbaa21c0eb0b724ca8437"
+}

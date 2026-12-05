@@ -1,0 +1,176 @@
+# CuNNy model sources, notices and reproduction
+
+AnimeWitcher uses the **pre-exported mpv models** by funnyplanter from
+[CuNNy, pinned at 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437).
+There is no remote model download at runtime, external inference service,
+PyTorch dependency in the player, or deserialization of an upstream pickle.
+The complete tensor values used at inference are readable in
+[the original, licensed shader source files](../../assets/cunny/soft/float).
+No training data, checkpoint from another family, or weights reconstructed from
+screenshots are used.
+
+## Source and variants
+
+The [upstream mpv folder](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/mpv)
+contains pre-generated **SOFT** and **DS** families. They are separate trained
+models; switching between them is not a cheap parameter change. SOFT is
+intended for anti-aliasing; DS is intended to denoise and sharpen.
+The upstream `pretrained` folder at this pin contains *NVL* pickles, **not**
+checkpoints for the SOFT/DS exports. Substituting these would change the
+mathematical function. The [exporter](https://github.com/funnyplanter/CuNNy/blob/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/mpv.py)
+and [training architecture](https://github.com/funnyplanter/CuNNy/blob/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/train.py)
+are useful explanatory references, not inputs required to rebuild our shipped
+sources. The upstream B-series benchmark weights under `results/` are yet
+another family. Its published rankings are not benchmarks of this application.
+
+The following are graph **properties** decoded from the standard SOFT source.
+The width list is the number of input, hidden, then residual channels.
+MACs count scalar 3×3 convolution multiplications per source pixel only;
+they omit gather/load, nonlinearities, resampling, conversion, and dispatch.
+Neither MACs nor pass count establish hardware throughput or battery usage.
+
+| Model | Channel sequence | Passes | MACs/source pixel | Standard paired source at this pin |
+|---|---|---:|---:|---|
+| veryfast | 1→8→8→4→4 | 4 | 1,080 | SOFT; no DS veryfast mpv export |
+| faster | 1→8→8→8→4 | 4 | 1,512 | SOFT and DS |
+| fast | 1→12→12→8→4 | 4 | 2,556 | SOFT and DS |
+| 4x12 | 1→12→12→12→12→12→4 | 6 | 5,724 | SOFT and DS |
+| 4x16 | 1→16→16→16→16→16→4 | 6 | 9,936 | SOFT and DS |
+| 4x32 | 1→32→32→32→32→32→4 | 6 | 38,304 | SOFT and DS |
+
+Original SOFT shaders in this set perform an edge-clamped LUMA-only 3×3
+convolution, clip hidden features to [0,1], add a four-phase residual to the
+bilinear luma skip at 2× and leave chroma to the host. The DS fast/faster
+exports instead use an **unbounded ReLU**; the CNY1 generator rejects these
+rather than silently using the SOFT activation. The floating-point source
+requests optional FP16 with an FP32 alternative. Quantized Q exports encode
+packed signed integer dot products with SPIR-V, not merely half-width float
+coefficients. The SOFT subset above has Q exports at this pin; DS Q exports
+begin at the numbered models. HLSL/Magpie is not redistributed.
+
+## What is shipped and how to verify it
+
+`assets/cunny/models.json` lists the shipped original shader/weight assets and
+SHA-256 of their exact bytes. Five selectable SOFT float exports (veryfast,
+faster, fast, 4x12 and 4x16), their native derivatives and the numerical
+witness ship. The 4x32, DS and Q weights are **not** payload dependencies:
+they can be independently evaluated from the pinned upstream tree. In
+particular, the pinned media_kit libmpv render context on Windows/Linux
+does not establish an active gpu-next/Vulkan DP4A route; fetching arbitrary
+DP4A weights would not provide that capability. `assets/cunny/licenses/` is distributed as a
+Flutter asset, including the complete LGPLv3 and GPLv3 texts. The original
+shader headers identify **LGPL-3.0-or-later**, copyright (c) 2024 funnyplanter.
+Raw shader exports are copied without edits. Pure FP32 compatibility shaders
+(where supported) are deterministically derived by selecting the existing
+standard shader's FP32 macro branch; they are marked as modified and retain
+the copyright notice. This avoids putting an optional extension directive in a
+host-generated shader after declarations; no coefficient is substituted.
+
+`assets/cunny/metal/*.cny` is an AnimeWitcher derivative under the same license,
+not an upstream format. It contains only the exported floating coefficients
+(represented as IEEE-754 binary32), dimensions and biases. Trained values are
+neither retrained nor requantized. Little-endian layout:
+
+* magic `CNY1`, uint32 layer count;
+* for each layer, uint32 input/output channel counts, followed by float32
+  biases (one per output), then float32 coefficients ordered
+  `[outputGroup][inputGroup][kernelY][kernelX][inputLane][outputLane]`;
+* groups contain four channels except for the initial scalar luma input; kernel
+  size is 3×3. The last outputs are residuals (top-left, top-right, bottom-left,
+  bottom-right). The output bias is applied **before** the bilinear skip.
+* The format represents clipped [0,1] hidden layers only. Q shaders and
+  unclipped DS exports must not be fed to this packer.
+
+Rebuild/verify on a clean checkout (git + Python 3.10+; independent of Flutter):
+
+```sh
+git clone https://github.com/funnyplanter/CuNNy.git ../CuNNy
+python3 tool/cunny/vendor.py --upstream ../CuNNy --write
+python3 tool/cunny/vendor.py --upstream ../CuNNy
+# Subsequent offline integrity + pack-format check, without the upstream clone:
+python3 tool/cunny/vendor.py
+```
+
+The importer opens blobs at the full pinned SHA, **not** files from a mutable
+branch or the upstream working tree. A model change requires an explicit
+review of the new source, license and tensor layout; update the pin and model
+selection, regenerate the manifest and Metal assets, regenerate the independent
+numerical fixtures, rerun the parity/device tests, then build AnimeWitcher in
+the usual way. A local modification can use `pack_metal(load_glsl(path))` in
+`tool/cunny/models.py`; replace the modified shader and derivative in a source
+checkout, regenerate corresponding hashes and golden files, and rebuild.
+Retain changed-file notices rather than purporting that modified assets are
+still the pinned originals. Do not copy a different floating or quantized
+payload over a manifest entry.
+
+Development checks (NumPy needed for numerical tests; ModernGL/glcontext only
+for the optional standalone EGL check):
+
+```sh
+python3 -m pip install numpy
+OPENBLAS_NUM_THREADS=1 python3 -m unittest discover -s tool/cunny -v
+OPENBLAS_NUM_THREADS=1 python3 tool/cunny/goldens.py --check
+python3 -m pip install moderngl==5.12.0 glcontext==3.0.0
+OPENBLAS_NUM_THREADS=1 python3 tool/cunny/check_gl.py
+```
+
+The GL check supplies the specific mpv texture-binding macros to the original
+floating-point kernel bodies with extension declarations placed in the
+prelude, then compares their direct output to an independent CPU calculation
+using dense, unpacked tensors. This is **not** the complete mpv pipeline. The
+Metal deployment witness is an asymmetric odd-sized 7×5 luma image; all 140
+expected clipped uint8 samples are row-major in `metal/goldens.json`. Actual
+Apple GPU comparison is still required. No training package is needed by these
+checks, and no optional test dependencies are part of the app.
+
+## Distribution checklist (not a platform-license certification)
+
+* Preserve the CuNNy copyright/redistribution and no-warranty headers,
+  prominent modifications/dates, and **both** license texts with redistributions.
+  Document that the application uses CuNNy and provide notices in the UI when
+  third-party notices are displayed.
+* When distributing a binary or repacked derivative, make the matching
+  editable source, this importer, native integration and corresponding
+  application/build/replacement material available for the **same revision**
+  using a license-compliant distribution method. Keep the ability to rebuild
+  or replace modified LGPL components; don't forbid reverse engineering to
+  debug modifications or impose further restrictions.
+* The assets are user-readable source files, not a proprietary bundled model
+  service. AnimeWitcher retains its own project license. A downloadable shader
+  alone does **not** establish compliance for an arbitrary signed binary,
+  store DRM or locked device. Before a binary release, its distributor must
+  verify the chosen [LGPLv3 §§3–4 distribution/recombination option](https://www.gnu.org/licenses/lgpl-3.0.html)
+  and required installation information where applicable under GPLv3; do not
+  present this source PR as clearance for a particular store.
+
+## Source-kernel numerical check from this integration
+
+Mesa 25.0.7-2+deb13u1, OpenGL 4.5 core, llvmpipe LLVM 19.1.7 (software
+renderer), no arithmetic-FP16 extension; RGBA32F shader intermediate textures.
+For every row below the original arithmetic ran for three independent inputs:
+a 7×5 asymmetric ramp/edge and extremes (`goldens.py`), a 1×1 zero, and
+17×9 uniform [0,1) noise from NumPy default_rng(42). All inputs, including
+the ones not multiples of eight, exercised edge-halo and shuffle handling.
+Values are maximum absolute error in unquantized normalized Y versus the
+dense CPU FP32 reference. Rounded/clipped uint8 max error was **zero for
+all rows**. This compares implementations of **the same weights**, not their
+perceptual quality; it is not an Apple device or performance measurement.
+
+| Variant | SOFT max error | DS max error |
+|---|---:|---:|
+| veryfast | 5.37e-7 | no upstream DS export |
+| faster | 4.77e-7 | 5.97e-7 |
+| fast | 5.37e-7 | 5.97e-7 |
+| 4x12 | 4.77e-7 | 4.77e-7 |
+| 4x16 | 4.18e-7 | 4.48e-7 |
+| 4x32 (evaluation only) | 4.77e-7 | 6.86e-7 |
+
+To reproduce the entire original 11-model sweep after cloning the pinned
+upstream, pass its five DS and six SOFT `.glsl` inputs explicitly to
+`tool/cunny/check_gl.py` (omit the `dp4a/` subfolders). With no arguments
+it checks the shipped subset. The CPU test suite separately checks *simulated*
+FP16 intermediate storage with FP32 arithmetic. Across the same six SOFT
+models and four test planes (7×5 asymmetric, 17×13 deterministic noise, solid
+black and solid white), the worst float deviation from full FP32 was 0.000390,
+and the worst final uint8 deviation was one code point. This does not measure
+an FP16 shader's runtime or establish the accuracy of an actual Metal kernel.

@@ -1,0 +1,16 @@
+CuNNy model shaders and coefficients
+Copyright (c) 2024 funnyplanter
+SPDX-License-Identifier: LGPL-3.0-or-later
+
+Upstream: https://github.com/funnyplanter/CuNNy
+Revision: 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437
+
+CuNNy is free software under the GNU Lesser General Public License, version 3
+or any later version, without warranty. The complete LGPLv3 and GPLv3 texts
+accompany this notice. The plain-text mpv shader files contain the original
+source and all inference coefficients. The .cny files are a machine-readable
+repacking of their floating-point coefficients for Metal, derived by
+AnimeWitcher contributors (2026); they are provided under the same license.
+
+In the AnimeWitcher source distribution, see third_party/cunny/README.md and
+tool/cunny/ for provenance, source, replacement and rebuild instructions.

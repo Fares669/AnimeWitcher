@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Verify (default), or rebuild from exact Git blobs, the shipped CuNNy assets.
+
+Does not download, run upstream code, deserialize model pickles, or edit Git
+history. Verification can run offline against the committed SHA-256 manifest.
+Pass a clone of the upstream repository to additionally compare every original
+shader and the license to its pinned Git object.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from models import pack_metal, parse_glsl
+
+ROOT = Path(__file__).resolve().parents[2]
+REVISION = "906031bb00c15dd6a6bbbaa21c0eb0b724ca8437"
+MODELS = ("veryfast", "faster", "fast", "4x12", "4x16")
+MANIFEST = ROOT / "assets/cunny/models.json"
+
+
+def git_blob(checkout, path):
+    return subprocess.check_output(["git", "-C", str(checkout), "show", f"{REVISION}:{path}"])
+
+
+def process(repo: Path | None, write: bool):
+    if write and repo is None:
+        raise ValueError("--write requires --upstream; refusing to bless local edits")
+    digests = {}
+    def check_file(relative, expected):
+        path = ROOT / relative
+        if write:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(expected)
+        elif path.read_bytes() != expected:
+            raise ValueError(f"{relative} differs from its source")
+        digests[relative] = hashlib.sha256(expected).hexdigest()
+
+    def original(src, dest):
+        blob = git_blob(repo, src) if repo is not None else (ROOT / dest).read_bytes()
+        check_file(dest, blob)
+        return blob
+
+    for model in MODELS:
+        base = f"CuNNy-{model}-SOFT"
+        raw = original(f"mpv/soft/{base}.glsl", f"assets/cunny/soft/float/{base}.glsl")
+        if b"version 3.0 of the License, or (at your option) any later version." not in raw:
+            raise ValueError(f"unrecognized license: {base}")
+        check_file(f"assets/cunny/metal/{base}.cny", pack_metal(parse_glsl(raw.decode())))
+    original("LICENSE", "assets/cunny/licenses/COPYING.LESSER")
+    # Witness data are verified numerically in goldens.py; fingerprint for the runtime loader.
+    golden_path = "assets/cunny/metal/goldens.json"
+    digests[golden_path] = hashlib.sha256((ROOT / golden_path).read_bytes()).hexdigest()
+    manifest = dict(schema=1, upstream="https://github.com/funnyplanter/CuNNy",
+                    upstreamRevision=REVISION, license="LGPL-3.0-or-later", files=digests)
+    encoded = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    if write:
+        MANIFEST.write_text(encoded, encoding="utf-8")
+    elif MANIFEST.read_text(encoding="utf-8") != encoded:
+        raise ValueError("manifest differs from actual bytes; verify source or rebuild")
+    return len(digests)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--upstream", type=Path, help="clone containing the exact pinned commit")
+    parser.add_argument("--write", action="store_true", help="restore only the listed files")
+    args = parser.parse_args()
+    try:
+        count = process(args.upstream, args.write)
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))
+    print(f"{count} checked assets; CuNNy {REVISION}")

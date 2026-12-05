@@ -33,3 +33,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## CuNNy
+
+AnimeWitcher includes selected CuNNy mpv user shaders and their embedded model
+coefficients (© 2024 funnyplanter, **LGPL-3.0-or-later**). Metal weight assets
+are repackaged derivatives under the same license. See [provenance, rebuild
+instructions and distribution checklist](third_party/cunny/README.md).
+The [notice](assets/cunny/licenses/NOTICE.txt), [LGPL](assets/cunny/licenses/COPYING.LESSER)
+and [GPL](assets/cunny/licenses/COPYING) accompany the shader sources.
