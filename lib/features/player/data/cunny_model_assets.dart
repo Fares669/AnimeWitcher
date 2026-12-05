@@ -8,10 +8,13 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'cunny_model_profiles.dart';
+import 'cunny_pass_evidence.dart';
 import 'upscaling_preferences.dart';
 
 const _root = 'assets/cunny';
 const _upstreamRevision = '906031bb00c15dd6a6bbbaa21c0eb0b724ca8437';
+const _dsUpscaleWhen =
+    '//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *\n';
 
 /// Legacy mpv inserts hook source *after* uniforms. Some GL compilers reject
 /// #extension in that position, regardless of FP16 availability. Select
@@ -61,8 +64,6 @@ String cunnyNativeSizeDsSource(String original) {
   if (stages.length != depth + 3) {
     throw const FormatException('Unexpected number of DS passes');
   }
-  const threshold =
-      '//!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *\n';
   String once(String value, String from, String to) {
     if (from.allMatches(value).length != 1) {
       throw const FormatException('Unrecognized CuNNy DS shader template');
@@ -79,7 +80,7 @@ String cunnyNativeSizeDsSource(String original) {
     if (!stages[i].startsWith('$stem-$tag\n//!HOOK LUMA\n')) {
       throw const FormatException('Unexpected DS shader pass order');
     }
-    stages[i] = once(stages[i], threshold, '');
+    stages[i] = once(stages[i], _dsUpscaleWhen, '');
   }
   var last = stages.last;
   last = once(last, '$stem-out-shuffle\n', '$stem-out-native\n');
@@ -104,6 +105,74 @@ String cunnyNativeSizeDsSource(String original) {
   stages[stages.length - 1] = once(last, previous, replacement);
   return '// AnimeWitcher adaptation (2026-12-05): native-size DS output; '
       'fused area reduction of four luma phases.\n${stages.join('//!DESC ')}';
+}
+
+/// Opt-in postprocessing after the checksum-verified DS reconstruction. Save
+/// that luma temporarily so the extra pass runs on the model's grid, not the
+/// display grid. Ordinary 2x retains the original guard on *unmodified* LUMA;
+/// no hook can sharpen a video when the neural model was skipped.
+String cunnySharpenedDsSource(
+  String original, {
+  required bool nativeSize,
+  required CunnyDsSharpness sharpness,
+}) {
+  if (sharpness == CunnyDsSharpness.original) return original;
+  final normalized = original.replaceAll('\r\n', '\n');
+  final finalStage = normalized.lastIndexOf('//!DESC ');
+  if (finalStage < 0) throw const FormatException('Unknown DS shader');
+  final last = normalized.substring(finalStage);
+  final match = RegExp(
+    r'^//!DESC (CuNNy-(?:faster|fast|2x12|4x12|4x16)-DS)-out-(native|shuffle)\n//!HOOK LUMA\n',
+  ).firstMatch(last);
+  if (match == null ||
+      (match[2] == 'native') != nativeSize ||
+      last.contains('//!SAVE ') ||
+      last.contains(_dsUpscaleWhen) == nativeSize) {
+    throw const FormatException('Unexpected DS output shader');
+  }
+  final stem = match[1]!;
+  final output = cunnyOutputPass(
+    stem,
+    nativeSize: nativeSize,
+    sharpness: sharpness,
+  );
+  final sharpen = cunnyDsSharpPass(
+    stem,
+    nativeSize: nativeSize,
+    sharpness: sharpness,
+  );
+  return '''// AnimeWitcher adaptation (2026-12-05): optional DS luma sharpening.
+${normalized.substring(0, finalStage)}//!DESC $output
+//!HOOK LUMA
+//!SAVE CUNNY_DS_RECON
+${last.substring(match.end).trimRight()}
+
+//!DESC $sharpen
+//!HOOK LUMA
+//!BIND LUMA
+//!BIND CUNNY_DS_RECON
+//!WIDTH CUNNY_DS_RECON.w
+//!HEIGHT CUNNY_DS_RECON.h
+//!COMPONENTS 1
+${nativeSize ? '' : _dsUpscaleWhen}float ds_luma(ivec2 pos, ivec2 last) {
+    return CUNNY_DS_RECON_mul * texelFetch(
+        CUNNY_DS_RECON_raw, clamp(pos, ivec2(0), last), 0).r;
+}
+vec4 hook() {
+    ivec2 pos = ivec2(CUNNY_DS_RECON_pos * CUNNY_DS_RECON_size);
+    ivec2 last = ivec2(CUNNY_DS_RECON_size) - ivec2(1);
+    float c = ds_luma(pos, last);
+    float n = ds_luma(pos + ivec2(0, -1), last);
+    float s = ds_luma(pos + ivec2(0, 1), last);
+    float w = ds_luma(pos + ivec2(-1, 0), last);
+    float e = ds_luma(pos + ivec2(1, 0), last);
+    float low = min(c, min(min(n, s), min(w, e)));
+    float high = max(c, max(max(n, s), max(w, e)));
+    float correction = ${sharpness.amount} * (c - (n + s + w + e) * 0.25);
+    float y = clamp(c + clamp(correction, -${sharpness.maxCorrection}, ${sharpness.maxCorrection}), low, high);
+    return vec4(y, 0.0, 0.0, 1.0);
+}
+''';
 }
 
 /// Materialization is opt-in. mpv, like the Metal implementation, accepts a
@@ -134,6 +203,7 @@ class CunnyModelAssets {
     String asset, {
     bool legacyGl = false,
     bool nativeSize = false,
+    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) async {
     final digest = (await _manifest())[asset];
     if (digest == null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
@@ -146,7 +216,10 @@ class CunnyModelAssets {
     );
     final cache = (await _cache()).path;
     final precision = legacyGl ? 'gl32-v1' : 'native-v1';
-    final group = nativeSize ? 'ds-1x-v1-$precision' : precision;
+    final mode = nativeSize ? 'ds-1x-v1-$precision' : precision;
+    final group = sharpness == CunnyDsSharpness.original
+        ? mode
+        : '$mode-ds-sharp-v1-${sharpness.name}';
     final dst = p.join(
       cache,
       'cunny',
@@ -155,7 +228,7 @@ class CunnyModelAssets {
       p.basename(asset),
     );
     return Isolate.run(
-      () => _publish(dst, digest, bytes, legacyGl, nativeSize),
+      () => _publish(dst, digest, bytes, legacyGl, nativeSize, sharpness),
     );
   }
 
@@ -164,6 +237,7 @@ class CunnyModelAssets {
     required bool legacyGl,
     bool ds = false,
     bool nativeSize = false,
+    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) {
     if (nativeSize && !ds) {
       throw ArgumentError('Only DS supports native-size processing');
@@ -172,6 +246,7 @@ class CunnyModelAssets {
       '$_root/${ds ? 'ds' : 'soft'}/float/${cunnyModelStem(preset, ds: ds)}.glsl',
       legacyGl: legacyGl,
       nativeSize: nativeSize,
+      sharpness: ds ? sharpness : CunnyDsSharpness.original,
     );
   }
 
@@ -187,22 +262,30 @@ String _publish(
   Uint8List original,
   bool legacy,
   bool nativeSize,
+  CunnyDsSharpness sharpness,
 ) {
   if (sha256.convert(original).toString() != digest) {
     throw const FormatException('CuNNy asset checksum mismatch');
   }
+  final sharpen = sharpness != CunnyDsSharpness.original;
+  final adapted = legacy || nativeSize || sharpen;
   final List<int> bytes;
-  if (nativeSize || legacy) {
+  if (adapted) {
     var glsl = utf8.decode(original);
     if (nativeSize) glsl = cunnyNativeSizeDsSource(glsl);
     if (legacy) glsl = cunnyLegacyGlSource(glsl);
+    if (sharpen) {
+      glsl = cunnySharpenedDsSource(
+        glsl,
+        nativeSize: nativeSize,
+        sharpness: sharpness,
+      );
+    }
     bytes = utf8.encode(glsl);
   } else {
     bytes = original;
   }
-  final expected = legacy || nativeSize
-      ? sha256.convert(bytes).toString()
-      : digest;
+  final expected = adapted ? sha256.convert(bytes).toString() : digest;
   final file = File(path);
   final dir = file.parent;
   dir.createSync(recursive: true);

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PRESETS = ("ultraPerformance", "performance", "balanced", "quality", "ultraQuality")
 SOFT = ("veryfast", "faster", "fast", "4x12", "4x16")
 DS = ("faster", "fast", "2x12", "4x12", "4x16")
+SHARPNESS = {"light": (0.30, 0.025), "medium": (0.55, 0.04)}
 
 
 def compile_smoke(d):
@@ -38,15 +39,21 @@ def compile_smoke(d):
     return binary
 
 
-def fixture(d, size, gray=False):
+def fixture(d, size, gray=False, muted=False):
     w, h = size
-    label = "gray" if gray else "color"
+    label = "gray" if gray else "muted" if muted else "color"
     video = d / f"{w}x{h}-{label}.mkv"
     vf = r"select=eq(n\,0)"
     if gray:
         # Limited contrast, constant neutral Cb/Cr. This avoids clipping
         # and RGB/chroma resampling obscuring the luma phase-average oracle.
         vf += ",geq=lum='96+20*sin(X*0.8)*cos(Y*0.55)+14*mod(floor(X/4)+floor(Y/3),2)':cb=128:cr=128"
+    elif muted:
+        # A non-neutral, unclipped SDR fixture for independent chroma parity.
+        vf += (
+            ",geq=lum='96+20*sin(X*0.8)*cos(Y*0.55)+14*mod(floor(X/4)+floor(Y/3),2)'"
+            ":cb='115+6*sin(X*0.52)*cos(Y*0.43)':cr='140+4*cos(X*0.31+Y*0.66)'"
+        )
     vf += ",loop=loop=-1:size=1:start=0,setpts=N/(24*TB)"
     sp.run(
         [
@@ -89,12 +96,14 @@ def timed_stages(log):
     )
 
 
-def required(stem, native=False):
+def required(stem, native=False, sharpness=None):
     depth = 4 if stem.split("-")[1] in ("4x12", "4x16") else 2
+    route = "native" if native else "shuffle"
     return {
         f"{stem}-in",
         *(f"{stem}-conv{i}" for i in range(1, depth + 1)),
-        f"{stem}-out-{'native' if native else 'shuffle'}",
+        f"{stem}-out-{route}{'-sharp-input' if sharpness else ''}",
+        *([f"{stem}-sharp-{route}-{sharpness}"] if sharpness else []),
     }
 
 
@@ -132,7 +141,7 @@ def capture(binary, d, video, shader, src, fbo, labels):
 def changed(before, after):
     changes = sum(a != b for a, b in zip(before, after))
     if not changes:
-        raise RuntimeError("active timed stages, but RGB identical to Off")
+        raise RuntimeError("active timed stages, but RGB identical to control")
     return changes
 
 
@@ -159,6 +168,49 @@ def check_parity(up2, native, size):
     return worst
 
 
+def check_sharpness(original, sharpened, size, level):
+    """Independent axial reference, in 8-bit RGB on our neutral SDR fixture."""
+    w, h = size
+    amount, limit = SHARPNESS[level]
+    # LUMA is normalized video code value. Neutral limited-range BT.709 is
+    # affine in the encoded output here: y=[16,235] maps to RGB=[0,255].
+    cap = limit * 255 * (255 / 219)
+    worst = 0
+    for y in range(h):
+        for x in range(w):
+            i = (y * w + x) * 3
+            pixels = (
+                (max(y - 1, 0) * w + x) * 3,
+                (min(y + 1, h - 1) * w + x) * 3,
+                (y * w + max(x - 1, 0)) * 3,
+                (y * w + min(x + 1, w - 1)) * 3,
+            )
+            for c in range(3):
+                center = original[i + c]
+                axial = [original[p + c] for p in pixels]
+                lower, upper = min(center, *axial), max(center, *axial)
+                correction = amount * (center - sum(axial) / 4)
+                expected = min(upper, max(lower, center + min(cap, max(-cap, correction))))
+                observed = sharpened[i + c]
+                worst = max(worst, abs(expected - observed))
+                if observed < lower - 1 or observed > upper + 1:
+                    raise RuntimeError(f"{level} introduced a new local extremum")
+    if worst > 2:
+        raise RuntimeError(f"{level} vs bounded unsharp oracle: max RGB error {worst}")
+    return worst
+
+
+def check_unchanged_chroma(original, sharpened):
+    changed(original, sharpened)
+    worst = 0
+    for i in range(0, len(original), 3):
+        deltas = [sharpened[i + c] - original[i + c] for c in range(3)]
+        worst = max(worst, max(deltas) - min(deltas))
+    if worst > 2:
+        raise RuntimeError(f"sharpening shifted the chroma: max RGB delta spread {worst}")
+    return worst
+
+
 def check(binary, d, prepared, full_hd):
     small, large = (64, 48), (128, 96)
     fixture1 = fixture(d, small)
@@ -182,7 +234,7 @@ def check(binary, d, prepared, full_hd):
             f"{b}: 1x {changed(base1, n)} of {len(base1)} channels differ vs Off; "
             f"2x {a} and {b} confirmed"
         )
-    for mode in ("soft", "ds"):
+    for mode in ("soft", "ds", "ds-light", "ds-medium"):
         if base1 != render(prepared / mode / "ultraPerformance.glsl", small, set()):
             raise RuntimeError(f"{mode} conditional 2x unexpectedly changed a 1x frame")
     down = (48, 36)
@@ -214,6 +266,44 @@ def check(binary, d, prepared, full_hd):
         print(
             f"{stem}: max 1x error vs 2x phase mean = {check_parity(full, one, small)}/255"
         )
+        for mode, is_native, original, target in (
+            ("ds", False, full, large),
+            ("ds-native", True, one, small),
+        ):
+            prev_magnitude = 0
+            for level in SHARPNESS:
+                output = capture(
+                    binary,
+                    d,
+                    gray,
+                    prepared / f"{mode}-{level}" / f"{p}.glsl",
+                    small,
+                    target,
+                    required(stem, is_native, level),
+                )
+                count = changed(original, output)
+                error = check_sharpness(original, output, target, level)
+                magnitude = sum(abs(a - b) for a, b in zip(original, output))
+                if magnitude <= prev_magnitude:
+                    raise RuntimeError("medium is not visibly stronger than light")
+                prev_magnitude = magnitude
+                print(
+                    f"{stem}/{mode}/{level}: {count} changed RGB channels, "
+                    f"max error vs bounded oracle = {error:.3f}/255"
+                )
+
+    muted = fixture(d, small, muted=True)
+    stem = "CuNNy-faster-DS"
+    muted_base = capture(
+        binary, d, muted, prepared / "ds-native/ultraPerformance.glsl",
+        small, small, required(stem, True),
+    )
+    muted_sharp = capture(
+        binary, d, muted, prepared / "ds-native-medium/ultraPerformance.glsl",
+        small, small, required(stem, True, "medium"),
+    )
+    print(f"Non-neutral SDR: RGB delta spread ≤ {check_unchanged_chroma(muted_base, muted_sharp)}/255")
+
     if full_hd:
         size = (1920, 1080)
         hd = fixture(d, size)
@@ -231,6 +321,20 @@ def check(binary, d, prepared, full_hd):
             f"1080p→1080p (unscaled FBO): {changed(base, native)}/{len(base)} channels differ; "
             f"Off={sha256(base).hexdigest()}, DS={sha256(native).hexdigest()}"
         )
+        for level in SHARPNESS:
+            sharp = capture(
+                binary,
+                d,
+                hd,
+                prepared / f"ds-native-{level}/ultraPerformance.glsl",
+                size,
+                size,
+                required("CuNNy-faster-DS", True, level),
+            )
+            print(
+                f"1080p→1080p DS {level}: {changed(native, sharp)}/{len(native)} channels "
+                f"differ vs original DS; SHA-256={sha256(sharp).hexdigest()}"
+            )
 
 
 def main():

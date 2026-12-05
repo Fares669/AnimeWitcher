@@ -3,18 +3,36 @@ import 'dart:convert';
 import 'cunny_model_profiles.dart';
 import 'upscaling_preferences.dart';
 
+String cunnyOutputPass(
+  String stem, {
+  required bool nativeSize,
+  required CunnyDsSharpness sharpness,
+}) =>
+    '$stem-out-${nativeSize ? 'native' : 'shuffle'}'
+    '${sharpness == CunnyDsSharpness.original ? '' : '-sharp-input'}';
+
+String cunnyDsSharpPass(
+  String stem, {
+  required bool nativeSize,
+  required CunnyDsSharpness sharpness,
+}) => '$stem-sharp-${nativeSize ? 'native' : 'shuffle'}-${sharpness.name}';
+
 Set<String> cunnyRequiredPasses(
   CunnyPreset preset, {
   bool ds = false,
   bool nativeSize = false,
+  CunnyDsSharpness sharpness = CunnyDsSharpness.original,
 }) {
   if (nativeSize && !ds) return const {};
   final stem = cunnyModelStem(preset, ds: ds);
   final depth = cunnyModelForPreset(preset, ds: ds).startsWith('4x') ? 4 : 2;
+  final level = ds ? sharpness : CunnyDsSharpness.original;
   return {
     '$stem-in',
     for (int n = 1; n <= depth; n++) '$stem-conv$n',
-    if (nativeSize) '$stem-out-native' else '$stem-out-shuffle',
+    cunnyOutputPass(stem, nativeSize: nativeSize, sharpness: level),
+    if (level != CunnyDsSharpness.original)
+      cunnyDsSharpPass(stem, nativeSize: nativeSize, sharpness: level),
   };
 }
 

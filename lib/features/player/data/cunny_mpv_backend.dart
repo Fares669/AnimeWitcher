@@ -49,6 +49,7 @@ typedef CunnyShaderPath = Future<String> Function(
   required bool legacyGl,
   required bool ds,
   required bool nativeSize,
+  required CunnyDsSharpness sharpness,
 });
 
 class CunnyMpvBackend {
@@ -71,6 +72,7 @@ class CunnyMpvBackend {
     NativePlayer? nativePlatform,
     bool ds = false,
     bool nativeSize = false,
+    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) async {
     CunnyMpvTrace? trace;
     var wrote = false;
@@ -89,17 +91,20 @@ class CunnyMpvBackend {
           : '';
       final route = cunnyGlslRoute(vo, context, dumb);
       if (route == CunnyGlslRoute.unsupported || !isCurrent()) return false;
+      final level = ds ? sharpness : CunnyDsSharpness.original;
       final path = await _shader(
         preset,
         legacyGl: route == CunnyGlslRoute.portableFp32,
         ds: ds,
         nativeSize: nativeSize,
+        sharpness: level,
       );
       if (path.isEmpty || !isCurrent()) return false;
       final requiredPasses = cunnyRequiredPasses(
         preset,
         ds: ds,
         nativeSize: nativeSize,
+        sharpness: level,
       );
       if (nativePlatform != null && vo == 'libmpv') {
         trace = await CunnyMpvTrace.start(

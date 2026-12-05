@@ -21,15 +21,22 @@ void main() {
       ('ds', true, false),
       ('ds-native', true, true),
     ]) {
-      final route = await Directory('${dir.path}/$name').create();
-      for (final p in CunnyPreset.values) {
-        final path = await assets.shader(
-          p,
-          legacyGl: true,
-          ds: ds,
-          nativeSize: nativeSize,
-        );
-        await File(path).copy('${route.path}/${p.name}.glsl');
+      for (final sharpness
+          in ds ? CunnyDsSharpness.values : const [CunnyDsSharpness.original]) {
+        final suffix = sharpness == CunnyDsSharpness.original
+            ? ''
+            : '-${sharpness.name}';
+        final route = await Directory('${dir.path}/$name$suffix').create();
+        for (final p in CunnyPreset.values) {
+          final path = await assets.shader(
+            p,
+            legacyGl: true,
+            ds: ds,
+            nativeSize: nativeSize,
+            sharpness: sharpness,
+          );
+          await File(path).copy('${route.path}/${p.name}.glsl');
+        }
       }
     }
   }, skip: destination.isEmpty);

@@ -31,7 +31,7 @@ class _Mpv {
   final writes = <String>[];
   int loads = 0;
   bool? legacy;
-  final selected = <({bool ds, bool nativeSize})>[];
+  final selected = <({bool ds, bool nativeSize, CunnyDsSharpness sharpness})>[];
   Future<String> get(String k) async => switch (k) {
     'current-vo' => vo,
     'current-gpu-context' => context,
@@ -51,8 +51,9 @@ class _Mpv {
     required bool legacyGl,
     required bool ds,
     required bool nativeSize,
+    required CunnyDsSharpness sharpness,
   }) async {
-    selected.add((ds: ds, nativeSize: nativeSize));
+    selected.add((ds: ds, nativeSize: nativeSize, sharpness: sharpness));
     legacy = legacyGl;
     loads++;
     return '/tmp/${nativeSize ? 'native' : 'upscale'}/${cunnyModelStem(p, ds: ds)}.glsl';
@@ -63,9 +64,15 @@ class _Mpv {
     int last = 34,
     bool ds = false,
     bool nativeSize = false,
+    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) => jsonEncode({
     'fresh': [
-      for (final n in cunnyRequiredPasses(p, ds: ds, nativeSize: nativeSize))
+      for (final n in cunnyRequiredPasses(
+        p,
+        ds: ds,
+        nativeSize: nativeSize,
+        sharpness: sharpness,
+      ))
         {'desc': 'user shader: $n (luma)', 'last': last, 'count': 4},
     ],
     'redraw': <Object>[],
@@ -188,7 +195,11 @@ void main() {
       }
       m.telemetry = m.evidence(preset, ds: true, nativeSize: true);
       expect(await apply(), isTrue);
-      expect(m.selected.last, (ds: true, nativeSize: true));
+      expect(m.selected.last, (
+        ds: true,
+        nativeSize: true,
+        sharpness: CunnyDsSharpness.original,
+      ));
       expect(m.writes.last, contains('native/CuNNy-fast-DS.glsl'));
       expect(await apply(nativeSize: false), isFalse);
       m.telemetry = m.evidence(preset, ds: true);
@@ -222,6 +233,62 @@ void main() {
     }
   });
 
+  test(
+    'DS sharpness needs matching profile, output route and timed strength',
+    () async {
+      const light = CunnyDsSharpness.light;
+      const medium = CunnyDsSharpness.medium;
+      const original = CunnyDsSharpness.original;
+      final m = _Mpv();
+      final backend = CunnyMpvBackend(
+        shader: m.asset,
+        admissionWindow: const Duration(milliseconds: 5),
+      );
+      Future<bool> apply(
+        CunnyDsSharpness s, {
+        bool ds = true,
+        bool nativeSize = true,
+      }) => backend.apply(
+        getProperty: m.get,
+        setProperty: m.set,
+        preset: preset,
+        isCurrent: () => true,
+        ds: ds,
+        nativeSize: nativeSize,
+        sharpness: s,
+      );
+      String proof(CunnyDsSharpness s, {bool nativeSize = true}) =>
+          m.evidence(preset, ds: true, nativeSize: nativeSize, sharpness: s);
+
+      for (final stale in [
+        proof(original),
+        proof(medium),
+        proof(light, nativeSize: false),
+        proof(light).replaceFirst('-sharp-native-light', '-unrelated'),
+      ]) {
+        m.telemetry = stale;
+        expect(await apply(light), isFalse);
+        expect(m.writes.last, '');
+      }
+      m.telemetry = proof(light);
+      expect(await apply(light), isTrue);
+      expect(m.selected.last, (ds: true, nativeSize: true, sharpness: light));
+      expect(await apply(original), isFalse);
+      expect(m.writes.last, '');
+
+      m.telemetry = proof(medium, nativeSize: false);
+      expect(await apply(medium, nativeSize: false), isTrue);
+      expect(m.selected.last, (ds: true, nativeSize: false, sharpness: medium));
+      m.telemetry = m.evidence(preset);
+      expect(await apply(medium, ds: false, nativeSize: false), isTrue);
+      expect(m.selected.last, (
+        ds: false,
+        nativeSize: false,
+        sharpness: original,
+      ));
+    },
+  );
+
   test('wrong path readback disqualifies even when renderer reports old same-model telemetry', () async {
     final m = _Mpv()..accept = false;
     m.telemetry = m.evidence(preset);
@@ -242,10 +309,17 @@ void main() {
     final m = _Mpv();
     var live = true;
     final b = CunnyMpvBackend(
-      shader: (p, {required legacyGl, required ds, required nativeSize}) async {
-        live = false;
-        return '/old/late.glsl';
-      },
+      shader:
+          (
+            p, {
+            required legacyGl,
+            required ds,
+            required nativeSize,
+            required sharpness,
+          }) async {
+            live = false;
+            return '/old/late.glsl';
+          },
     );
     expect(
       await b.apply(
@@ -330,6 +404,102 @@ void main() {
     bundle.corrupt = 'assets/cunny/soft/float/${cunnyModelStem(preset)}.glsl';
     await expectLater(a.shader(preset, legacyGl: true), throwsFormatException);
   });
+
+  test(
+    'DS sharpening preserves pinned weights, precision and default cache files',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('cunny-ds-sharp-');
+      addTearDown(() => temp.delete(recursive: true));
+      final a = CunnyModelAssets(bundle: _Bundle(), cache: () async => temp);
+      final coefficients = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
+      final descriptions = RegExp(r'^//!DESC (\S+)$', multiLine: true);
+      final paths = <String>{};
+      for (final p in CunnyPreset.values) {
+        final shipped = await File(
+          'assets/cunny/ds/float/${cunnyModelStem(p, ds: true)}.glsl',
+        ).readAsString();
+        for (final nativeSize in [false, true]) {
+          final unfiltered = nativeSize
+              ? cunnyNativeSizeDsSource(shipped)
+              : shipped;
+          for (final legacyGl in [false, true]) {
+            final expected = legacyGl
+                ? cunnyLegacyGlSource(unfiltered)
+                : unfiltered;
+            for (final sharpness in CunnyDsSharpness.values) {
+              final file = File(
+                await a.shader(
+                  p,
+                  ds: true,
+                  nativeSize: nativeSize,
+                  legacyGl: legacyGl,
+                  sharpness: sharpness,
+                ),
+              );
+              expect(paths.add(file.path), isTrue);
+              final source = await file.readAsString();
+              if (sharpness == CunnyDsSharpness.original) {
+                expect(source, expected);
+                expect(file.path, isNot(contains('ds-sharp-v1-')));
+              } else {
+                expect(source, contains('//!SAVE CUNNY_DS_RECON\n'));
+                expect(
+                  source,
+                  contains('float correction = ${sharpness.amount} * '),
+                );
+                expect(
+                  source,
+                  contains(
+                    '-${sharpness.maxCorrection}, ${sharpness.maxCorrection}',
+                  ),
+                );
+                expect(file.path, contains('ds-sharp-v1-${sharpness.name}'));
+                expect(
+                  RegExp(r'^//!WHEN ', multiLine: true).allMatches(source),
+                  hasLength(
+                    nativeSize ? 0 : descriptions.allMatches(source).length,
+                  ),
+                );
+              }
+              expect(source.contains('#extension'), !legacyGl);
+              expect(
+                coefficients.allMatches(source).map((m) => m[0]),
+                coefficients.allMatches(expected).map((m) => m[0]),
+              );
+              expect(
+                descriptions.allMatches(source).map((m) => m[1]),
+                orderedEquals(
+                  cunnyRequiredPasses(
+                    p,
+                    ds: true,
+                    nativeSize: nativeSize,
+                    sharpness: sharpness,
+                  ),
+                ),
+              );
+            }
+          }
+        }
+      }
+      final soft = await a.shader(preset, legacyGl: true);
+      expect(
+        await a.shader(
+          preset,
+          legacyGl: true,
+          sharpness: CunnyDsSharpness.medium,
+        ),
+        soft,
+      );
+      expect(
+        () => cunnySharpenedDsSource(
+          File(soft).readAsStringSync(),
+          nativeSize: false,
+          sharpness: CunnyDsSharpness.medium,
+        ),
+        throwsFormatException,
+      );
+    },
+  );
 
   test(
     'metal sidecar and model are integrity checked, adjacent and selected only',
