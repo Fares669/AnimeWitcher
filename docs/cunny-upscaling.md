@@ -74,3 +74,49 @@ model-size choice, not a measured hardware recommendation.
 - [Pinned CuNNy source](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437)
 - [GNU LGPL version 3](https://www.gnu.org/licenses/lgpl-3.0.html)
 - [Inherited Anime4K benchmark and Apple acceptance notes](anime4k_performance_benchmark.md)
+
+Redistribution needs more than an upstream link. Preserve the LGPL/GPL
+texts and model notices in the distributable, ship the corresponding shader
+source and the coefficient conversion code, and do not impose extra
+restrictions on the LGPL-covered parts. Before distributing an Apple app
+bundle, review the distribution channel's code-signing and replacement
+terms for the third-party components. Publishing the review branch is not
+a release or a certification of a storefront's terms.
+
+## Implemented presets and backend gates
+
+| Preset | Model (SOFT) |
+| --- | --- |
+| Ultra Performance | veryfast |
+| Performance | faster |
+| Balanced | fast |
+| Quality | 4×12 |
+| Ultra Quality | 4×16 |
+
+The shipped subset is intentionally smaller than the benchmark set. DS and
+4×32 remain comparison fixtures, not additional packaged models. The
+Apple route loads five corresponding FP32 coefficient packs, uses mixed
+storage for intermediate features, and admits the model only after a
+small on-device reference check. The native implementation reconstructs
+SDR luma/chroma from the BGRA renderer surface; the real-device parity and
+sustained playback check remain required.
+
+The current media_kit Windows/Linux backends use libmpv's OpenGL render
+context (or a software fallback), not gpu-next/Vulkan. The real classic
+libmpv render test showed the unmodified upstream FP16 extension directive
+can fail to compose; the app uses the original float32 branch with the
+same coefficients and confirms dispatch of the named compute passes
+before reporting success. Unsupported paths, including missing measurement
+evidence, revert to normal playback. Vulkan DP4A variants were evaluated
+separately in the shader harness, not enabled by changing a running
+player's renderer. Android's system path remains subject to capabilities
+reported by its renderer.
+
+- [Measured outputs, quality table, and device checklist](cunny/benchmarks/README.md)
+- [Pinned model assets, numerical evidence, and corresponding source](../third_party/cunny/README.md)
+- [Real libmpv OpenGL smoke instructions](../tool/cunny_mpv/README.md)
+
+Apple checks: `bash scripts/test_cunny_metal.sh` (Apple SDK shader builds
+and GPU color/numerical checks). Compare a fixed BGRA sequence offscreen
+with `scripts/bench_cunny_apple.sh` in both A/B and B/A order. These
+commands do not substitute for matching real-player tests or device watts.

@@ -1,0 +1,232 @@
+{
+  "input_sha256": "a2ab98462b2385144547b83805503d25adb4a0d20496584356884216d9a965d0",
+  "baseline": "0106fd2887ce6fea6eaa0cc97ec33f24f9a5a8a6",
+  "upstream": "906031bb00c15dd6a6bbbaa21c0eb0b724ca8437",
+  "clip": "Morevna Episode 3.0.2 (English)",
+  "probe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "vp8",
+        "width": 1920,
+        "height": 1080,
+        "avg_frame_rate": "25/1"
+      }
+    ],
+    "format": {
+      "duration": "617.584000"
+    }
+  },
+  "sampling": "three quartiles and largest absolute downsampled-pixel change among 9 decile pairs 160ms apart, capped at 25/255",
+  "motion_probe_mae_rgb": 20.5505,
+  "timestamp_seconds": [
+    154.396,
+    308.792,
+    463.188,
+    494.067,
+    494.227
+  ],
+  "target": [
+    1920,
+    1080
+  ],
+  "source": [
+    1280,
+    720
+  ],
+  "center_crop_left_top": [
+    0,
+    0
+  ],
+  "hr_rgb_sha256": [
+    "5ac398e09bf74b8a12a74aa324bc4f606929b3f0881a0ba01acb3a843a127424",
+    "00cb092c0b7bcecd76fbab3786b0e77c5635cd5c56c9989844360cb2571008ff",
+    "393be71e4d64b8ed477114b04e0f1f3e936816523fc670e8dedd237260f78283",
+    "70ab02bdf8c2237229782fdbcd094a333ad90242962e387ec3b8af85834259dc",
+    "71134d65cfd2bd6a77338925ae4dfb9fec03132b4ae0743e775541e2a0b53550"
+  ],
+  "input_yuv420_sha256": [
+    "b49911826b1a59a2d63ef3b3beac8b4f990ef689358f77cd77154ea3feb7f64a",
+    "0ac07b050265b469fb46c47d5780cd137c0ba50f7334852e773a4dec99ef0740",
+    "6aa94b5d07bc21efec11667f87bf49de5854c3aeb08961beae1d30f67efeb9b8",
+    "b5cf989007ae87003d253cf361cddca15a42ea94ba76c1aabe96817424c928c5",
+    "d2dbf324338cb40fbfcc0ba811c1b20beda2b1d9877adbeb3afa874b39998143"
+  ],
+  "models": {
+    "off": {
+      "source_blobs": {},
+      "per_frame": [
+        {
+          "psnr_y_db": 44.2486,
+          "ssim_y": 0.996301,
+          "rgb_sha256": "607f7d4b9420e33c988fa364e198536bcce0f874cc9986a6072dc41d8ee4e52c",
+          "registered_passes": 0,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 53.9454,
+          "ssim_y": 0.998534,
+          "rgb_sha256": "3e4cd3991a303db1ae4b3344215db30fb089d4a32ccb2e00a757e782dc611b1c",
+          "registered_passes": 0,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 45.3362,
+          "ssim_y": 0.997353,
+          "rgb_sha256": "07cbace4c18d9abb9d2dd47560e46f09537c7a86edad27b418493a01c1389f89",
+          "registered_passes": 0,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 47.1724,
+          "ssim_y": 0.99642,
+          "rgb_sha256": "19fc27e826ba537dcde5633a8a19eae4ed60a2f57b4f2cf82e6a0ff92a3e9277",
+          "registered_passes": 0,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 47.4593,
+          "ssim_y": 0.996793,
+          "rgb_sha256": "5a2f0f51ea35dbba7424ec3963450599028750e4bfdbe9007f3a0d3f03baa445",
+          "registered_passes": 0,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        }
+      ],
+      "motion_pair_error_mae_y": 0.4055
+    },
+    "anime4k-a-s": {
+      "source_blobs": {
+        "Anime4K_Clamp_Highlights.glsl": "8c5fb67c76bed3021f8a27b050c3b97a6ac1b284f9ce91c04189015c354c0217",
+        "Anime4K_Restore_CNN_S.glsl": "97c24dc370ab300c108bfaa09db7f175aeff343674842c299cf3940a3d330427",
+        "Anime4K_Upscale_CNN_x2_S.glsl": "4c53ec2e287908f7ee7bcb266b0170421626d663576468b7d7dafc62962649a4",
+        "Anime4K_AutoDownscalePre_x2.glsl": "9141668ced0b26512253e6396e805820716f35b57c92950d9da489f8b96a7ba4",
+        "Anime4K_AutoDownscalePre_x4.glsl": "dadb7b713cfa1d810c55b5deff616072f3390e546fed1e6a54f80ea555f7b95d"
+      },
+      "per_frame": [
+        {
+          "psnr_y_db": 33.8968,
+          "ssim_y": 0.982953,
+          "rgb_sha256": "6388bcf019abbf7ec12efadad653ea254d592d53443db21595e9551c9d3d30a7",
+          "registered_passes": 14,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 42.5602,
+          "ssim_y": 0.993071,
+          "rgb_sha256": "ad05b9102488fd0708d624a36546f393f66c28bc2375df8de0a05b1773218f85",
+          "registered_passes": 14,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 42.4414,
+          "ssim_y": 0.995334,
+          "rgb_sha256": "be4fb7ffe66a6edad53a7a7f6a206256526dacd67dbca78025bcadb36b0b3434",
+          "registered_passes": 14,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 42.1023,
+          "ssim_y": 0.992098,
+          "rgb_sha256": "588128293f439abfcb5e6d766c5c0c9752664751de1fd1634ea1983854f013bc",
+          "registered_passes": 14,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 42.2013,
+          "ssim_y": 0.992369,
+          "rgb_sha256": "f5339ac91639fa7f5efa9a26dc4dba2596a6bccd384655e24a65c77156c8d3ec",
+          "registered_passes": 14,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        }
+      ],
+      "motion_pair_error_mae_y": 0.749
+    },
+    "veryfast/soft/auto": {
+      "source_blobs": {
+        "mpv/soft/CuNNy-veryfast-SOFT.glsl": "9c63e86ef43322c31b6def499e937d79edd0d8311fc318b76769d14235ccac63"
+      },
+      "per_frame": [
+        {
+          "psnr_y_db": 43.4527,
+          "ssim_y": 0.995904,
+          "rgb_sha256": "5d1b0ae1b79aed9934fb51fe940b894b9ce2022d85b573432b6debf1c2ea8516",
+          "registered_passes": 4,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 53.302,
+          "ssim_y": 0.998379,
+          "rgb_sha256": "28b2c6fee3988622798325e431a91bc7e52cc72ba7457f13bbc2fb01fc3d4f27",
+          "registered_passes": 4,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 45.6789,
+          "ssim_y": 0.997662,
+          "rgb_sha256": "95f3ddf26bc234470fd923375cfb1ce7c9f942b8663fc87eb4dd1e8cd0429001",
+          "registered_passes": 4,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 47.2617,
+          "ssim_y": 0.996292,
+          "rgb_sha256": "a764bfcbe1e8557e3787c67fa5e27ecd4eb73c9183572ca0eb88c134a68b988e",
+          "registered_passes": 4,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 47.5067,
+          "ssim_y": 0.996709,
+          "rgb_sha256": "343621d5ae8d2c527f3cc7abd4c02bdd1379c8f7e7bb3f3716229672e3be7139",
+          "registered_passes": 4,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        }
+      ],
+      "motion_pair_error_mae_y": 0.4034
+    },
+    "4x16/soft/auto": {
+      "source_blobs": {
+        "mpv/soft/CuNNy-4x16-SOFT.glsl": "902fcac5db6e0577bc80fadd52497221b05c9054e316d6bf4427019c7d4ab1f4"
+      },
+      "per_frame": [
+        {
+          "psnr_y_db": 44.3032,
+          "ssim_y": 0.996432,
+          "rgb_sha256": "8edeca5744910a137227a496f9c7ff7c264ddf1390f93c47f72a2d447ef27f84",
+          "registered_passes": 6,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 53.6485,
+          "ssim_y": 0.998433,
+          "rgb_sha256": "97fd18f8691b472ff0ca7042faa04eb4d55563f620209918df104c8a8080eb16",
+          "registered_passes": 6,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 46.2519,
+          "ssim_y": 0.997964,
+          "rgb_sha256": "45c35711ca49ad5b4a0e2ec49d5195ee61a22fb7914a0a7f427214d038e376b8",
+          "registered_passes": 6,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 47.5646,
+          "ssim_y": 0.996499,
+          "rgb_sha256": "5ccd99f54df590d02914c0ef484fc6a612a36514e22b7da80831f7821a7cf42f",
+          "registered_passes": 6,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        },
+        {
+          "psnr_y_db": 47.7927,
+          "ssim_y": 0.996923,
+          "rgb_sha256": "e22e2ac745dd21401cd24e5b2db7d226fc8b8006c4f7acb013e1ac04307212a1",
+          "registered_passes": 6,
+          "device": "llvmpipe (LLVM 19.1.7, 256 bits)"
+        }
+      ],
+      "motion_pair_error_mae_y": 0.3924
+    }
+  }
+}
