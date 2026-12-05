@@ -181,8 +181,8 @@ struct Anime4KMetalCAPITests {
         precondition(doubled == 1, "comparison must run the same pipeline at 2×")
         let doubleOutput = CIImage(contentsOf: previewOutputURL)
         precondition(doubleOutput?.extent.size == CGSize(width: 32, height: 24))
-        let malformed = try previewAtExtent(["outputWidth": 32])
-        precondition(malformed == 0, "comparison requires both dimensions")
+        let incompleteExtent = try previewAtExtent(["outputWidth": 32])
+        precondition(incompleteExtent == 0, "comparison requires both dimensions")
         let mismatched = try previewAtExtent(["outputWidth": 32, "outputHeight": 12])
         precondition(mismatched == 0, "comparison must keep the original aspect ratio")
         let missingInputResult = root.appendingPathComponent("missing.png").path
