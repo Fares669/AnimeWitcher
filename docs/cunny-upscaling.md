@@ -7,7 +7,8 @@ descendant of this commit. This is the optimized Anime4K baseline, not
 
 ## Scope and compatibility
 
-CuNNy is an opt-in real-time neural upscaler next to Off and Anime4K. A
+CuNNy SOFT and CuNNy DS are separate opt-in real-time neural effects
+next to Off and Anime4K, with separate saved presets. A
 remembered engine and the backend actually processing video are distinct.
 If the chosen backend cannot run a supported model on the current video and
 renderer, use the normal video path. Do not silently run Anime4K in its
@@ -19,9 +20,17 @@ Upstream CuNNy models infer a **2× luma** grid. A request such as
 enhanced grid to the presentation size. Do not apply a second model pass to
 reach a target greater than 2×. Assess visible dimensions using the fitted
 video rectangle in physical pixels, not the entire Flutter window or
-letterbox. Do not activate when source resolution meets the fitted target.
+letterbox. SOFT only activates when the fitted target is strictly above
+1.3× on both axes. DS uses normal 2× inference when it passes that same
+gate. Otherwise, DS reconstructs the denoised/sharpened luma at the source
+resolution; it averages the four 2× output phases within the last kernel
+rather than allocating a 4K intermediate for a 1080p input. Chroma remains
+at the original sampling on the native-resolution mpv route and is
+reconstructed at the native output size on Apple. The existing display
+scaler still handles presentation; no video file is modified.
 An intermediate at two times the source width **and** height has four
-times its pixel count; this is a real cost, even if the display is smaller.
+times its pixel count; running DS at source size avoids that output
+allocation, but still does neural inference and can use more power than Off.
 
 - **Apple:** the existing native access point receives an MPV-produced
   BGRA IOSurface rather than a pre-conversion YUV luma plane. The CuNNy
@@ -85,21 +94,27 @@ a release or a certification of a storefront's terms.
 
 ## Implemented presets and backend gates
 
-| Preset | Model (SOFT) |
-| --- | --- |
-| Ultra Performance | veryfast |
-| Performance | faster |
-| Balanced | fast |
-| Quality | 4×12 |
-| Ultra Quality | 4×16 |
+| Preset | CuNNy SOFT | CuNNy DS |
+| --- | --- | --- |
+| Ultra Performance | veryfast | faster |
+| Performance | faster | fast |
+| Balanced | fast | 2×12 |
+| Quality | 4×12 | 4×12 |
+| Ultra Quality | 4×16 | 4×16 |
 
-The shipped subset is intentionally smaller than the benchmark set. DS and
-4×32 remain comparison fixtures, not additional packaged models. The
-Apple route loads five corresponding FP32 coefficient packs, uses mixed
-storage for intermediate features, and admits the model only after a
-small on-device reference check. The native implementation reconstructs
+The upstream project does not publish a veryfast DS model. DS faster and
+fast use the original unbounded ReLU; the other shipped DS and SOFT
+profiles retain their upstream clipped activations. The Apple route
+admits the chosen model only after a reference check. It reconstructs
 SDR luma/chroma from the BGRA renderer surface; the real-device parity and
 sustained playback check remain required.
+
+The unified settings comparison always uses the same bundled sample and
+does not toggle playback or open another player. Pick Anime4K, CuNNy SOFT
+or CuNNy DS and scrub between the original and the selected processed
+sample. Opening the comparison is not evidence that the effect is
+active on a currently playing video. The player panel offers direct
+settings for the selected effect.
 
 The current media_kit Windows/Linux backends use libmpv's OpenGL render
 context (or a software fallback), not gpu-next/Vulkan. The real classic
