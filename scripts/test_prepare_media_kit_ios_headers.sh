@@ -45,7 +45,7 @@ for bad_pin in "$version-other $checksum" "$version bad-checksum"; do
     exit 1
   fi
   cmp "$makefile" "$temp_dir/mismatch"
-  grep -Fq 'media_kit iOS header preparation failed:' "$temp_dir/rejected"
+  grep -Fq 'media_kit ios header preparation failed:' "$temp_dir/rejected"
 done
 
 echo 'MediaKitIOSHeadersTests: PASS'
