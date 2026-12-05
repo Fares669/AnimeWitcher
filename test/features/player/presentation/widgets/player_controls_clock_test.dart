@@ -69,6 +69,11 @@ class _Settings extends PlayerSettingsNotifier {
   }
 
   @override
+  Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {
+    state = AsyncData(state.requireValue.copyWith(cunnyDsSharpness: value));
+  }
+
+  @override
   Future<void> setShowRemainingTime(bool value) async {
     state = AsyncData(state.requireValue.copyWith(showRemainingTime: value));
   }
@@ -604,7 +609,7 @@ void main() {
   });
 
 
-  testWidgets('landscape player changes DS and SOFT inline without touching the other preset', (
+  testWidgets('landscape player adjusts DS but keeps SOFT separate', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(844, 390));
@@ -631,8 +636,29 @@ void main() {
           CunnyPreset.ultraQuality);
       expect(prefs.read(playerSettingsProvider).requireValue.cunnyPreset,
           CunnyPreset.ultraPerformance);
+      Finder strength(CunnyDsSharpness value) =>
+          find.descendant(of: picker, matching: find.byKey(ValueKey(value)));
+      final original = strength(CunnyDsSharpness.original);
+      final medium = strength(CunnyDsSharpness.medium);
+      final light = strength(CunnyDsSharpness.light);
+      await tester.ensureVisible(original);
+      expect(find.text('قوة الحدة'), findsOneWidget);
+      expect(tester.widget<Semantics>(original).properties.selected, isTrue);
+      expect(tester.widget<Semantics>(medium).properties.selected, isFalse);
+      expect(light, findsOneWidget);
+      await tester.ensureVisible(medium);
+      expect(medium.hitTestable(), findsOneWidget);
+      await tester.tap(medium);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Semantics>(medium).properties.selected, isTrue);
+      expect(
+        prefs.read(playerSettingsProvider).requireValue.cunnyDsSharpness,
+        CunnyDsSharpness.medium,
+      );
       await settings.setUpscalingEngine(UpscalingEngine.cunny);
       await tester.pumpAndSettle();
+      expect(find.text('قوة الحدة'), findsNothing);
+      expect(original, findsNothing);
       final balanced = find.descendant(of: picker, matching: find.text('متوازن'));
       await tester.ensureVisible(balanced);
       await tester.tap(balanced);
@@ -647,6 +673,11 @@ void main() {
       expect(saved.upscalingEngine, UpscalingEngine.off);
       expect(saved.cunnyDsPreset, CunnyPreset.ultraQuality);
       expect(saved.cunnyPreset, CunnyPreset.balanced);
+      expect(saved.cunnyDsSharpness, CunnyDsSharpness.medium);
+      expect(medium, findsNothing);
+      await settings.setUpscalingEngine(UpscalingEngine.cunnyDs);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Semantics>(medium).properties.selected, isTrue);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

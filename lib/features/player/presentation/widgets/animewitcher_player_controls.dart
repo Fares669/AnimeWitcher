@@ -1195,6 +1195,9 @@ class AnimeWitcherPlayerControlsState
             UpscalingEngine.cunnyDs => settings.cunnyDsPreset,
             _ => null,
           },
+          cunnyDsSharpness: settings.upscalingEngine == UpscalingEngine.cunnyDs
+              ? settings.cunnyDsSharpness
+              : null,
           showResize: settings.showResize,
           showPlaybackSpeed: settings.showPlaybackSpeed,
         );
@@ -1202,6 +1205,7 @@ class AnimeWitcherPlayerControlsState
     );
     final showUpscaling =
         playerSettings.showAnime4kButton && _nativeUpscalingPreferences;
+    final dsSharpness = showUpscaling ? playerSettings.cunnyDsSharpness : null;
     return PlayerSettingsPanel(
       upscalingLabel: playerSettings.upscalingEngine.label(l10n),
       onOpenUpscaling: showUpscaling ? _showUpscalingSettings : null,
@@ -1210,25 +1214,21 @@ class AnimeWitcherPlayerControlsState
           playerSettings.upscalingEngine == UpscalingEngine.anime4k &&
           _anime4kSupported(),
       cunnyPreset: showUpscaling ? playerSettings.cunnyPreset : null,
-      onCunnyPreset: (preset) async {
-        final selected = playerSettings.upscalingEngine;
-        final notifier = ref.read(playerSettingsProvider.notifier);
-        try {
-          if (preset == null) {
-            await notifier.setUpscalingEngine(UpscalingEngine.off);
-          } else if (selected == UpscalingEngine.cunnyDs) {
-            await notifier.setCunnyDsPreset(preset);
-          } else if (selected == UpscalingEngine.cunny) {
-            await notifier.setCunnyPreset(preset);
-          }
-        } catch (_) {
-          if (mounted) {
-            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-              SnackBar(content: Text(l10n.upscalingSaveFailed)),
-            );
-          }
+      onCunnyPreset: (preset) => _saveUpscalingPreference((notifier) async {
+        if (preset == null) {
+          await notifier.setUpscalingEngine(UpscalingEngine.off);
+        } else if (playerSettings.upscalingEngine == UpscalingEngine.cunnyDs) {
+          await notifier.setCunnyDsPreset(preset);
+        } else if (playerSettings.upscalingEngine == UpscalingEngine.cunny) {
+          await notifier.setCunnyPreset(preset);
         }
-      },
+      }),
+      cunnyDsSharpness: dsSharpness,
+      onCunnyDsSharpness: dsSharpness == null
+          ? null
+          : (sharpness) => _saveUpscalingPreference(
+              (notifier) => notifier.setCunnyDsSharpness(sharpness),
+            ),
       anime4kMode: playerSettings.anime4kMode,
       onAnime4kMode: (mode) async {
         final notifier = ref.read(playerSettingsProvider.notifier);
@@ -1252,6 +1252,20 @@ class AnimeWitcherPlayerControlsState
       qualityLabel: _currentQualityLabel(),
       loadQualityChoices: _loadQualityChoices,
     );
+  }
+
+  Future<void> _saveUpscalingPreference(
+    Future<void> Function(PlayerSettingsNotifier) write,
+  ) async {
+    try {
+      await write(ref.read(playerSettingsProvider.notifier));
+    } catch (_) {
+      if (!mounted) return;
+      final strings = AppLocalizations.of(context)!;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(strings.upscalingSaveFailed)),
+      );
+    }
   }
 
   /// A desktop button with its keyboard key under it.

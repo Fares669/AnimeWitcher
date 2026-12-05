@@ -281,6 +281,76 @@ void main() {
     },
   );
 
+  testWidgets(
+    'DS sharpness is independent of the model, preview, and other engines',
+    (tester) async {
+      final storage = _Storage()
+        ..settings[UpscalingEngine.storageKey] = 'cunnyDs'
+        ..settings[CunnyPreset.dsStorageKey] = 'quality';
+      await _pump(
+        tester,
+        storage,
+        const Scaffold(body: UpscalingSettingsDialog()),
+      );
+      Finder strength(CunnyDsSharpness option) =>
+          find.byKey(ValueKey('cunny-ds-sharpness-${option.name}'));
+      Finder engine(UpscalingEngine option) =>
+          find.byKey(ValueKey('upscaling-engine-${option.name}'));
+      Future<void> tap(Finder choice) async {
+        await tester.ensureVisible(choice);
+        await tester.pump();
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+      }
+
+      final original = strength(CunnyDsSharpness.original);
+      final light = strength(CunnyDsSharpness.light);
+      final medium = strength(CunnyDsSharpness.medium);
+      expect(find.text('قوة الحدة'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(original).selected, isTrue);
+      expect(storage.writes, isEmpty);
+      await tap(light);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'light');
+      expect(tester.widget<ChoiceChip>(light).selected, isTrue);
+      await tap(medium);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
+      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+      expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
+      expect(storage.writes, [
+        CunnyDsSharpness.storageKey,
+        CunnyDsSharpness.storageKey,
+      ]);
+
+      const helpText = 'تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.';
+      expect(find.text(helpText), findsOneWidget);
+      final writes = List<String>.of(storage.writes);
+      await tap(find.byKey(const ValueKey('preview-engine-cunny')));
+      expect(find.text(helpText), findsNothing);
+      expect(storage.writes, writes);
+      await tap(engine(UpscalingEngine.cunny));
+      expect(find.text('قوة الحدة'), findsNothing);
+      expect(medium, findsNothing);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
+      await tap(engine(UpscalingEngine.cunnyDs));
+      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+
+      storage.failWrites = true;
+      await tap(original);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'medium');
+      expect(tester.widget<ChoiceChip>(medium).selected, isTrue);
+      final error = find.text('تعذّر حفظ الإعداد. حاول مرة أخرى.');
+      expect(error, findsOneWidget);
+      await tester.ensureVisible(error);
+      await tester.pumpAndSettle();
+      storage.failWrites = false;
+      await tap(original);
+      expect(error, findsNothing);
+      expect(storage.settings[CunnyDsSharpness.storageKey], 'original');
+      expect(tester.widget<ChoiceChip>(original).selected, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Picture panel offers native controls for either CuNNy family', (
     tester,
   ) async {

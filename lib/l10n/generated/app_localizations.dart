@@ -2518,6 +2518,42 @@ abstract class AppLocalizations {
   /// **'يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.'**
   String get cunnyDsHint;
 
+  /// No description provided for @cunnyDsSharpness.
+  ///
+  /// In ar, this message translates to:
+  /// **'قوة الحدة'**
+  String get cunnyDsSharpness;
+
+  /// No description provided for @cunnyDsSharpnessOriginal.
+  ///
+  /// In ar, this message translates to:
+  /// **'أصلية'**
+  String get cunnyDsSharpnessOriginal;
+
+  /// No description provided for @cunnyDsSharpnessLight.
+  ///
+  /// In ar, this message translates to:
+  /// **'خفيفة'**
+  String get cunnyDsSharpnessLight;
+
+  /// No description provided for @cunnyDsSharpnessMedium.
+  ///
+  /// In ar, this message translates to:
+  /// **'متوسطة'**
+  String get cunnyDsSharpnessMedium;
+
+  /// No description provided for @cunnyDsSharpnessHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'«أصلية» تستخدم حدة نموذج DS دون زيادة.'**
+  String get cunnyDsSharpnessHint;
+
+  /// No description provided for @cunnyDsSharpnessPreview.
+  ///
+  /// In ar, this message translates to:
+  /// **'تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.'**
+  String get cunnyDsSharpnessPreview;
+
   /// No description provided for @cunnySoftHint.
   ///
   /// In ar, this message translates to:

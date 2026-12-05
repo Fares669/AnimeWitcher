@@ -1325,6 +1325,25 @@ class AppLocalizationsAr extends AppLocalizations {
       'يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.';
 
   @override
+  String get cunnyDsSharpness => 'قوة الحدة';
+
+  @override
+  String get cunnyDsSharpnessOriginal => 'أصلية';
+
+  @override
+  String get cunnyDsSharpnessLight => 'خفيفة';
+
+  @override
+  String get cunnyDsSharpnessMedium => 'متوسطة';
+
+  @override
+  String get cunnyDsSharpnessHint => '«أصلية» تستخدم حدة نموذج DS دون زيادة.';
+
+  @override
+  String get cunnyDsSharpnessPreview =>
+      'تستخدم معاينة DS حدة النموذج الأصلية، دون حدة إضافية.';
+
+  @override
   String get cunnySoftHint =>
       'ينعّم حواف الخطوط أثناء التكبير. يتجاوز المعالجة إذا لم تكن الصورة بحاجة إلى تكبير.';
 

@@ -32,6 +32,8 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.onSpeed,
     this.cunnyPreset,
     this.onCunnyPreset,
+    this.cunnyDsSharpness,
+    this.onCunnyDsSharpness,
     this.upscalingLabel,
     this.onOpenUpscaling,
     this.qualityLabel,
@@ -42,6 +44,11 @@ class PlayerSettingsPanel extends StatefulWidget {
   /// processing without overwriting either family's saved preset.
   final CunnyPreset? cunnyPreset;
   final ValueChanged<CunnyPreset?>? onCunnyPreset;
+
+  /// Only DS has extra sharpening; null hides the setting for other engines.
+  final CunnyDsSharpness? cunnyDsSharpness;
+  final ValueChanged<CunnyDsSharpness>? onCunnyDsSharpness;
+
   final String? upscalingLabel;
   final VoidCallback? onOpenUpscaling;
 
@@ -204,7 +211,8 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         widget.showResize ||
         widget.qualityLabel != null ||
         widget.onOpenUpscaling != null ||
-        widget.cunnyPreset != null)
+        widget.cunnyPreset != null ||
+        widget.cunnyDsSharpness != null)
       _Tab.picture,
     if (widget.showSpeed) _Tab.speed,
   ];
@@ -319,6 +327,28 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                             onSelected: (option) {
                               if (option != preset) {
                                 widget.onCunnyPreset?.call(option);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (widget.cunnyDsSharpness case final sharpness?) ...[
+                          Semantics(
+                            header: true,
+                            child: _RowLabel(
+                              AppLocalizations.of(context)!.cunnyDsSharpness,
+                            ),
+                          ),
+                          _Chips<CunnyDsSharpness>(
+                            values: CunnyDsSharpness.values,
+                            selected: sharpness,
+                            label: (option) =>
+                                option.label(AppLocalizations.of(context)!),
+                            accent: accent,
+                            exposeSelection: true,
+                            onSelected: (option) {
+                              if (option != sharpness) {
+                                widget.onCunnyDsSharpness?.call(option);
                               }
                             },
                           ),
@@ -747,6 +777,7 @@ class _Chips<T> extends StatelessWidget {
     required this.label,
     required this.accent,
     required this.onSelected,
+    this.exposeSelection = false,
   });
 
   final List<T> values;
@@ -754,37 +785,47 @@ class _Chips<T> extends StatelessWidget {
   final String Function(T value) label;
   final Color accent;
   final ValueChanged<T> onSelected;
+  final bool exposeSelection;
 
   @override
   Widget build(BuildContext context) {
     return Wrap(
       spacing: 6,
       runSpacing: 6,
-      children: [
-        for (final value in values)
-          InkWell(
-            onTap: () => onSelected(value),
-            borderRadius: BorderRadius.circular(99),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: value == selected
-                    ? accent
-                    : Colors.white.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(99),
-              ),
-              child: Text(
-                label(value),
-                style: TextStyle(
-                  color: value == selected ? Colors.black : Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
+      children: [for (final value in values) _chip(value)],
+    );
+  }
+
+  Widget _chip(T value) {
+    final active = value == selected;
+    final chip = InkWell(
+      onTap: () => onSelected(value),
+      borderRadius: BorderRadius.circular(99),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? accent : Colors.white.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(99),
+        ),
+        child: Text(
+          label(value),
+          style: TextStyle(
+            color: active ? Colors.black : Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
           ),
-      ],
+        ),
+      ),
+    );
+    if (!exposeSelection) return chip;
+    return Semantics(
+      key: ValueKey(value),
+      container: true,
+      button: true,
+      inMutuallyExclusiveGroup: true,
+      selected: active,
+      child: chip,
     );
   }
 }

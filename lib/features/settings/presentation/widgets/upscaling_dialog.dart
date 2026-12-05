@@ -205,6 +205,45 @@ class _UpscalingSettingsDialogState
                         ds ? strings.cunnyDsHint : strings.cunnySoftHint,
                         style: theme.textTheme.bodySmall,
                       ),
+                      if (ds) ...[
+                        const SizedBox(height: 12),
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            strings.cunnyDsSharpness,
+                            style: theme.textTheme.titleSmall,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final option in CunnyDsSharpness.values)
+                              ChoiceChip(
+                                key: ValueKey(
+                                  'cunny-ds-sharpness-${option.name}',
+                                ),
+                                label: Text(option.label(strings)),
+                                selected: current.cunnyDsSharpness == option,
+                                onSelected: _saving
+                                    ? null
+                                    : (selected) {
+                                        if (selected) {
+                                          _save(
+                                            (notifier) => notifier
+                                                .setCunnyDsSharpness(option),
+                                          );
+                                        }
+                                      },
+                              ),
+                          ],
+                        ),
+                        Text(
+                          strings.cunnyDsSharpnessHint,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
                       TextButton(
                         key: const ValueKey('open-cunny-license'),
                         onPressed: () => _showModelLicense(context),

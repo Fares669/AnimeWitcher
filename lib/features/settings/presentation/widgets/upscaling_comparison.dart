@@ -227,6 +227,11 @@ class _UpscalingComparisonDialogState extends State<UpscalingComparisonDialog> {
                 ),
           style: Theme.of(context).textTheme.bodySmall,
         ),
+        if (isDS)
+          Text(
+            s.cunnyDsSharpnessPreview,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
       ],
     );
     if (widget.embedded) return body;

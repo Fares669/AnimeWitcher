@@ -19,3 +19,11 @@ extension CunnyPresetLabel on CunnyPreset {
     CunnyPreset.ultraQuality => strings.cunnyUltraQuality,
   };
 }
+
+extension CunnyDsSharpnessLabel on CunnyDsSharpness {
+  String label(AppLocalizations strings) => switch (this) {
+    CunnyDsSharpness.original => strings.cunnyDsSharpnessOriginal,
+    CunnyDsSharpness.light => strings.cunnyDsSharpnessLight,
+    CunnyDsSharpness.medium => strings.cunnyDsSharpnessMedium,
+  };
+}
