@@ -205,9 +205,13 @@ jobs:
 
       - name: Exercise continued-processing manga transport integration
         run: |
+          read -r downloader_version downloader_sha < <(ruby -ryaml -e 'entry = YAML.safe_load(File.read("pubspec.lock")).fetch("packages").fetch("background_downloader"); puts [entry.fetch("version"), entry.fetch("description").fetch("sha256")].join(" ")')
           mkdir -p "$RUNNER_TEMP/background_downloader"
-          curl --fail --silent --show-error --location https://pub.dev/api/archives/background_downloader-9.6.6.tar.gz |
-            tar -xz -C "$RUNNER_TEMP/background_downloader"
+          archive="$RUNNER_TEMP/background_downloader.tar.gz"
+          curl --fail --silent --show-error --location "https://pub.dev/api/archives/background_downloader-$downloader_version.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$downloader_sha" "$archive" | shasum -a 256 -c
+          tar -xzf "$archive" -C "$RUNNER_TEMP/background_downloader"
+          ruby scripts/test_downloader_ios_patch_compatibility.rb "$RUNNER_TEMP/background_downloader"
           BACKGROUND_DOWNLOADER_PLUGIN_ROOT="$RUNNER_TEMP/background_downloader" python3 test/native/continued_download_session_test.py
 
   cleanup-obsolete-workflows:

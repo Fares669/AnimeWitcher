@@ -64,6 +64,27 @@ final class Anime4KMediaKitBridge {
     private var runtimes: [UInt: Anime4KMetalRuntime] = [:]
     private var configurations: [UInt: Anime4KMetalRuntimeConfiguration] = [:]
     private var publicationLedger = Anime4KMetalPublicationLedger(capacity: 3)
+    private var redrawObservers: [UInt: (owner: ObjectIdentifier, request: () -> Void)] = [:]
+
+    func registerRedrawObserver(
+        handle: OpaquePointer,
+        owner: ObjectIdentifier,
+        request: @escaping () -> Void
+    ) {
+        lock.anime4kWithLock {
+            redrawObservers[handleKey(handle)] = (owner, request)
+        }
+    }
+
+    func unregisterRedrawObserver(handle: OpaquePointer, owner: ObjectIdentifier) {
+        let key = handleKey(handle)
+        lock.anime4kWithLock {
+            if redrawObservers[key]?.owner == owner {
+                redrawObservers.removeValue(forKey: key)
+            }
+        }
+    }
+
 
     private init() {
         self.device = MTLCreateSystemDefaultDevice()
@@ -85,16 +106,16 @@ final class Anime4KMediaKitBridge {
         }
         do {
             try runtime.configure(configuration)
-            lock.anime4kWithLock {
+            let request = lock.anime4kWithLock { () -> (() -> Void)? in
+                let changed = configurations[key] != configuration
                 runtimes[key] = runtime
                 configurations[key] = configuration
+                return changed ? redrawObservers[key]?.request : nil
             }
+            // Never call a render observer while holding the bridge lock.
+            request?()
         } catch {
-            runtime.disable()
-            lock.anime4kWithLock {
-                _ = runtimes.removeValue(forKey: key)
-                _ = configurations.removeValue(forKey: key)
-            }
+            disable(key: key)
             throw error
         }
     }
@@ -255,11 +276,14 @@ final class Anime4KMediaKitBridge {
     }
 
     private func disable(key: UInt) {
-        let runtime = lock.anime4kWithLock { () -> Anime4KMetalRuntime? in
-            _ = configurations.removeValue(forKey: key)
-            return runtimes.removeValue(forKey: key)
+        let (runtime, request) = lock.anime4kWithLock {
+            () -> (Anime4KMetalRuntime?, (() -> Void)?) in
+            configurations.removeValue(forKey: key)
+            let runtime = runtimes.removeValue(forKey: key)
+            return (runtime, runtime == nil ? nil : redrawObservers[key]?.request)
         }
         runtime?.disable()
+        request?()
     }
 
     private func handleKey(_ handle: OpaquePointer) -> UInt {

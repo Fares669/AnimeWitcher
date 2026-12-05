@@ -19,7 +19,7 @@ still reports ordinary Dart file errors.
 
 ## Try it on Linux x64
 
-Install a Rust toolchain with the `x86_64-unknown-linux-gnu` target, Cargo, and
+Install Rust 1.88 or later with the `x86_64-unknown-linux-gnu` target, Cargo, and
 a working Linux linker. In an experimental checkout, append this root section
 to `pubspec.yaml` (do not add another section if it already has `hooks`):
 

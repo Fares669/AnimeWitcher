@@ -146,7 +146,7 @@ final class DownloadHookInstallation {
     // observation-vs-ownership result; never turn an installed observer into
     // transport ownership on the second call.
     if isInstalled { return transportOwnershipEnabled }
-    guard ["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6"].contains(version ?? ""), available.count == 3,
+    guard ["9.6.1", "9.6.2", "9.6.4", "9.6.5", "9.6.6", "9.6.8"].contains(version ?? ""), available.count == 3,
           available.allSatisfy({ $0 }) else { return false }
     apply()
     isInstalled = true

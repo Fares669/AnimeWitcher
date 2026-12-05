@@ -1,0 +1,123 @@
+{
+  "record": {
+    "url": "https://example.test/video.mp4",
+    "headers": {
+      "Range": "bytes=100-199",
+      "If-Range": "\"legacy-e1\""
+    },
+    "httpRequestMethod": "GET",
+    "post": null,
+    "retries": 3,
+    "retriesRemaining": 2,
+    "creationTime": 1796083200000,
+    "taskId": "legacy-paused",
+    "filename": "video.mp4",
+    "directory": "download_jobs",
+    "baseDirectory": 0,
+    "group": "default",
+    "updates": 3,
+    "requiresWiFi": false,
+    "allowPause": true,
+    "priority": 5,
+    "metaData": "",
+    "displayName": "",
+    "options": null,
+    "taskType": "DownloadTask",
+    "status": 7,
+    "progress": 0.4,
+    "expectedFileSize": 1000,
+    "exception": null
+  },
+  "parallel": {
+    "url": "https://example.test/video.mp4",
+    "headers": {
+      "If-Range": "\"legacy-e1\""
+    },
+    "httpRequestMethod": "GET",
+    "post": null,
+    "retries": 2,
+    "retriesRemaining": 0,
+    "creationTime": 1796083200000,
+    "taskId": "legacy-parallel",
+    "filename": "parallel.mp4",
+    "directory": "",
+    "baseDirectory": 0,
+    "group": "default",
+    "updates": 3,
+    "requiresWiFi": false,
+    "allowPause": true,
+    "priority": 5,
+    "metaData": "",
+    "displayName": "",
+    "options": null,
+    "taskType": "ParallelDownloadTask",
+    "urls": [
+      "https://example.test/video.mp4"
+    ],
+    "chunks": 4
+  },
+  "resume": {
+    "task": {
+      "url": "https://example.test/video.mp4",
+      "headers": {
+        "Range": "bytes=100-199",
+        "If-Range": "\"legacy-e1\""
+      },
+      "httpRequestMethod": "GET",
+      "post": null,
+      "retries": 3,
+      "retriesRemaining": 2,
+      "creationTime": 1796083200000,
+      "taskId": "legacy-paused",
+      "filename": "video.mp4",
+      "directory": "download_jobs",
+      "baseDirectory": 0,
+      "group": "default",
+      "updates": 3,
+      "requiresWiFi": false,
+      "allowPause": true,
+      "priority": 5,
+      "metaData": "",
+      "displayName": "",
+      "options": null,
+      "taskType": "DownloadTask"
+    },
+    "data": "legacy-synthetic-checkpoint",
+    "requiredStartByte": 140,
+    "eTag": "\"legacy-e1\""
+  },
+  "retryStatus": {
+    "task": {
+      "url": "https://example.test/video.mp4",
+      "headers": {
+        "Range": "bytes=100-199",
+        "If-Range": "\"legacy-e1\""
+      },
+      "httpRequestMethod": "GET",
+      "post": null,
+      "retries": 3,
+      "retriesRemaining": 2,
+      "creationTime": 1796083200000,
+      "taskId": "legacy-paused",
+      "filename": "video.mp4",
+      "directory": "download_jobs",
+      "baseDirectory": 0,
+      "group": "default",
+      "updates": 3,
+      "requiresWiFi": false,
+      "allowPause": true,
+      "priority": 5,
+      "metaData": "",
+      "displayName": "",
+      "options": null,
+      "taskType": "DownloadTask"
+    },
+    "taskStatus": 6,
+    "exception": null,
+    "responseBody": null,
+    "responseHeaders": null,
+    "responseStatusCode": null,
+    "mimeType": null,
+    "charSet": null
+  }
+}

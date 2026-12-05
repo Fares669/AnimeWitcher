@@ -2,10 +2,11 @@
 name = "animewitcher-download-sha256"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 publish = false
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-sha2 = "=0.10.9"
+sha2 = "=0.11.3"

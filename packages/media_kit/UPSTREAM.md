@@ -27,3 +27,7 @@ The bundled asset is `dist/hls.min.js` from the [HLS.js 1.7.4 npm archive](https
 ## Apple frameworks
 
 CocoaPods uses the [media-kit Darwin v0.7.3 video bundles](https://github.com/media-kit/libmpv-darwin-build/releases/tag/v0.7.3) through `scripts/media_kit_apple_frameworks.rb`. Both bundles still contain mpv 0.36.0 and the four headers used by the native rendering integration match the vendored copies byte for byte.
+
+The December 2026 dependency audit verified the downloaded iOS and macOS bundles against the pinned SHA-256 digests and checked their binary version strings. Media Kit's public Dart/video packages (1.2.6/2.0.1) and Darwin video bundle (v0.7.3) were already at their latest stable releases. mpv itself has a newer [v0.42.0 release](https://github.com/mpv-player/mpv/releases/tag/v0.42.0), but it does not supply a drop-in replacement for the Apple frameworks. The current Apple bundles expose client API 2.1; the v0.42.0 headers describe API 2.6. A provider change needs matching headers, the existing `Mpv.framework/Mpv` loading and linking behavior, packaging and license verification, and real-device validation of hardware decode, playback and the Anime4K render hooks. Changing only the version or substituting a framework built for another app would not validate them.
+
+Run `bash scripts/test_prepare_media_kit_ios_headers.sh` to check that preview header preparation is offline, repeatable with a restored pub cache, and rejects an unexpected version or digest.

@@ -70,19 +70,37 @@ struct Anime4KMediaKitBridgeTests {
 
         let handle = OpaquePointer(bitPattern: UInt(0xA411))!
         let bridge = Anime4KMediaKitBridge.shared
-        defer { bridge.disable(handle: handle) }
+        let owner = NSObject()
+        let otherOwner = NSObject()
+        var redrawRequests = 0
+        bridge.registerRedrawObserver(handle: handle, owner: ObjectIdentifier(owner)) {
+            // Access inside the callback also proves the bridge released its lock.
+            _ = bridge.runtimeStatus(handle: handle)
+            redrawRequests += 1
+        }
+        defer {
+            bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(owner))
+            bridge.disable(handle: handle)
+        }
 
-        try bridge.configure(
-            handle: handle,
-            configuration: Anime4KMetalRuntimeConfiguration(
+        func configuration(_ hash: String) -> Anime4KMetalRuntimeConfiguration {
+            Anime4KMetalRuntimeConfiguration(
                 shaderPaths: [shaderURL.path],
-                pipelineHash: "bridge-dimensions",
+                pipelineHash: hash,
                 sourceWidth: 32,
                 sourceHeight: 18,
                 outputWidth: 32,
                 outputHeight: 18
             )
-        )
+        }
+
+        bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(otherOwner))
+        try bridge.configure(handle: handle, configuration: configuration("bridge-dimensions"))
+        precondition(redrawRequests == 1, "enable requests a redraw")
+        try bridge.configure(handle: handle, configuration: configuration("bridge-dimensions"))
+        precondition(redrawRequests == 1, "unchanged configuration does not request another draw")
+        try bridge.configure(handle: handle, configuration: configuration("changed-mode"))
+        precondition(redrawRequests == 2, "mode change requests a redraw")
 
         let frame = try makePixelBuffer(width: 16, height: 9)
         CVBufferSetAttachment(frame, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
@@ -103,6 +121,7 @@ struct Anime4KMediaKitBridgeTests {
         precondition(active.outputWidth == 16)
         precondition(active.outputHeight == 9)
         precondition(bridge.runtimeStatus(handle: handle) == .ready)
+        precondition(redrawRequests == 2, "internal surface retarget does not schedule another draw")
         precondition(CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA)
         precondition(
             (CVBufferCopyAttachment(frame, kCVImageBufferColorPrimariesKey, nil) as? String) ==
@@ -116,6 +135,13 @@ struct Anime4KMediaKitBridgeTests {
             (CVBufferCopyAttachment(frame, kCVImageBufferYCbCrMatrixKey, nil) as? String) ==
                 (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
         )
+        bridge.disable(handle: handle)
+        precondition(redrawRequests == 3, "disable requests the unfiltered redraw")
+        bridge.disable(handle: handle)
+        precondition(redrawRequests == 3, "repeated disable is a no-op")
+        bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(owner))
+        try bridge.configure(handle: handle, configuration: configuration("observer-removed"))
+        precondition(redrawRequests == 3, "disposed output does not receive redraws")
     }
 
     private static func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
