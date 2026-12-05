@@ -1348,7 +1348,7 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get cunny2Hint =>
-      'يعالج قنوات الألوان الثلاث عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.';
+      'يرفع الدقة عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.';
 
   @override
   String get cunnySoftHint =>

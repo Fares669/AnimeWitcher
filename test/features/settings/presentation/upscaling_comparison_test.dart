@@ -202,7 +202,7 @@ void main() {
   );
 
   testWidgets(
-    'CuNNy2 comparison runs only the fixed 2× RGB network and reuses an exact cached pair',
+    'CuNNy2 comparison keeps separate presets and reuses exact cached pairs',
     (tester) async {
       final renderer = _Renderer();
       await tester.pumpWidget(
@@ -214,6 +214,7 @@ void main() {
             anime4kQuality: Anime4kQuality.s,
             softPreset: CunnyPreset.performance,
             dsPreset: CunnyPreset.balanced,
+            nvlPreset: CunnyPreset.quality,
             dsSharpness: CunnyDsSharpness.veryStrong,
             initialNativeSize: true,
           ),
@@ -226,13 +227,29 @@ void main() {
       expect(req.engine, UpscalingEngine.cunny2);
       expect(req.nativeSize, isFalse);
       expect(req.sharpness, CunnyDsSharpness.original);
-      expect(key('preset-quality'), findsNothing);
+      expect(req.cunnyPreset, CunnyPreset.quality);
+      expect(key('sharpness-veryStrong'), findsNothing);
+      for (final preset in CunnyPreset.values) {
+        expect(key('preset-${preset.name}'), findsOneWidget);
+      }
+      await pick(tester, 'preset-balanced');
+      await ready(tester, width: 64);
+      expect(renderer.calls.last.request.cunnyPreset, CunnyPreset.balanced);
+      await pick(tester, 'preset-ultraPerformance');
+      await ready(tester, width: 64);
+      expect(
+        renderer.calls.last.request.cunnyPreset,
+        CunnyPreset.ultraPerformance,
+      );
+      await pick(tester, 'preset-quality');
+      await ready(tester, width: 64);
       expect(key('1x'), findsNothing);
       await pick(tester, 'engine-cunnyDs');
       await ready(tester, width: 32);
       await pick(tester, 'engine-cunny2');
       await ready(tester, width: 64);
-      expect(renderer.calls, hasLength(2));
+      expect(renderer.calls, hasLength(4));
+      expect(tester.widget<ChoiceChip>(key('preset-quality')).selected, isTrue);
     },
   );
 

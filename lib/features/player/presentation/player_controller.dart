@@ -59,6 +59,8 @@ class PlayerController extends base.PlayerController
         (next.upscalingEngine == UpscalingEngine.cunnyDs &&
             (previous.cunnyDsPreset != next.cunnyDsPreset ||
                 previous.cunnyDsSharpness != next.cunnyDsSharpness)) ||
+        (next.upscalingEngine == UpscalingEngine.cunny2 &&
+            previous.cunnyNvlPreset != next.cunnyNvlPreset) ||
         previous.anime4kEnabled != next.anime4kEnabled ||
         previous.anime4kMode != next.anime4kMode ||
         previous.anime4kQuality != next.anime4kQuality ||
@@ -193,8 +195,7 @@ class PlayerController extends base.PlayerController
               switch (family) {
                 CunnyFamily.ds => settings.cunnyDsPreset,
                 CunnyFamily.soft => settings.cunnyPreset,
-                // Fixed model, independent of stored SOFT and DS qualities.
-                CunnyFamily.nvl => CunnyPreset.ultraQuality,
+                CunnyFamily.nvl => settings.cunnyNvlPreset,
               },
               live,
               family: family,

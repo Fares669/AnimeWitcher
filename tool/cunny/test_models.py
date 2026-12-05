@@ -144,27 +144,62 @@ class ModelTests(unittest.TestCase):
                 quant = lambda a: np.rint(a.clip(0,1)*255).astype(int)
                 self.assertLessEqual(np.max(abs(quant(expected)-quant(storage))), 1)
 
-    def test_rgb_nvl_shader_pack_and_chroma_shuffle(self):
-        path = vendor.ROOT / vendor.nvl.SOURCE
-        layers = load_glsl(path)
-        blob = (vendor.ROOT / "assets/cunny/metal" / (path.stem + ".cny")).read_bytes()
-        self.assertEqual(blob[:4], b"CNY3")
-        self.assertEqual(pack_metal(layers), blob)
+    def test_five_nvl_graphs_match_their_metal_packs_and_reference(self):
+        graphs = {
+            "veryfast": [1, 8, 8, 4, 4],
+            "faster": [1, 8, 8, 8, 4],
+            "fast": [1, 12, 12, 8, 4],
+            "4x12": [3, 12, 12, 12, 12, 12, 12],
+            "4x16": [3, 16, 16, 16, 16, 16, 12],
+        }
+        directory = vendor.ROOT / "assets/cunny/nvl/float"
+        self.assertEqual({f.stem for f in directory.glob("*.glsl")},
+                         {f"CuNNy2-{name}-NVL" for name in graphs})
         np.testing.assert_array_equal(RGB_INPUT.astype(int) @ [2126, 7152, 722], 1280000)
         rgb = RGB_INPUT.astype(np.float32)/255
-        result = upscale_rgb(layers, rgb)
-        oracle = unpack_reference(blob, rgb)
-        np.testing.assert_allclose(result, oracle, atol=2e-6, rtol=0)
-        # Exact isoluma color edges produce actual channel-specific residuals.
-        residual = result - resize_linear(rgb, 14, 10)
-        self.assertGreater(float(abs(residual).max()), .05)
-        for a,b in [(0,1),(0,2),(1,2)]:
-            self.assertGreater(float(abs(residual[:,:,a]-residual[:,:,b]).max()), .05)
-        # A scalar-luma implementation or swapped RGB/phase ordering fails.
-        q = lambda out: np.rint(out.clip(0,1)*255).astype(int).ravel().tolist()
+        luma = np.asarray(INPUT, np.float32)/255
         g = golden()
-        self.assertEqual(q(oracle), g["rgbExpected"][path.stem])
-        self.assertEqual(q(resize_linear(oracle, 10, 7)), g["rgbFractionalExpected"][path.stem]["rgb"])
+        ds_only = {*g["nativeExpected"], *g["sharpExpected"]}
+        q = lambda out: np.rint(out.clip(0,1)*255).astype(int).ravel().tolist()
+        seen = set()
+        for name, dims in graphs.items():
+            stem = f"CuNNy2-{name}-NVL"
+            with self.subTest(model=stem):
+                path = directory / (stem + ".glsl")
+                layers = load_glsl(path)
+                self.assertEqual([(layer.cin, layer.cout) for layer in layers],
+                                 list(zip(dims, dims[1:])))
+                self.assertEqual([layer.activation for layer in layers],
+                                 ["clamp"] * (len(layers)-1) + ["linear"])
+                blob = (vendor.ROOT / "assets/cunny/metal" / (stem + ".cny")).read_bytes()
+                self.assertNotIn(blob, seen)  # presets are different checkpoints
+                seen.add(blob)
+                is_rgb = dims[0] == 3
+                self.assertEqual(blob[:4], b"CNY3" if is_rgb else b"CNY1")
+                self.assertEqual(pack_metal(layers), blob)
+                self.assertNotIn(stem, ds_only)
+                plane = rgb if is_rgb else luma
+                oracle = unpack_reference(blob, plane)
+                result = (upscale_rgb if is_rgb else upscale_y)(layers, plane)
+                np.testing.assert_allclose(result, oracle, atol=2e-6, rtol=0)
+                if is_rgb:
+                    # An isoluma edge is invisible to a luma CNN, but these
+                    # checkpoints emit distinct nonlinear RGB residuals.
+                    residual = result - resize_linear(rgb, 14, 10)
+                    self.assertGreater(float(abs(residual).max()), .01)
+                    for a,b in [(0,1),(0,2),(1,2)]:
+                        # 4x12 is subtler on this fixture; retain a threshold
+                        # above numerical noise rather than ranking models.
+                        self.assertGreater(float(abs(residual[:,:,a]-residual[:,:,b]).max()), .0005)
+                    self.assertEqual(q(oracle), g["rgbExpected"][stem])
+                    frac = g["rgbFractionalExpected"][stem]
+                    self.assertEqual((frac["width"], frac["height"]), (10, 7))
+                    self.assertEqual(q(resize_linear(oracle, 10, 7)), frac["rgb"])
+                    self.assertNotIn(stem, g["expected"])
+                else:
+                    self.assertEqual(q(oracle), g["expected"][stem])
+                    self.assertNotIn(stem, g["rgbExpected"])
+                    self.assertNotIn(stem, g["rgbFractionalExpected"])
 
     def test_rgb_import_rejects_wrong_channel_or_shuffle(self):
         text = (vendor.ROOT / vendor.nvl.SOURCE).read_text()

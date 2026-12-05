@@ -34,7 +34,7 @@ enum UpscalingEngine {
 }
 
 /// Only DS has a native-size restoration mode and an optional sharpening pass.
-/// CuNNy2 currently ships one independently trained, RGB 4x16 NVL model.
+/// NVL variants are independently trained for 2x enlargement, not DS restoration.
 enum CunnyFamily { soft, ds, nvl }
 
 enum CunnyPreset {
@@ -46,13 +46,22 @@ enum CunnyPreset {
 
   static const storageKey = 'player_cunny_preset';
   static const dsStorageKey = 'player_cunny_ds_preset';
+  static const nvlStorageKey = 'player_cunny_nvl_preset';
 
-  static CunnyPreset fromStored(Object? value) => switch (value) {
+  // Preserve the model used by the first CuNNy2 preview for installations
+  // selecting NVL before quality was configurable.
+  static const nvlDefault = ultraQuality;
+
+  static CunnyPreset fromStored(
+    Object? value, {
+    CunnyPreset fallback = ultraPerformance,
+  }) => switch (value) {
+    'ultraPerformance' => ultraPerformance,
     'performance' => performance,
     'balanced' => balanced,
     'quality' => quality,
     'ultraQuality' => ultraQuality,
-    _ => ultraPerformance,
+    _ => fallback,
   };
 }
 

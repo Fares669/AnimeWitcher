@@ -299,7 +299,7 @@ void _registerCunnyCases({
 
   for (final local in [false, true]) {
     test(
-      'CuNNy2 4x16 NVL: ${local ? 'downloaded' : 'streaming'} 720p→1080p and source-size bypass, isolated from DS',
+      'CuNNy2 NVL: ${local ? 'downloaded' : 'streaming'} 720p→1080p and settings-driven quality changes, isolated from DS',
       () async {
         const hd = media.VideoParams(
           w: 1280,
@@ -323,12 +323,30 @@ void _registerCunnyCases({
         await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.strong);
         await f.ctrl.applyAnime4kShaders();
         expect(driver.sharpnesses.last, CunnyDsSharpness.strong);
+        final installedDs = driver.installs;
+        await f.prefs.setCunnyNvlPreset(CunnyPreset.balanced);
+        await flush();
+        expect(driver.installs, installedDs);
+        await f.prefs.setCunnyNvlPreset(CunnyPreset.nvlDefault);
         final previousResizes = f.sizes.length;
         f.prefs.selectEngine(UpscalingEngine.cunny2);
         await f.ctrl.applyAnime4kShaders();
         expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.active);
         expect(f.mpv.shaderWrites.last, 'fixture-CuNNy-ultraQuality-NVL.glsl');
         expect(driver.sharpnesses.last, CunnyDsSharpness.original);
+        expect(f.sizes.length, previousResizes);
+        for (final preset in CunnyPreset.values) {
+          await f.prefs.setCunnyNvlPreset(preset);
+          // The real settings listener should apply it without manually
+          // requesting another shader refresh.
+          await flush();
+          expect(
+            f.mpv.shaderWrites.last,
+            'fixture-CuNNy-${preset.name}-NVL.glsl',
+          );
+          expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.active);
+          expect(driver.sharpnesses.last, CunnyDsSharpness.original);
+        }
         expect(f.sizes.length, previousResizes);
         final installed = driver.installs;
         await f.prefs.setCunnyDsSharpness(CunnyDsSharpness.veryStrong);

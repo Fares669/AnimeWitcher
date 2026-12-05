@@ -63,6 +63,7 @@ class _Mpv {
   String evidence(
     CunnyPreset p, {
     int last = 34,
+    CunnyFamily? family,
     bool ds = false,
     bool nativeSize = false,
     CunnyDsSharpness sharpness = CunnyDsSharpness.original,
@@ -70,7 +71,7 @@ class _Mpv {
     'fresh': [
       for (final n in cunnyRequiredPasses(
         p,
-        family: ds ? CunnyFamily.ds : CunnyFamily.soft,
+        family: family ?? (ds ? CunnyFamily.ds : CunnyFamily.soft),
         nativeSize: nativeSize,
         sharpness: sharpness,
       ))
@@ -381,7 +382,8 @@ void main() {
 
   test('NVL admits only the six measured RGB passes, never old luma or malformed stages', () async {
     const nvl = CunnyFamily.nvl;
-    final labels = cunnyRequiredPasses(preset, family: nvl);
+    const nvlPreset = CunnyPreset.ultraQuality;
+    final labels = cunnyRequiredPasses(nvlPreset, family: nvl);
     expect(labels, hasLength(6));
     expect(
       labels,
@@ -404,13 +406,15 @@ void main() {
     Future<bool> apply({bool native = false}) => backend.apply(
       getProperty: mpv.get,
       setProperty: mpv.set,
-      preset: preset,
+      preset: nvlPreset,
       family: nvl,
       nativeSize: native,
       isCurrent: () => true,
     );
     for (final bad in [
-      mpv.evidence(preset),
+      mpv.evidence(nvlPreset),
+      metrics(cunnyRequiredPasses(CunnyPreset.quality, family: nvl)),
+      metrics(cunnyRequiredPasses(CunnyPreset.balanced, family: nvl)),
       metrics(labels.skip(1)),
       metrics(labels).replaceFirst('(16x12)', '(16x4)'),
       metrics(labels).replaceFirst('conv1 ', 'conv10 '),
@@ -436,68 +440,126 @@ void main() {
     expect(trace.accepted, isTrue);
   });
 
-  test('NVL materializes only its selected RGB assets; legacy FP32 keeps weights and dimensions', () async {
-    final temp = await Directory.systemTemp.createTemp('cunny2-asset-');
-    addTearDown(() => temp.delete(recursive: true));
-    final bundle = _Bundle(),
-        assets = CunnyModelAssets(bundle: bundle, cache: () async => temp);
-    const family = CunnyFamily.nvl;
-    final orig = File(
-      await assets.shader(preset, legacyGl: false, family: family),
+  const nvlCases = [
+    (CunnyPreset.ultraPerformance, 'veryfast', false),
+    (CunnyPreset.performance, 'faster', false),
+    (CunnyPreset.balanced, 'fast', false),
+    (CunnyPreset.quality, '4x12', true),
+    (CunnyPreset.ultraQuality, '4x16', true),
+  ];
+  for (final (nvlPreset, name, rgb) in nvlCases) {
+    test(
+      'NVL $name only loads its assets; FP32 retains weights, hook and dimensions',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('cunny2-$name-');
+        addTearDown(() => temp.delete(recursive: true));
+        final bundle = _Bundle();
+        final assets = CunnyModelAssets(
+          bundle: bundle,
+          cache: () async => temp,
+        );
+        const family = CunnyFamily.nvl;
+        final stem = 'CuNNy2-$name-NVL';
+        expect(cunnyAssetStem(family, nvlPreset), stem);
+        expect(
+          cunny2ModelDisplayName(nvlPreset),
+          'CuNNy2 ${name.replaceFirst('x', '×')} NVL',
+        );
+        final orig = File(
+          await assets.shader(nvlPreset, legacyGl: false, family: family),
+        );
+        final gl = File(
+          await assets.shader(nvlPreset, legacyGl: true, family: family),
+        );
+        final raw = await orig.readAsString(), fp32 = await gl.readAsString();
+        expect(orig.path, endsWith('/$stem.glsl'));
+        expect(gl.path, isNot(orig.path));
+        expect(fp32, contains('#define M3x4 mat3x4'));
+        expect(fp32, contains('#define V3 vec3'));
+        expect(fp32, isNot(contains('#extension')));
+        final coeff = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
+        expect(
+          coeff.allMatches(fp32).map((m) => m[0]),
+          coeff.allMatches(raw).map((m) => m[0]),
+        );
+        expect(
+          RegExp(
+            r'^//!DESC (.+)$',
+            multiLine: true,
+          ).allMatches(fp32).map((m) => m[1]),
+          orderedEquals(cunnyRequiredPasses(nvlPreset, family: family)),
+        );
+        expect(
+          (rgb
+                  ? RegExp(r'^//!HOOK MAIN$', multiLine: true)
+                  : RegExp(r'^//!HOOK LUMA$', multiLine: true))
+              .allMatches(fp32),
+          hasLength(rgb ? 6 : 4),
+        );
+        expect(
+          () => cunnyLegacyGlSource(raw.replaceFirst('f16mat3x4', 'unknown')),
+          throwsA(isA<FormatException>()),
+        );
+        expect(
+          bundle.reads.toSet(),
+          equals({
+            'assets/cunny/models.json',
+            'assets/cunny/nvl/float/$stem.glsl',
+          }),
+        );
+        final noDsSharpness = await assets.shader(
+          nvlPreset,
+          legacyGl: true,
+          family: family,
+          sharpness: CunnyDsSharpness.veryStrong,
+        );
+        expect(noDsSharpness, gl.path);
+        expect(
+          () => assets.shader(
+            nvlPreset,
+            legacyGl: false,
+            family: family,
+            nativeSize: true,
+          ),
+          throwsArgumentError,
+        );
+        final metal = File(await assets.metal(nvlPreset, family: family));
+        expect(metal.path, endsWith('/$stem.cny'));
+        expect(
+          ascii.decode((await metal.readAsBytes()).sublist(0, 4)),
+          rgb ? 'CNY3' : 'CNY1',
+        );
+      },
     );
-    final gl = File(
-      await assets.shader(preset, legacyGl: true, family: family),
+
+    test(
+      'NVL $name accepts all own measured passes and rejects a different preset',
+      () async {
+        const nvl = CunnyFamily.nvl;
+        final mpv = _Mpv();
+        final backend = CunnyMpvBackend(
+          shader: mpv.asset,
+          admissionWindow: const Duration(milliseconds: 3),
+        );
+        final other = nvlPreset == CunnyPreset.ultraQuality
+            ? CunnyPreset.quality
+            : CunnyPreset.ultraQuality;
+        Future<bool> apply() => backend.apply(
+          getProperty: mpv.get,
+          setProperty: mpv.set,
+          preset: nvlPreset,
+          family: nvl,
+          isCurrent: () => true,
+        );
+        mpv.telemetry = mpv.evidence(other, family: nvl);
+        expect(await apply(), isFalse);
+        expect(mpv.writes.last, isEmpty);
+        mpv.telemetry = mpv.evidence(nvlPreset, family: nvl);
+        expect(await apply(), isTrue);
+        expect(mpv.writes.last, contains('CuNNy2-$name-NVL.glsl'));
+      },
     );
-    final raw = await orig.readAsString(), fp32 = await gl.readAsString();
-    expect(fp32, contains('#define M3x4 mat3x4'));
-    expect(fp32, contains('#define V3 vec3'));
-    expect(fp32, isNot(contains('#extension')));
-    final coeff = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
-    expect(
-      coeff.allMatches(fp32).map((m) => m[0]),
-      coeff.allMatches(raw).map((m) => m[0]),
-    );
-    expect(
-      RegExp(
-        r'^//!DESC (.+)$',
-        multiLine: true,
-      ).allMatches(fp32).map((m) => m[1]),
-      orderedEquals(cunnyRequiredPasses(preset, family: family)),
-    );
-    expect(
-      RegExp(r'^//!HOOK MAIN$', multiLine: true).allMatches(fp32),
-      hasLength(6),
-    );
-    expect(
-      () => cunnyLegacyGlSource(raw.replaceFirst('f16mat3x4', 'unknown')),
-      throwsA(isA<FormatException>()),
-    );
-    expect(
-      bundle.reads.every(
-        (key) => key.endsWith('models.json') || key.contains('/nvl/float/'),
-      ),
-      isTrue,
-    );
-    final otherPreset = await assets.shader(
-      CunnyPreset.quality,
-      legacyGl: true,
-      family: family,
-      sharpness: CunnyDsSharpness.veryStrong,
-    );
-    expect(otherPreset, gl.path);
-    expect(
-      () => assets.shader(
-        preset,
-        legacyGl: false,
-        family: family,
-        nativeSize: true,
-      ),
-      throwsArgumentError,
-    );
-    final metal = File(await assets.metal(preset, family: family));
-    expect(metal.path, endsWith('/CuNNy2-4x16-NVL.cny'));
-    expect(ascii.decode((await metal.readAsBytes()).sublist(0, 4)), 'CNY3');
-  });
+  }
 
   test('materializer is lazy; float32 transform and digest checks use bundled coefficients', () async {
     final temp = await Directory.systemTemp.createTemp('cunny-asset-test-');

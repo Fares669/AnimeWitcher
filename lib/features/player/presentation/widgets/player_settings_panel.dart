@@ -324,6 +324,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                                 option?.label(AppLocalizations.of(context)!) ??
                                 AppLocalizations.of(context)!.off,
                             accent: accent,
+                            exposeSelection: true,
                             onSelected: (option) {
                               if (option != preset) {
                                 widget.onCunnyPreset?.call(option);

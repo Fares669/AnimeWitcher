@@ -23,41 +23,45 @@ and [training architecture](https://github.com/funnyplanter/CuNNy/blob/906031bb0
 explain the topology. The exporter is used only for the separate NVL family, not to rebuild the pre-exported SOFT/DS sources. The upstream B-series benchmark weights under `results/` are yet
 another family. Its published rankings are not benchmarks of this application.
 
-### CuNNy2 4×16 NVL (one fixed RGB model)
+### CuNNy2 NVL quality levels
 
 The **CuNNy2** label follows [Magpie’s naming for the retrained family](https://github.com/Blinue/Magpie/pull/1147).
-This is the separate RGB [`4x16-NVL.pickle`](https://github.com/funnyplanter/CuNNy/blob/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/pretrained/4x16-NVL.pickle),
-not luma-only SOFT/DS, not a sharpness level, and not a smaller NVL model
-substituted for the tested model. The six MAIN compute passes run on nonlinear
-RGB values after host luma/chroma reconstruction. The input consumes all three
-channels, the four hidden convolution passes work on 16 features each, and
-the last convolution emits twelve residuals organized as **R[TL,TR,BL,BR],
-G[TL,TR,BL,BR], B[TL,TR,BL,BR]**. Hidden features clip to [0,1]. Each
-subpixel residual is added to the corresponding bilinear RGB sample; the
-upstream RGB shader emits opaque alpha. This is a 2× network, not a
-native-resolution sharpening filter. The published GLSL guard requires both
-output axes to exceed 1.3× their input axes.
+The five positions use different original checkpoints, not intensity settings
+on the same model. Settings store the NVL choice independently of SOFT and DS.
 
-The original generated GLSL (`CuNNy2-4x16-NVL.glsl`, SHA-256
-`d332e101eb5e6229b87ba75ccf8f7eded57ce15f37032b7153fdad3f4d47d455`)
-is the redistribution source for the derived Metal asset. The app does not load
-serialized Python objects. For developer reproducibility, [nvl.py](../../tool/cunny/nvl.py)
-takes Git blobs from the exact pinned revision and verifies the SHA-256 of
-`mpv.py`, `common.py` and the checkpoint
-(`4bb8ef648d026d2b1fd887c2f7e9849a0a04c3d8d24335e3583203ff0e347f6b`)
-before decoding it with a restricted class whitelist and invoking the original
-exporter. The Metal pack uses the **exported coefficients and biases**,
-including upstream decimal formatting and omitted bias terms, not alternative
-quantization, training-time floats or guessed per-channel offsets.
-The GLSL and CNY3 pack are independently fingerprinted in the manifest.
+| Preset | NVL model | Neural input | Compute passes | Convolution MACs/source pixel |
+|---|---|---|---:|---:|
+| Ultra Performance | veryfast | Luma | 4 | 1,080 |
+| Performance | faster | Luma | 4 | 1,512 |
+| Balanced | fast | Luma | 4 | 2,556 |
+| Quality | 4×12 | RGB | 6 | 6,804 |
+| Ultra Quality | 4×16 | RGB | 6 | 11,376 |
 
-Verification of the pinned NVL source under Mesa 25.0.7 llvmpipe (OpenGL
-software rendering, FP32) dispatched all six compute passes on a 7×5 isoluma
-chroma-edge pattern, a 1×1 zero and 17×9 RGB noise. The maximum absolute
-channel error versus the dense CPU reference was 8.35e-7; displayed RGB8
-values matched exactly. The native pack also matched an independent scalar
-reader in the offline test. These are numerical checks, **not** iPhone, GPU
-throughput, battery, or visual superiority claims.
+Ultra Quality is the previously shipped CuNNy2 checkpoint and remains the
+default quality **for users who select CuNNy2**. The app does not select
+CuNNy2 automatically. No performance number here is a wall-clock, GPU,
+battery or physical-device measurement.
+
+The three smaller checkpoints use LUMA hooks and leave chroma to the host.
+The six MAIN passes in 4×12 and 4×16 operate on nonlinear RGB values after
+host luma/chroma reconstruction. Four hidden convolution passes work on 12
+or 16 features per pixel. The last convolution emits twelve residuals
+organized as R[TL,TR,BL,BR], G[TL,TR,BL,BR], B[TL,TR,BL,BR]. Hidden features
+clip to [0,1]. Each subpixel residual is added to its bilinear source sample.
+The upstream RGB shader emits opaque alpha. All five are 2× networks. None
+does native-size restoration or inherits DS sharpening. They skip inference
+unless the fitted drawable is strictly larger than 1.3× on both axes.
+
+The paths and hashes for the original generated GLSL and derived Metal packs
+are in the asset manifest. [nvl.py](../../tool/cunny/nvl.py) verifies the
+exporter, its helper and each checkpoint from the exact pinned Git objects.
+The exporter is developer-only and decodes only pinned bytes with a
+restricted class whitelist; the app never loads a serialized Python
+object. The Metal packs use the exported coefficients and biases with the
+original activation and output channel order. The three luma packs use CNY1.
+The RGB packs use CNY3, with three input lanes and three slices of four
+residual lanes at output. Numerical checks use independent dense references;
+they are not physical-iPhone playback or visual quality measurements.
 
 The following are graph **properties** decoded from the standard SOFT source.
 The width list is the number of input, hidden, then residual channels.

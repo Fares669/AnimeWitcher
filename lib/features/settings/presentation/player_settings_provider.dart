@@ -151,6 +151,7 @@ class PlayerSettings {
   final UpscalingEngine upscalingEngine;
   final CunnyPreset cunnyPreset;
   final CunnyPreset cunnyDsPreset;
+  final CunnyPreset cunnyNvlPreset;
   final CunnyDsSharpness cunnyDsSharpness;
 
   /// Which Anime4K pipeline to run while it is enabled.
@@ -171,6 +172,7 @@ class PlayerSettings {
     UpscalingEngine? upscalingEngine,
     this.cunnyPreset = CunnyPreset.ultraPerformance,
     this.cunnyDsPreset = CunnyPreset.ultraPerformance,
+    this.cunnyNvlPreset = CunnyPreset.nvlDefault,
     this.cunnyDsSharpness = CunnyDsSharpness.original,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
@@ -271,6 +273,7 @@ class PlayerSettings {
     UpscalingEngine? upscalingEngine,
     CunnyPreset? cunnyPreset,
     CunnyPreset? cunnyDsPreset,
+    CunnyPreset? cunnyNvlPreset,
     CunnyDsSharpness? cunnyDsSharpness,
     Anime4kMode? anime4kMode,
     Anime4kQuality? anime4kQuality,
@@ -341,6 +344,7 @@ class PlayerSettings {
               : UpscalingEngine.off),
       cunnyPreset: cunnyPreset ?? this.cunnyPreset,
       cunnyDsPreset: cunnyDsPreset ?? this.cunnyDsPreset,
+      cunnyNvlPreset: cunnyNvlPreset ?? this.cunnyNvlPreset,
       cunnyDsSharpness: cunnyDsSharpness ?? this.cunnyDsSharpness,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
@@ -676,6 +680,10 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       cunnyDsPreset: CunnyPreset.fromStored(
         storage.getPlayerSetting<Object>(CunnyPreset.dsStorageKey),
       ),
+      cunnyNvlPreset: CunnyPreset.fromStored(
+        storage.getPlayerSetting<Object>(CunnyPreset.nvlStorageKey),
+        fallback: CunnyPreset.nvlDefault,
+      ),
       cunnyDsSharpness: CunnyDsSharpness.fromStored(
         storage.getPlayerSetting<Object>(CunnyDsSharpness.storageKey),
       ),
@@ -893,6 +901,11 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   Future<void> setCunnyDsPreset(CunnyPreset preset) async {
     await _repository.setPlayerSetting(CunnyPreset.dsStorageKey, preset.name);
     state = AsyncData(state.requireValue.copyWith(cunnyDsPreset: preset));
+  }
+
+  Future<void> setCunnyNvlPreset(CunnyPreset preset) async {
+    await _repository.setPlayerSetting(CunnyPreset.nvlStorageKey, preset.name);
+    state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: preset));
   }
 
   Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {

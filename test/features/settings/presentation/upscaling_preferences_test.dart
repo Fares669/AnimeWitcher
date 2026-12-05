@@ -423,7 +423,7 @@ void main() {
   );
 
   testWidgets(
-    'CuNNy2 uses a fixed model, preserves old settings and offers comparison only on demand',
+    'CuNNy2 exposes five presets and saves independently of SOFT and DS',
     (tester) async {
       final storage = _Storage()
         ..settings[UpscalingEngine.storageKey] = 'cunnyDs'
@@ -435,8 +435,11 @@ void main() {
         storage,
         const Scaffold(body: UpscalingSettingsDialog()),
       );
+      Finder byKey(String key) => find.byKey(ValueKey(key));
+      bool selected(String key) =>
+          tester.widget<ChoiceChip>(byKey(key)).selected;
       Future<void> tap(String key) async {
-        final target = find.byKey(ValueKey(key));
+        final target = byKey(key);
         await tester.ensureVisible(target);
         await tester.pump();
         await tester.tap(target);
@@ -445,41 +448,50 @@ void main() {
 
       await tap('upscaling-engine-cunny2');
       expect(storage.settings[UpscalingEngine.storageKey], 'cunny2');
-      expect(
-        UpscalingEngine.fromStored('cunny2', legacyAnime4kEnabled: true),
-        UpscalingEngine.cunny2,
-      );
       expect(find.text('CuNNy2 4×16 NVL'), findsOneWidget);
-      expect(find.byKey(const ValueKey('cunny-preset-balanced')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('cunny-ds-sharpness-strong')),
-        findsNothing,
-      );
+      for (final preset in CunnyPreset.values) {
+        expect(byKey('cunny-preset-${preset.name}'), findsOneWidget);
+      }
+      expect(selected('cunny-preset-ultraQuality'), isTrue);
+      expect(byKey('cunny-ds-sharpness-strong'), findsNothing);
       expect(find.byType(UpscalingComparisonDialog), findsNothing);
+
+      await tap('cunny-preset-quality');
+      expect(find.text('CuNNy2 4×12 NVL'), findsOneWidget);
+      expect(selected('cunny-preset-quality'), isTrue);
+      const nvlKey = CunnyPreset.nvlStorageKey;
+      expect(storage.writes.last, nvlKey);
+      expect(storage.settings[nvlKey], 'quality');
+
       await tap('open-cunny-comparison');
-      expect(
-        tester
-            .widget<ChoiceChip>(
-              find.byKey(const ValueKey('preview-engine-cunny2')),
-            )
-            .selected,
-        isTrue,
-      );
-      expect(
-        find.byKey(const ValueKey('preview-preset-quality')),
-        findsNothing,
-      );
-      expect(find.byKey(const ValueKey('preview-1x')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('preview-sharpness-strong')),
-        findsNothing,
-      );
+      expect(selected('preview-engine-cunny2'), isTrue);
+      expect(selected('preview-preset-quality'), isTrue);
+      expect(byKey('preview-1x'), findsNothing);
+      expect(byKey('preview-sharpness-strong'), findsNothing);
+      final beforePreview = List<String>.of(storage.writes);
+      await tap('preview-preset-balanced');
+      expect(selected('preview-preset-balanced'), isTrue);
+      expect(selected('cunny-preset-quality'), isTrue);
       await tap('preview-engine-cunnyDs');
-      expect(storage.settings[UpscalingEngine.storageKey], 'cunny2');
+      expect(storage.writes, beforePreview);
+
+      await tap('upscaling-engine-cunny');
+      expect(selected('cunny-preset-balanced'), isTrue);
+      await tap('upscaling-engine-cunnyDs');
+      expect(selected('cunny-preset-quality'), isTrue);
+      expect(selected('cunny-ds-sharpness-strong'), isTrue);
+      await tap('upscaling-engine-cunny2');
+      expect(selected('cunny-preset-quality'), isTrue);
+      expect(byKey('cunny-ds-sharpness-strong'), findsNothing);
       expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
       expect(storage.settings[CunnyDsSharpness.storageKey], 'strong');
       expect(storage.settings[CunnyPreset.storageKey], 'balanced');
-      expect(storage.writes, [UpscalingEngine.storageKey]);
+      expect(storage.settings[nvlKey], 'quality');
+
+      final restarted = _container(storage);
+      final loaded = await restarted.read(playerSettingsProvider.future);
+      restarted.dispose();
+      expect(loaded.cunnyNvlPreset, CunnyPreset.quality);
       expect(tester.takeException(), isNull);
     },
   );
@@ -532,11 +544,11 @@ void main() {
     },
   );
 
-  testWidgets('Picture panel offers native controls for either CuNNy family', (
+  testWidgets('Picture panel offers quality controls for every CuNNy family', (
     tester,
   ) async {
     final storage = _Storage();
-    for (final family in ['SOFT', 'DS']) {
+    for (final label in ['CuNNy SOFT', 'CuNNy DS', 'CuNNy2 NVL']) {
       final changes = <CunnyPreset?>[];
       await _pump(
         tester,
@@ -544,7 +556,7 @@ void main() {
         Scaffold(
           body: Center(
             child: PlayerSettingsPanel(
-              upscalingLabel: 'CuNNy $family',
+              upscalingLabel: label,
               onOpenUpscaling: () {},
               cunnyPreset: CunnyPreset.balanced,
               onCunnyPreset: changes.add,
@@ -563,7 +575,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('CuNNy $family'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
       await tester.tap(find.text('أقصى جودة'));
       await tester.tap(find.text('إيقاف'));
       expect(changes, [CunnyPreset.ultraQuality, null]);

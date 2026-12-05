@@ -1193,6 +1193,7 @@ class AnimeWitcherPlayerControlsState
           cunnyPreset: switch (settings.upscalingEngine) {
             UpscalingEngine.cunny => settings.cunnyPreset,
             UpscalingEngine.cunnyDs => settings.cunnyDsPreset,
+            UpscalingEngine.cunny2 => settings.cunnyNvlPreset,
             _ => null,
           },
           cunnyDsSharpness: settings.upscalingEngine == UpscalingEngine.cunnyDs
@@ -1219,6 +1220,8 @@ class AnimeWitcherPlayerControlsState
           await notifier.setUpscalingEngine(UpscalingEngine.off);
         } else if (playerSettings.upscalingEngine == UpscalingEngine.cunnyDs) {
           await notifier.setCunnyDsPreset(preset);
+        } else if (playerSettings.upscalingEngine == UpscalingEngine.cunny2) {
+          await notifier.setCunnyNvlPreset(preset);
         } else if (playerSettings.upscalingEngine == UpscalingEngine.cunny) {
           await notifier.setCunnyPreset(preset);
         }
@@ -1237,7 +1240,7 @@ class AnimeWitcherPlayerControlsState
         } else {
           await notifier.setAnime4kMode(mode);
         }
-        // The controller listens to these writes for all three engines.
+        // The controller listens for preference changes on the active engine.
       },
       showResize: playerSettings.showResize,
       resizeIndex: _resizeMode,

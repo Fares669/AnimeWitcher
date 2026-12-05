@@ -2563,7 +2563,7 @@ abstract class AppLocalizations {
   /// No description provided for @cunny2Hint.
   ///
   /// In ar, this message translates to:
-  /// **'يعالج قنوات الألوان الثلاث عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.'**
+  /// **'يرفع الدقة عند تكبير الصورة بأكثر من ٣٠٪ في البُعدين. عند الدقة الأصلية يترك الصورة كما هي.'**
   String get cunny2Hint;
 
   /// No description provided for @cunnySoftHint.

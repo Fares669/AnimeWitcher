@@ -25,9 +25,9 @@ String cunnyLegacyGlSource(String original) {
       '#ifdef GL_EXT_shader_explicit_arithmetic_types_float16\n'
       '#\tdefine V4 f16vec4\n#\tdefine M4 f16mat4\n#\tdefine F float16_t\n'
       '#else\n#\tdefine V4 vec4\n#\tdefine M4 mat4\n#\tdefine F float\n#endif';
-  // The upstream RGB input additionally declares a 3-vector and a 3×4
-  // matrix. Preserve those types in the exact FP32 fallback. Do not select
-  // the luma template for RGB or substitute any weights.
+  // The NVL exporter declares a 3-vector and a 3×4 matrix in its input
+  // pass even when that checkpoint processes only luma. Keep those types
+  // in the exact FP32 fallback without changing any coefficients.
   final rgbBlock = block
       .replaceFirst(
         '#else',
@@ -43,8 +43,13 @@ String cunnyLegacyGlSource(String original) {
     multiLine: true,
   ).allMatches(normalized).length;
   final rgbInputs = rgbBlock.allMatches(normalized).length;
+  final usesNvlExporter = RegExp(
+    r'^//!DESC CuNNy-(?:veryfast|faster|fast|4x12|4x16)-NVL : in ',
+    multiLine: true,
+  ).hasMatch(normalized);
   if (passes < 1 ||
-      rgbInputs != (normalized.contains('//!HOOK MAIN\n') ? 1 : 0) ||
+      rgbInputs !=
+          (usesNvlExporter || normalized.contains('//!HOOK MAIN\n') ? 1 : 0) ||
       block.allMatches(normalized).length + rgbInputs != passes) {
     throw const FormatException('Unknown CuNNy hook format');
   }

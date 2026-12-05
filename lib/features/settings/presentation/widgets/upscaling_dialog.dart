@@ -88,7 +88,12 @@ class _UpscalingSettingsDialogState
     final engine = current?.upscalingEngine ?? UpscalingEngine.off;
     final ds = engine == UpscalingEngine.cunnyDs;
     final nvl = engine == UpscalingEngine.cunny2;
-    final preset = ds ? current?.cunnyDsPreset : current?.cunnyPreset;
+    final preset = switch (engine.cunnyFamily) {
+      CunnyFamily.soft => current?.cunnyPreset,
+      CunnyFamily.ds => current?.cunnyDsPreset,
+      CunnyFamily.nvl => current?.cunnyNvlPreset,
+      null => null,
+    };
     return AlertDialog(
       title: Text(strings.upscalingEngine),
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -165,44 +170,45 @@ class _UpscalingSettingsDialogState
                           ),
                         ),
                       const Divider(height: 24),
-                      if (!nvl) ...[
-                        Text(
-                          strings.cunnyPreset,
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            for (final option in CunnyPreset.values)
-                              ChoiceChip(
-                                key: ValueKey('cunny-preset-${option.name}'),
-                                label: Text(option.label(strings)),
-                                selected: preset == option,
-                                onSelected: _saving
-                                    ? null
-                                    : (_) {
-                                        if (option != preset) {
-                                          _save(
-                                            (notifier) => ds
-                                                ? notifier.setCunnyDsPreset(
-                                                    option,
-                                                  )
-                                                : notifier.setCunnyPreset(
-                                                    option,
-                                                  ),
-                                          );
-                                        }
-                                      },
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                      ],
+                      Text(
+                        strings.cunnyPreset,
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final option in CunnyPreset.values)
+                            ChoiceChip(
+                              key: ValueKey('cunny-preset-${option.name}'),
+                              label: Text(option.label(strings)),
+                              selected: preset == option,
+                              onSelected: _saving
+                                  ? null
+                                  : (selected) {
+                                      if (!selected || option == preset) return;
+                                      _save(
+                                        (
+                                          notifier,
+                                        ) => switch (engine.cunnyFamily) {
+                                          CunnyFamily.nvl =>
+                                            notifier.setCunnyNvlPreset(option),
+                                          CunnyFamily.ds =>
+                                            notifier.setCunnyDsPreset(option),
+                                          CunnyFamily.soft =>
+                                            notifier.setCunnyPreset(option),
+                                          null => Future<void>.value(),
+                                        },
+                                      );
+                                    },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
                       Text(
                         nvl
-                            ? cunny2DisplayName
+                            ? cunny2ModelDisplayName(preset!)
                             : cunnyModelStem(preset!, ds: ds),
                         textDirection: TextDirection.ltr,
                       ),
@@ -295,6 +301,7 @@ class _UpscalingSettingsDialogState
                         anime4kShaderRevision: _anime4kShaderRevision,
                         softPreset: current.cunnyPreset,
                         dsPreset: current.cunnyDsPreset,
+                        nvlPreset: current.cunnyNvlPreset,
                         dsSharpness: current.cunnyDsSharpness,
                       ),
                     if (engine == UpscalingEngine.anime4k) ...[

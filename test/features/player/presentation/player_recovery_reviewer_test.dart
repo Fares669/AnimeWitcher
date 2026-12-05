@@ -400,12 +400,18 @@ class _Settings extends PlayerSettingsNotifier {
       upscalingEngine: engine,
       cunnyPreset: engine == UpscalingEngine.cunny ? preset : null,
       cunnyDsPreset: engine == UpscalingEngine.cunnyDs ? preset : null,
+      cunnyNvlPreset: engine == UpscalingEngine.cunny2 ? preset : null,
     ));
   }
 
   @override
   Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {
     state = AsyncData(state.requireValue.copyWith(cunnyDsSharpness: value));
+  }
+
+  @override
+  Future<void> setCunnyNvlPreset(CunnyPreset preset) async {
+    state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: preset));
   }
 
   void useShaderFixture(String directory) {

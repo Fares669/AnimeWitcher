@@ -32,10 +32,14 @@ final class UpscalingPreviewRequest {
     this.anime4kShaderDirectory,
     this.anime4kMode = Anime4kMode.a,
     this.anime4kQuality = Anime4kQuality.m,
-    this.cunnyPreset = CunnyPreset.ultraPerformance,
+    CunnyPreset? cunnyPreset,
     this.nativeSize = false,
     this.sharpness = CunnyDsSharpness.original,
-  });
+  }) : cunnyPreset =
+           cunnyPreset ??
+           (engine == UpscalingEngine.cunny2
+               ? CunnyPreset.nvlDefault
+               : CunnyPreset.ultraPerformance);
 
   final UpscalingEngine engine;
   final Uint8List sourceImageBytes;

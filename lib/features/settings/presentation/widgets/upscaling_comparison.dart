@@ -38,6 +38,7 @@ class UpscalingComparisonDialog extends ConsumerStatefulWidget {
     required this.initialEngine,
     required this.softPreset,
     required this.dsPreset,
+    this.nvlPreset = CunnyPreset.nvlDefault,
     required this.anime4kMode,
     required this.anime4kQuality,
     this.embedded = false,
@@ -50,6 +51,7 @@ class UpscalingComparisonDialog extends ConsumerStatefulWidget {
   final UpscalingEngine initialEngine;
   final CunnyPreset softPreset;
   final CunnyPreset dsPreset;
+  final CunnyPreset nvlPreset;
   final Anime4kMode anime4kMode;
   final Anime4kQuality anime4kQuality;
   final bool embedded;
@@ -72,6 +74,7 @@ class _UpscalingComparisonDialogState
   late Anime4kQuality _quality = widget.anime4kQuality;
   late CunnyPreset _soft = widget.softPreset;
   late CunnyPreset _ds = widget.dsPreset;
+  late CunnyPreset _nvl = widget.nvlPreset;
   late bool _nativeSize = widget.initialNativeSize;
   late CunnyDsSharpness _sharpness = widget.dsSharpness;
 
@@ -112,6 +115,7 @@ class _UpscalingComparisonDialogState
     }
     if (widget.softPreset != oldWidget.softPreset) _soft = widget.softPreset;
     if (widget.dsPreset != oldWidget.dsPreset) _ds = widget.dsPreset;
+    if (widget.nvlPreset != oldWidget.nvlPreset) _nvl = widget.nvlPreset;
     if (widget.dsSharpness != oldWidget.dsSharpness) {
       _sharpness = widget.dsSharpness;
     }
@@ -124,6 +128,13 @@ class _UpscalingComparisonDialogState
     _queue();
   }
 
+  CunnyPreset get _selectedPreset => switch (_engine.cunnyFamily) {
+    CunnyFamily.soft => _soft,
+    CunnyFamily.ds => _ds,
+    CunnyFamily.nvl => _nvl,
+    null => CunnyPreset.ultraPerformance,
+  };
+
   _PreviewKey get _selection {
     final anime4k = _engine == UpscalingEngine.anime4k;
     final ds = _engine == UpscalingEngine.cunnyDs;
@@ -134,13 +145,7 @@ class _UpscalingComparisonDialogState
       anime4kQuality: anime4k ? _quality : Anime4kQuality.m,
       anime4kShaderDirectory: folder == '' ? null : folder,
       anime4kShaderRevision: anime4k ? widget.anime4kShaderRevision : 0,
-      cunnyPreset: _engine == UpscalingEngine.cunny2
-          ? CunnyPreset.ultraQuality
-          : anime4k
-          ? CunnyPreset.ultraPerformance
-          : ds
-          ? _ds
-          : _soft,
+      cunnyPreset: _selectedPreset,
       nativeSize: ds && _nativeSize,
       sharpness: ds ? _sharpness : CunnyDsSharpness.original,
     );
@@ -285,13 +290,13 @@ class _UpscalingComparisonDialogState
     final s = AppLocalizations.of(context)!;
     final isDS = _engine == UpscalingEngine.cunnyDs;
     final native = isDS && _nativeSize;
-    final model = cunnyModelForPreset(isDS ? _ds : _soft, ds: isDS);
     final label = switch (_engine) {
       UpscalingEngine.off || UpscalingEngine.anime4k =>
         'Anime4K · ${_mode.label} (${_quality.suffix})',
-      UpscalingEngine.cunny => 'CuNNy $model SOFT',
-      UpscalingEngine.cunnyDs => 'CuNNy $model DS',
-      UpscalingEngine.cunny2 => cunny2DisplayName,
+      UpscalingEngine.cunny => 'CuNNy ${cunnyModelForPreset(_soft)} SOFT',
+      UpscalingEngine.cunnyDs =>
+        'CuNNy ${cunnyModelForPreset(_ds, ds: true)} DS',
+      UpscalingEngine.cunny2 => cunny2ModelDisplayName(_nvl),
     };
     final result = _result;
     final pair = result != null && result.unavailableReason == null
@@ -368,24 +373,24 @@ class _UpscalingComparisonDialogState
                 ),
             ],
           ),
-        ] else if (_engine != UpscalingEngine.cunny2) ...[
+        ] else ...[
           Wrap(
             spacing: 4,
             runSpacing: 2,
             children: [
               for (final p in CunnyPreset.values)
-                chip(
-                  'preset-${p.name}',
-                  p.label(s),
-                  (isDS ? _ds : _soft) == p,
-                  () {
-                    if (isDS) {
+                chip('preset-${p.name}', p.label(s), _selectedPreset == p, () {
+                  switch (_engine.cunnyFamily) {
+                    case CunnyFamily.nvl:
+                      _nvl = p;
+                    case CunnyFamily.ds:
                       _ds = p;
-                    } else {
+                    case CunnyFamily.soft:
                       _soft = p;
-                    }
-                  },
-                ),
+                    case null:
+                      break;
+                  }
+                }),
             ],
           ),
           if (isDS) ...[
