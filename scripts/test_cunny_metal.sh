@@ -18,3 +18,9 @@ done
 "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json"
 xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalPreviewTests.swift" -o "$tmp/preview"
 "$tmp/preview" "$root/assets/cunny/metal" "$tmp"
+# The shared comparison also exercises Anime4K's existing one-shot ABI with
+# both its legacy sizing and the new bounded 2× output.
+xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
+  "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
+  "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
+"$tmp/anime4k-preview"

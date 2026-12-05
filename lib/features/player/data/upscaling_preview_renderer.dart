@@ -84,7 +84,7 @@ abstract interface class UpscalingPreviewRenderer {
   });
 }
 
-typedef UpscalingPreviewMpvRenderer = Future<MpvPreviewPair?> Function({
+typedef UpscalingPreviewMpvRenderer = Future<Uint8List?> Function({
   required String libraryPath,
   required String inputPath,
   required String shaderChain,
@@ -201,7 +201,7 @@ final class DefaultUpscalingPreviewRenderer
       );
       await input.writeAsBytes(prepared.input);
       if (cancelled()) return _cancelled;
-      final MpvPreviewPair? pair;
+      final Uint8List? filtered;
       if (apple) {
         final output = File(p.join(scratch.path, 'result.png'));
         final rendered = chain != null
@@ -226,12 +226,9 @@ final class DefaultUpscalingPreviewRenderer
             await output.length() > _maxPngBytes) {
           return _failed;
         }
-        pair = (
-          original: prepared.nativeBaseline!,
-          enhanced: await output.readAsBytes(),
-        );
+        filtered = await output.readAsBytes();
       } else {
-        pair = await _mpvRenderer(
+        filtered = await _mpvRenderer(
           libraryPath: mpv!,
           inputPath: input.path,
           shaderChain: shaders,
@@ -248,21 +245,22 @@ final class DefaultUpscalingPreviewRenderer
         );
       }
       if (cancelled()) return _cancelled;
-      final renderedPair = pair;
-      if (renderedPair == null) return _failed;
+      final enhanced = filtered;
+      if (enhanced == null) return _failed;
+      final original = prepared.original;
       final width = prepared.width;
       final height = prepared.height;
       // A PNG file / echoed shader property is not evidence that the effect
       // reached the preview. Require decodable, visible output and changed
       // pixels at the expected exact extent, not merely different metadata.
       final verified = await Isolate.run(
-        () => _verifyPair(renderedPair, width, height),
+        () => _verifyPair(original, enhanced, width, height),
       );
       if (cancelled()) return _cancelled;
       return verified
           ? UpscalingPreviewResult.available(
-              originalPng: renderedPair.original,
-              enhancedPng: renderedPair.enhanced,
+              originalPng: original,
+              enhancedPng: enhanced,
               width: width,
               height: height,
             )
@@ -340,7 +338,7 @@ bool _neverCancelled() => false;
 typedef _Anime4kSource = ({String directory, Anime4kPipeline pipeline});
 typedef _Preparation = ({
   Uint8List input,
-  Uint8List? nativeBaseline,
+  Uint8List original,
   int width,
   int height,
 });
@@ -407,19 +405,13 @@ Future<_Preparation?> _prepare(
   );
   final width = srcW * scale;
   final height = srcH * scale;
-  if (!apple) {
-    return (
-      input: _stillYuv444(rgb),
-      nativeBaseline: null,
-      width: width,
-      height: height,
-    );
-  }
-  final png = img.encodePng(rgb, level: 2);
+  final png = apple || scale == 1 ? img.encodePng(rgb, level: 2) : null;
   return (
-    input: png,
-    nativeBaseline: scale == 1
-        ? png
+    input: apple ? png! : _stillYuv444(rgb),
+    // Keep an untouched copy of the exact source crop. Ordinary linear
+    // enlargement is only for matching the generated result's display grid.
+    original: scale == 1
+        ? png!
         : img.encodePng(
             img.copyResize(
               rgb,
@@ -434,33 +426,49 @@ Future<_Preparation?> _prepare(
   );
 }, debugName: 'Prepare upscaling sample');
 
-/// A one-frame, full-range BT.601 YUV fixture with no chroma subsampling.
+/// One still sample in full-range BT.601 YUV, without chroma subsampling.
 /// Sending JPEG/PNG directly to mpv exposes RGB instead of its LUMA plane;
 /// both CuNNy families would otherwise quietly skip their neural stages.
 Uint8List _stillYuv444(img.Image input) {
   final header = ascii.encode(
-    'YUV4MPEG2 W${input.width} H${input.height} F1:1 Ip A1:1 C444 XCOLORRANGE=FULL\nFRAME\n',
+    'YUV4MPEG2 W${input.width} H${input.height} F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n',
   );
   final size = input.width * input.height;
-  final bytes = Uint8List(header.length + size * 3)..setAll(0, header);
-  var i = header.length;
+  final frameHeader = ascii.encode('FRAME\n');
+  final frame = Uint8List(frameHeader.length + size * 3)
+    ..setAll(0, frameHeader);
+  var i = frameHeader.length;
   for (final pixel in input) {
     final r = pixel.r;
     final g = pixel.g;
     final b = pixel.b;
-    bytes[i] = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0, 255);
-    bytes[i + size] = (128 - 0.168736 * r - 0.331264 * g + 0.5 * b)
+    frame[i] = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0, 255);
+    frame[i + size] = (128 - 0.168736 * r - 0.331264 * g + 0.5 * b)
         .round()
         .clamp(0, 255);
-    bytes[i + size * 2] = (128 + 0.5 * r - 0.418688 * g - 0.081312 * b)
+    frame[i + size * 2] = (128 + 0.5 * r - 0.418688 * g - 0.081312 * b)
         .round()
         .clamp(0, 255);
     i++;
   }
-  return bytes;
+  // A finite warm-up sequence of this *same* raster. Some libmpv/GL drivers
+  // clear the first managed frame while the texture becomes valid. There is
+  // no motion or ongoing second video; return after the first valid readback.
+  const maxFrames = 5;
+  final clip = Uint8List(header.length + maxFrames * frame.length)
+    ..setAll(0, header);
+  for (var n = 0; n < maxFrames; n++) {
+    clip.setAll(header.length + n * frame.length, frame);
+  }
+  return clip;
 }
 
-bool _verifyPair(MpvPreviewPair pair, int width, int height) {
+bool _verifyPair(
+  Uint8List originalPng,
+  Uint8List enhancedPng,
+  int width,
+  int height,
+) {
   img.Image? check(Uint8List png) {
     if (png.length > _maxPngBytes) return null;
     final decoder = img.PngDecoder();
@@ -471,8 +479,8 @@ bool _verifyPair(MpvPreviewPair pair, int width, int height) {
     return decoder.decodeFrame(0);
   }
 
-  final original = check(pair.original);
-  final enhanced = check(pair.enhanced);
+  final original = check(originalPng);
+  final enhanced = check(enhancedPng);
   if (original == null || enhanced == null) return false;
   var anyChanged = false;
   var min = 255;

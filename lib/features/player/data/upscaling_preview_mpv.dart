@@ -9,12 +9,10 @@ import 'package:media_kit/generated/libmpv/bindings.dart' as gen;
 
 import 'cunny_pass_evidence.dart';
 
-/// The two PNGs are read from the exact same-size render target. In particular,
-/// they never come from media_kit's `screenshot`/`screenshot-raw` fallback:
+/// Read the enhanced PNG from the exact-size render target. In particular,
+/// it never comes from media_kit's `screenshot`/`screenshot-raw` fallback:
 /// the stock embedded mpv renderer can return *decoded*, unfiltered pixels.
-typedef MpvPreviewPair = ({Uint8List original, Uint8List enhanced});
-
-Future<MpvPreviewPair?> renderUpscalingMpvPreview({
+Future<Uint8List?> renderUpscalingMpvPreview({
   required String libraryPath,
   required String inputPath,
   required String shaderChain,
@@ -35,11 +33,10 @@ Future<MpvPreviewPair?> renderUpscalingMpvPreview({
     return using((arena) {
       final egl = _Egl(arena);
       try {
-        if (!egl.activate(width, height)) return null;
+        if (!egl.activate()) return null;
+        egl.createTarget(width, height);
         final mpv = _Mpv(DynamicLibrary.open(libraryPath));
-        final original = mpv.render(arena, egl, inputPath, '', width, height);
-        if (original == null) return null;
-        final enhanced = mpv.render(
+        return mpv.render(
           arena,
           egl,
           inputPath,
@@ -48,8 +45,6 @@ Future<MpvPreviewPair?> renderUpscalingMpvPreview({
           height,
           requiredPasses: requiredPasses,
         );
-        if (enhanced == null) return null;
-        return (original: original, enhanced: enhanced);
       } finally {
         egl.close();
       }
@@ -90,16 +85,35 @@ final class _Fbo extends Struct {
   external int internalFormat;
 }
 
-final class _FrameInfo extends Struct {
-  @Uint64()
-  external int flags;
-  @Int64()
-  external int targetTime;
-}
-
 const _glRgba = 0x1908;
 const _glUnsignedByte = 0x1401;
 const _glRgba8 = 0x8058;
+const _glTexture2d = 0x0de1;
+const _glFramebuffer = 0x8d40;
+const _glColorAttachment0 = 0x8ce0;
+typedef _GenerateGl = Void Function(Int32, Pointer<Uint32>);
+typedef _BindGl = Void Function(Uint32, Uint32);
+typedef _TextureImage = Void Function(
+  Uint32,
+  Int32,
+  Int32,
+  Int32,
+  Int32,
+  Int32,
+  Uint32,
+  Uint32,
+  _Handle,
+);
+typedef _AttachTexture = Void Function(Uint32, Uint32, Uint32, Uint32, Int32);
+typedef _ReadPixels = Void Function(
+  Int32,
+  Int32,
+  Int32,
+  Int32,
+  Uint32,
+  Uint32,
+  _Handle,
+);
 
 final class _Egl {
   _Egl(this.arena)
@@ -122,6 +136,7 @@ final class _Egl {
   _Handle _previousContext = nullptr;
   int _previousApi = 0;
   bool _madeCurrent = false;
+  int target = 0;
 
   static const _none = 0x3038;
   static const _openGlesApi = 0x30a0;
@@ -161,7 +176,7 @@ final class _Egl {
     return result;
   }
 
-  bool activate(int width, int height) {
+  bool activate() {
     // Prefer a truly offscreen display on Linux, also working without X11 and
     // Wayland. On Android/Windows use their public EGL implementation (ANGLE
     // is already shipped with the Windows video output). Never terminate a
@@ -249,7 +264,7 @@ final class _Egl {
     _surface = createSurface(
       _display,
       config.value,
-      _attributes([0x3057, width, 0x3056, height]),
+      _attributes([0x3057, 1, 0x3056, 1]),
     );
     if (_surface == nullptr) return false;
     _context = createContext(
@@ -263,38 +278,85 @@ final class _Egl {
     return _madeCurrent;
   }
 
-  Uint8List? pixels(int width, int height, Arena frame) {
-    final readPtr = getProc('glReadPixels'.toNativeUtf8(allocator: frame));
-    final errorPtr = getProc('glGetError'.toNativeUtf8(allocator: frame));
-    final bindPtr = getProc('glBindFramebuffer'.toNativeUtf8(allocator: frame));
-    if (readPtr == nullptr || errorPtr == nullptr || bindPtr == nullptr) {
-      return null;
-    }
-    final read = readPtr
-        .cast<
-          NativeFunction<
-            Void Function(Int32, Int32, Int32, Int32, Uint32, Uint32, _Handle)
-          >
-        >()
-        .asFunction<void Function(int, int, int, int, int, int, _Handle)>();
-    final bind = bindPtr
-        .cast<NativeFunction<Void Function(Uint32, Uint32)>>()
+  Pointer<NativeFunction<T>> _gl<T extends Function>(String name) {
+    final symbol = getProc(name.toNativeUtf8(allocator: arena));
+    if (symbol == nullptr) throw UnsupportedError('EGL renderer unavailable');
+    return symbol.cast();
+  }
+
+  late final _bindFramebuffer = _gl<_BindGl>('glBindFramebuffer')
+      .asFunction<void Function(int, int)>();
+  late final _glError = _gl<Uint32 Function()>('glGetError')
+      .asFunction<int Function()>();
+
+  void createTarget(int width, int height) {
+    // Not the pbuffer's default backbuffer, which a backend may clear or
+    // recycle. A private texture attachment is stable through GPU readback.
+    // It is owned by our unshared GL context and released with that context.
+    final id = arena<Uint32>();
+    _gl<_GenerateGl>('glGenTextures')
+        .asFunction<void Function(int, Pointer<Uint32>)>()(1, id);
+    final texture = id.value;
+    final bindTexture = _gl<_BindGl>('glBindTexture')
         .asFunction<void Function(int, int)>();
-    final glError = errorPtr
-        .cast<NativeFunction<Uint32 Function()>>()
-        .asFunction<int Function()>();
-    final raw = frame<Uint8>(width * height * 4);
-    bind(
-      0x8d40,
+    bindTexture(_glTexture2d, texture);
+    _gl<_TextureImage>('glTexImage2D')
+        .asFunction<
+          void Function(int, int, int, int, int, int, int, int, _Handle)
+        >()(
+      _glTexture2d,
       0,
-    ); // GL_FRAMEBUFFER: the preview pbuffer, not a Flutter target.
+      _glRgba8,
+      width,
+      height,
+      0,
+      _glRgba,
+      _glUnsignedByte,
+      nullptr,
+    );
+    _gl<_GenerateGl>('glGenFramebuffers')
+        .asFunction<void Function(int, Pointer<Uint32>)>()(1, id);
+    target = id.value;
+    _bindFramebuffer(_glFramebuffer, target);
+    _gl<_AttachTexture>('glFramebufferTexture2D')
+        .asFunction<void Function(int, int, int, int, int)>()(
+      _glFramebuffer,
+      _glColorAttachment0,
+      _glTexture2d,
+      texture,
+      0,
+    );
+    final status = _gl<Uint32 Function(Uint32)>('glCheckFramebufferStatus')
+        .asFunction<int Function(int)>()(_glFramebuffer);
+    _bindFramebuffer(_glFramebuffer, 0);
+    bindTexture(_glTexture2d, 0);
+    if (texture == 0 || target == 0 || status != 0x8cd5 || _glError() != 0) {
+      throw UnsupportedError('RGBA8 preview target unavailable');
+    }
+  }
+
+  Uint8List? pixels(int width, int height, Arena frame) {
+    final read = _gl<_ReadPixels>('glReadPixels')
+        .asFunction<void Function(int, int, int, int, int, int, _Handle)>();
+    final raw = frame<Uint8>(width * height * 4);
+    _bindFramebuffer(_glFramebuffer, target);
     read(0, 0, width, height, _glRgba, _glUnsignedByte, raw.cast());
-    if (glError() != 0) return null;
+    _bindFramebuffer(_glFramebuffer, 0);
+    if (_glError() != 0) return null;
+    final bytes = raw.asTypedList(width * height * 4);
+    var visible = false;
+    for (var i = 0; i < bytes.length; i += 4) {
+      if (bytes[i] != 0 || bytes[i + 1] != 0 || bytes[i + 2] != 0) {
+        visible = true;
+        break;
+      }
+    }
+    if (!visible) return null;
     return img.encodePng(
       img.Image.fromBytes(
         width: width,
         height: height,
-        bytes: raw.asTypedList(width * height * 4).buffer,
+        bytes: bytes.buffer,
         order: img.ChannelOrder.rgba,
       ),
       level: 2,
@@ -339,20 +401,11 @@ final class _Mpv {
           .lookupFunction<Uint64 Function(_Handle), int Function(_Handle)>(
             'mpv_render_context_update',
           ),
-      getFrameInfo = library
-          .lookupFunction<
-            Int32 Function(_Handle, _RenderParam),
-            int Function(_Handle, _RenderParam)
-          >('mpv_render_context_get_info'),
       draw = library
           .lookupFunction<
             Int32 Function(_Handle, Pointer<_RenderParam>),
             int Function(_Handle, Pointer<_RenderParam>)
           >('mpv_render_context_render'),
-      reportSwap = library
-          .lookupFunction<Void Function(_Handle), void Function(_Handle)>(
-            'mpv_render_context_report_swap',
-          ),
       freeContext = library
           .lookupFunction<Void Function(_Handle), void Function(_Handle)>(
             'mpv_render_context_free',
@@ -362,9 +415,7 @@ final class _Mpv {
   final int Function(_HandleOut, Pointer<gen.mpv_handle>, Pointer<_RenderParam>)
   create;
   final int Function(_Handle) update;
-  final int Function(_Handle, _RenderParam) getFrameInfo;
   final int Function(_Handle, Pointer<_RenderParam>) draw;
-  final void Function(_Handle) reportSwap;
   final void Function(_Handle) freeContext;
 
   Uint8List? render(
@@ -379,6 +430,7 @@ final class _Mpv {
     final handle = client.mpv_create();
     if (handle == nullptr) return null;
     final apiAddress = arena<_Handle>();
+    Pointer<gen.mpv_handle> trace = nullptr;
     final getProc = NativeCallable<_GlProc>.isolateLocal(
       (_Handle _, Pointer<Utf8> name) => egl.getProc(name),
     );
@@ -394,8 +446,14 @@ final class _Mpv {
         'gpu-hwdec-interop': 'no',
         'vd-lavc-dr': 'no',
         'vd-lavc-threads': '1',
+        'scale': 'bilinear',
+        'dscale': 'bilinear',
+        'cscale': 'bilinear',
+        'sigmoid-upscaling': 'no',
+        'linear-upscaling': 'no',
+        'linear-downscaling': 'no',
         'keep-open': 'yes',
-        'pause': 'yes',
+        'framedrop': 'no',
         'osc': 'no',
         'osd-level': '0',
         'dither-depth': 'no',
@@ -410,17 +468,15 @@ final class _Mpv {
           return null;
         }
       }
-      if (client.mpv_initialize(handle) < 0 ||
-          client.mpv_request_log_messages(
-                handle,
-                string(shaders.isEmpty ? 'error' : 'trace'),
-              ) <
-              0) {
+      if (client.mpv_initialize(handle) < 0) return null;
+      trace = client.mpv_create_weak_client(handle, nullptr);
+      if (trace == nullptr ||
+          client.mpv_request_log_messages(trace, string('trace')) < 0) {
         return null;
       }
       final init = arena<_GlInit>();
       init.ref.getProc = getProc.nativeFunction;
-      final args = arena<_RenderParam>(3);
+      final args = arena<_RenderParam>(4);
       args[0]
         ..type = 1
         ..data = string('opengl').cast(); // API_TYPE
@@ -437,6 +493,7 @@ final class _Mpv {
       if (client.mpv_command_async(handle, 0, cmd) < 0) return null;
       final fbo = arena<_Fbo>();
       fbo.ref
+        ..id = egl.target
         ..width = width
         ..height = height
         ..internalFormat = _glRgba8;
@@ -447,23 +504,22 @@ final class _Mpv {
       args[1]
         ..type = 4
         ..data = flip.cast(); // FLIP_Y=0: readback row zero = top of image
-      final frameInfo = arena<_FrameInfo>();
-      final query = arena<_RenderParam>();
-      query.ref
-        ..type = 11
-        ..data = frameInfo.cast(); // NEXT_FRAME_INFO
+      args[2]
+        ..type = 12
+        ..data = (arena<Int32>()).cast(); // Don't block for a display time.
       final clock = Stopwatch()..start();
-      var hasFrame = false;
       var playbackReady = false;
+      var renderedReadyFrame = false;
       var sawShaderPass = false;
+      var readbackAttempts = 0;
       final missing = requiredPasses.toSet();
       while (clock.elapsed < const Duration(seconds: 4)) {
-        if ((update(api) & 1) != 0) {
-          if (getFrameInfo(api, query.ref) < 0 || draw(api, args) < 0) {
+        final pending = (update(api) & 1) != 0;
+        if (pending || playbackReady && !renderedReadyFrame) {
+          if (draw(api, args) < 0) {
             return null;
           }
-          reportSwap(api);
-          hasFrame |= (frameInfo.ref.flags & 1) != 0; // FRAME_INFO_PRESENT
+          renderedReadyFrame = playbackReady;
         }
         while (true) {
           final event = client.mpv_wait_event(handle, 0).ref;
@@ -474,6 +530,15 @@ final class _Mpv {
           if (event.event_id == gen.mpv_event_id.MPV_EVENT_SHUTDOWN ||
               event.event_id == gen.mpv_event_id.MPV_EVENT_QUEUE_OVERFLOW ||
               event.event_id == gen.mpv_event_id.MPV_EVENT_END_FILE) {
+            return null;
+          }
+        }
+        // Verbose shader logs cannot crowd the one-shot playback event queue.
+        while (true) {
+          final event = client.mpv_wait_event(trace, 0).ref;
+          if (event.event_id == gen.mpv_event_id.MPV_EVENT_NONE) break;
+          if (event.event_id == gen.mpv_event_id.MPV_EVENT_SHUTDOWN ||
+              event.event_id == gen.mpv_event_id.MPV_EVENT_QUEUE_OVERFLOW) {
             return null;
           }
           if (event.event_id == gen.mpv_event_id.MPV_EVENT_LOG_MESSAGE) {
@@ -497,19 +562,24 @@ final class _Mpv {
             }
           }
         }
-        // The GL context may request a starting redraw while mpv is still
-        // decoding the one-frame file. Wait for the core's first-frame
-        // acknowledgement as well as a render target update.
-        if (hasFrame && playbackReady) {
-          if (shaders.isNotEmpty && (!sawShaderPass || missing.isNotEmpty)) {
-            return null;
-          }
-          return egl.pixels(width, height, arena);
+        // mpv queues both decoded frames and starting redraws, and may move
+        // a queued frame to its current-frame slot if the host misses its
+        // display deadline. Render the *held* still after playback reports
+        // readiness, even if a separate update flag has already cleared.
+        if (renderedReadyFrame && sawShaderPass && missing.isEmpty) {
+          final pixels = egl.pixels(width, height, arena);
+          if (pixels != null) return pixels;
+          if (++readbackAttempts >= 5) return null;
+          // A finite repeat of the same pixels may be queued next. Avoid
+          // reading the same blank target repeatedly before it is drawn.
+          renderedReadyFrame = false;
+          sleep(const Duration(milliseconds: 45));
         }
         sleep(const Duration(milliseconds: 3));
       }
       return null;
     } finally {
+      if (trace != nullptr) client.mpv_destroy(trace);
       final api = apiAddress.value;
       if (api != nullptr) freeContext(api);
       client.mpv_terminate_destroy(handle);

@@ -7,7 +7,6 @@ import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/data/cunny_model_assets.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
-import 'package:animewitcher/features/player/data/upscaling_preview_mpv.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -101,68 +100,90 @@ void main() {
     skip: !Platform.isLinux,
   );
 
-  test('exact-size DS, sharpness and quality reach a bounded one-frame renderer', () async {
-    late String input;
-    final renderer = DefaultUpscalingPreviewRenderer(
-      tempRoot: scratch,
-      models: CunnyModelAssets(cache: () async => models),
-      mpvLibrary: () => 'fake-mpv',
-      mpvRenderer:
-          ({
-            required libraryPath,
-            required inputPath,
-            required shaderChain,
-            required width,
-            required height,
-            required requiredPasses,
-          }) async {
-            input = inputPath;
-            expect(libraryPath, 'fake-mpv');
-            expect((width, height), (256, 128));
-            final bytes = await File(inputPath).readAsBytes();
-            const header =
-                'YUV4MPEG2 W256 H128 F1:1 Ip A1:1 C444 XCOLORRANGE=FULL\nFRAME\n';
-            expect(ascii.decode(bytes.sublist(0, header.length)), header);
-            expect(bytes.length, header.length + 256 * 128 * 3);
-            final source = await File(shaderChain).readAsString();
-            expect(source, contains('CuNNy-fast-DS-out-native-sharp-input'));
-            expect(source, contains('CuNNy-fast-DS-sharp-native-light'));
-            expect(
-              requiredPasses,
-              contains('CuNNy-fast-DS-sharp-native-light'),
-            );
-            expect(source, isNot(contains('//!WHEN')));
-            return _pair(width, height);
-          },
-    );
-    final result = await renderer.render(
-      UpscalingPreviewRequest(
-        engine: UpscalingEngine.cunnyDs,
-        sourceImageBytes: _image(640, 320),
-        nativeSize: true,
-        cunnyPreset: CunnyPreset.performance,
-        sharpness: CunnyDsSharpness.light,
-      ),
-    );
-    expect(result.unavailableReason, isNull);
-    expect((result.width, result.height), (256, 128));
-    expect(await File(input).exists(), isFalse);
-    expect(scratch.listSync(), isEmpty);
-  }, skip: !Platform.isLinux);
+  test(
+    'exact-size DS, sharpness and quality reach a bounded still renderer',
+    () async {
+      late String input;
+      final renderer = DefaultUpscalingPreviewRenderer(
+        tempRoot: scratch,
+        models: CunnyModelAssets(cache: () async => models),
+        mpvLibrary: () => 'fake-mpv',
+        mpvRenderer:
+            ({
+              required libraryPath,
+              required inputPath,
+              required shaderChain,
+              required width,
+              required height,
+              required requiredPasses,
+            }) async {
+              input = inputPath;
+              expect(libraryPath, 'fake-mpv');
+              expect((width, height), (256, 128));
+              final bytes = await File(inputPath).readAsBytes();
+              const header =
+                  'YUV4MPEG2 W256 H128 F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n';
+              expect(ascii.decode(bytes.sublist(0, header.length)), header);
+              const frameLength = 6 + 256 * 128 * 3;
+              expect(bytes.length, header.length + 5 * frameLength);
+              final first = bytes.sublist(
+                header.length,
+                header.length + frameLength,
+              );
+              expect(ascii.decode(first.sublist(0, 6)), 'FRAME\n');
+              // Warm-up never changes the chosen still.
+              for (var n = 1; n < 5; n++) {
+                final start = header.length + n * frameLength;
+                expect(bytes.sublist(start, start + frameLength), first);
+              }
+              final source = await File(shaderChain).readAsString();
+              expect(source, contains('CuNNy-fast-DS-out-native-sharp-input'));
+              expect(source, contains('CuNNy-fast-DS-sharp-native-light'));
+              expect(
+                requiredPasses,
+                contains('CuNNy-fast-DS-sharp-native-light'),
+              );
+              expect(source, isNot(contains('//!WHEN')));
+              return _image(width, height, offset: 7);
+            },
+      );
+      final result = await renderer.render(
+        UpscalingPreviewRequest(
+          engine: UpscalingEngine.cunnyDs,
+          sourceImageBytes: _image(640, 320),
+          nativeSize: true,
+          cunnyPreset: CunnyPreset.performance,
+          sharpness: CunnyDsSharpness.light,
+        ),
+      );
+      expect(result.unavailableReason, isNull);
+      expect((result.width, result.height), (256, 128));
+      expect(await File(input).exists(), isFalse);
+      expect(scratch.listSync(), isEmpty);
+    },
+    skip: !Platform.isLinux,
+  );
 
   test('matches the original extent and rejects black, wrong-sized and fake output', () async {
     var attempt = 0;
     final shaderDirectory = await makeAnime4kShaders('bundled');
-    final resultPairs = <MpvPreviewPair>[
-      (original: _image(512, 288), enhanced: _image(512, 288)),
-      (original: _image(512, 288), enhanced: _image(512, 287, offset: 7)),
-      (
-        original: _image(512, 288),
-        enhanced: img.encodePng(
-          img.Image(width: 512, height: 288, numChannels: 3),
-        ),
+    final input = _image(640, 360);
+    final control = img.copyResize(
+      img.copyResize(
+        img.decodePng(input)!,
+        width: 256,
+        height: 144,
+        interpolation: img.Interpolation.average,
       ),
-      _pair(512, 288),
+      width: 512,
+      height: 288,
+      interpolation: img.Interpolation.linear,
+    );
+    final outputs = <Uint8List>[
+      img.encodePng(control), // Same decoded pixels, different PNG encoding.
+      _image(512, 287, offset: 7),
+      img.encodePng(img.Image(width: 512, height: 288, numChannels: 3)),
+      _image(512, 288, offset: 7),
     ];
     final renderer = DefaultUpscalingPreviewRenderer(
       tempRoot: scratch,
@@ -182,12 +203,12 @@ void main() {
               shaderChain,
               contains(p.join(shaderDirectory, 'Anime4K_Restore_CNN_M.glsl')),
             );
-            return resultPairs[attempt++];
+            return outputs[attempt++];
           },
     );
     final request = UpscalingPreviewRequest(
       engine: UpscalingEngine.anime4k,
-      sourceImageBytes: _image(640, 360),
+      sourceImageBytes: input,
     );
     for (var i = 0; i < 3; i++) {
       final result = await renderer.render(request);
@@ -197,7 +218,7 @@ void main() {
     }
     final result = await renderer.render(request);
     expect(result.unavailableReason, isNull);
-    expect(result.enhancedPng, resultPairs.last.enhanced);
+    expect(result.enhancedPng, outputs.last);
   }, skip: !Platform.isLinux);
 
   test('a complete custom folder is used; missing folders fall back or report missing', () async {
@@ -222,7 +243,7 @@ void main() {
             required requiredPasses,
           }) async {
             seen.add(shaderChain);
-            return _pair(width, height);
+            return _image(width, height, offset: 7);
           },
     );
     Future<UpscalingPreviewResult> run() => renderer.render(
@@ -276,7 +297,7 @@ void main() {
               } else {
                 expect(await File(await firstInput.future).exists(), isFalse);
               }
-              return _pair(width, height);
+              return _image(width, height, offset: 7);
             },
       );
       final request = UpscalingPreviewRequest(
@@ -367,12 +388,12 @@ void main() {
           width: side,
           height: side,
         );
-        double distance(bool flipped) {
+        double distance(img.Image compared, bool flipped) {
           var total = 0.0;
           for (var y = 0; y < side; y += 16) {
             for (var x = 0; x < side; x += 16) {
               total +=
-                  (original.getPixel(x, y).luminance -
+                  (compared.getPixel(x, y).luminance -
                           source
                               .getPixel(x, flipped ? side - 1 - y : y)
                               .luminance)
@@ -382,11 +403,16 @@ void main() {
           return total;
         }
 
-        expect(
-          distance(false),
-          lessThan(distance(true) / 2),
-          reason: 'top row must remain top',
-        );
+        final enhanced = img.decodePng(result.enhancedPng!)!;
+        for (final preview in [original, enhanced]) {
+          expect(
+            distance(preview, false),
+            lessThan(distance(preview, true) / 2),
+            reason:
+                '$engine native=$native sharpness=$sharpness: sample top row must remain top',
+          );
+        }
+
         expect(scratch.listSync(), isEmpty);
       }
     },
@@ -394,11 +420,6 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 }
-
-MpvPreviewPair _pair(int width, int height) => (
-  original: _image(width, height),
-  enhanced: _image(width, height, offset: 7),
-);
 
 Uint8List _image(int width, int height, {int offset = 0}) {
   final image = img.Image(width: width, height: height, numChannels: 3);
