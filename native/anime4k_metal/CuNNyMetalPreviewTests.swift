@@ -65,7 +65,8 @@ import Metal
         writeInput(golden, to: png, space: space)
         _ = compare(png, width: golden.width, height: golden.height, expected: golden.input, space: space)
 
-        let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT", nvl = "CuNNy2-4x16-NVL"
+        let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT"
+        let nvlModels = ["veryfast", "faster", "fast", "4x12", "4x16"].map { "CuNNy2-\($0)-NVL" }
         let rgbPng = tmp.appendingPathComponent("rgb.png")
         writeInput(golden, to:rgbPng, space:space, rgb:true)
         _ = compare(rgbPng, width:golden.width, height:golden.height, expected:golden.rgbInput!, space:space)
@@ -122,13 +123,18 @@ import Metal
                 precondition(surface.active === previous)
             }
 
-            let rgbOut = tmp.appendingPathComponent("rgb2x.png")
-            precondition(invoke(input:rgbPng, output:rgbOut, model:nvl, native:false, sharpness:"original") == 1)
-            _ = compare(rgbOut, width:golden.width*2, height:golden.height*2, expected:golden.rgbExpected![nvl]!, space:space)
-            precondition(surface.active === previous)
             let rejected = tmp.appendingPathComponent("rejected.png")
-            precondition(invoke(input:rgbPng, output:rejected, model:nvl, native:true, sharpness:"original") == 0)
-            precondition(invoke(input:rgbPng, output:rejected, model:nvl, native:false, sharpness:"strong") == 0)
+            for nvl in nvlModels {
+                let out = tmp.appendingPathComponent(nvl + ".png")
+                let rgbExpected = golden.rgbExpected?[nvl]
+                let source = rgbExpected == nil ? png : rgbPng
+                let expected = rgbExpected ?? golden.expected[nvl]!
+                precondition(invoke(input:source, output:out, model:nvl, native:false, sharpness:"original") == 1)
+                _ = compare(out, width:golden.width*2, height:golden.height*2, expected:expected, space:space)
+                precondition(surface.active === previous)
+                precondition(invoke(input:source, output:rejected, model:nvl, native:true, sharpness:"original") == 0)
+                precondition(invoke(input:source, output:rejected, model:nvl, native:false, sharpness:"strong") == 0)
+            }
             precondition(invoke(input: png, output: rejected, model: soft, native: true, sharpness: "original") == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: false, sharpness: "light") == 0)
             precondition(invoke(input: png, output: rejected, model: ds, native: false, sharpness: "invalid") == 0)
@@ -139,6 +145,6 @@ import Metal
             precondition(surface.active === previous)
         }
         precondition(done.wait(timeout: .now() + 100) == .success)
-        print("PASS one-shot CuNNy Metal PNG vs FP32: NVL RGB 2x, SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
+        print("PASS one-shot CuNNy Metal PNG vs FP32: all 5 NVL 2x grades, SOFT 2x, DS 1x and 2x sharpness, no player mutation or overwrite")
     }
 }

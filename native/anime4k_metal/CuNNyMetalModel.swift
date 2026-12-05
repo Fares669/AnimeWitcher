@@ -70,7 +70,9 @@ struct CuNNyWeights {
     // and fast) instead use an unbounded ReLU; CNY2 encodes that distinction
     // without promoting or requantizing any of the original coefficients.
     let relu: Bool
-    // CNY3 is the six-layer CuNNy2 4x16 NVL RGB graph (not luma CNY2).
+    // CNY3 is a six-layer CuNNy2 NVL RGB graph, with uniform 12 or 16
+    // hidden channels and 4 output phases per color. The lighter NVL
+    // networks are luma models and use the original CNY1 layout.
     let isRGB: Bool
 
     init(_ data: Data) throws {
@@ -108,8 +110,14 @@ struct CuNNyWeights {
             let last = i == count - 1
             guard ins == (result.last?.outputs ?? (isRGB ? 3 : 1)),
                   (4...32).contains(outs), outs % 4 == 0,
-                  !last || outs == (isRGB ? 12 : 4),
-                  !isRGB || last || outs == 16 else { throw CuNNyError.invalidModel }
+                  !last || outs == (isRGB ? 12 : 4) else { throw CuNNyError.invalidModel }
+            if isRGB && !last {
+                // RGB weights share the kernel with generic hidden groups,
+                // but admission only recognizes the two shipped topologies.
+                let expected = result.first?.outputs ?? outs
+                guard (expected == 12 || expected == 16), outs == expected
+                else { throw CuNNyError.invalidModel }
+            }
             result.append(Layer(inputs: ins, outputs: outs, bias: try values(outs),
                                 weights: try values(9 * ins * outs)))
         }

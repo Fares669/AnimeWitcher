@@ -97,8 +97,12 @@ private final class RedrawCount {
         let test = try JSONDecoder().decode(CuNNyGolden.self,from:Data(contentsOf:dir.appendingPathComponent("goldens.json")))
         let files = try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil)
             .filter { $0.pathExtension == "cny" }.sorted { $0.path < $1.path }
-        let nvl = "CuNNy2-4x16-NVL"
-        precondition(files.contains { $0.lastPathComponent == nvl + ".cny" })
+        let nvlModels = ["veryfast", "faster", "fast", "4x12", "4x16"].map { "CuNNy2-\($0)-NVL" }
+        let nvlRGB = Array(nvlModels.suffix(2))
+        precondition(Set(files.filter { $0.lastPathComponent.hasSuffix("-NVL.cny") }
+            .map { $0.deletingPathExtension().lastPathComponent }) == Set(nvlModels))
+        precondition(Set(test.rgbExpected?.keys.map { $0 } ?? []) == Set(nvlRGB))
+        precondition(Set(test.rgbFractionalExpected?.keys.map { $0 } ?? []) == Set(nvlRGB))
         precondition(files.filter { $0.lastPathComponent.hasSuffix("-DS.cny") }.count == 5)
         precondition(files.filter { $0.lastPathComponent.hasSuffix("-SOFT.cny") }.count == 5)
         for model in files {
@@ -121,18 +125,20 @@ private final class RedrawCount {
         }
         // This fixture contains chroma detail but no luma contrast. Comparing
         // all channels catches luma substitutions, output phase, and BGRA order.
-        guard let input = test.rgbInput, let rgb2x = test.rgbExpected?[nvl],
-              let fractional = test.rgbFractionalExpected?[nvl] else { throw CuNNyError.badGolden }
-        let rgbTests = [
-            ColorFixture.Case(outputWidth: test.width*2, outputHeight: test.height*2, colorMatrix:"bt.601",
-                videoRange:"limited",rgb:rgb2x,alpha:nil,dsSharpness:nil),
-            ColorFixture.Case(outputWidth:fractional.width,outputHeight:fractional.height,colorMatrix:"bt.709",
-                videoRange:"full",rgb:fractional.rgb,alpha:nil,dsSharpness:nil)
-        ]
-        let colored = ColorFixture(model:nvl,width:test.width,height:test.height,inputRGB:input,
-            inputAlpha:(0..<(test.width*test.height)).map { UInt8(truncatingIfNeeded:$0*23) },tests:rgbTests)
-        try checkColor(colored,dir:dir,program:p)
-        print("PASS NVL RGB 2x / fractional vs independent equal-luma chroma reference; opaque output; HDR bypass")
+        for nvl in nvlRGB {
+            guard let input = test.rgbInput, let rgb2x = test.rgbExpected?[nvl],
+                  let fractional = test.rgbFractionalExpected?[nvl] else { throw CuNNyError.badGolden }
+            let rgbTests = [
+                ColorFixture.Case(outputWidth: test.width*2, outputHeight: test.height*2, colorMatrix:"bt.601",
+                    videoRange:"limited",rgb:rgb2x,alpha:nil,dsSharpness:nil),
+                ColorFixture.Case(outputWidth:fractional.width,outputHeight:fractional.height,colorMatrix:"bt.709",
+                    videoRange:"full",rgb:fractional.rgb,alpha:nil,dsSharpness:nil)
+            ]
+            let colored = ColorFixture(model:nvl,width:test.width,height:test.height,inputRGB:input,
+                inputAlpha:(0..<(test.width*test.height)).map { UInt8(truncatingIfNeeded:$0*23) },tests:rgbTests)
+            try checkColor(colored,dir:dir,program:p)
+            print("PASS \(nvl) RGB 2x / fractional vs independent equal-luma chroma reference; opaque output; HDR bypass")
+        }
         let c = try fixture(2), ds = try fixture(3)
         try checkColor(c,dir:dir,program:p); try checkColor(ds,dir:dir,program:p)
         print("PASS native DS, fractional and 2x color/alpha fixtures with optional sharpening; repeated submissions; HDR bypass (\(device.name))")
@@ -144,11 +150,19 @@ private final class RedrawCount {
             "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
         ]
         let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
-        var rgbCfg = cfg
-        rgbCfg["modelPath"] = dir.appendingPathComponent(nvl + ".cny").path
-        let rgb2xConfig = String(decoding:try JSONSerialization.data(withJSONObject:rgbCfg),as:UTF8.self)
-        rgbCfg["outputWidth"] = cfg["sourceWidth"]; rgbCfg["outputHeight"] = cfg["sourceHeight"]
-        let rgb1xConfig = String(decoding:try JSONSerialization.data(withJSONObject:rgbCfg),as:UTF8.self)
+        func nvlConfig(_ name: String, native: Bool = false, sharpness: String? = nil) throws -> String {
+            var value = cfg
+            value["modelPath"] = dir.appendingPathComponent(name + ".cny").path
+            if native {
+                value["nativeResolutionDS"] = true
+                value["outputWidth"] = cfg["sourceWidth"]; value["outputHeight"] = cfg["sourceHeight"]
+            }
+            value["dsSharpness"] = sharpness
+            return String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self)
+        }
+        let nvl2x = try nvlModels.map { try nvlConfig($0) }
+        let nvl1x = try nvlModels.map { try nvlConfig($0, native:true) }
+        let nvlSharp = try nvlModels.map { try nvlConfig($0, sharpness:"medium") }
 
         var sharpSoft = cfg; sharpSoft["dsSharpness"] = "light"
         let invalidSharpSoft = String(decoding:try JSONSerialization.data(withJSONObject:sharpSoft),as:UTF8.self)
@@ -171,14 +185,28 @@ private final class RedrawCount {
         let done = DispatchSemaphore(value:0)
         DispatchQueue.global().async {
             for _ in 0..<3 {
-                let initial = redraws.count
-                precondition(animewitcherCuNNyConfigure(key,rgb2xConfig) == 1 && redraws.count == initial + 1)
-                precondition(animewitcherCuNNyConfigure(key,rgb2xConfig) == 1 && redraws.count == initial + 1)
-                precondition(animewitcherCuNNyConfigure(key,rgb1xConfig) == 0 && redraws.count == initial + 2)
-                animewitcherCuNNyDisable(key)
-                precondition(redraws.count == initial + 2)
-                precondition(animewitcherCuNNyConfigure(key,rgb2xConfig) == 1 && redraws.count == initial + 3)
-                precondition(animewitcherCuNNyConfigure(key,json) == 1 && redraws.count == initial + 4)
+                // Changing the selected grade must replace the active plan
+                // and request one redraw; reapplying it must not.
+                for config in nvl2x {
+                    let start = redraws.count
+                    precondition(animewitcherCuNNyConfigure(key,config) == 1 && redraws.count == start + 1)
+                    precondition(animewitcherCuNNyConfigure(key,config) == 1 && redraws.count == start + 1)
+                }
+                for i in nvl2x.indices {
+                    // This includes luma NVL: they share CNY1 weights format
+                    // with DS but cannot use its native-size/sharpen flags.
+                    precondition(animewitcherCuNNyConfigure(key,nvl2x[i]) == 1)
+                    let start = redraws.count
+                    precondition(animewitcherCuNNyConfigure(key,nvl1x[i]) == 0 && redraws.count == start + 1)
+                    animewitcherCuNNyDisable(key)
+                    precondition(redraws.count == start + 1)
+                    precondition(animewitcherCuNNyConfigure(key,nvl2x[i]) == 1)
+                    precondition(animewitcherCuNNyConfigure(key,nvlSharp[i]) == 0)
+                    precondition(animewitcherCuNNyStatus(key) == 0)
+                }
+                precondition(animewitcherCuNNyConfigure(key,nvl2x[0]) == 1)
+                let start = redraws.count
+                precondition(animewitcherCuNNyConfigure(key,json) == 1 && redraws.count == start + 1)
                 precondition(animewitcherCuNNyStatus(key) == 1)
                 precondition(animewitcherCuNNyConfigure(key,ds1x) == 1)
                 precondition(animewitcherCuNNyStatus(key) == 1)
@@ -200,6 +228,6 @@ private final class RedrawCount {
         }
         precondition(done.wait(timeout:.now()+60) == .success)
         CuNNyMetalRegistry.shared.detach(surface,h)
-        print("PASS real C ABI NVL 2x/1x rejection, redraw on change only, SOFT 2x → DS 1x → all DS sharpening levels, invalid requests, disable/reopen and detached-handle fallback")
+        print("PASS real C ABI: 5 NVL grades, DS-only modes rejected, redraw on change only, SOFT 2x → DS 1x → all DS sharpening levels, disable/reopen and detached-handle fallback")
     }
 }
