@@ -32,7 +32,6 @@ class _Mpv {
   final writes = <String>[];
   int loads = 0;
   bool? legacy;
-  final selected = <({bool ds, bool nativeSize, CunnyDsSharpness sharpness})>[];
   Future<String> get(String k) async => switch (k) {
     'current-vo' => vo,
     'current-gpu-context' => context,
@@ -47,20 +46,6 @@ class _Mpv {
     writes.add(v);
   }
 
-  Future<String> asset(
-    CunnyPreset p, {
-    required bool legacyGl,
-    required CunnyFamily family,
-    required bool nativeSize,
-    required CunnyDsSharpness sharpness,
-  }) async {
-    final ds = family == CunnyFamily.ds;
-    selected.add((ds: ds, nativeSize: nativeSize, sharpness: sharpness));
-    legacy = legacyGl;
-    loads++;
-    return '/tmp/${nativeSize ? 'native' : 'upscale'}/${cunnyAssetStem(family, p)}.glsl';
-  }
-
   Future<String> hybridAsset(
     CunnyPreset p, {
     required bool legacyGl,
@@ -68,30 +53,21 @@ class _Mpv {
     String? colorMatrix,
     String? colorRange,
   }) async {
+    loads++;
+    legacy = legacyGl;
     return nativeSize
         ? '/tmp/Hybrid-RestoreS.glsl'
-        : '/tmp/Hybrid-${cunnyAssetStem(CunnyFamily.nvl, p)}.glsl';
+        : '/tmp/Hybrid-${cunnyAssetStem(p)}.glsl';
   }
 
-  String evidence(
-    CunnyPreset p, {
-    int last = 34,
-    CunnyFamily? family,
-    bool ds = false,
-    bool nativeSize = false,
-    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
-  }) => jsonEncode({
-    'fresh': [
-      for (final n in cunnyRequiredPasses(
-        p,
-        family: family ?? (ds ? CunnyFamily.ds : CunnyFamily.soft),
-        nativeSize: nativeSize,
-        sharpness: sharpness,
-      ))
-        {'desc': 'user shader: $n (luma)', 'last': last, 'count': 4},
-    ],
-    'redraw': <Object>[],
-  });
+  String evidence(CunnyPreset p, {int last = 34, bool nativeSize = false}) =>
+      jsonEncode({
+        'fresh': [
+          for (final n in hybridRequiredPasses(p, nativeSize: nativeSize))
+            {'desc': 'user shader: $n (luma)', 'last': last, 'count': 4},
+        ],
+        'redraw': <Object>[],
+      });
 }
 
 void main() {
@@ -160,7 +136,7 @@ void main() {
     final weights = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
     for (final p in CunnyPreset.values) {
       final original = await File(
-        'assets/cunny/nvl/float/${cunnyAssetStem(CunnyFamily.nvl, p)}.glsl',
+        'assets/cunny/nvl/float/${cunnyAssetStem(p)}.glsl',
       ).readAsString();
       final paths = <String>{};
       for (final matrix in ['bt.601', 'bt.709']) {
@@ -274,7 +250,7 @@ void main() {
     'unsupported VO never reads assets or changes unrelated options',
     () async {
       final m = _Mpv()..vo = 'null';
-      final b = CunnyMpvBackend(shader: m.asset);
+      final b = CunnyMpvBackend(hybridShader: m.hybridAsset);
       expect(
         await b.apply(
           getProperty: m.get,
@@ -292,7 +268,7 @@ void main() {
   test('property echo without measured fresh passes falls back', () async {
     final m = _Mpv()..telemetry = '{"fresh":[],"redraw":[]}';
     final b = CunnyMpvBackend(
-      shader: m.asset,
+      hybridShader: m.hybridAsset,
       admissionWindow: const Duration(milliseconds: 1),
     );
     expect(
@@ -304,7 +280,7 @@ void main() {
       ),
       isFalse,
     );
-    expect(m.writes, [contains('SOFT.glsl'), '']);
+    expect(m.writes, [contains('NVL.glsl'), '']);
   });
 
   test(
@@ -312,7 +288,7 @@ void main() {
     () async {
       final m = _Mpv();
       m.telemetry = m.evidence(preset);
-      final b = CunnyMpvBackend(shader: m.asset);
+      final b = CunnyMpvBackend(hybridShader: m.hybridAsset);
       expect(
         await b.apply(
           getProperty: m.get,
@@ -329,133 +305,10 @@ void main() {
     },
   );
 
-  test(
-    'source-size DS requires the selected DS model and native output stage',
-    () async {
-      final m = _Mpv(),
-          b = CunnyMpvBackend(
-            shader: m.asset,
-            admissionWindow: const Duration(milliseconds: 5),
-          );
-      Future<bool> apply({bool nativeSize = true, bool ds = true}) => b.apply(
-        getProperty: m.get,
-        setProperty: m.set,
-        preset: preset,
-        family: ds ? CunnyFamily.ds : CunnyFamily.soft,
-        nativeSize: nativeSize,
-        isCurrent: () => true,
-      );
-      // An echoed shader path or stale SOFT/2x-DS/wrong-model telemetry
-      // must not label a native-size frame as enhanced.
-      for (final stale in [
-        m.evidence(preset),
-        m.evidence(preset, ds: true),
-        m.evidence(CunnyPreset.quality, ds: true, nativeSize: true),
-      ]) {
-        m.telemetry = stale;
-        expect(await apply(), isFalse);
-        expect(m.writes.last, '');
-      }
-      m.telemetry = m.evidence(preset, ds: true, nativeSize: true);
-      expect(await apply(), isTrue);
-      expect(m.selected.last, (
-        ds: true,
-        nativeSize: true,
-        sharpness: CunnyDsSharpness.original,
-      ));
-      expect(m.writes.last, contains('native/CuNNy-fast-DS.glsl'));
-      expect(await apply(nativeSize: false), isFalse);
-      m.telemetry = m.evidence(preset, ds: true);
-      expect(await apply(nativeSize: false), isTrue);
-      expect(m.writes.last, contains('upscale/CuNNy-fast-DS.glsl'));
-      final count = m.writes.length, loads = m.loads;
-      expect(await apply(ds: false), isFalse);
-      expect(m.writes.length, count);
-      expect(m.loads, loads);
-    },
-  );
-
-  test('each DS preset has disjoint 2x / native and SOFT proof labels', () {
-    const models = ['faster', 'fast', '2x12', '4x12', '4x16'];
-    for (final (i, p) in CunnyPreset.values.indexed) {
-      final stem = 'CuNNy-${models[i]}-DS';
-      final labels = {
-        '$stem-in',
-        for (var k = 1; k <= (i < 3 ? 2 : 4); k++) '$stem-conv$k',
-      };
-      expect(cunnyRequiredPasses(p, family: CunnyFamily.ds), {
-        ...labels,
-        '$stem-out-shuffle',
-      });
-      expect(cunnyRequiredPasses(p, family: CunnyFamily.ds, nativeSize: true), {
-        ...labels,
-        '$stem-out-native',
-      });
-      expect(cunnyRequiredPasses(p, nativeSize: true), isEmpty);
-      expect(cunnyRequiredPasses(p).intersection(labels), isEmpty);
-    }
-  });
-
-  test(
-    'DS sharpness needs matching profile, output route and timed strength',
-    () async {
-      const light = CunnyDsSharpness.light;
-      const medium = CunnyDsSharpness.medium;
-      const original = CunnyDsSharpness.original;
-      final m = _Mpv();
-      final backend = CunnyMpvBackend(
-        shader: m.asset,
-        admissionWindow: const Duration(milliseconds: 5),
-      );
-      Future<bool> apply(
-        CunnyDsSharpness s, {
-        bool ds = true,
-        bool nativeSize = true,
-      }) => backend.apply(
-        getProperty: m.get,
-        setProperty: m.set,
-        preset: preset,
-        isCurrent: () => true,
-        family: ds ? CunnyFamily.ds : CunnyFamily.soft,
-        nativeSize: nativeSize,
-        sharpness: s,
-      );
-      String proof(CunnyDsSharpness s, {bool nativeSize = true}) =>
-          m.evidence(preset, ds: true, nativeSize: nativeSize, sharpness: s);
-
-      for (final stale in [
-        proof(original),
-        proof(medium),
-        proof(light, nativeSize: false),
-        proof(light).replaceFirst('-sharp-native-light', '-unrelated'),
-      ]) {
-        m.telemetry = stale;
-        expect(await apply(light), isFalse);
-        expect(m.writes.last, '');
-      }
-      m.telemetry = proof(light);
-      expect(await apply(light), isTrue);
-      expect(m.selected.last, (ds: true, nativeSize: true, sharpness: light));
-      expect(await apply(original), isFalse);
-      expect(m.writes.last, '');
-
-      m.telemetry = proof(medium, nativeSize: false);
-      expect(await apply(medium, nativeSize: false), isTrue);
-      expect(m.selected.last, (ds: true, nativeSize: false, sharpness: medium));
-      m.telemetry = m.evidence(preset);
-      expect(await apply(medium, ds: false, nativeSize: false), isTrue);
-      expect(m.selected.last, (
-        ds: false,
-        nativeSize: false,
-        sharpness: original,
-      ));
-    },
-  );
-
   test('wrong path readback disqualifies even when renderer reports old same-model telemetry', () async {
     final m = _Mpv()..accept = false;
     m.telemetry = m.evidence(preset);
-    final b = CunnyMpvBackend(shader: m.asset);
+    final b = CunnyMpvBackend(hybridShader: m.hybridAsset);
     expect(
       await b.apply(
         getProperty: m.get,
@@ -472,13 +325,13 @@ void main() {
     final m = _Mpv();
     var live = true;
     final b = CunnyMpvBackend(
-      shader:
+      hybridShader:
           (
             p, {
             required legacyGl,
-            required family,
             required nativeSize,
-            required sharpness,
+            colorMatrix,
+            colorRange,
           }) async {
             live = false;
             return '/old/late.glsl';
@@ -498,7 +351,7 @@ void main() {
 
   test('telemetry needs all exact labels and positive durations, not just redraw or partial', () {
     final m = _Mpv();
-    final labels = cunnyRequiredPasses(preset);
+    final labels = hybridRequiredPasses(preset, nativeSize: false);
     expect(cunnyTimedPasses(m.evidence(preset), labels), isTrue);
     for (final value in [
       'registered CuNNy',
@@ -506,7 +359,7 @@ void main() {
       '{}',
       m.evidence(preset, last: 0),
       m.evidence(CunnyPreset.balanced),
-      m.evidence(preset).replaceAll('-conv1', '-conv10'),
+      m.evidence(preset).replaceAll(' : conv1 (', ' : conv10 ('),
       m.evidence(preset).replaceFirst('"fresh":', '"other":'),
     ]) {
       expect(cunnyTimedPasses(value, labels), isFalse);
@@ -514,7 +367,7 @@ void main() {
   });
 
   test('legacy mpv compilation failure still lists passes but cannot pass admission', () {
-    final labels = cunnyRequiredPasses(preset);
+    final labels = hybridRequiredPasses(preset, nativeSize: false);
     final witness = CunnyTraceEvidence(labels);
     for (final stage in labels) {
       witness.record(
@@ -542,9 +395,8 @@ void main() {
   });
 
   test('Hybrid requires both complete networks in order and distinct native-only proof', () async {
-    const nvl = CunnyFamily.nvl;
     const nvlPreset = CunnyPreset.ultraQuality;
-    final labels = cunnyRequiredPasses(nvlPreset, family: nvl);
+    final labels = hybridRequiredPasses(nvlPreset, nativeSize: false);
     expect(labels, hasLength(10));
     expect(
       labels,
@@ -561,7 +413,6 @@ void main() {
     });
     final mpv = _Mpv();
     final backend = CunnyMpvBackend(
-      shader: mpv.asset,
       hybridShader: mpv.hybridAsset,
       admissionWindow: const Duration(milliseconds: 5),
     );
@@ -569,14 +420,13 @@ void main() {
       getProperty: mpv.get,
       setProperty: mpv.set,
       preset: nvlPreset,
-      family: nvl,
       nativeSize: native,
       isCurrent: () => true,
     );
     for (final bad in [
-      mpv.evidence(nvlPreset),
-      metrics(cunnyRequiredPasses(CunnyPreset.quality, family: nvl)),
-      metrics(cunnyRequiredPasses(CunnyPreset.balanced, family: nvl)),
+      mpv.evidence(nvlPreset, nativeSize: true),
+      metrics(hybridRequiredPasses(CunnyPreset.quality, nativeSize: false)),
+      metrics(hybridRequiredPasses(CunnyPreset.balanced, nativeSize: false)),
       metrics(labels.skip(1)),
       metrics(cunny2UpstreamPasses(nvlPreset)),
       metrics(labels.take(4)),
@@ -626,19 +476,14 @@ void main() {
           bundle: bundle,
           cache: () async => temp,
         );
-        const family = CunnyFamily.nvl;
         final stem = 'CuNNy2-$name-NVL';
-        expect(cunnyAssetStem(family, nvlPreset), stem);
+        expect(cunnyAssetStem(nvlPreset), stem);
         expect(
           cunny2ModelDisplayName(nvlPreset),
           'CuNNy2 ${name.replaceFirst('x', '×')} NVL',
         );
-        final orig = File(
-          await assets.shader(nvlPreset, legacyGl: false, family: family),
-        );
-        final gl = File(
-          await assets.shader(nvlPreset, legacyGl: true, family: family),
-        );
+        final orig = File(await assets.shader(nvlPreset, legacyGl: false));
+        final gl = File(await assets.shader(nvlPreset, legacyGl: true));
         final raw = await orig.readAsString(), fp32 = await gl.readAsString();
         expect(orig.path, endsWith('/$stem.glsl'));
         expect(gl.path, isNot(orig.path));
@@ -671,27 +516,11 @@ void main() {
         expect(
           bundle.reads.toSet(),
           equals({
-            'assets/cunny/models.json',
+            'assets/cunny/nvl/models.json',
             'assets/cunny/nvl/float/$stem.glsl',
           }),
         );
-        final noDsSharpness = await assets.shader(
-          nvlPreset,
-          legacyGl: true,
-          family: family,
-          sharpness: CunnyDsSharpness.veryStrong,
-        );
-        expect(noDsSharpness, gl.path);
-        expect(
-          () => assets.shader(
-            nvlPreset,
-            legacyGl: false,
-            family: family,
-            nativeSize: true,
-          ),
-          throwsArgumentError,
-        );
-        final metal = File(await assets.metal(nvlPreset, family: family));
+        final metal = File(await assets.metal(nvlPreset));
         expect(metal.path, endsWith('/$stem.cny'));
         expect(
           ascii.decode((await metal.readAsBytes()).sublist(0, 4)),
@@ -703,10 +532,8 @@ void main() {
     test(
       'NVL $name accepts all own measured passes and rejects a different preset',
       () async {
-        const nvl = CunnyFamily.nvl;
         final mpv = _Mpv();
         final backend = CunnyMpvBackend(
-          shader: mpv.asset,
           hybridShader: mpv.hybridAsset,
           admissionWindow: const Duration(milliseconds: 3),
         );
@@ -717,13 +544,12 @@ void main() {
           getProperty: mpv.get,
           setProperty: mpv.set,
           preset: nvlPreset,
-          family: nvl,
           isCurrent: () => true,
         );
-        mpv.telemetry = mpv.evidence(other, family: nvl);
+        mpv.telemetry = mpv.evidence(other);
         expect(await apply(), isFalse);
         expect(mpv.writes.last, isEmpty);
-        mpv.telemetry = mpv.evidence(nvlPreset, family: nvl);
+        mpv.telemetry = mpv.evidence(nvlPreset);
         expect(await apply(), isTrue);
         expect(mpv.writes.last, contains('CuNNy2-$name-NVL.glsl'));
       },
@@ -753,105 +579,39 @@ void main() {
       expect(await gl.readAsString(), prepared);
     }
     expect(bundle.reads.any((k) => k.contains('/metal/')), isFalse);
-    bundle.corrupt = 'assets/cunny/soft/float/${cunnyModelStem(preset)}.glsl';
+    bundle.corrupt = 'assets/cunny/nvl/float/${cunnyAssetStem(preset)}.glsl';
     await expectLater(a.shader(preset, legacyGl: true), throwsFormatException);
   });
 
-  test(
-    'DS sharpening preserves pinned weights, precision and default cache files',
-    () async {
-      final temp = await Directory.systemTemp.createTemp('cunny-ds-sharp-');
-      addTearDown(() => temp.delete(recursive: true));
-      final a = CunnyModelAssets(bundle: _Bundle(), cache: () async => temp);
-      final coefficients = RegExp(r'^\s*r\d+\s*\+=.*$', multiLine: true);
-      final descriptions = RegExp(r'^//!DESC (\S+)$', multiLine: true);
-      final paths = <String>{};
-      for (final p in CunnyPreset.values) {
-        final shipped = await File(
-          'assets/cunny/ds/float/${cunnyModelStem(p, ds: true)}.glsl',
-        ).readAsString();
-        for (final nativeSize in [false, true]) {
-          final unfiltered = nativeSize
-              ? cunnyNativeSizeDsSource(shipped)
-              : shipped;
-          for (final legacyGl in [false, true]) {
-            final expected = legacyGl
-                ? cunnyLegacyGlSource(unfiltered)
-                : unfiltered;
-            for (final sharpness in CunnyDsSharpness.values) {
-              final file = File(
-                await a.shader(
-                  p,
-                  family: CunnyFamily.ds,
-                  nativeSize: nativeSize,
-                  legacyGl: legacyGl,
-                  sharpness: sharpness,
-                ),
-              );
-              expect(paths.add(file.path), isTrue);
-              final source = await file.readAsString();
-              if (sharpness == CunnyDsSharpness.original) {
-                expect(source, expected);
-                expect(file.path, isNot(contains('ds-sharp-v1-')));
-              } else {
-                expect(source, contains('//!SAVE CUNNY_DS_RECON\n'));
-                expect(
-                  source,
-                  contains('float correction = ${sharpness.amount} * '),
-                );
-                expect(
-                  source,
-                  contains(
-                    '-${sharpness.maxCorrection}, ${sharpness.maxCorrection}',
-                  ),
-                );
-                expect(file.path, contains('ds-sharp-v1-${sharpness.name}'));
-                expect(
-                  RegExp(r'^//!WHEN ', multiLine: true).allMatches(source),
-                  hasLength(
-                    nativeSize ? 0 : descriptions.allMatches(source).length,
-                  ),
-                );
-              }
-              expect(source.contains('#extension'), !legacyGl);
-              expect(
-                coefficients.allMatches(source).map((m) => m[0]),
-                coefficients.allMatches(expected).map((m) => m[0]),
-              );
-              expect(
-                descriptions.allMatches(source).map((m) => m[1]),
-                orderedEquals(
-                  cunnyRequiredPasses(
-                    p,
-                    family: CunnyFamily.ds,
-                    nativeSize: nativeSize,
-                    sharpness: sharpness,
-                  ),
-                ),
-              );
-            }
-          }
-        }
-      }
-      final soft = await a.shader(preset, legacyGl: true);
-      expect(
-        await a.shader(
-          preset,
-          legacyGl: true,
-          sharpness: CunnyDsSharpness.medium,
-        ),
-        soft,
-      );
-      expect(
-        () => cunnySharpenedDsSource(
-          File(soft).readAsStringSync(),
-          nativeSize: false,
-          sharpness: CunnyDsSharpness.medium,
-        ),
-        throwsFormatException,
-      );
-    },
-  );
+  test('application asset bundle ships exactly five NVL shader/Metal model pairs and no standalone DS or SOFT', () async {
+    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    final modelAssets = manifest.listAssets().where(
+      (path) =>
+          path.startsWith('assets/cunny/') &&
+          (path.endsWith('.glsl') || path.endsWith('.cny')),
+    );
+    final expected = <String>{
+      for (final preset in CunnyPreset.values) ...{
+        'assets/cunny/nvl/float/${cunnyAssetStem(preset)}.glsl',
+        'assets/cunny/metal/${cunnyAssetStem(preset)}.cny',
+      },
+    };
+    expect(modelAssets.toSet(), expected);
+  });
+
+  test('redistributable model and Restore notices remain readable offline', () async {
+    // The feature no longer has a licenses button. The licenses themselves must
+    // remain in the distributable asset bundle, not just in the source checkout.
+    for (final (name, witness) in [
+      ('NOTICE.txt', 'funnyplanter'),
+      ('COPYING', 'GNU GENERAL PUBLIC LICENSE'),
+      ('COPYING.LESSER', 'GNU LESSER GENERAL PUBLIC LICENSE'),
+      ('Anime4K-Restore-MIT.txt', 'bloc97'),
+    ]) {
+      final body = await rootBundle.loadString('assets/cunny/licenses/$name');
+      expect(body, contains(witness), reason: name);
+    }
+  });
 
   test(
     'metal sidecar and model are integrity checked, adjacent and selected only',

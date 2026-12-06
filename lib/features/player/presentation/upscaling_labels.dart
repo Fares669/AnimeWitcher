@@ -6,7 +6,6 @@ extension UpscalingEngineLabel on UpscalingEngine {
   String label(AppLocalizations strings) => switch (this) {
     UpscalingEngine.off => strings.off,
     UpscalingEngine.anime4k => 'Anime4K',
-    UpscalingEngine.cunnyDs => 'CuNNy DS',
     UpscalingEngine.hybrid => strings.hybridEngine,
   };
 }
@@ -16,7 +15,7 @@ extension UpscalingEngineLabel on UpscalingEngine {
 String hybridPipelineLabel(CunnyPreset preset, {bool restoreOnly = false}) =>
     restoreOnly
     ? 'Anime4K Restore CNN S'
-    : 'Anime4K Restore CNN S → ${cunny2ModelDisplayName(preset)}';
+    : 'Anime4K Restore CNN S › ${cunny2ModelDisplayName(preset)}';
 
 extension CunnyPresetLabel on CunnyPreset {
   String label(AppLocalizations strings) => switch (this) {
@@ -25,15 +24,5 @@ extension CunnyPresetLabel on CunnyPreset {
     CunnyPreset.balanced => strings.cunnyBalanced,
     CunnyPreset.quality => strings.cunnyQuality,
     CunnyPreset.ultraQuality => strings.cunnyUltraQuality,
-  };
-}
-
-extension CunnyDsSharpnessLabel on CunnyDsSharpness {
-  String label(AppLocalizations strings) => switch (this) {
-    CunnyDsSharpness.original => strings.cunnyDsSharpnessOff,
-    CunnyDsSharpness.light => strings.cunnyDsSharpnessLight,
-    CunnyDsSharpness.medium => strings.cunnyDsSharpnessMedium,
-    CunnyDsSharpness.strong => strings.cunnyDsSharpnessStrong,
-    CunnyDsSharpness.veryStrong => strings.cunnyDsSharpnessVeryStrong,
   };
 }

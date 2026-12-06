@@ -59,12 +59,12 @@ Future<void> _open(WidgetTester tester) async {
   await tester.tap(title);
   await tester.pumpAndSettle();
   final engine = find.byKey(const ValueKey('upscaling-engine-anime4k'));
-  if (!tester.widget<ChoiceChip>(engine).selected) {
+  if (tester.widget<Semantics>(engine).properties.selected != true) {
     await tester.ensureVisible(engine);
     await tester.tap(engine);
     await tester.pumpAndSettle();
   }
-  final previewLocal = find.byKey(const ValueKey('preview-local-anime4k'));
+  final previewLocal = find.byKey(const ValueKey('open-shader-preview'));
   await tester.ensureVisible(previewLocal);
   await tester.pumpAndSettle();
   await tester.tap(previewLocal);

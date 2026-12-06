@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:media_kit/media_kit.dart';
 
 import 'anime4k.dart' show anime4kGlslShadersValue;
-import 'cunny_model_assets.dart';
 import 'cunny_mpv_trace.dart';
 import 'cunny_pass_evidence.dart';
 import 'hybrid_mpv_shader.dart';
@@ -45,14 +44,6 @@ CunnyGlslRoute cunnyGlslRoute(String vo, String context, String dumbMode) {
 
 typedef CunnyGetMpvProperty = Future<String> Function(String);
 typedef CunnySetMpvProperty = Future<void> Function(String, String);
-typedef CunnyShaderPath = Future<String> Function(
-  CunnyPreset, {
-  required bool legacyGl,
-  required CunnyFamily family,
-  required bool nativeSize,
-  required CunnyDsSharpness sharpness,
-});
-
 typedef HybridShaderPath = Future<String> Function(
   CunnyPreset preset, {
   required bool legacyGl,
@@ -63,12 +54,9 @@ typedef HybridShaderPath = Future<String> Function(
 
 class CunnyMpvBackend {
   CunnyMpvBackend({
-    CunnyShaderPath? shader,
     HybridShaderPath? hybridShader,
     this.admissionWindow = const Duration(seconds: 3),
-  }) : _shader = shader ?? CunnyModelAssets().shader,
-       _hybridShader = hybridShader ?? resolveHybridMpvShader;
-  final CunnyShaderPath _shader;
+  }) : _hybridShader = hybridShader ?? resolveHybridMpvShader;
   final HybridShaderPath _hybridShader;
   final Duration admissionWindow;
 
@@ -84,18 +72,14 @@ class CunnyMpvBackend {
     NativePlayer? nativePlatform,
     String? colorMatrix,
     String? colorRange,
-    CunnyFamily family = CunnyFamily.soft,
     bool nativeSize = false,
-    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) async {
     CunnyMpvTrace? trace;
     var wrote = false;
     var accepted = false;
     try {
       // Native-size Hybrid is restore-only; it never loads a CuNNy model.
-      final ds = family == CunnyFamily.ds;
-      final hybrid = family == CunnyFamily.nvl;
-      if ((nativeSize && !ds && !hybrid) || !isCurrent()) return false;
+      if (!isCurrent()) return false;
       final vo = (await getProperty('current-vo')).trim();
       if (!const {'libmpv', 'gpu', 'gpu-next'}.contains(vo) || !isCurrent()) {
         return false;
@@ -106,29 +90,17 @@ class CunnyMpvBackend {
           : '';
       final route = cunnyGlslRoute(vo, context, dumb);
       if (route == CunnyGlslRoute.unsupported || !isCurrent()) return false;
-      final level = ds ? sharpness : CunnyDsSharpness.original;
-      final legacyGl = route == CunnyGlslRoute.portableFp32;
-      final path = hybrid
-          ? await _hybridShader(
-              preset,
-              legacyGl: legacyGl,
-              nativeSize: nativeSize,
-              colorMatrix: colorMatrix,
-              colorRange: colorRange,
-            )
-          : await _shader(
-              preset,
-              legacyGl: legacyGl,
-              family: family,
-              nativeSize: nativeSize,
-              sharpness: level,
-            );
-      if (path.isEmpty || !isCurrent()) return false;
-      final requiredPasses = cunnyRequiredPasses(
+      final path = await _hybridShader(
         preset,
-        family: family,
+        legacyGl: route == CunnyGlslRoute.portableFp32,
         nativeSize: nativeSize,
-        sharpness: level,
+        colorMatrix: colorMatrix,
+        colorRange: colorRange,
+      );
+      if (path.isEmpty || !isCurrent()) return false;
+      final requiredPasses = hybridRequiredPasses(
+        preset,
+        nativeSize: nativeSize,
       );
       if (nativePlatform != null && vo == 'libmpv') {
         trace = await CunnyMpvTrace.start(

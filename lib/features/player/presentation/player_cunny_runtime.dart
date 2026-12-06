@@ -104,7 +104,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           .asData
           ?.value
           .upscalingEngine;
-      if (engine?.isCunny != true) {
+      if (engine != UpscalingEngine.hybrid) {
         return;
       }
       // AVPlayer/ExoPlayer own this stream. No shader path is available and
@@ -145,15 +145,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     }
   }
 
-  Future<void> _applyCunny(
-    CunnyPreset preset,
-    bool Function() live, {
-    required CunnyFamily family,
-    required CunnyDsSharpness sharpness,
-  }) async {
-    final ds = family == CunnyFamily.ds;
-    final hybrid = family == CunnyFamily.nvl;
-    assert(ds || hybrid, 'Retired CuNNy families cannot own playback.');
+  Future<void> _applyHybrid(CunnyPreset preset, bool Function() live) async {
     final platform = player.platform;
     if (platform is! NativePlayer || currentState.useExoPlayer) {
       await _releaseCunny();
@@ -196,22 +188,16 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       displayHeight: params.dh,
       rotation: params.rotate,
       viewport: viewport,
-      restoreAtSourceSize: ds || hybrid,
+      restoreAtSourceSize: true,
     );
     final nativeSize = target != null && target == src;
     // At 1x Hybrid is exactly Restore S. The NVL quality is saved for the
     // next enlargement; it does not identify a different source-size shader.
-    final activePreset = hybrid && nativeSize ? null : preset;
+    final activePreset = nativeSize ? null : preset;
     final activeStatus = nativeSize
         ? CunnyPlaybackStatus.activeNativeSize
         : CunnyPlaybackStatus.active;
-    final key = (
-      params: params,
-      target: target,
-      preset: activePreset,
-      family: family,
-      sharpness: sharpness,
-    );
+    final key = (params: params, target: target, preset: activePreset);
     final previous = _cunny;
     if (!_hidden &&
         !owner.state.completed &&
@@ -231,9 +217,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         view == previous.surface &&
         previous.key.params == params &&
         previous.key.target == target &&
-        (previous.key.preset != activePreset ||
-            previous.key.family != family ||
-            previous.key.sharpness != sharpness)) {
+        previous.key.preset != activePreset) {
       // A quality change at the same size only changes the shader slot. In
       // particular, don't rebind Android's SurfaceProducer twice (its plugin
       // restores playback position on a WID change) just to select a model.
@@ -249,11 +233,9 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               getProperty: platform.getProperty,
               setProperty: platform.setProperty,
               preset: preset,
-              family: family,
               nativeSize: nativeSize,
               colorMatrix: params.colormatrix,
               colorRange: params.colorlevels,
-              sharpness: sharpness,
               isCurrent: live,
             ) &&
             live();
@@ -342,7 +324,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         final handle = await platform.handle;
         if (!live() || handle <= 0) return;
         lease.handle = handle;
-        if (hybrid && nativeSize) {
+        if (nativeSize) {
           final restore = HybridRestoreMetalBridge.tryCreate(handle);
           if (restore == null) return;
           final shader = await resolveHybridRestoreShader();
@@ -355,9 +337,9 @@ mixin _OptionalCunnyRendering on base.PlayerController {
             height: src.height,
           );
         } else {
-          final metal = CunnyMetalBridge.tryCreate(hybridRestore: hybrid);
+          final metal = CunnyMetalBridge.tryCreate();
           if (metal == null) return;
-          final model = await resolveCunnyMetalModel(preset, family: family);
+          final model = await resolveCunnyMetalModel(preset);
           if (model == null || !live()) return;
           lease.metal = metal;
           accepted = await metal.configure(
@@ -369,8 +351,6 @@ mixin _OptionalCunnyRendering on base.PlayerController {
             outputHeight: target.height,
             matrix: matrix!,
             range: range,
-            nativeResolutionDS: ds && nativeSize,
-            sharpness: sharpness,
           );
         }
       } else {
@@ -382,7 +362,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
             return;
           if (!live()) return;
         }
-        // DS and Hybrid at source size restore the decoded grid; the renderer
+        // Hybrid at source size restores the decoded grid; the renderer
         // presents it through the ordinary stock surface, including downscale.
         // Never rebind a live Android surface just to restore a 1:1 frame.
         if (!nativeSize) {
@@ -421,11 +401,9 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           getProperty: platform.getProperty,
           setProperty: platform.setProperty,
           preset: preset,
-          family: family,
           nativeSize: nativeSize,
           colorMatrix: params.colormatrix,
           colorRange: params.colorlevels,
-          sharpness: sharpness,
           isCurrent: live,
         );
       }
@@ -446,14 +424,7 @@ class _CunnyLease {
   final NativePlayer platform;
   final CunnySurface surface;
   final CunnySize source;
-  ({
-    VideoParams params,
-    CunnySize? target,
-    CunnyPreset? preset,
-    CunnyFamily family,
-    CunnyDsSharpness sharpness,
-  })
-  key;
+  ({VideoParams params, CunnySize? target, CunnyPreset? preset}) key;
   bool active = false;
   bool retired = false;
   bool resized = false;

@@ -1,8 +1,7 @@
-import 'dart:io';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 
@@ -12,9 +11,17 @@ import '../../../player/data/anime4k_shader_library.dart';
 import '../player_settings_provider.dart';
 
 /// The Anime4K-specific section of the shared upscaling page. It is
-/// mounted only for Anime4K, never for a CuNNy preference or Off.
+/// mounted only for Anime4K. Hybrid has a fixed restoration stage.
 class Anime4kConfiguration extends ConsumerStatefulWidget {
-  const Anime4kConfiguration({super.key, this.onShadersReplaced});
+  const Anime4kConfiguration({
+    super.key,
+    required this.onSave,
+    required this.saving,
+    this.onShadersReplaced,
+  });
+  final Future<void> Function(Future<void> Function(PlayerSettingsNotifier))
+  onSave;
+  final bool saving;
   final Future<void> Function()? onShadersReplaced;
 
   @override
@@ -116,9 +123,9 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
   Future<void> _chooseFolder() async {
     final chosen = await FilePicker.getDirectoryPath();
     if (chosen == null || !mounted) return;
-    await ref
-        .read(playerSettingsProvider.notifier)
-        .setAnime4kShaderDirectory(chosen);
+    await widget.onSave(
+      (notifier) => notifier.setAnime4kShaderDirectory(chosen),
+    );
     if (!mounted) return;
     await _refreshPipeline();
   }
@@ -132,6 +139,11 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
     );
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    // The chip theme supplies the selected color/weight but not a font family.
+    // Keep the app's Arabic/Latin face instead of a platform fallback.
+    final chipFont = TextStyle(
+      fontFamily: theme.textTheme.labelLarge?.fontFamily,
+    );
     final folder = settings.anime4kShaderDirectory.trim();
     final hasFolder = folder.isNotEmpty;
 
@@ -139,44 +151,127 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          appText(
-            context,
-            english:
-                'Restores and upscales anime on the GPU while it '
-                'plays. Works with the built-in player only.',
-            arabic:
-                'يحسّن الصورة ويكبّرها على كرت الشاشة أثناء التشغيل. '
-                'يعمل مع المشغّل المدمج فقط.',
+        Semantics(
+          header: true,
+          child: Text(
+            appText(
+              context,
+              english: 'Restoration mode',
+              arabic: 'نمط المعالجة',
+            ),
+            style: theme.textTheme.titleSmall,
           ),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 0,
+          children: [
+            for (final mode in Anime4kMode.values)
+              if (mode != Anime4kMode.off)
+                ChoiceChip(
+                  key: ValueKey('anime4k-mode-${mode.name}'),
+                  label: Text(
+                    mode.label,
+                    textDirection: TextDirection.ltr,
+                    style: chipFont,
+                  ),
+                  tooltip: _modeHint(context, mode),
+                  selected: settings.anime4kMode == mode,
+                  onSelected: widget.saving
+                      ? null
+                      : (selected) async {
+                          if (!selected || mode == settings.anime4kMode) return;
+                          await widget.onSave(
+                            (notifier) => notifier.setAnime4kMode(mode),
+                          );
+                          await _refreshPipeline();
+                        },
+                ),
+          ],
+        ),
+        Text(
+          _modeHint(context, settings.anime4kMode),
           style: theme.textTheme.bodySmall?.copyWith(
             color: colors.onSurfaceVariant,
           ),
         ),
         const SizedBox(height: 16),
-
-        // --- the folder ------------------------------------------------
+        Semantics(
+          header: true,
+          child: Text(
+            appText(context, english: 'Shader size', arabic: 'حجم النموذج'),
+            style: theme.textTheme.titleSmall,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 0,
+          children: [
+            for (final quality in Anime4kQuality.values)
+              ChoiceChip(
+                key: ValueKey('anime4k-quality-${quality.name}'),
+                label: Text(quality.suffix, style: chipFont),
+                selected: settings.anime4kQuality == quality,
+                onSelected: widget.saving
+                    ? null
+                    : (selected) async {
+                        if (!selected || quality == settings.anime4kQuality) {
+                          return;
+                        }
+                        await widget.onSave(
+                          (notifier) => notifier.setAnime4kQuality(quality),
+                        );
+                        await _refreshPipeline();
+                      },
+              ),
+          ],
+        ),
+        Text(
+          appText(
+            context,
+            english:
+                'Smaller models use less GPU time. Start with S on phones.',
+            arabic:
+                'الأحجام الأصغر أخف على معالج الرسوم. على الهاتف ابدأ بـ S.',
+          ),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const Divider(height: 28),
         Text(
           appText(context, english: 'Shader folder', arabic: 'مجلد الشيدرات'),
           style: theme.textTheme.labelLarge,
         ),
         const SizedBox(height: 4),
-        Text(
-          hasFolder
-              ? folder
-              : appText(
-                  context,
-                  english:
-                      'None yet. The app can fetch the official '
-                      'release for you.',
-                  arabic:
-                      'لا يوجد بعد. يمكن للتطبيق تنزيل الإصدار '
-                      'الرسمي نيابةً عنك.',
-                ),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colors.onSurfaceVariant,
+        if (hasFolder)
+          // On iOS the container UUID makes the full sandbox path several
+          // lines long. Keep it available on a long press/hover instead.
+          Tooltip(
+            message: folder,
+            child: Text(
+              p.basename(folder),
+              textDirection: TextDirection.ltr,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          )
+        else
+          Text(
+            appText(
+              context,
+              english: 'Download the official pack or choose a folder on your device.',
+              arabic: 'نزّل الشيدرات الرسمية أو اختر مجلدًا من جهازك.',
+            ),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
           ),
-        ),
         const SizedBox(height: 10),
         if (_downloading)
           Row(
@@ -216,7 +311,7 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
             runSpacing: 8,
             children: [
               FilledButton.icon(
-                onPressed: _downloadShaders,
+                onPressed: widget.saving ? null : _downloadShaders,
                 icon: const Icon(Icons.download_rounded, size: 18),
                 label: Text(
                   hasFolder
@@ -233,7 +328,7 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
                 ),
               ),
               OutlinedButton.icon(
-                onPressed: _chooseFolder,
+                onPressed: widget.saving ? null : _chooseFolder,
                 icon: const Icon(Icons.folder_open_rounded, size: 18),
                 label: Text(
                   hasFolder
@@ -273,78 +368,6 @@ class _Anime4kConfigurationState extends ConsumerState<Anime4kConfiguration> {
           const SizedBox(height: 8),
           _StatusLine(pipeline: _pipeline, checking: _checking),
         ],
-
-        const Divider(height: 28),
-
-        const SizedBox(height: 8),
-        Text(
-          appText(context, english: 'Mode', arabic: 'النمط'),
-          style: theme.textTheme.labelLarge,
-        ),
-        RadioGroup<Anime4kMode>(
-          groupValue: settings.anime4kMode,
-          onChanged: (value) async {
-            if (value == null) return;
-            await ref
-                .read(playerSettingsProvider.notifier)
-                .setAnime4kMode(value);
-            await _refreshPipeline();
-          },
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final mode in Anime4kMode.values)
-                if (mode != Anime4kMode.off)
-                  RadioListTile<Anime4kMode>(
-                    value: mode,
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      '${appText(context, english: "Mode", arabic: "النمط")} ${mode.label}',
-                    ),
-                    subtitle: Text(_modeHint(context, mode)),
-                  ),
-            ],
-          ),
-        ),
-        const Divider(height: 28),
-        Text(
-          appText(context, english: 'Quality', arabic: 'الجودة'),
-          style: theme.textTheme.labelLarge,
-        ),
-        Text(
-          appText(
-            context,
-            english: Platform.isAndroid || Platform.isIOS
-                ? 'On phones, start with S. Each step up roughly doubles '
-                      'GPU work and can increase heat and battery use.'
-                : 'Each step up roughly doubles the work the GPU does.',
-            arabic: Platform.isAndroid || Platform.isIOS
-                ? 'على الهاتف ابدأ بحجم S. كل درجة أعلى تضاعف تقريبًا '
-                      'عمل الـGPU وقد تزيد الحرارة واستهلاك البطارية.'
-                : 'كل درجة أعلى تضاعف تقريبًا الحِمل على كرت الشاشة.',
-          ),
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colors.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          children: [
-            for (final quality in Anime4kQuality.values)
-              ChoiceChip(
-                label: Text(quality.suffix),
-                selected: settings.anime4kQuality == quality,
-                onSelected: (_) async {
-                  await ref
-                      .read(playerSettingsProvider.notifier)
-                      .setAnime4kQuality(quality);
-                  await _refreshPipeline();
-                },
-              ),
-          ],
-        ),
       ],
     );
   }

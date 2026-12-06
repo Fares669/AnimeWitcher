@@ -1190,13 +1190,8 @@ class AnimeWitcherPlayerControlsState
           upscalingEngine: settings.upscalingEngine,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
-          cunnyPreset: switch (settings.upscalingEngine) {
-            UpscalingEngine.cunnyDs => settings.cunnyDsPreset,
-            UpscalingEngine.hybrid => settings.cunnyNvlPreset,
-            _ => null,
-          },
-          cunnyDsSharpness: settings.upscalingEngine == UpscalingEngine.cunnyDs
-              ? settings.cunnyDsSharpness
+          cunnyPreset: settings.upscalingEngine == UpscalingEngine.hybrid
+              ? settings.cunnyNvlPreset
               : null,
           showResize: settings.showResize,
           showPlaybackSpeed: settings.showPlaybackSpeed,
@@ -1205,7 +1200,6 @@ class AnimeWitcherPlayerControlsState
     );
     final showUpscaling =
         playerSettings.showAnime4kButton && _nativeUpscalingPreferences;
-    final dsSharpness = showUpscaling ? playerSettings.cunnyDsSharpness : null;
     return PlayerSettingsPanel(
       upscalingLabel: playerSettings.upscalingEngine.label(l10n),
       onOpenUpscaling: showUpscaling ? _showUpscalingSettings : null,
@@ -1214,21 +1208,11 @@ class AnimeWitcherPlayerControlsState
           playerSettings.upscalingEngine == UpscalingEngine.anime4k &&
           _anime4kSupported(),
       cunnyPreset: showUpscaling ? playerSettings.cunnyPreset : null,
-      onCunnyPreset: (preset) => _saveUpscalingPreference((notifier) async {
-        if (preset == null) {
-          await notifier.setUpscalingEngine(UpscalingEngine.off);
-        } else if (playerSettings.upscalingEngine == UpscalingEngine.cunnyDs) {
-          await notifier.setCunnyDsPreset(preset);
-        } else if (playerSettings.upscalingEngine == UpscalingEngine.hybrid) {
-          await notifier.setCunnyNvlPreset(preset);
-        }
-      }),
-      cunnyDsSharpness: dsSharpness,
-      onCunnyDsSharpness: dsSharpness == null
-          ? null
-          : (sharpness) => _saveUpscalingPreference(
-              (notifier) => notifier.setCunnyDsSharpness(sharpness),
-            ),
+      onCunnyPreset: (preset) => _saveUpscalingPreference(
+        (notifier) => preset == null
+            ? notifier.setUpscalingEngine(UpscalingEngine.off)
+            : notifier.setCunnyNvlPreset(preset),
+      ),
       anime4kMode: playerSettings.anime4kMode,
       onAnime4kMode: (mode) async {
         final notifier = ref.read(playerSettingsProvider.notifier);

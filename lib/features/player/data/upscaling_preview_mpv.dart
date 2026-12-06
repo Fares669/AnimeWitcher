@@ -516,7 +516,12 @@ final class _Mpv {
       var renderedReadyFrame = false;
       var sawShaderPass = false;
       var readbackAttempts = 0;
-      final missing = requiredPasses.toSet();
+      final hybrid =
+          requiredPasses.any((name) => name.startsWith('AWHybrid-RestoreS-'))
+          ? HybridPassSequence(requiredPasses)
+          : null;
+      final missing = hybrid == null ? requiredPasses.toSet() : <String>{};
+      bool proven() => sawShaderPass && (hybrid?.complete ?? missing.isEmpty);
       // A synchronous cold shader compile can finish just past the polling
       // deadline. If that draw has already supplied the full pass evidence
       // and the still is ready, allow exactly one held-frame draw/readback.
@@ -524,8 +529,7 @@ final class _Mpv {
       bool pendingProvenFrame() =>
           playbackReady &&
           !renderedReadyFrame &&
-          sawShaderPass &&
-          missing.isEmpty &&
+          proven() &&
           readbackAttempts == 0;
       while (clock.elapsed < const Duration(seconds: 4) ||
           pendingProvenFrame()) {
@@ -570,9 +574,13 @@ final class _Mpv {
                 // This is the executed pass list, not hook registration or
                 // a shader echo. A still's first GPU timing may be zero.
                 sawShaderPass = true;
-                missing.removeWhere(
-                  (name) => log.startsWith("pass 'user shader: $name ("),
-                );
+                if (hybrid != null) {
+                  hybrid.record(log);
+                } else {
+                  missing.removeWhere(
+                    (name) => log.startsWith("pass 'user shader: $name ("),
+                  );
+                }
               }
             }
           }
@@ -581,7 +589,7 @@ final class _Mpv {
         // a queued frame to its current-frame slot if the host misses its
         // display deadline. Render the *held* still after playback reports
         // readiness, even if a separate update flag has already cleared.
-        if (renderedReadyFrame && sawShaderPass && missing.isEmpty) {
+        if (renderedReadyFrame && proven()) {
           final pixels = egl.pixels(width, height, arena);
           if (pixels != null) return pixels;
           if (++readbackAttempts >= 5) return null;

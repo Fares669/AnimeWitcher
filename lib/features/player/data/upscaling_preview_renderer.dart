@@ -16,7 +16,6 @@ import 'anime4k_metal_ffi.dart';
 import 'anime4k_preview_assets.dart';
 import 'anime4k_shader_library.dart';
 import 'cunny_metal_preview.dart';
-import 'cunny_model_assets.dart';
 import 'cunny_pass_evidence.dart';
 import 'hybrid_mpv_shader.dart';
 import 'upscaling_preferences.dart';
@@ -31,25 +30,24 @@ final class UpscalingPreviewRequest {
     required this.engine,
     required this.sourceImageBytes,
     this.anime4kShaderDirectory,
+    this.installedAnime4kPipeline,
     this.anime4kMode = Anime4kMode.a,
     this.anime4kQuality = Anime4kQuality.m,
-    CunnyPreset? cunnyPreset,
+    this.cunnyPreset = CunnyPreset.hybridDefault,
     this.nativeSize = false,
-    this.sharpness = CunnyDsSharpness.original,
-  }) : cunnyPreset =
-           cunnyPreset ??
-           (engine == UpscalingEngine.hybrid
-               ? CunnyPreset.hybridDefault
-               : CunnyPreset.ultraPerformance);
+  });
 
   final UpscalingEngine engine;
   final Uint8List sourceImageBytes;
   final String? anime4kShaderDirectory;
+
+  /// When the caller resolved the installed chain as playback does, display
+  /// that exact selection (including its fallback), never a bundled substitute.
+  final Anime4kPipeline? installedAnime4kPipeline;
   final Anime4kMode anime4kMode;
   final Anime4kQuality anime4kQuality;
   final CunnyPreset cunnyPreset;
   final bool nativeSize;
-  final CunnyDsSharpness sharpness;
 }
 
 enum UpscalingPreviewUnavailable {
@@ -89,6 +87,15 @@ abstract interface class UpscalingPreviewRenderer {
   });
 }
 
+typedef UpscalingPreviewAppleRenderer = Future<bool> Function(
+  String input,
+  String output,
+  List<String> shaders,
+  String hash,
+  int? width,
+  int? height,
+);
+
 typedef UpscalingPreviewMpvRenderer = Future<Uint8List?> Function({
   required String libraryPath,
   required String inputPath,
@@ -103,13 +110,15 @@ typedef UpscalingPreviewMpvRenderer = Future<Uint8List?> Function({
 final class DefaultUpscalingPreviewRenderer
     implements UpscalingPreviewRenderer {
   DefaultUpscalingPreviewRenderer({
-    CunnyModelAssets? models,
     HybridShaderAssets? hybridAssets,
+    bool? useAppleMetal,
+    UpscalingPreviewAppleRenderer? anime4kMetalRenderer,
     Future<String> Function()? bundledAnime4kDirectory,
     String Function()? mpvLibrary,
     Directory? tempRoot,
     UpscalingPreviewMpvRenderer? mpvRenderer,
-  }) : _models = models ?? CunnyModelAssets(),
+  }) : _apple = useAppleMetal ?? (Platform.isMacOS || Platform.isIOS),
+       _anime4kMetalRenderer = anime4kMetalRenderer ?? _renderAppleAnime4k,
        _hybridAssets = hybridAssets ?? HybridShaderAssets(),
        _bundledAnime4kDirectory =
            bundledAnime4kDirectory ?? resolveBundledAnime4kPreviewDirectory,
@@ -117,7 +126,8 @@ final class DefaultUpscalingPreviewRenderer
        _tempRoot = tempRoot ?? Directory.systemTemp,
        _mpvRenderer = mpvRenderer ?? renderUpscalingMpvPreview;
 
-  final CunnyModelAssets _models;
+  final bool _apple;
+  final UpscalingPreviewAppleRenderer _anime4kMetalRenderer;
   final HybridShaderAssets _hybridAssets;
   final Future<String> Function() _bundledAnime4kDirectory;
   final String Function() _mpvLibrary;
@@ -147,19 +157,16 @@ final class DefaultUpscalingPreviewRenderer
     Directory? scratch;
     try {
       if (cancelled()) return _cancelled;
-      final family = request.engine.cunnyFamily;
-      final ds = family == CunnyFamily.ds;
       final hybrid = request.engine == UpscalingEngine.hybrid;
       if (request.engine == UpscalingEngine.off ||
           (request.engine == UpscalingEngine.anime4k &&
               request.anime4kMode == Anime4kMode.off) ||
-          (request.nativeSize && !ds && !hybrid) ||
-          (!ds && request.sharpness != CunnyDsSharpness.original)) {
+          (request.nativeSize && !hybrid)) {
         return const UpscalingPreviewResult.unavailable(
           UpscalingPreviewUnavailable.invalidInput,
         );
       }
-      final apple = Platform.isMacOS || Platform.isIOS;
+      final apple = _apple;
       String? mpv;
       if (!apple) {
         if ((!Platform.isLinux && !Platform.isAndroid && !Platform.isWindows) ||
@@ -195,38 +202,22 @@ final class DefaultUpscalingPreviewRenderer
         // At source resolution the exact model is Restore S alone. Do not
         // materialize NVL weights or run a 2× network just to downsample.
         nativeRestore = await _hybridAssets.restore();
-      } else if (!apple && !anime4k) {
-        final shader = hybrid
-            ? await _hybridAssets.shader(
-                request.cunnyPreset,
-                legacyGl: true,
-                nativeSize: request.nativeSize,
-                // Must match our deterministic Y4M input, not a guessed
-                // matrix from another clip or the live player's state.
-                colorMatrix: 'bt.601',
-                colorRange: 'full',
-              )
-            : await _models.shader(
-                request.cunnyPreset,
-                legacyGl: true,
-                family: family!,
-                nativeSize: request.nativeSize,
-                sharpness: request.sharpness,
-              );
+      } else if (!apple && hybrid) {
+        final shader = await _hybridAssets.shader(
+          request.cunnyPreset,
+          legacyGl: true,
+          nativeSize: request.nativeSize,
+          // Match the deterministic Y4M input, not a guessed matrix from the player.
+          colorMatrix: 'bt.601',
+          colorRange: 'full',
+        );
         shaders = anime4kGlslShadersValue([
           shader,
         ], onWindows: Platform.isWindows);
-        requiredPasses = hybrid
-            ? hybridRequiredPasses(
-                request.cunnyPreset,
-                nativeSize: request.nativeSize,
-              )
-            : cunnyRequiredPasses(
-                request.cunnyPreset,
-                family: family!,
-                nativeSize: request.nativeSize,
-                sharpness: request.sharpness,
-              );
+        requiredPasses = hybridRequiredPasses(
+          request.cunnyPreset,
+          nativeSize: request.nativeSize,
+        );
         if (requiredPasses.isEmpty) return _failed;
       }
       if (cancelled()) return _cancelled;
@@ -242,7 +233,7 @@ final class DefaultUpscalingPreviewRenderer
       if (apple) {
         final output = File(p.join(scratch.path, 'result.png'));
         final rendered = chain != null || nativeRestore != null
-            ? await _renderAppleAnime4k(
+            ? await _anime4kMetalRenderer(
                 input.path,
                 output.path,
                 chain == null
@@ -252,17 +243,15 @@ final class DefaultUpscalingPreviewRenderer
                           p.join(chain.directory, file),
                       ],
                 chain?.pipeline.pipelineHash ?? hybridRestoreShaderSha256,
-                prepared.width,
-                prepared.height,
+                // Native ABI: omitted dimensions mean 1×; explicitly supplied
+                // dimensions must be exactly 2×, never the source size.
+                request.nativeSize ? null : prepared.width,
+                request.nativeSize ? null : prepared.height,
               )
             : await renderCunnyMetalPreview(
                 inputPath: input.path,
                 outputPath: output.path,
                 preset: request.cunnyPreset,
-                family: family!,
-                nativeResolutionDS: ds && request.nativeSize,
-                hybridRestore: hybrid,
-                sharpness: request.sharpness,
               );
         if (cancelled()) return _cancelled;
         if (!rendered ||
@@ -326,6 +315,16 @@ final class DefaultUpscalingPreviewRenderer
   }
 
   Future<_Anime4kSource?> _anime4kChain(UpscalingPreviewRequest request) async {
+    final installed = request.installedAnime4kPipeline;
+    if (installed != null) {
+      final directory = request.anime4kShaderDirectory?.trim();
+      return directory == null ||
+              directory.isEmpty ||
+              installed.isEmpty ||
+              installed.files.isEmpty
+          ? null
+          : (directory: directory, pipeline: installed);
+    }
     Future<_Anime4kSource?> find(String path) async {
       final pipeline = await const Anime4kShaderLibrary().pipeline(
         mode: request.anime4kMode,
@@ -385,8 +384,8 @@ Future<bool> _renderAppleAnime4k(
   String output,
   List<String> shaderPaths,
   String pipelineHash,
-  int width,
-  int height,
+  int? width,
+  int? height,
 ) {
   return Isolate.run(
     () =>
@@ -462,7 +461,7 @@ Future<_Preparation?> _prepare(
 
 /// One still sample in full-range BT.601 YUV, without chroma subsampling.
 /// Sending JPEG/PNG directly to mpv exposes RGB instead of its LUMA plane;
-/// DS would otherwise skip LUMA, and the hybrid luma adapter needs known colorimetry.
+/// the Hybrid luma adapter needs known colorimetry.
 Uint8List _stillYuv444(img.Image input) {
   final header = ascii.encode(
     'YUV4MPEG2 W${input.width} H${input.height} F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n',

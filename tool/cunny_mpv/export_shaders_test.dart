@@ -1,12 +1,12 @@
-// Test-only: export the exact checked-and-adapted bundled shader used by the
-// runtime. Invoked by check.py with a fresh temporary output directory. Keeping
-// a second Python rewrite of the GLSL here would only test a lookalike.
+// Export the runtime NVL shader and the archived SOFT/DS controls for check.py.
+// No retired weights or native-size DS adapter are required by the app.
 import 'dart:io';
 
 import 'package:animewitcher/features/player/data/cunny_model_assets.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'archived_shaders.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -16,46 +16,42 @@ void main() {
     expect(dir.existsSync(), isTrue);
     expect(dir.listSync(), isEmpty);
     final cache = await dir.createTemp('assets-');
-    final assets = CunnyModelAssets(
-      bundle: _ParityBundle(),
-      cache: () async => cache,
-    );
+    final assets = CunnyModelAssets(cache: () async => cache);
+    // Only NVL is resolved through the production asset bundle. Keep
+    // historical DS/SOFT comparisons reproducible from the verified checkout.
     for (final (name, family, nativeSize) in [
-      ('soft', CunnyFamily.soft, false),
-      ('ds', CunnyFamily.ds, false),
-      ('ds-native', CunnyFamily.ds, true),
-      ('nvl', CunnyFamily.nvl, false),
+      ('soft', 'soft', false),
+      ('ds', 'ds', false),
+      ('ds-native', 'ds', true),
+      ('nvl', 'nvl', false),
     ]) {
       for (final sharpness
-          in family == CunnyFamily.ds
-              ? CunnyDsSharpness.values
-              : const [CunnyDsSharpness.original]) {
-        final suffix = sharpness == CunnyDsSharpness.original
+          in family == 'ds'
+              ? ArchivedDsSharpness.values
+              : const [ArchivedDsSharpness.original]) {
+        final suffix = sharpness == ArchivedDsSharpness.original
             ? ''
             : '-${sharpness.name}';
         final route = await Directory('${dir.path}/$name$suffix').create();
         for (final p in CunnyPreset.values) {
-          final path = await assets.shader(
-            p,
-            legacyGl: true,
-            family: family,
-            nativeSize: nativeSize,
-            sharpness: sharpness,
-          );
-          await File(path).copy('${route.path}/${p.name}.glsl');
+          final destination = File('${route.path}/${p.name}.glsl');
+          if (family == 'nvl') {
+            final shaVerified = await assets.shader(p, legacyGl: true);
+            await File(shaVerified).copy(destination.path);
+          } else {
+            const soft = ['veryfast', 'faster', 'fast', '4x12', '4x16'];
+            const ds = ['faster', 'fast', '2x12', '4x12', '4x16'];
+            await destination.writeAsString(
+              await archivedSource(
+                family,
+                (family == 'ds' ? ds : soft)[p.index],
+                nativeSize: nativeSize,
+                sharpness: sharpness,
+              ),
+            );
+          }
         }
       }
     }
   }, skip: destination.isEmpty);
-}
-
-// Retired SOFT shaders remain in the source checkout for offline numerical
-// regression checks; they are not installed as Flutter assets. All active
-// families must still resolve through the real packaged asset bundle.
-class _ParityBundle extends CachingAssetBundle {
-  @override
-  Future<ByteData> load(String key) async =>
-      key.startsWith('assets/cunny/soft/float/')
-      ? ByteData.sublistView(await File(key).readAsBytes())
-      : rootBundle.load(key);
 }

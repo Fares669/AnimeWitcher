@@ -1,24 +1,20 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../player/data/anime4k.dart';
-import '../../../player/data/cunny_model_profiles.dart';
 import '../../../player/data/upscaling_preferences.dart';
 import '../../../player/data/upscaling_runtime.dart';
 import '../../../player/presentation/upscaling_labels.dart';
 import '../../../player/presentation/widgets/anime4k_sample_preview.dart';
 import '../player_settings_provider.dart';
 import 'anime4k_dialog.dart';
-import 'upscaling_comparison.dart';
 
 export '../../../player/presentation/upscaling_labels.dart';
-export 'upscaling_comparison.dart';
 
-/// One home for all enhancement settings. Playback status and the optional
-/// refresh callback belong to the existing player, never a new renderer.
+/// Settings and the player use the same controls. The optional status belongs
+/// to the real player; previewing a still never owns its renderer.
 Future<void> showUpscalingSettings(
   BuildContext context, {
   ValueListenable<CunnyPlaybackStatus>? playbackStatus,
@@ -30,8 +26,6 @@ Future<void> showUpscalingSettings(
     onAnime4kShadersReplaced: onAnime4kShadersReplaced,
   ),
 );
-
-enum _Preview { hidden, comparison, customShader }
 
 class UpscalingSettingsDialog extends ConsumerStatefulWidget {
   const UpscalingSettingsDialog({
@@ -52,9 +46,9 @@ class _UpscalingSettingsDialogState
     extends ConsumerState<UpscalingSettingsDialog> {
   bool _saving = false;
   bool _saveFailed = false;
-  // Neither entry point starts a preview renderer until the user asks.
-  _Preview _preview = _Preview.hidden;
+  bool _previewOpen = false;
   int _anime4kShaderRevision = 0;
+  UpscalingEngine _resumeEngine = UpscalingEngine.anime4k;
 
   Future<void> _refreshReplacedShaders() async {
     if (!mounted) return;
@@ -79,307 +73,432 @@ class _UpscalingSettingsDialogState
     }
   }
 
+  void _selectEngine(PlayerSettings current, UpscalingEngine next) {
+    if (next == current.upscalingEngine) return;
+    _save((notifier) async {
+      await notifier.setUpscalingEngine(next);
+      if (next == UpscalingEngine.anime4k &&
+          current.anime4kMode == Anime4kMode.off) {
+        // An explicit choice of Anime4K should enable a real mode. A stored
+        // mode is otherwise preserved, even when switching off and back on.
+        await notifier.setAnime4kMode(Anime4kMode.a);
+      }
+      if (!mounted) return;
+      if (next == UpscalingEngine.off) {
+        _resumeEngine = current.upscalingEngine;
+        _previewOpen = false;
+      } else {
+        _resumeEngine = next;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context)!;
     final settings = ref.watch(playerSettingsProvider);
     final current = settings.asData?.value;
+    final enabled =
+        current != null && current.upscalingEngine != UpscalingEngine.off;
     final theme = Theme.of(context);
-    final engine = current?.upscalingEngine ?? UpscalingEngine.off;
-    final ds = engine == UpscalingEngine.cunnyDs;
-    final hybrid = engine == UpscalingEngine.hybrid;
-    final preset = hybrid ? current?.cunnyNvlPreset : current?.cunnyDsPreset;
-    return AlertDialog(
-      title: Text(strings.upscalingEngine),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      content: SizedBox(
-        width: 430,
-        child: SingleChildScrollView(
-          child: current == null
-              ? settings.hasError
-                    ? TextButton(
-                        onPressed: () => ref.invalidate(playerSettingsProvider),
-                        child: Text(strings.retry),
-                      )
-                    : const Center(child: CircularProgressIndicator())
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(strings.upscalingPreferenceHint),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final engine in UpscalingEngine.values)
-                          ChoiceChip(
-                            key: ValueKey('upscaling-engine-${engine.name}'),
-                            label: Text(engine.label(strings)),
-                            selected: engine == current.upscalingEngine,
-                            onSelected: _saving
-                                ? null
-                                : (_) {
-                                    if (engine == current.upscalingEngine)
-                                      return;
-                                    if (_preview == _Preview.customShader) {
-                                      _preview = _Preview.hidden;
-                                    }
-                                    _save((notifier) async {
-                                      await notifier.setUpscalingEngine(engine);
-                                      // Selecting Anime4K explicitly should produce
-                                      // a picture change once its shader pack exists.
-                                      // Do not change any old mode during migration.
-                                      if (engine == UpscalingEngine.anime4k &&
-                                          current.anime4kMode ==
-                                              Anime4kMode.off) {
-                                        await notifier.setAnime4kMode(
-                                          Anime4kMode.a,
-                                        );
-                                      }
-                                    });
-                                  },
-                          ),
-                      ],
+    final colors = theme.colorScheme;
+    final heading = Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                strings.builtInPlayer,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Semantics(
+                header: true,
+                child: Text(
+                  strings.upscalingTitle,
+                  style:
+                      theme.dialogTheme.titleTextStyle ??
+                      theme.textTheme.titleLarge,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Semantics(
+          label: strings.upscalingEnable,
+          child: Switch(
+            key: const ValueKey('upscaling-engine-off'),
+            value: enabled,
+            onChanged: current == null || _saving
+                ? null
+                : (on) => _selectEngine(
+                    current,
+                    on ? _resumeEngine : UpscalingEngine.off,
+                  ),
+          ),
+        ),
+      ],
+    );
+    final content = current == null
+        ? Center(
+            child: settings.hasError
+                ? TextButton(
+                    onPressed: () => ref.invalidate(playerSettingsProvider),
+                    child: Text(strings.retry),
+                  )
+                : const CircularProgressIndicator(),
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _SectionTitle(strings.upscalingChooseEngine),
+              const SizedBox(height: 6),
+              _EngineSelector(
+                current: current.upscalingEngine,
+                onChanged: _saving
+                    ? null
+                    : (next) => _selectEngine(current, next),
+              ),
+              if (_saveFailed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      strings.upscalingSaveFailed,
+                      style: TextStyle(color: colors.error),
                     ),
-                    if (engine.isCunny) ...[
-                      if (widget.playbackStatus case final status?)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: ValueListenableBuilder<CunnyPlaybackStatus>(
-                            valueListenable: status,
-                            builder: (_, state, _) => Text(switch (state) {
-                              CunnyPlaybackStatus.inactive =>
-                                strings.cunnyStatusInactive,
-                              CunnyPlaybackStatus.checking =>
-                                strings.cunnyStatusChecking,
-                              CunnyPlaybackStatus.active =>
-                                hybrid
-                                    ? strings.hybridStatusActive
-                                    : strings.cunnyStatusActive,
-                              CunnyPlaybackStatus.activeNativeSize =>
-                                hybrid
-                                    ? strings.hybridStatusRestoreOnly
-                                    : strings.cunnyDsStatusNative,
-                              CunnyPlaybackStatus.notNeeded =>
-                                strings.cunnyStatusNotNeeded,
-                              CunnyPlaybackStatus.unsupported =>
-                                strings.cunnyStatusUnsupported,
-                            }),
-                          ),
-                        ),
-                      const Divider(height: 24),
-                      Text(
-                        strings.cunnyPreset,
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
+                  ),
+                ),
+              if (!enabled)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    strings.upscalingOffHint,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else ...[
+                const SizedBox(height: 14),
+                _previewCard(context, current),
+                const SizedBox(height: 18),
+                if (current.upscalingEngine == UpscalingEngine.anime4k)
+                  Anime4kConfiguration(
+                    onSave: _save,
+                    saving: _saving,
+                    onShadersReplaced: _refreshReplacedShaders,
+                  )
+                else
+                  _hybridConfiguration(context, current),
+              ],
+            ],
+          );
+
+    // A regular Dialog supplies real bounds rather than asking the two-column
+    // selector and draggable preview for speculative intrinsic dimensions.
+    return Dialog(
+      constraints: const BoxConstraints(maxWidth: 460),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Semantics(
+        scopesRoute: true,
+        namesRoute: true,
+        explicitChildNodes: true,
+        label: strings.upscalingTitle,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsetsDirectional.fromSTEB(20, 20, 20, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [heading, const SizedBox(height: 16), content],
+                ),
+              ),
+            ),
+            // Remains reachable when the phone is rotated or uses large text.
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 4, 12, 6),
+              child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(strings.close),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _previewCard(BuildContext context, PlayerSettings settings) {
+    final strings = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isAnime4k = settings.upscalingEngine == UpscalingEngine.anime4k;
+    Widget buildSample(CunnyPlaybackStatus? status) => Anime4kSamplePreview(
+      engine: settings.upscalingEngine,
+      mode: settings.anime4kMode,
+      quality: settings.anime4kQuality,
+      shaderDirectory: settings.anime4kShaderDirectory,
+      shaderRevision: _anime4kShaderRevision,
+      nvlPreset: settings.cunnyNvlPreset,
+      nativeSize: !isAnime4k && status == CunnyPlaybackStatus.activeNativeSize,
+      titleColor: colors.onSurface,
+      bodyColor: colors.onSurfaceVariant,
+      fillColor: colors.surfaceContainerHigh,
+    );
+    return Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            expanded: _previewOpen,
+            button: true,
+            child: InkWell(
+              key: const ValueKey('open-shader-preview'),
+              onTap: () => setState(() => _previewOpen = !_previewOpen),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.photo_outlined,
+                      size: 22,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          for (final option in CunnyPreset.values)
-                            ChoiceChip(
-                              key: ValueKey('cunny-preset-${option.name}'),
-                              label: Text(option.label(strings)),
-                              selected: preset == option,
-                              onSelected: _saving
-                                  ? null
-                                  : (selected) {
-                                      if (!selected || option == preset) return;
-                                      _save(
-                                        (notifier) => hybrid
-                                            ? notifier.setCunnyNvlPreset(option)
-                                            : notifier.setCunnyDsPreset(option),
-                                      );
-                                    },
+                          Text(
+                            strings.upscalingShaderPreview,
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          if (!_previewOpen)
+                            Text(
+                              strings.upscalingShaderPreviewHint,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
                             ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        hybrid
-                            ? hybridPipelineLabel(preset!)
-                            : cunnyModelStem(preset!, ds: ds),
-                        textDirection: TextDirection.ltr,
-                      ),
-                      Text(
-                        hybrid ? strings.hybridHint : strings.cunnyDsHint,
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      if (ds) ...[
-                        const SizedBox(height: 12),
-                        Semantics(
-                          header: true,
-                          child: Text(
-                            strings.cunnyDsSharpness,
-                            style: theme.textTheme.titleSmall,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            for (final option in CunnyDsSharpness.values)
-                              ChoiceChip(
-                                key: ValueKey(
-                                  'cunny-ds-sharpness-${option.name}',
-                                ),
-                                label: Text(option.label(strings)),
-                                selected: current.cunnyDsSharpness == option,
-                                onSelected: _saving
-                                    ? null
-                                    : (selected) {
-                                        if (selected) {
-                                          _save(
-                                            (notifier) => notifier
-                                                .setCunnyDsSharpness(option),
-                                          );
-                                        }
-                                      },
-                              ),
-                          ],
-                        ),
-                        Text(
-                          strings.cunnyDsSharpnessHint,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ],
-                      TextButton(
-                        key: const ValueKey('open-cunny-license'),
-                        onPressed: () =>
-                            _showModelLicense(context, hybrid: hybrid),
-                        child: Text(
-                          hybrid
-                              ? 'Anime4K · MIT / CuNNy · LGPL-3.0-or-later'
-                              : 'CuNNy © 2024 funnyplanter · LGPL-3.0-or-later',
-                        ),
-                      ),
-                    ],
-                    if (_saveFailed)
-                      Text(
-                        strings.upscalingSaveFailed,
-                        style: TextStyle(color: theme.colorScheme.error),
-                      ),
-                    const Divider(height: 24),
-                    TextButton.icon(
-                      key: const ValueKey('open-cunny-comparison'),
-                      onPressed: () => setState(() {
-                        _preview = _preview == _Preview.comparison
-                            ? _Preview.hidden
-                            : _Preview.comparison;
-                      }),
-                      icon: Icon(
-                        _preview == _Preview.comparison
-                            ? Icons.expand_less
-                            : Icons.compare_rounded,
-                      ),
-                      label: Text(strings.upscalingPreview),
                     ),
-                    if (_preview == _Preview.comparison)
-                      UpscalingComparisonDialog(
-                        embedded: true,
-                        initialEngine: engine,
-                        initialNativeSize:
-                            engine.isCunny &&
-                            widget.playbackStatus?.value ==
-                                CunnyPlaybackStatus.activeNativeSize,
-                        anime4kMode: current.anime4kMode,
-                        anime4kQuality: current.anime4kQuality,
-                        anime4kShaderDirectory: current.anime4kShaderDirectory,
-                        anime4kShaderRevision: _anime4kShaderRevision,
-                        dsPreset: current.cunnyDsPreset,
-                        nvlPreset: current.cunnyNvlPreset,
-                        dsSharpness: current.cunnyDsSharpness,
-                      ),
-                    if (engine == UpscalingEngine.anime4k) ...[
-                      const Divider(height: 24),
-                      Anime4kConfiguration(
-                        onShadersReplaced: _refreshReplacedShaders,
-                      ),
-                      // Retain the advanced installed-shader-only inspector
-                      // in Settings. It never runs alongside the comparison.
-                      if (widget.playbackStatus == null) ...[
-                        TextButton.icon(
-                          key: const ValueKey('preview-local-anime4k'),
-                          icon: const Icon(Icons.folder_open),
-                          label: Text(strings.previewLocalAnime4k),
-                          onPressed: () => setState(() {
-                            _preview = _preview == _Preview.customShader
-                                ? _Preview.hidden
-                                : _Preview.customShader;
-                          }),
-                        ),
-                        if (_preview == _Preview.customShader) ...[
-                          if (current.anime4kShaderDirectory.trim().isEmpty)
-                            Text(strings.previewMissingAnime4k),
-                          Anime4kSamplePreview(
-                            key: ValueKey(_anime4kShaderRevision),
-                            mode: current.anime4kMode,
-                            quality: current.anime4kQuality,
-                            shaderDirectory: current.anime4kShaderDirectory,
-                            titleColor: theme.colorScheme.onSurface,
-                            bodyColor: theme.colorScheme.onSurfaceVariant,
-                            fillColor:
-                                theme.colorScheme.surfaceContainerHighest,
-                          ),
-                        ],
-                      ],
-                    ],
+                    const SizedBox(width: 4),
+                    Icon(
+                      _previewOpen
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                    ),
                   ],
                 ),
-        ),
+              ),
+            ),
+          ),
+          // In contrast with an offstage/maintained expansion tile, collapse
+          // disposes the widget instead of keeping a hidden renderer alive.
+          if (_previewOpen)
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(10, 0, 10, 10),
+              child: switch (widget.playbackStatus) {
+                final status? when !isAnime4k =>
+                  ValueListenableBuilder<CunnyPlaybackStatus>(
+                    valueListenable: status,
+                    builder: (_, state, _) => buildSample(state),
+                  ),
+                _ => buildSample(null),
+              },
+            ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(strings.close),
+    );
+  }
+
+  Widget _hybridConfiguration(BuildContext context, PlayerSettings settings) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final strings = AppLocalizations.of(context)!;
+    final preset = settings.cunnyNvlPreset;
+    final chipFont = TextStyle(
+      fontFamily: theme.textTheme.labelLarge?.fontFamily,
+    );
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    Widget pipeline({bool native = false}) => Text(
+      hybridPipelineLabel(preset, restoreOnly: native),
+      textDirection: TextDirection.ltr,
+      textAlign: Directionality.of(context) == TextDirection.rtl
+          ? TextAlign.right
+          : TextAlign.left,
+      style: theme.textTheme.labelMedium?.copyWith(color: colors.onSurface),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SectionTitle(strings.cunnyPreset),
+        const SizedBox(height: 4),
+        Text(strings.hybridHint, style: secondary),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 0,
+          children: [
+            for (final option in CunnyPreset.values)
+              ChoiceChip(
+                key: ValueKey('cunny-preset-${option.name}'),
+                label: Text(option.label(strings), style: chipFont),
+                selected: preset == option,
+                onSelected: _saving
+                    ? null
+                    : (selected) {
+                        if (selected && option != preset) {
+                          _save(
+                            (notifier) => notifier.setCunnyNvlPreset(option),
+                          );
+                        }
+                      },
+              ),
+          ],
         ),
+        const SizedBox(height: 6),
+        if (widget.playbackStatus case final status?)
+          ValueListenableBuilder<CunnyPlaybackStatus>(
+            valueListenable: status,
+            builder: (_, state, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                pipeline(native: state == CunnyPlaybackStatus.activeNativeSize),
+                const SizedBox(height: 4),
+                Text(switch (state) {
+                  CunnyPlaybackStatus.inactive => strings.cunnyStatusInactive,
+                  CunnyPlaybackStatus.checking => strings.cunnyStatusChecking,
+                  CunnyPlaybackStatus.active => strings.hybridStatusActive,
+                  CunnyPlaybackStatus.activeNativeSize =>
+                    strings.hybridStatusRestoreOnly,
+                  CunnyPlaybackStatus.notNeeded => strings.cunnyStatusNotNeeded,
+                  CunnyPlaybackStatus.unsupported =>
+                    strings.cunnyStatusUnsupported,
+                }, style: secondary),
+              ],
+            ),
+          )
+        else
+          pipeline(),
       ],
     );
   }
 }
 
-Future<void> _showModelLicense(BuildContext context, {required bool hybrid}) {
-  final strings = AppLocalizations.of(context)!;
-  // Do not register an eager bundle read at application startup.
-  final license = Future.wait([
-    for (final name in [
-      if (hybrid) 'Anime4K-Restore-MIT.txt',
-      'NOTICE.txt',
-      'COPYING.LESSER',
-      'COPYING',
-    ])
-      rootBundle.loadString('assets/cunny/licenses/$name', cache: false),
-  ]).then((parts) => parts.join('\n\n'));
-  return showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(strings.cunnyLicense),
-      content: SizedBox(
-        width: 460,
-        child: FutureBuilder<String>(
-          future: license,
-          builder: (_, snapshot) {
-            if (snapshot.hasError) return Text(strings.cunnyLicenseUnavailable);
-            if (!snapshot.hasData)
-              return const Center(child: CircularProgressIndicator());
-            return SingleChildScrollView(
-              child: Directionality(
-                textDirection: TextDirection.ltr,
-                child: SelectableText(snapshot.requireData),
-              ),
-            );
-          },
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(strings.close),
-        ),
-      ],
-    ),
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.title);
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    header: true,
+    child: Text(title, style: Theme.of(context).textTheme.titleSmall),
   );
+}
+
+/// The two engines are choices; Off is a switch, not a third model. Both
+/// choices remain reachable in one tap while playback enhancements are off.
+class _EngineSelector extends StatelessWidget {
+  const _EngineSelector({required this.current, required this.onChanged});
+  final UpscalingEngine current;
+  final ValueChanged<UpscalingEngine>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context)!;
+    final colors = Theme.of(context).colorScheme;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(10),
+    );
+    Widget button(UpscalingEngine engine) {
+      final selected = current == engine;
+      final color = selected && colors.brightness == Brightness.dark
+          ? colors.primary
+          : colors.onSurface;
+      return Semantics(
+        key: ValueKey('upscaling-engine-${engine.name}'),
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        child: OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: color,
+            backgroundColor: selected
+                ? colors.primary.withValues(alpha: .13)
+                : null,
+            side: BorderSide(
+              color: selected ? colors.primary : colors.outlineVariant,
+            ),
+            shape: shape,
+            minimumSize: const Size(0, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          ),
+          onPressed: onChanged == null ? null : () => onChanged!(engine),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                size: 17,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(engine.label(strings), textAlign: TextAlign.center),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Stack rather than clip the labels on compact displays with large text.
+        if (constraints.maxWidth <
+            220 * MediaQuery.textScalerOf(context).scale(14) / 14) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              button(UpscalingEngine.anime4k),
+              const SizedBox(height: 6),
+              button(UpscalingEngine.hybrid),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: button(UpscalingEngine.anime4k)),
+            const SizedBox(width: 8),
+            Expanded(child: button(UpscalingEngine.hybrid)),
+          ],
+        );
+      },
+    );
+  }
 }

@@ -12,14 +12,17 @@ source and all inference coefficients. The .cny files are a machine-readable
 repacking of their floating-point coefficients for Metal, derived by
 AnimeWitcher contributors (2026); they are provided under the same license.
 
-AnimeWitcher modifications (2026): the optional native-size DS renderer
-combines the four output phases at each source pixel without enlarging the
-image; the legacy OpenGL renderer selects the upstream fallback precision.
-The original vendored shaders and coefficients have not been retuned.
-CuNNy2 4x16 NVL is a distinct RGB model exported from the pinned upstream
-checkpoint by the original mpv exporter. AnimeWitcher repacks its RGB
-coefficients as CNY3 for Metal (2026); the original GLSL is included at
-assets/cunny/nvl/float/CuNNy2-4x16-NVL.glsl.
+AnimeWitcher modifications (2026): Hybrid applies Anime4K Restore CNN S
+before the selected CuNNy2 NVL upscaler, preserving the original model
+coefficients. The portable renderer adapts the NVL luma input to the
+restored image; its legacy OpenGL path selects upstream's fallback precision.
+The five NVL checkpoints (veryfast, faster, fast, 4x12 and 4x16) were
+exported from the pinned upstream checkpoints with the original mpv exporter.
+Editable shaders and coefficients are included under assets/cunny/nvl/float/.
+AnimeWitcher repacks their coefficients as .cny files for Metal. Retired
+DS/SOFT models are present in the source checkout for offline verification,
+not bundled with the player. The MIT notice for the separate Anime4K restorer
+is included alongside this notice in Anime4K-Restore-MIT.txt.
 
 In the AnimeWitcher source distribution, see third_party/cunny/README.md and
 tool/cunny/ for provenance, source, replacement and rebuild instructions.

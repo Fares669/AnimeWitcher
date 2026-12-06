@@ -2458,23 +2458,47 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{فصل} =2{فصلان} other{{count} فصول}}'**
   String mangaChapterCount(int count);
 
+  /// No description provided for @upscalingTitle.
+  ///
+  /// In ar, this message translates to:
+  /// **'تحسين الفيديو'**
+  String get upscalingTitle;
+
+  /// No description provided for @upscalingEnable.
+  ///
+  /// In ar, this message translates to:
+  /// **'تفعيل تحسين الفيديو'**
+  String get upscalingEnable;
+
+  /// No description provided for @upscalingChooseEngine.
+  ///
+  /// In ar, this message translates to:
+  /// **'المحرّك'**
+  String get upscalingChooseEngine;
+
+  /// No description provided for @upscalingOffHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'يُعرض الفيديو دون تحسين. اختر محرّكًا لتفعيله.'**
+  String get upscalingOffHint;
+
+  /// No description provided for @upscalingShaderPreview.
+  ///
+  /// In ar, this message translates to:
+  /// **'معاينة الشيدرات'**
+  String get upscalingShaderPreview;
+
+  /// No description provided for @upscalingShaderPreviewHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'جرّب الإعداد الحالي على لقطة أنمي.'**
+  String get upscalingShaderPreviewHint;
+
   /// No description provided for @videoUpscaling.
   ///
   /// In ar, this message translates to:
   /// **'تكبير الفيديو'**
   String get videoUpscaling;
-
-  /// No description provided for @upscalingEngine.
-  ///
-  /// In ar, this message translates to:
-  /// **'محرك تكبير الفيديو'**
-  String get upscalingEngine;
-
-  /// No description provided for @upscalingPreferenceHint.
-  ///
-  /// In ar, this message translates to:
-  /// **'احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.'**
-  String get upscalingPreferenceHint;
 
   /// No description provided for @cunnyPreset.
   ///
@@ -2512,54 +2536,6 @@ abstract class AppLocalizations {
   /// **'أقصى جودة'**
   String get cunnyUltraQuality;
 
-  /// No description provided for @cunnyDsHint.
-  ///
-  /// In ar, this message translates to:
-  /// **'يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.'**
-  String get cunnyDsHint;
-
-  /// No description provided for @cunnyDsSharpness.
-  ///
-  /// In ar, this message translates to:
-  /// **'قوة الحدة'**
-  String get cunnyDsSharpness;
-
-  /// Off (no additional sharpening; CuNNy DS remains selected).
-  ///
-  /// In ar, this message translates to:
-  /// **'بدون'**
-  String get cunnyDsSharpnessOff;
-
-  /// No description provided for @cunnyDsSharpnessLight.
-  ///
-  /// In ar, this message translates to:
-  /// **'خفيفة'**
-  String get cunnyDsSharpnessLight;
-
-  /// No description provided for @cunnyDsSharpnessMedium.
-  ///
-  /// In ar, this message translates to:
-  /// **'متوسطة'**
-  String get cunnyDsSharpnessMedium;
-
-  /// No description provided for @cunnyDsSharpnessStrong.
-  ///
-  /// In ar, this message translates to:
-  /// **'قوية'**
-  String get cunnyDsSharpnessStrong;
-
-  /// No description provided for @cunnyDsSharpnessVeryStrong.
-  ///
-  /// In ar, this message translates to:
-  /// **'قوية جدًا'**
-  String get cunnyDsSharpnessVeryStrong;
-
-  /// No description provided for @cunnyDsSharpnessHint.
-  ///
-  /// In ar, this message translates to:
-  /// **'«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.'**
-  String get cunnyDsSharpnessHint;
-
   /// No description provided for @hybridEngine.
   ///
   /// In ar, this message translates to:
@@ -2584,29 +2560,11 @@ abstract class AppLocalizations {
   /// **'استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.'**
   String get hybridStatusRestoreOnly;
 
-  /// No description provided for @cunnyDsStatusNative.
-  ///
-  /// In ar, this message translates to:
-  /// **'CuNNy DS نشط بالدقة الأصلية، دون تكبير.'**
-  String get cunnyDsStatusNative;
-
-  /// No description provided for @previewLocalAnime4k.
-  ///
-  /// In ar, this message translates to:
-  /// **'معاينة شيدرات Anime4K المحلية'**
-  String get previewLocalAnime4k;
-
   /// No description provided for @previewMissingAnime4k.
   ///
   /// In ar, this message translates to:
   /// **'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.'**
   String get previewMissingAnime4k;
-
-  /// No description provided for @upscalingPreview.
-  ///
-  /// In ar, this message translates to:
-  /// **'مقارنة الصورة'**
-  String get upscalingPreview;
 
   /// No description provided for @upscalingOriginal.
   ///
@@ -2662,17 +2620,17 @@ abstract class AppLocalizations {
   /// **'مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.'**
   String get cunnyStatusUnsupported;
 
-  /// No description provided for @cunnyLicense.
+  /// No description provided for @componentLicenses.
   ///
   /// In ar, this message translates to:
-  /// **'تراخيص النماذج'**
-  String get cunnyLicense;
+  /// **'تراخيص المكوّنات'**
+  String get componentLicenses;
 
-  /// No description provided for @cunnyLicenseUnavailable.
+  /// No description provided for @componentLicenseUnavailable.
   ///
   /// In ar, this message translates to:
   /// **'تعذّر فتح نص الترخيص.'**
-  String get cunnyLicenseUnavailable;
+  String get componentLicenseUnavailable;
 }
 
 class _AppLocalizationsDelegate

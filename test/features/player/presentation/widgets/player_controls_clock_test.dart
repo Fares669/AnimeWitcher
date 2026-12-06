@@ -64,16 +64,6 @@ class _Settings extends PlayerSettingsNotifier {
   }
 
   @override
-  Future<void> setCunnyDsPreset(CunnyPreset value) async {
-    state = AsyncData(state.requireValue.copyWith(cunnyDsPreset: value));
-  }
-
-  @override
-  Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {
-    state = AsyncData(state.requireValue.copyWith(cunnyDsSharpness: value));
-  }
-
-  @override
   Future<void> setShowRemainingTime(bool value) async {
     state = AsyncData(state.requireValue.copyWith(showRemainingTime: value));
   }
@@ -609,7 +599,7 @@ void main() {
   });
 
 
-  testWidgets('landscape player selects Hybrid upscaling grades independently of DS sharpness', (
+  testWidgets('landscape player selects Hybrid grades and can switch off without losing the saved tier', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(844, 390));
@@ -622,7 +612,7 @@ void main() {
       final controls = find.byType(AnimeWitcherPlayerControls);
       final prefs = ProviderScope.containerOf(tester.element(controls));
       final settings = prefs.read(playerSettingsProvider.notifier);
-      await settings.setUpscalingEngine(UpscalingEngine.cunnyDs);
+      await settings.setUpscalingEngine(UpscalingEngine.hybrid);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('playerSettingsButton')));
       await tester.pumpAndSettle();
@@ -632,43 +622,9 @@ void main() {
       expect(option.hitTestable(), findsOneWidget);
       await tester.tap(option);
       await tester.pumpAndSettle();
-      expect(prefs.read(playerSettingsProvider).requireValue.cunnyDsPreset,
-          CunnyPreset.ultraQuality);
       expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
-          CunnyPreset.ultraPerformance);
-      Finder strength(CunnyDsSharpness value) =>
-          find.descendant(of: picker, matching: find.byKey(ValueKey(value)));
-      final original = strength(CunnyDsSharpness.original);
-      final veryStrong = strength(CunnyDsSharpness.veryStrong);
-      await tester.ensureVisible(original);
-      expect(find.text('قوة الحدة'), findsOneWidget);
-      for (final (option, label) in const [
-        (CunnyDsSharpness.original, 'بدون'),
-        (CunnyDsSharpness.light, 'خفيفة'),
-        (CunnyDsSharpness.medium, 'متوسطة'),
-        (CunnyDsSharpness.strong, 'قوية'),
-        (CunnyDsSharpness.veryStrong, 'قوية جدًا'),
-      ]) {
-        expect(
-          find.descendant(of: strength(option), matching: find.text(label)),
-          findsOneWidget,
-        );
-      }
-      expect(tester.widget<Semantics>(original).properties.selected, isTrue);
-      expect(tester.widget<Semantics>(veryStrong).properties.selected, isFalse);
-      await tester.ensureVisible(veryStrong);
-      expect(veryStrong.hitTestable(), findsOneWidget);
-      await tester.tap(veryStrong);
-      await tester.pumpAndSettle();
-      expect(tester.widget<Semantics>(veryStrong).properties.selected, isTrue);
-      expect(
-        prefs.read(playerSettingsProvider).requireValue.cunnyDsSharpness,
-        CunnyDsSharpness.veryStrong,
-      );
-      await settings.setUpscalingEngine(UpscalingEngine.hybrid);
-      await tester.pumpAndSettle();
+          CunnyPreset.ultraQuality);
       expect(find.text('قوة الحدة'), findsNothing);
-      expect(original, findsNothing);
       final balanced = find.descendant(of: picker, matching: find.text('متوازن'));
       await tester.ensureVisible(balanced);
       await tester.tap(balanced);
@@ -681,13 +637,10 @@ void main() {
       await tester.pumpAndSettle();
       final saved = prefs.read(playerSettingsProvider).requireValue;
       expect(saved.upscalingEngine, UpscalingEngine.off);
-      expect(saved.cunnyDsPreset, CunnyPreset.ultraQuality);
       expect(saved.cunnyNvlPreset, CunnyPreset.balanced);
-      expect(saved.cunnyDsSharpness, CunnyDsSharpness.veryStrong);
-      expect(veryStrong, findsNothing);
-      await settings.setUpscalingEngine(UpscalingEngine.cunnyDs);
+      await settings.setUpscalingEngine(UpscalingEngine.hybrid);
       await tester.pumpAndSettle();
-      expect(tester.widget<Semantics>(veryStrong).properties.selected, isTrue);
+      expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset, CunnyPreset.balanced);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -758,10 +711,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(choices, findsOneWidget);
       expect(
-        tester.widget<ChoiceChip>(
+        tester.widget<Switch>(
           find.byKey(const ValueKey('upscaling-engine-off')),
-        ).selected,
-        isTrue,
+        ).value,
+        isFalse,
       );
       await tester.pump(const Duration(seconds: 4));
       expect(visibility.last, isTrue);

@@ -8,10 +8,12 @@ packages. For headless Mesa use
 This requires a surfaceless EGL OpenGL 4.3+ renderer with working GPU timers.
 Software rendering checks correctness, not hardware time or battery life.
 
-The harness first exports the application's 60 real shader paths (five SOFT;
-five CuNNy2 NVL; and five DS models each at 2x and at native size, with Off
-(no added sharpening), Light, Medium, Strong and Very Strong)
-using its Flutter materializer and checksum-verified assets. Then it exercises
+The harness exports 60 shader configurations. The five current NVL stages
+come from the production asset bundle and its checksum-verified loader.
+Five SOFT and 50 DS variants (five checkpoints × two sizes × five sharpening
+levels) are **historical controls**, read from the source checkout and
+adapted by `archived_shaders.dart`, not shipped or selectable in the player.
+Verify the checkout with `python3 tool/cunny/vendor.py` first. The harness exercises
 actual libmpv user hooks and render
 callbacks into a real RGBA8 FBO using the non-advanced GL API used by media_kit.
 The test pins the same bilinear presentation and disables sigmoid/linear

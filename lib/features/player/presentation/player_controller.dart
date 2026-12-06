@@ -55,9 +55,6 @@ class PlayerController extends base.PlayerController
     if (identical(previous, next)) return false;
     if (previous == null || next == null) return previous != next;
     return previous.upscalingEngine != next.upscalingEngine ||
-        (next.upscalingEngine == UpscalingEngine.cunnyDs &&
-            (previous.cunnyDsPreset != next.cunnyDsPreset ||
-                previous.cunnyDsSharpness != next.cunnyDsSharpness)) ||
         (next.upscalingEngine == UpscalingEngine.hybrid &&
             previous.cunnyNvlPreset != next.cunnyNvlPreset) ||
         previous.anime4kEnabled != next.anime4kEnabled ||
@@ -187,21 +184,10 @@ class PlayerController extends base.PlayerController
       try {
         final settings = await _readAnime4kSettingsReady();
         if (!live()) return;
-        if (settings != null) {
-          final family = settings.upscalingEngine.cunnyFamily;
-          if (family != null) {
-            await _applyCunny(
-              family == CunnyFamily.ds
-                  ? settings.cunnyDsPreset
-                  : settings.cunnyNvlPreset,
-              live,
-              family: family,
-              sharpness: family == CunnyFamily.ds
-                  ? settings.cunnyDsSharpness
-                  : CunnyDsSharpness.original,
-            );
-            return;
-          }
+        if (settings != null &&
+            settings.upscalingEngine == UpscalingEngine.hybrid) {
+          await _applyHybrid(settings.cunnyNvlPreset, live);
+          return;
         }
         _stopCunnyObservations();
         if (_cunny != null) await _releaseCunny();

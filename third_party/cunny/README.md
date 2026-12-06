@@ -1,16 +1,13 @@
 # CuNNy model sources, notices and reproduction
 
-AnimeWitcher ships the **pre-exported DS shaders** and **five reproducibly
-exported CuNNy2 NVL checkpoints** by funnyplanter from
-[CuNNy, pinned at 906031bb00c15dd6a6bbbaa21c0eb0b724ca8437](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437).
-Players can choose **CuNNy DS** or **Hybrid**; **CuNNy SOFT** and standalone
-**CuNNy2** are no longer playback engines. The [SOFT reference
-exports](../../assets/cunny/soft/float) are retained for offline reproduction
-but their shaders and Metal weights are excluded from the Flutter app bundle.
-The complete tensor values used at inference are readable in the original,
-licensed [DS](../../assets/cunny/ds/float) and [NVL](../../assets/cunny/nvl/float)
-shaders. No model is downloaded at runtime. There is no inference service,
-PyTorch dependency in the player, or upstream pickle deserialization in the app.
+AnimeWitcher distributes **five reproducibly exported CuNNy2 NVL checkpoints**
+by funnyplanter from [CuNNy at the pinned revision](https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437).
+Among the two enhancement choices (**Anime4K** and **Hybrid**), only Hybrid
+uses CuNNy. Its complete tensor values are readable in the original licensed
+[NVL shaders](../../assets/cunny/nvl/float). Source-only reference [SOFT](../../assets/cunny/soft/float)
+and [DS](../../assets/cunny/ds/float) exports and their developer fixtures
+are not Flutter app assets. No model is downloaded at runtime. There is no
+inference service, PyTorch dependency or upstream pickle deserialization in the app.
 No training data, checkpoint from another family, or weights reconstructed from
 screenshots are used.
 
@@ -39,13 +36,11 @@ Anime4K mode or its upscaler a second time.
   the selected NVL checkpoint upscales the **restored** samples. The GPU
   subsequently fits this 2× result to the actual output rectangle.
 * At or below that threshold only Restore S runs. No NVL weights or neural
-  2× target are needed for native-size line restoration. DS is independent
-  and retains its own sharpening and quality controls.
-* The on-demand comparison processes the same sample at 1× (Restore only)
-  or 2× (Restore then NVL). The original pane receives no neural filter.
-  Portable preview requires evidence for every stage before accepting a
-  result. Apple’s 2× preview requires the explicit Hybrid ABI and fails
-  closed rather than displaying a standalone NVL result from an old plugin.
+  2× target are needed for native-size line restoration.
+* The shared on-demand shader preview uses the same anime still and the
+  selected engine/preset. Source-size Hybrid uses only Restore S; the
+  enlarged preview uses Restore S then NVL. An unsupported renderer
+  reports an unavailable result, never an old plain-NVL render.
 
 ### NVL quality levels inside Hybrid
 
@@ -119,11 +114,13 @@ begin at the numbered models. HLSL/Magpie is not redistributed.
 ## What is shipped and how to verify it
 
 `assets/cunny/models.json` records SHA-256 values for the active assets **and**
-developer-only reference assets. The table below lists DS models shipped in
-the app alongside SOFT reference counterparts; the NVL checkpoints used by
-Hybrid are in the table above.
+developer-only reference assets. The packaged [NVL runtime manifest](../../assets/cunny/nvl/models.json)
+contains only the five NVL shader hashes, their five Metal derivatives and the
+NVL-only [numerical witness](../../assets/cunny/nvl/metal/goldens.json).
+The NVL preset mapping is above. These *archived* profiles are for offline
+reproduction only:
 
-| Preset | SOFT (source-only) | DS (shipped) |
+| Preset | SOFT (source-only) | DS (source-only) |
 |---|---|---|
 | Ultra Performance | veryfast | faster |
 | Performance | faster | fast |
@@ -131,9 +128,8 @@ Hybrid are in the table above.
 | Quality | 4x12 | 4x12 |
 | Ultra Quality | 4x16 | 4x16 |
 
-The app includes native derivatives for DS and the five NVL checkpoints and
-a shared numerical reference fixture. The extra scalar fixtures for SOFT
-contain expected test pixels, not independently runnable models.
+Do not add the complete shader, Metal or fixture directories to the Flutter
+asset set; they deliberately contain research data for retired models.
 There is no veryfast-DS mpv export at this revision. 4x32 and quantized Q
 weights are **not** payload dependencies: they can be independently evaluated
 from the pinned upstream tree. In
@@ -148,17 +144,16 @@ standard shader's FP32 macro branch; they are marked as modified and retain
 the copyright notice. This avoids putting an optional extension directive in a
 host-generated shader after declarations; no coefficient is substituted.
 
-Opt-in native-size DS is an AnimeWitcher adaptation, not a purported
+The archived native-size DS experiment (not a current playback option) is an AnimeWitcher adaptation, not a purported
 upstream 1x model. The same trained model computes the four phase residuals
 and adds their bilinearly interpolated luma samples as usual. The final
 kernel instead writes their arithmetic mean **before** clipping/quantizing,
 one native-size luminance sample per source pixel. Neither backend needs a
 double-width × double-height luma intermediate for this mode, and chroma
-does not enter the neural network. On mpv, the [source adapter](../../lib/features/player/data/cunny_model_assets.dart)
+does not enter the neural network. On mpv, the [reference-only adapter](../../tool/cunny_mpv/archived_shaders.dart)
 changes the dispatch/output extent of the final hook, removes the original
 minimum-upscale guards from the explicitly requested native DS chain, and
-preserves the original notice. SOFT retains its original guards. The cache
-keys for native-size DS, DS upscaling and legacy FP32 are separate.
+preserves the original notice. The archived SOFT inputs retain their original guards.
 
 `assets/cunny/metal/*.cny` is an AnimeWitcher derivative under the same license,
 not an upstream format. It contains only the exported floating coefficients
@@ -269,7 +264,7 @@ perceptual quality; it is not an Apple device or performance measurement.
 To reproduce the entire original 11-model sweep after cloning the pinned
 upstream, pass its five DS and six SOFT `.glsl` inputs explicitly to
 `tool/cunny/check_gl.py` (omit the `dp4a/` subfolders). With no arguments
-it checks the shipped subset. The CPU test suite separately checks *simulated*
+it checks the checked-in reference subset. The CPU test suite separately checks *simulated*
 FP16 intermediate storage with FP32 arithmetic. Across the same six SOFT
 models and four test planes (7×5 asymmetric, 17×13 deterministic noise, solid
 black and solid white), the worst float deviation from full FP32 was 0.000390,
@@ -282,7 +277,7 @@ Dart-adapted DS final pass was separately checked against a dense FP32 run of
 the original 2x model **followed by** a 2×2 floating-point area average, on
 all three inputs above. All 15 (5 models × 3 inputs) matched byte-for-byte
 after 8-bit display quantization; the largest unquantized absolute luma
-difference was 2.39e-7. The 2x inputs of all ten bundled profiles (including
+difference was 2.39e-7. The 2x inputs of all ten archived profiles (including
 DS 2x12) likewise matched the reference after display quantization. To check
 the adapted bodies, pass `--native-dir DIR` to `tool/cunny/check_gl.py`;
 `DIR/CuNNy-<model>-DS.glsl` must hold the actual

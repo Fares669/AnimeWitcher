@@ -26,7 +26,7 @@ typedef CunnySurface = ({
 /// Preserve DAR; a 2x model has no reason to allocate more than a 2x target.
 /// Leave rotation/non-square SAR to the standard player rather than warping
 /// the model lattice. Both axes must pass the strict 1.3x predicate for a
-/// regular 2x inference. DS and Hybrid may otherwise restore
+/// regular 2x inference. Hybrid may otherwise restore
 /// the decoded grid and hand it back at source resolution (including downscale
 /// and near-1x viewports). Missing geometry is *never* treated as a 1x request.
 CunnySize? cunnyTarget({

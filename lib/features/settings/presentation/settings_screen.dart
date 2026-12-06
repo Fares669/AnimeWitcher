@@ -589,8 +589,7 @@ class _SettingsSectionView extends ConsumerWidget {
                 .read(playerSettingsProvider.notifier)
                 .setPrefetchNextEpisode(!playerSettings.prefetchNextEpisode),
           ),
-          // One entry for all engines. The playback preference stays separate
-          // from the engine temporarily inspected in the comparison.
+          // Both engines and their shader preview share one settings entry.
           if (Platform.isWindows ||
               Platform.isMacOS ||
               Platform.isLinux ||
@@ -861,6 +860,13 @@ class _SettingsSectionView extends ConsumerWidget {
               Uri.parse('https://t.me/AnimeWitcherUpdates'),
               mode: LaunchMode.externalApplication,
             ),
+          ),
+          SettingsTile(
+            key: const ValueKey('component-licenses-settings'),
+            icon: Icons.description_outlined,
+            title: l10n.componentLicenses,
+            subtitle: 'Anime4K · CuNNy',
+            onTap: () => showComponentLicenses(routeContext),
           ),
           SettingsTile(
             icon: Icons.info_outline_rounded,

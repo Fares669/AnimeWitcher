@@ -149,9 +149,7 @@ class PlayerSettings {
   bool get anime4kEnabled => upscalingEngine == UpscalingEngine.anime4k;
 
   final UpscalingEngine upscalingEngine;
-  final CunnyPreset cunnyDsPreset;
   final CunnyPreset cunnyNvlPreset;
-  final CunnyDsSharpness cunnyDsSharpness;
 
   /// Which Anime4K pipeline to run while it is enabled.
   final Anime4kMode anime4kMode;
@@ -169,9 +167,7 @@ class PlayerSettings {
     this.prefetchNextEpisode = true,
     bool anime4kEnabled = false,
     UpscalingEngine? upscalingEngine,
-    this.cunnyDsPreset = CunnyPreset.ultraPerformance,
     this.cunnyNvlPreset = CunnyPreset.hybridDefault,
-    this.cunnyDsSharpness = CunnyDsSharpness.original,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
     this.anime4kShaderDirectory = '',
@@ -269,9 +265,7 @@ class PlayerSettings {
     bool? prefetchNextEpisode,
     bool? anime4kEnabled,
     UpscalingEngine? upscalingEngine,
-    CunnyPreset? cunnyDsPreset,
     CunnyPreset? cunnyNvlPreset,
-    CunnyDsSharpness? cunnyDsSharpness,
     Anime4kMode? anime4kMode,
     Anime4kQuality? anime4kQuality,
     String? anime4kShaderDirectory,
@@ -339,9 +333,7 @@ class PlayerSettings {
               : anime4kEnabled
               ? UpscalingEngine.anime4k
               : UpscalingEngine.off),
-      cunnyDsPreset: cunnyDsPreset ?? this.cunnyDsPreset,
       cunnyNvlPreset: cunnyNvlPreset ?? this.cunnyNvlPreset,
-      cunnyDsSharpness: cunnyDsSharpness ?? this.cunnyDsSharpness,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
       anime4kShaderDirectory:
@@ -673,18 +665,12 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
         storedEngine,
         legacyAnime4kEnabled: anime4kEnabled,
       ),
-      cunnyDsPreset: CunnyPreset.fromStored(
-        storage.getPlayerSetting<Object>(CunnyPreset.dsStorageKey),
-      ),
       cunnyNvlPreset: CunnyPreset.hybridFromStored(
         engine: storedEngine,
         nvl: storage.getPlayerSetting<Object>(CunnyPreset.nvlStorageKey),
         soft: storedEngine == 'cunny'
             ? storage.getPlayerSetting<Object>(CunnyPreset.storageKey)
             : null,
-      ),
-      cunnyDsSharpness: CunnyDsSharpness.fromStored(
-        storage.getPlayerSetting<Object>(CunnyDsSharpness.storageKey),
       ),
       anime4kMode: anime4kMode,
       anime4kQuality: anime4kQuality,
@@ -879,7 +865,7 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
   /// one active engine; changing it does not erase Anime4K's saved pipeline.
   Future<void> setAnime4kEnabled(bool val) async {
     await _repository.setPlayerSetting('player_anime4k_enabled', val);
-    if (!val && state.requireValue.upscalingEngine.isCunny) {
+    if (!val && state.requireValue.upscalingEngine == UpscalingEngine.hybrid) {
       return;
     }
     await setUpscalingEngine(
@@ -905,19 +891,9 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine));
   }
 
-  Future<void> setCunnyDsPreset(CunnyPreset preset) async {
-    await _repository.setPlayerSetting(CunnyPreset.dsStorageKey, preset.name);
-    state = AsyncData(state.requireValue.copyWith(cunnyDsPreset: preset));
-  }
-
   Future<void> setCunnyNvlPreset(CunnyPreset preset) async {
     await _repository.setPlayerSetting(CunnyPreset.nvlStorageKey, preset.name);
     state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: preset));
-  }
-
-  Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {
-    await _repository.setPlayerSetting(CunnyDsSharpness.storageKey, value.name);
-    state = AsyncData(state.requireValue.copyWith(cunnyDsSharpness: value));
   }
 
   Future<void> setAnime4kMode(Anime4kMode val) async {

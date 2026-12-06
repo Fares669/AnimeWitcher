@@ -55,24 +55,28 @@ void main() {
     expect(dumbMode, greaterThan(apply));
   });
 
-  test('sample preview validates the same GPU shader path', () {
-    final source = File(
-      'lib/features/player/presentation/widgets/anime4k_sample_preview.dart',
-    ).readAsStringSync();
+  test(
+    'sample preview delegates the installed chain to the shared renderer',
+    () {
+      final source = File(
+        'lib/features/player/presentation/widgets/anime4k_sample_preview.dart',
+      ).readAsStringSync();
 
-    expect(source, contains("getProperty('current-vo')"));
-    expect(source, contains("getProperty('gpu-dumb-mode')"));
-    expect(source, contains('anime4kGpuRendererSupportsShaders'));
-  });
+      expect(source, contains('upscalingPreviewRendererProvider'));
+      expect(source, contains('installedAnime4kPipeline: installed'));
+      expect(source, isNot(contains('Player(')));
+    },
+  );
 
-  test('sample preview checks dumb mode after loading the shader chain', () {
-    final source = File(
-      'lib/features/player/presentation/widgets/anime4k_sample_preview.dart',
-    ).readAsStringSync();
+  test('offscreen preview requires a proven shader frame for readback', () {
+    final source = File('lib/features/player/data/upscaling_preview_mpv.dart')
+        .readAsStringSync();
 
-    final apply = source.indexOf("setProperty('glsl-shaders', pipeline.value)");
-    final dumbMode = source.indexOf("getProperty('gpu-dumb-mode')");
+    final apply = source.indexOf("'glsl-shaders': shaders");
+    final verify = source.indexOf('if (renderedReadyFrame && proven())');
+    final readback = source.indexOf('egl.pixels(width, height, arena)', verify);
     expect(apply, greaterThanOrEqualTo(0));
-    expect(dumbMode, greaterThan(apply));
+    expect(verify, greaterThan(apply));
+    expect(readback, greaterThan(verify));
   });
 }

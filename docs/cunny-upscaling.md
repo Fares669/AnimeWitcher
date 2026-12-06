@@ -7,28 +7,22 @@ descendant of this commit. This is the optimized Anime4K baseline, not
 
 ## Scope and compatibility
 
-Off, Anime4K, Hybrid, and CuNNy DS are the selectable options. Hybrid is
-one opt-in pipeline: Anime4K Restore CNN S restores at source resolution,
-then CuNNy2 NVL runs only when both output axes exceed the 1.3× gate. In
-particular, native 1080p uses Restore S alone. The quality setting changes
-only the NVL stage. Saved CuNNy2 and SOFT selections migrate to Hybrid;
-Off, Anime4K and DS stay unchanged. No standalone CuNNy2 or SOFT option is
-shown. Unsupported rendering falls back to unenhanced playback.
+The two enhancement engines are **Anime4K** and **Hybrid**; **Off** uses
+standard playback. Hybrid applies Anime4K Restore CNN S at source resolution,
+then uses the selected CuNNy2 NVL checkpoint **only** when the fitted video
+rectangle exceeds 1.3× on both axes. At or below that threshold it runs Restore S
+alone, without resolving NVL weights or allocating a 2× output. The fitted
+rectangle is measured in physical pixels, not the size of the whole window.
 
-Upstream CuNNy models infer a **2× luma** grid. A request such as
-720p→1080p is not a native 1.5× inference: the renderer must resample the
-enhanced grid to the presentation size. Do not apply a second model pass to
-reach a target greater than 2×. Assess visible dimensions using the fitted
-video rectangle in physical pixels, not the entire Flutter window or
-letterbox. DS uses normal 2× inference when it passes the same gate. Otherwise, DS reconstructs the denoised/sharpened luma at the source
-resolution; it averages the four 2× output phases within the last kernel
-rather than allocating a 4K intermediate for a 1080p input. Chroma remains
-at the original sampling on the native-resolution mpv route and is
-reconstructed at the native output size on Apple. The existing display
-scaler still handles presentation; no video file is modified.
-An intermediate at two times the source width **and** height has four
-times its pixel count; running DS at source size avoids that output
-allocation, but still does neural inference and can use more power than Off.
+A 720p→1080p Hybrid enlargement, for example, uses a 2× neural reconstruction
+followed by fitting to the actual presentation size. Do not run a second
+model to reach a larger target. Original media files are never changed.
+
+Saved CuNNy2 or SOFT selections retain their existing migration to Hybrid and
+their compatible preset. A retired CuNNy DS selection opens **Off**, without
+silently switching the viewer to a different enhancement. DS/SOFT reference
+shaders and Metal packs remain in the source checkout for offline numerical
+verification; none of those weights ship with the application.
 
 - **Apple:** the existing native access point receives an MPV-produced
   BGRA IOSurface rather than a pre-conversion YUV luma plane. The CuNNy
@@ -92,29 +86,16 @@ a release or a certification of a storefront's terms.
 
 ## Implemented presets and backend gates
 
-| Preset | Hybrid stage 2: CuNNy2 NVL | CuNNy DS |
-| --- | --- | --- |
-| Ultra Performance | veryfast | faster |
-| Performance | faster | fast |
-| Balanced | fast | 2×12 |
-| Quality | 4×12 | 4×12 |
-| Ultra Quality | 4×16 | 4×16 |
+| Preset | Hybrid stage 2 (CuNNy2 NVL) |
+| --- | --- |
+| Ultra Performance | veryfast |
+| Performance | faster |
+| Balanced | fast |
+| Quality | 4×12 |
+| Ultra Quality | 4×16 |
 
-The upstream project does not publish a veryfast DS model. DS faster and
-fast use the original unbounded ReLU; the other shipped DS
-profiles retain their upstream clipped activations. The Apple route
-admits the chosen model only after a reference check. It reconstructs
-SDR luma/chroma from the BGRA renderer surface; the real-device parity and
-sustained playback check remain required.
-
-DS offers five independent sharpness levels: Off applies no extra
-filter; Light, Medium, Strong and Very Strong add bounded detail to the
-reconstructed luma. The filter uses the axial neighbor average, limits the correction
-and local overshoot, and leaves chroma unchanged. No level changes the
-model weights or decides whether video is upscaled. Extra sharpening is
-opt-in, persists separately from the DS model preset, and is never applied
-to Hybrid or Anime4K. On an unsupported output the existing renderer fallback
-still applies.
+The Apple route admits the model only after a numerical reference check.
+Real-device color parity and sustained playback still require device tests.
 
 On Apple Metal, Hybrid submits the four source-size Restore kernels and
 NVL in one command buffer. Restore reuses the inference scratch arrays and
@@ -131,12 +112,12 @@ output matched standalone Restore S byte for byte and differed from Off.
 These results verify scheduling and output, not native GPU efficiency,
 battery or long-running phone playback.
 
-The unified settings comparison opens on demand and uses one bundled anime
-still rather than packaging a pre-rendered result for each engine and preset.
-Choose the same playback options, including DS sharpness, to render a pair
-independently of live playback. The divider only reveals the two already
-computed images. See the [on-demand comparison notes](cunny/benchmarks/preview.md)
-for eligibility, caching and package contents. Live status is separate.
+The unified shader preview opens on demand under the active engine. It
+runs the existing anime still with that engine’s settings, independently of
+playback. It does not expose a second engine selector or package a pre-rendered
+image per preset. Dragging the divider clips two already prepared views of
+the same input without running inference again. See the [preview notes](cunny/benchmarks/preview.md).
+Third-party notices remain bundled independently of the enhancement dialog.
 
 The current media_kit Windows/Linux backends use libmpv's OpenGL render
 context (or a software fallback), not gpu-next/Vulkan. The real classic

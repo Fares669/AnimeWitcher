@@ -7,6 +7,7 @@ import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_sample_preview.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
+import 'package:animewitcher/features/settings/presentation/widgets/upscaling_dialog.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
@@ -152,7 +153,7 @@ Uint8List _view(ByteData bytes) => bytes.buffer.asUint8List(
 );
 
 Finder get _preview => find.byType(Anime4kSamplePreview);
-Finder get _dialog => find.byType(AlertDialog);
+Finder get _dialog => find.byType(UpscalingSettingsDialog);
 Finder get _tile => find.byWidgetPredicate(
   (widget) => widget is SettingsTile && widget.key == const ValueKey('video-upscaling-settings'),
   description: 'the actual Anime4K Settings tile',
@@ -347,12 +348,12 @@ Future<void> _openByTitle(WidgetTester tester) async {
   await tester.tap(title);
   await tester.pumpAndSettle();
   final engine = find.byKey(const ValueKey('upscaling-engine-anime4k'));
-  if (!tester.widget<ChoiceChip>(engine).selected) {
+  if (tester.widget<Semantics>(engine).properties.selected != true) {
     await tester.ensureVisible(engine);
     await tester.tap(engine);
     await tester.pumpAndSettle();
   }
-  final previewLocal = find.byKey(const ValueKey('preview-local-anime4k'));
+  final previewLocal = find.byKey(const ValueKey('open-shader-preview'));
   await tester.ensureVisible(previewLocal);
   await tester.pumpAndSettle();
   await tester.tap(previewLocal);

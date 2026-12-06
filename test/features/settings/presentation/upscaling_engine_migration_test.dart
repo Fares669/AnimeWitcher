@@ -1,5 +1,4 @@
 import 'package:animewitcher/core/storage/storage_service.dart';
-import 'package:animewitcher/features/player/data/cunny_model_profiles.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,28 +19,42 @@ class _Storage extends MemoryStorageService {
 
 void main() {
   test(
-    'legacy opt-in CuNNy choices resolve to Hybrid; DS still resolves to DS',
-    () {
-      for (final name in ['cunny', 'cunny2', 'hybrid']) {
-        expect(
-          UpscalingEngine.fromStored(name, legacyAnime4kEnabled: true),
-          UpscalingEngine.hybrid,
+    'the retired DS engine stays off regardless of the older Anime4K flag',
+    () async {
+      for (final legacyAnime4kEnabled in [false, true]) {
+        final storage = _Storage()
+          ..settings.addAll({
+            UpscalingEngine.storageKey: 'cunnyDs',
+            'player_anime4k_enabled': legacyAnime4kEnabled,
+            'player_anime4k_mode': 'b',
+            'player_anime4k_quality': 'l',
+            'player_cunny_ds_preset': 'quality',
+            'player_cunny_ds_sharpness': 'strong',
+            CunnyPreset.nvlStorageKey: 'balanced',
+          });
+        final before = Map.of(storage.settings);
+        ProviderContainer open() => ProviderContainer(
+          overrides: [storageServiceProvider.overrideWithValue(storage)],
         );
+        final first = open();
+        final restored = await first.read(playerSettingsProvider.future);
+        expect(restored.upscalingEngine, UpscalingEngine.off);
+        expect(restored.anime4kEnabled, isFalse);
+        expect(restored.anime4kMode.name, 'b');
+        expect(restored.anime4kQuality.name, 'l');
+        expect(restored.cunnyNvlPreset, CunnyPreset.balanced);
+        expect(storage.settings, before, reason: 'startup is read-only');
+        await first
+            .read(playerSettingsProvider.notifier)
+            .setUpscalingEngine(UpscalingEngine.hybrid);
+        first.dispose();
+        final second = open();
+        final selected = await second.read(playerSettingsProvider.future);
+        expect(selected.upscalingEngine, UpscalingEngine.hybrid);
+        expect(selected.cunnyNvlPreset, CunnyPreset.balanced);
+        expect(storage.settings['player_cunny_ds_sharpness'], 'strong');
+        second.dispose();
       }
-      expect(
-        UpscalingEngine.fromStored('cunnyDs', legacyAnime4kEnabled: true),
-        UpscalingEngine.cunnyDs,
-      );
-      expect(
-        CunnyPreset.values.map((preset) => cunnyModelStem(preset, ds: true)),
-        [
-          'CuNNy-faster-DS',
-          'CuNNy-fast-DS',
-          'CuNNy-2x12-DS',
-          'CuNNy-4x12-DS',
-          'CuNNy-4x16-DS',
-        ],
-      );
     },
   );
 
@@ -59,8 +72,6 @@ void main() {
           UpscalingEngine.storageKey: oldEngine,
           if (nvl != null) CunnyPreset.nvlStorageKey: nvl,
           if (soft != null) CunnyPreset.storageKey: soft,
-          CunnyPreset.dsStorageKey: 'performance',
-          CunnyDsSharpness.storageKey: 'strong',
         });
       final original = Map.of(storage.settings);
       ProviderContainer open() => ProviderContainer(
@@ -83,41 +94,7 @@ void main() {
       final restarted = await second.read(playerSettingsProvider.future);
       expect(restarted.upscalingEngine, UpscalingEngine.off);
       expect(restarted.cunnyNvlPreset, expected);
-      expect(restarted.cunnyDsPreset, CunnyPreset.performance);
-      expect(restarted.cunnyDsSharpness, CunnyDsSharpness.strong);
       second.dispose();
     }
-  });
-
-  test('DS and Hybrid qualities persist independently; disabling old Anime4K does not stop DS', () async {
-    final storage = _Storage()
-      ..settings[CunnyPreset.nvlStorageKey] = CunnyPreset.quality.name;
-    ProviderContainer open() => ProviderContainer(
-      overrides: [storageServiceProvider.overrideWithValue(storage)],
-    );
-
-    final first = open();
-    final initial = await first.read(playerSettingsProvider.future);
-    expect(initial.cunnyDsPreset, CunnyPreset.ultraPerformance);
-    expect(initial.cunnyDsSharpness, CunnyDsSharpness.original);
-    final set = first.read(playerSettingsProvider.notifier);
-    await set.setUpscalingEngine(UpscalingEngine.cunnyDs);
-    await set.setCunnyDsPreset(CunnyPreset.balanced);
-    await set.setCunnyDsSharpness(CunnyDsSharpness.medium);
-    await set.setAnime4kEnabled(false);
-    expect(
-      first.read(playerSettingsProvider).requireValue.upscalingEngine,
-      UpscalingEngine.cunnyDs,
-    );
-    first.dispose();
-
-    final second = open();
-    final restored = await second.read(playerSettingsProvider.future);
-    expect(restored.upscalingEngine, UpscalingEngine.cunnyDs);
-    expect(restored.cunnyNvlPreset, CunnyPreset.quality);
-    expect(restored.cunnyDsPreset, CunnyPreset.balanced);
-    expect(restored.cunnyDsSharpness, CunnyDsSharpness.medium);
-    expect(restored.anime4kEnabled, isFalse);
-    second.dispose();
   });
 }

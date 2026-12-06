@@ -8,6 +8,7 @@ import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:animewitcher/features/player/data/upscaling_runtime.dart';
+import 'package:animewitcher/features/player/presentation/widgets/anime4k_sample_preview.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
@@ -21,7 +22,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
-import '../../../support/widget_completion.dart';
 
 class _Storage extends MemoryStorageService {
   final writes = <String>[];
@@ -111,6 +111,23 @@ Future<void> _pump(
   );
   await tester.pumpAndSettle();
 }
+
+Finder _key(String key) => find.byKey(ValueKey(key));
+
+Future<void> _tap(WidgetTester tester, Finder choice) async {
+  await tester.ensureVisible(choice);
+  await tester.pumpAndSettle();
+  expect(choice.hitTestable(), findsOneWidget);
+  await tester.tap(choice);
+  await tester.pumpAndSettle();
+}
+
+bool _selected(WidgetTester tester, UpscalingEngine engine) =>
+    tester
+        .widget<Semantics>(_key('upscaling-engine-${engine.name}'))
+        .properties
+        .selected ==
+    true;
 
 void main() {
   test(
@@ -237,16 +254,13 @@ void main() {
       await tester.tap(title);
       await tester.pumpAndSettle();
       expect(find.byType(UpscalingSettingsDialog), findsOneWidget);
-      expect(find.byType(UpscalingComparisonDialog), findsNothing);
+      expect(_key('open-cunny-comparison'), findsNothing);
       expect(find.byKey(const ValueKey('cunny-preset-balanced')), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('upscaling-engine-hybrid')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('cunny-preset-balanced')));
-      await tester.pumpAndSettle();
+      await _tap(tester, _key('upscaling-engine-hybrid'));
+      await _tap(tester, _key('cunny-preset-balanced'));
       expect(storage.settings[UpscalingEngine.storageKey], 'hybrid');
       expect(storage.settings[CunnyPreset.nvlStorageKey], 'balanced');
-      await tester.tap(find.byKey(const ValueKey('upscaling-engine-off')));
-      await tester.pumpAndSettle();
+      await _tap(tester, _key('upscaling-engine-off'));
       expect(storage.settings[UpscalingEngine.storageKey], 'off');
       expect(storage.settings['player_anime4k_mode'], 'b');
       expect(storage.settings['player_anime4k_enabled'], isFalse);
@@ -286,229 +300,116 @@ void main() {
       );
       await tester.tap(find.text('تكبير الفيديو'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('upscaling-engine-hybrid')));
-      await tester.pumpAndSettle();
+      await _tap(tester, _key('upscaling-engine-hybrid'));
       expect(
-        tester
-            .widget<ChoiceChip>(
-              find.byKey(const ValueKey('upscaling-engine-off')),
-            )
-            .selected,
-        isTrue,
+        tester.widget<Switch>(_key('upscaling-engine-off')).value,
+        isFalse,
       );
+      expect(_selected(tester, UpscalingEngine.hybrid), isFalse);
       expect(find.text('تعذّر حفظ الإعداد. حاول مرة أخرى.'), findsOneWidget);
       expect(storage.writes, isEmpty);
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets(
-    'separate DS and Hybrid settings remember their presets; preview is local',
-    (tester) async {
-      final storage = _Storage();
-      await _pump(
-        tester,
-        storage,
-        const Scaffold(body: UpscalingSettingsDialog()),
-      );
-      Future<void> tapKey(String key) async {
-        final choice = find.byKey(ValueKey(key));
-        await tester.ensureVisible(choice);
-        await tester.tap(choice);
-        await tester.pumpAndSettle();
-      }
+  for (final viewport in [
+    const Size(320, 568), // Small phone, Arabic controls must wrap.
+    const Size(844, 390), // Player settings in landscape.
+    const Size(1024, 768),
+  ]) {
+    testWidgets(
+      'one expandable shader preview serves both engines in RTL at $viewport',
+      (tester) async {
+        await tester.binding.setSurfaceSize(viewport);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final storage = _Storage()
+          ..settings.addAll({
+            UpscalingEngine.storageKey: 'cunnyDs',
+            'player_anime4k_mode': 'b',
+            'player_anime4k_quality': 's',
+            CunnyPreset.nvlStorageKey: 'balanced',
+          });
+        await _pump(
+          tester,
+          storage,
+          const Scaffold(body: UpscalingSettingsDialog()),
+        );
+        final preview = find.byType(Anime4kSamplePreview);
+        final trigger = _key('open-shader-preview');
+        final off = _key('upscaling-engine-off');
+        expect(Directionality.of(tester.element(off)), TextDirection.rtl);
+        expect(tester.widget<Switch>(off).value, isFalse);
+        expect(preview, findsNothing);
+        expect(_key('upscaling-engine-cunnyDs'), findsNothing);
+        expect(_key('open-cunny-comparison'), findsNothing);
+        expect(_key('open-cunny-license'), findsNothing);
+        expect(_key('component-licenses-settings'), findsNothing);
+        expect(_key('component-licenses-dialog'), findsNothing);
+        expect(find.text('CuNNy DS'), findsNothing);
+        expect(find.text('مقارنة الصورة'), findsNothing);
+        expect(find.textContaining('التراخيص'), findsNothing);
+        expect(storage.writes, isEmpty);
 
-      await tapKey('upscaling-engine-hybrid');
-      await tapKey('cunny-preset-balanced');
-      await tapKey('upscaling-engine-cunnyDs');
-      await tapKey('cunny-preset-quality');
-      expect(find.text('CuNNy-4x12-DS'), findsOneWidget);
-      expect(storage.settings[UpscalingEngine.storageKey], 'cunnyDs');
-      expect(storage.settings[CunnyPreset.nvlStorageKey], 'balanced');
-      expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
-      final writes = List<String>.of(storage.writes);
-      await tapKey('open-cunny-comparison');
-      await tapKey('preview-engine-anime4k');
-      expect(storage.writes, writes);
-      expect(storage.settings[UpscalingEngine.storageKey], 'cunnyDs');
-      await tapKey('upscaling-engine-hybrid');
-      expect(
-        find.text('Anime4K Restore CNN S → CuNNy2 fast NVL'),
-        findsOneWidget,
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'DS sharpness is independent of the model, preview, and other engines',
-    (tester) async {
-      final storage = _Storage()
-        ..settings[UpscalingEngine.storageKey] = 'cunnyDs'
-        ..settings[CunnyPreset.dsStorageKey] = 'quality';
-      await _pump(
-        tester,
-        storage,
-        const Scaffold(body: UpscalingSettingsDialog()),
-      );
-      Finder strength(CunnyDsSharpness option) =>
-          find.byKey(ValueKey('cunny-ds-sharpness-${option.name}'));
-      Finder engine(UpscalingEngine option) =>
-          find.byKey(ValueKey('upscaling-engine-${option.name}'));
-      Future<void> tap(Finder choice) async {
-        await tester.ensureVisible(choice);
-        await tester.pump();
-        await tester.tap(choice);
-        await tester.pumpAndSettle();
-      }
-
-      final original = strength(CunnyDsSharpness.original);
-      final veryStrong = strength(CunnyDsSharpness.veryStrong);
-      expect(find.text('قوة الحدة'), findsOneWidget);
-      expect(tester.widget<ChoiceChip>(original).selected, isTrue);
-      expect(storage.writes, isEmpty);
-      for (final (option, label) in const [
-        (CunnyDsSharpness.original, 'بدون'),
-        (CunnyDsSharpness.light, 'خفيفة'),
-        (CunnyDsSharpness.medium, 'متوسطة'),
-        (CunnyDsSharpness.strong, 'قوية'),
-        (CunnyDsSharpness.veryStrong, 'قوية جدًا'),
-      ]) {
-        final choice = strength(option);
-        expect((tester.widget<ChoiceChip>(choice).label as Text).data, label);
-        if (option == CunnyDsSharpness.original) continue;
-        await tap(choice);
-        expect(storage.settings[CunnyDsSharpness.storageKey], option.name);
-        expect(tester.widget<ChoiceChip>(choice).selected, isTrue);
-      }
-      expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
-      expect(storage.writes, List.filled(4, CunnyDsSharpness.storageKey));
-
-      final writes = List<String>.of(storage.writes);
-      expect(find.byType(UpscalingComparisonDialog), findsNothing);
-      await tap(find.byKey(const ValueKey('open-cunny-comparison')));
-      final previewVeryStrong = find.byKey(
-        const ValueKey('preview-sharpness-veryStrong'),
-      );
-      final previewStrong = find.byKey(
-        const ValueKey('preview-sharpness-strong'),
-      );
-      expect(tester.widget<ChoiceChip>(previewVeryStrong).selected, isTrue);
-      await tap(previewStrong);
-      expect(tester.widget<ChoiceChip>(previewStrong).selected, isTrue);
-      expect(tester.widget<ChoiceChip>(veryStrong).selected, isTrue);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'veryStrong');
-      await tap(find.byKey(const ValueKey('preview-engine-hybrid')));
-      expect(previewStrong, findsNothing);
-      expect(storage.writes, writes);
-      await tap(engine(UpscalingEngine.hybrid));
-      expect(find.text('قوة الحدة'), findsNothing);
-      expect(veryStrong, findsNothing);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'veryStrong');
-      await tap(engine(UpscalingEngine.cunnyDs));
-      expect(tester.widget<ChoiceChip>(veryStrong).selected, isTrue);
-
-      storage.failWrites = true;
-      await tap(original);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'veryStrong');
-      expect(tester.widget<ChoiceChip>(veryStrong).selected, isTrue);
-      final error = find.text('تعذّر حفظ الإعداد. حاول مرة أخرى.');
-      expect(error, findsOneWidget);
-      await tester.ensureVisible(error);
-      await tester.pumpAndSettle();
-      storage.failWrites = false;
-      await tap(original);
-      expect(error, findsNothing);
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'original');
-      expect(storage.settings[UpscalingEngine.storageKey], 'cunnyDs');
-      expect(tester.widget<ChoiceChip>(original).selected, isTrue);
-      expect(tester.takeException(), isNull);
-    },
-  );
+        await _tap(tester, _key('upscaling-engine-anime4k'));
+        expect(_selected(tester, UpscalingEngine.anime4k), isTrue);
+        expect(_selected(tester, UpscalingEngine.hybrid), isFalse);
+        expect(trigger, findsOneWidget);
+        expect(
+          preview,
+          findsNothing,
+          reason: 'Opening settings alone must not render',
+        );
+        final initialWrites = List.of(storage.writes);
+        await _tap(tester, trigger);
+        Anime4kSamplePreview activePreview() => tester.widget(preview);
+        expect(activePreview().engine, UpscalingEngine.anime4k);
+        expect(activePreview().mode, Anime4kMode.b);
+        expect(activePreview().quality, Anime4kQuality.s);
+        expect(storage.writes, initialWrites);
+        await _tap(tester, _key('anime4k-mode-a'));
+        expect(activePreview().mode, Anime4kMode.a);
+        await _tap(tester, _key('upscaling-engine-hybrid'));
+        expect(_selected(tester, UpscalingEngine.hybrid), isTrue);
+        expect(_selected(tester, UpscalingEngine.anime4k), isFalse);
+        expect(preview, findsOneWidget);
+        expect(trigger, findsOneWidget);
+        expect(activePreview().engine, UpscalingEngine.hybrid);
+        expect(activePreview().nvlPreset, CunnyPreset.balanced);
+        for (final preset in CunnyPreset.values) {
+          expect(_key('cunny-preset-${preset.name}'), findsOneWidget);
+        }
+        await _tap(tester, _key('cunny-preset-quality'));
+        expect(storage.settings[CunnyPreset.nvlStorageKey], 'quality');
+        expect(activePreview().nvlPreset, CunnyPreset.quality);
+        expect(_key('cunny-ds-sharpness-strong'), findsNothing);
+        expect(_key('open-cunny-license'), findsNothing);
+        expect(_key('component-licenses-settings'), findsNothing);
+        expect(_key('component-licenses-dialog'), findsNothing);
+        expect(_key('open-cunny-comparison'), findsNothing);
+        await _tap(tester, trigger);
+        expect(preview, findsNothing);
+        await _tap(tester, trigger);
+        expect(activePreview().engine, UpscalingEngine.hybrid);
+        await _tap(tester, off);
+        expect(tester.widget<Switch>(off).value, isFalse);
+        expect(preview, findsNothing);
+        expect(storage.settings[UpscalingEngine.storageKey], 'off');
+        expect(storage.settings['player_anime4k_mode'], 'a');
+        expect(storage.settings[CunnyPreset.nvlStorageKey], 'quality');
+        await _tap(tester, off);
+        expect(_selected(tester, UpscalingEngine.hybrid), isTrue);
+        expect(storage.settings[UpscalingEngine.storageKey], 'hybrid');
+        expect(
+          preview,
+          findsNothing,
+          reason: 'resuming a session must not restart its preview',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
-    'Hybrid is the only NVL choice and exposes five grades; DS stays independent',
-    (tester) async {
-      final storage = _Storage()
-        ..settings[UpscalingEngine.storageKey] = 'cunnyDs'
-        ..settings[CunnyPreset.dsStorageKey] = 'quality'
-        ..settings[CunnyDsSharpness.storageKey] = 'strong'
-        ..settings[CunnyPreset.storageKey] = 'balanced';
-      await _pump(
-        tester,
-        storage,
-        const Scaffold(body: UpscalingSettingsDialog()),
-      );
-      Finder byKey(String key) => find.byKey(ValueKey(key));
-      bool selected(String key) =>
-          tester.widget<ChoiceChip>(byKey(key)).selected;
-      Future<void> tap(String key) async {
-        final target = byKey(key);
-        await tester.ensureVisible(target);
-        await tester.pump();
-        await tester.tap(target);
-        await tester.pumpAndSettle();
-      }
-
-      expect(byKey('upscaling-engine-cunny'), findsNothing);
-      expect(byKey('upscaling-engine-cunny2'), findsNothing);
-      await tap('upscaling-engine-hybrid');
-      expect(storage.settings[UpscalingEngine.storageKey], 'hybrid');
-      expect(
-        find.text('Anime4K Restore CNN S → CuNNy2 veryfast NVL'),
-        findsOneWidget,
-      );
-      for (final preset in CunnyPreset.values) {
-        expect(byKey('cunny-preset-${preset.name}'), findsOneWidget);
-      }
-      expect(selected('cunny-preset-ultraPerformance'), isTrue);
-      expect(byKey('cunny-ds-sharpness-strong'), findsNothing);
-      expect(find.byType(UpscalingComparisonDialog), findsNothing);
-
-      await tap('cunny-preset-quality');
-      expect(
-        find.text('Anime4K Restore CNN S → CuNNy2 4×12 NVL'),
-        findsOneWidget,
-      );
-      expect(selected('cunny-preset-quality'), isTrue);
-      const nvlKey = CunnyPreset.nvlStorageKey;
-      expect(storage.writes.last, nvlKey);
-      expect(storage.settings[nvlKey], 'quality');
-
-      await tap('open-cunny-comparison');
-      expect(selected('preview-engine-hybrid'), isTrue);
-      expect(selected('preview-preset-quality'), isTrue);
-      expect(byKey('preview-1x'), findsOneWidget);
-      expect(byKey('preview-engine-cunny'), findsNothing);
-      expect(byKey('preview-engine-cunny2'), findsNothing);
-      expect(byKey('preview-sharpness-strong'), findsNothing);
-      final beforePreview = List<String>.of(storage.writes);
-      await tap('preview-preset-balanced');
-      expect(selected('preview-preset-balanced'), isTrue);
-      expect(selected('cunny-preset-quality'), isTrue);
-      await tap('preview-engine-cunnyDs');
-      expect(storage.writes, beforePreview);
-
-      await tap('upscaling-engine-cunnyDs');
-      expect(selected('cunny-preset-quality'), isTrue);
-      expect(selected('cunny-ds-sharpness-strong'), isTrue);
-      await tap('upscaling-engine-hybrid');
-      expect(selected('cunny-preset-quality'), isTrue);
-      expect(byKey('cunny-ds-sharpness-strong'), findsNothing);
-      expect(storage.settings[CunnyPreset.dsStorageKey], 'quality');
-      expect(storage.settings[CunnyDsSharpness.storageKey], 'strong');
-      expect(storage.settings[CunnyPreset.storageKey], 'balanced');
-      expect(storage.settings[nvlKey], 'quality');
-
-      final restarted = _container(storage);
-      final loaded = await restarted.read(playerSettingsProvider.future);
-      restarted.dispose();
-      expect(loaded.cunnyNvlPreset, CunnyPreset.quality);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'Anime4K redownload refreshes the comparison for an unchanged path',
+    'Anime4K redownload refreshes the shared shader preview for an unchanged path',
     (tester) async {
       var reapplied = 0;
       final storage = _Storage()
@@ -533,33 +434,33 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await tap(find.byKey(const ValueKey('open-cunny-comparison')));
-      UpscalingComparisonDialog preview() =>
-          tester.widget(find.byType(UpscalingComparisonDialog));
-      expect(preview().anime4kShaderDirectory, '/fixture/custom');
-      expect(preview().anime4kShaderRevision, 0);
+      await tap(_key('open-shader-preview'));
+      Anime4kSamplePreview preview() =>
+          tester.widget(find.byType(Anime4kSamplePreview));
+      expect(preview().shaderDirectory, '/fixture/custom');
+      expect(preview().shaderRevision, 0);
       final download = find.text('إعادة التنزيل');
       await tap(download);
-      expect(preview().anime4kShaderDirectory, '/fixture/installed');
-      expect(preview().anime4kShaderRevision, 0);
+      expect(preview().shaderDirectory, '/fixture/installed');
+      expect(preview().shaderRevision, 0);
       expect(
         reapplied,
         0,
         reason: 'The changed path already notifies playback.',
       );
       await tap(download);
-      expect(preview().anime4kShaderDirectory, '/fixture/installed');
-      expect(preview().anime4kShaderRevision, 1);
+      expect(preview().shaderDirectory, '/fixture/installed');
+      expect(preview().shaderRevision, 1);
       expect(reapplied, 1);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets('Picture panel offers quality controls for every CuNNy family', (
-    tester,
-  ) async {
-    final storage = _Storage();
-    for (final label in ['CuNNy DS', 'هجين (Hybrid)']) {
+  testWidgets(
+    'Picture panel offers Hybrid grades without the retired DS controls',
+    (tester) async {
+      final storage = _Storage();
+      const label = 'هجين (Hybrid)';
       final changes = <CunnyPreset?>[];
       await _pump(
         tester,
@@ -591,12 +492,13 @@ void main() {
       await tester.tap(find.text('إيقاف'));
       expect(changes, [CunnyPreset.ultraQuality, null]);
       expect(find.text('A + A'), findsNothing);
+      expect(find.text('قوة الحدة'), findsNothing);
       expect(tester.takeException(), isNull);
-    }
-  });
+    },
+  );
 
   testWidgets(
-    'actual backend status is distinct from the requested preference and model attribution is offline',
+    'Hybrid playback status and native-size preview are distinct from the saved engine',
     (tester) async {
       final status = ValueNotifier(CunnyPlaybackStatus.checking);
       addTearDown(status.dispose);
@@ -627,78 +529,14 @@ void main() {
       status.value = CunnyPlaybackStatus.activeNativeSize;
       await tester.pump();
       expect(find.textContaining('لا حاجة إلى تكبير CuNNy2'), findsOneWidget);
-      final hybridCompare = find.byKey(const ValueKey('open-cunny-comparison'));
-      await tester.ensureVisible(hybridCompare);
-      await tester.tap(hybridCompare);
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<UpscalingComparisonDialog>(
-              find.byType(UpscalingComparisonDialog),
-            )
-            .initialNativeSize,
-        isTrue,
+      final trigger = _key('open-shader-preview');
+      await _tap(tester, trigger);
+      final preview = tester.widget<Anime4kSamplePreview>(
+        find.byType(Anime4kSamplePreview),
       );
-      await tester.ensureVisible(hybridCompare);
-      await tester.tap(hybridCompare);
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<ChoiceChip>(
-              find.byKey(const ValueKey('upscaling-engine-hybrid')),
-            )
-            .selected,
-        isTrue,
-      );
-      final selectDs = find.byKey(const ValueKey('upscaling-engine-cunnyDs'));
-      await tester.ensureVisible(selectDs);
-      await tester.tap(selectDs);
-      await tester.pumpAndSettle();
-      status.value = CunnyPlaybackStatus.activeNativeSize;
-      await tester.pump();
-      expect(
-        find.text('CuNNy DS نشط بالدقة الأصلية، دون تكبير.'),
-        findsOneWidget,
-      );
-      final preview = find.byType(UpscalingComparisonDialog);
-      expect(preview, findsNothing);
-      final compare = find.byKey(const ValueKey('open-cunny-comparison'));
-      await tester.ensureVisible(compare);
-      await tester.pump();
-      await tester.tap(compare);
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<UpscalingComparisonDialog>(preview).initialNativeSize,
-        isTrue,
-      );
-      await tester.ensureVisible(compare);
-      await tester.pump();
-      await tester.tap(compare);
-      await tester.pumpAndSettle();
-      final hybrid = find.byKey(const ValueKey('upscaling-engine-hybrid'));
-      await tester.ensureVisible(hybrid);
-      await tester.tap(hybrid);
-      await tester.pumpAndSettle();
-      final license = find.byKey(const ValueKey('open-cunny-license'));
-      await tester.ensureVisible(license);
-      await tester.tap(license);
-      await tester.pumpAndSettle();
-      final body = find.byType(SelectableText);
-      await pumpUntil(
-        tester,
-        () => body.evaluate().length == 1,
-        'bundled license and notice',
-      );
-      final text = tester.widget<SelectableText>(body).data!;
-      expect(text, contains('MIT License'));
-      expect(text, contains('Copyright (c) 2019-2021 bloc97'));
-      expect(text, contains('Copyright (c) 2024 funnyplanter'));
-      expect(text, contains('GNU LESSER GENERAL PUBLIC LICENSE'));
-      expect(text, contains('GNU GENERAL PUBLIC LICENSE'));
-      expect(storage.writes, [
-        UpscalingEngine.storageKey,
-        UpscalingEngine.storageKey,
-      ]);
+      expect(preview.engine, UpscalingEngine.hybrid);
+      expect(preview.nativeSize, isTrue);
+      expect(storage.writes, isEmpty);
       expect(tester.takeException(), isNull);
     },
   );

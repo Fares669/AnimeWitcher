@@ -32,8 +32,6 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.onSpeed,
     this.cunnyPreset,
     this.onCunnyPreset,
-    this.cunnyDsSharpness,
-    this.onCunnyDsSharpness,
     this.upscalingLabel,
     this.onOpenUpscaling,
     this.qualityLabel,
@@ -41,13 +39,9 @@ class PlayerSettingsPanel extends StatefulWidget {
   });
 
   /// Null hides this row; selecting null from a visible row disables
-  /// processing without overwriting either family's saved preset.
+  /// Hybrid without overwriting its saved preset.
   final CunnyPreset? cunnyPreset;
   final ValueChanged<CunnyPreset?>? onCunnyPreset;
-
-  /// Only DS has extra sharpening; null hides the setting for other engines.
-  final CunnyDsSharpness? cunnyDsSharpness;
-  final ValueChanged<CunnyDsSharpness>? onCunnyDsSharpness;
 
   final String? upscalingLabel;
   final VoidCallback? onOpenUpscaling;
@@ -211,8 +205,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         widget.showResize ||
         widget.qualityLabel != null ||
         widget.onOpenUpscaling != null ||
-        widget.cunnyPreset != null ||
-        widget.cunnyDsSharpness != null)
+        widget.cunnyPreset != null)
       _Tab.picture,
     if (widget.showSpeed) _Tab.speed,
   ];
@@ -328,28 +321,6 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                             onSelected: (option) {
                               if (option != preset) {
                                 widget.onCunnyPreset?.call(option);
-                              }
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (widget.cunnyDsSharpness case final sharpness?) ...[
-                          Semantics(
-                            header: true,
-                            child: _RowLabel(
-                              AppLocalizations.of(context)!.cunnyDsSharpness,
-                            ),
-                          ),
-                          _Chips<CunnyDsSharpness>(
-                            values: CunnyDsSharpness.values,
-                            selected: sharpness,
-                            label: (option) =>
-                                option.label(AppLocalizations.of(context)!),
-                            accent: accent,
-                            exposeSelection: true,
-                            onSelected: (option) {
-                              if (option != sharpness) {
-                                widget.onCunnyDsSharpness?.call(option);
                               }
                             },
                           ),

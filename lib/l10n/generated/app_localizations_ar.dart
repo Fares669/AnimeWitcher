@@ -1293,14 +1293,26 @@ class AppLocalizationsAr extends AppLocalizations {
   }
 
   @override
+  String get upscalingTitle => 'تحسين الفيديو';
+
+  @override
+  String get upscalingEnable => 'تفعيل تحسين الفيديو';
+
+  @override
+  String get upscalingChooseEngine => 'المحرّك';
+
+  @override
+  String get upscalingOffHint =>
+      'يُعرض الفيديو دون تحسين. اختر محرّكًا لتفعيله.';
+
+  @override
+  String get upscalingShaderPreview => 'معاينة الشيدرات';
+
+  @override
+  String get upscalingShaderPreviewHint => 'جرّب الإعداد الحالي على لقطة أنمي.';
+
+  @override
   String get videoUpscaling => 'تكبير الفيديو';
-
-  @override
-  String get upscalingEngine => 'محرك تكبير الفيديو';
-
-  @override
-  String get upscalingPreferenceHint =>
-      'احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.';
 
   @override
   String get cunnyPreset => 'جودة النموذج';
@@ -1321,32 +1333,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get cunnyUltraQuality => 'أقصى جودة';
 
   @override
-  String get cunnyDsHint =>
-      'يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.';
-
-  @override
-  String get cunnyDsSharpness => 'قوة الحدة';
-
-  @override
-  String get cunnyDsSharpnessOff => 'بدون';
-
-  @override
-  String get cunnyDsSharpnessLight => 'خفيفة';
-
-  @override
-  String get cunnyDsSharpnessMedium => 'متوسطة';
-
-  @override
-  String get cunnyDsSharpnessStrong => 'قوية';
-
-  @override
-  String get cunnyDsSharpnessVeryStrong => 'قوية جدًا';
-
-  @override
-  String get cunnyDsSharpnessHint =>
-      '«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.';
-
-  @override
   String get hybridEngine => 'هجين (Hybrid)';
 
   @override
@@ -1362,17 +1348,8 @@ class AppLocalizationsAr extends AppLocalizations {
       'استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.';
 
   @override
-  String get cunnyDsStatusNative => 'CuNNy DS نشط بالدقة الأصلية، دون تكبير.';
-
-  @override
-  String get previewLocalAnime4k => 'معاينة شيدرات Anime4K المحلية';
-
-  @override
   String get previewMissingAnime4k =>
       'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.';
-
-  @override
-  String get upscalingPreview => 'مقارنة الصورة';
 
   @override
   String get upscalingOriginal => 'بدون تحسين';
@@ -1403,8 +1380,8 @@ class AppLocalizationsAr extends AppLocalizations {
       'مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.';
 
   @override
-  String get cunnyLicense => 'تراخيص النماذج';
+  String get componentLicenses => 'تراخيص المكوّنات';
 
   @override
-  String get cunnyLicenseUnavailable => 'تعذّر فتح نص الترخيص.';
+  String get componentLicenseUnavailable => 'تعذّر فتح نص الترخيص.';
 }

@@ -1,34 +1,29 @@
-# On-demand in-app original/effect comparison
+# On-demand shader preview
 
-The unified picture settings start the renderer only when the comparison is
-opened. Both sides come from the same existing `assets/images/anime4k_sample.jpg`.
-They use matching dimensions and full framing. The original shows the
-decoded still at its normal scale, not a second filter pass. The input is prepared at
-256×256; Anime4K and CuNNy SOFT use 512×512 and CuNNy DS can also retain
-256×256. The current engine, model or Anime4K tier, DS scale, and DS
-sharpness select the render. Moving the divider changes the clip only: it
-does not rerender, decode a new file, or update playback settings.
+The single shader preview in enhancement settings uses the original
+`assets/images/anime4k_sample.jpg`. It opens on demand for the active
+**Anime4K** or **Hybrid** configuration. There is no separate per-engine
+image comparison dialog, sample picker or directory of pre-rendered results.
+The divider reveals two views of the same, identically framed sample;
+moving it does not decode an image, change playback settings or rerun inference.
 
-The preview runs independently from the episode player. It uses the actual
-Metal kernels on supported Apple builds, or a separately admitted libmpv
-renderer when available. On libmpv, a short sequence of at most five
-identical rasters warms the offscreen renderer; the job returns after its
-first valid result. It does not paint a plain scaled image as if
-neural processing ran. Unsupported devices display an unavailable result.
-There is no network dependency: the Anime4K fallback cache is materialized
-from the exact pinned MIT release archive, outside the playback shader
-directory, without changing settings. The shader packs already bundled
-for CuNNy are used without substituting a preview model.
+The still renderer is independent of the episode player. It caps the longest
+prepared input edge at 256 pixels while preserving its aspect ratio; 2×
+has a maximum edge of 512. The 1× Hybrid route uses only Anime4K Restore S.
+At 2× it runs Restore S and the chosen CuNNy2 NVL checkpoint. A caller
+supplying the installed Anime4K pipeline previews those exact resolved stages
+(including playback's lower-tier fallback), not a different bundled chain.
 
-Only a bounded set of recent results is retained in the preview session.
-Changing selection invalidates stale results, closing releases preview
-state, and no effect is run per slider step. The static 47 WebP images
-(9,029,492 bytes) are no longer bundled. The added pinned Anime4K archive
-is 776,303 bytes; the original JPEG was already present. The net asset
-difference is 8,253,189 bytes before application compression, not a
-measured signed IPA or a device-performance result.
+Apple uses a Metal one-shot. The source-size native API omits output dimensions;
+the explicit output-size API requires exactly 2×. The libmpv one-shot submits
+a finite repetition of the same BT.601 test frame to a private, exact-size
+offscreen render target and reads that target, not a decoded-video screenshot.
+Hybrid requires execution evidence for its restore and enlargement stages in
+order. Unavailable or failed processing does not masquerade as an enhanced
+image. Temporary input/output files are cleaned up after each request.
 
-Verify the archive and comparison behavior with
-`flutter test test/features/player/anime4k_preview_assets_test.dart test/features/settings/presentation/upscaling_comparison_test.dart`.
-Native runtime checks are separate from physical-device thermals and
-battery measurements.
+The original still is bundled; no effect runs just because the settings
+page is open. Shipped CuNNy assets are the five NVL shader/Metal pairs
+and their NVL-only admission data. DS and SOFT weights are development
+fixtures, not assets in the distributed application. No new signed IPA or
+phone battery result can be inferred from uncompressed asset sizes.

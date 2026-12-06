@@ -598,26 +598,19 @@
       }
     }
   },
+  "upscalingTitle": "تحسين الفيديو",
+  "upscalingEnable": "تفعيل تحسين الفيديو",
+  "upscalingChooseEngine": "المحرّك",
+  "upscalingOffHint": "يُعرض الفيديو دون تحسين. اختر محرّكًا لتفعيله.",
+  "upscalingShaderPreview": "معاينة الشيدرات",
+  "upscalingShaderPreviewHint": "جرّب الإعداد الحالي على لقطة أنمي.",
   "videoUpscaling": "تكبير الفيديو",
-  "upscalingEngine": "محرك تكبير الفيديو",
-  "upscalingPreferenceHint": "احفظ المحرك المفضّل للمشغّل المدمج. إذا لم يدعم الجهاز أو الفيديو المحرك، تستمر المشاهدة دون تحسين.",
   "cunnyPreset": "جودة النموذج",
   "cunnyUltraPerformance": "أقصى أداء",
   "cunnyPerformance": "أداء",
   "cunnyBalanced": "متوازن",
   "cunnyQuality": "جودة",
   "cunnyUltraQuality": "أقصى جودة",
-  "cunnyDsHint": "يقلل التشويش ويزيد حدة الخطوط. يعالج الصورة حتى عند عرضها بدقتها الأصلية إذا كان مسار العرض مدعومًا.",
-  "cunnyDsSharpness": "قوة الحدة",
-  "cunnyDsSharpnessOff": "بدون",
-  "@cunnyDsSharpnessOff": {
-    "description": "Off (no additional sharpening; CuNNy DS remains selected)."
-  },
-  "cunnyDsSharpnessLight": "خفيفة",
-  "cunnyDsSharpnessMedium": "متوسطة",
-  "cunnyDsSharpnessStrong": "قوية",
-  "cunnyDsSharpnessVeryStrong": "قوية جدًا",
-  "cunnyDsSharpnessHint": "«بدون» يعطّل الحدة الإضافية فقط، ولا يوقف CuNNy DS.",
   "hybridEngine": "هجين (Hybrid)",
   "hybridHint": "يستعيد Anime4K الخطوط أولًا. إذا احتاج العرض إلى التكبير، يرفع CuNNy2 الدقة بعد ذلك. عند الدقة الأصلية تعمل استعادة الخطوط وحدها.",
   "@hybridHint": {
@@ -625,10 +618,7 @@
   },
   "hybridStatusActive": "استعادة الخطوط بـ Anime4K والتكبير بـ CuNNy2 نشطان.",
   "hybridStatusRestoreOnly": "استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.",
-  "cunnyDsStatusNative": "CuNNy DS نشط بالدقة الأصلية، دون تكبير.",
-  "previewLocalAnime4k": "معاينة شيدرات Anime4K المحلية",
   "previewMissingAnime4k": "لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.",
-  "upscalingPreview": "مقارنة الصورة",
   "upscalingOriginal": "بدون تحسين",
   "cunnyPreviewSlider": "نسبة الصورة الأصلية",
   "upscalingSaveFailed": "تعذّر حفظ الإعداد. حاول مرة أخرى.",
@@ -638,6 +628,6 @@
   "cunnyStatusActive": "CuNNy نشط أثناء التشغيل.",
   "cunnyStatusNotNeeded": "لا تحتاج الصورة إلى التكبير بهذا الحجم.",
   "cunnyStatusUnsupported": "مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.",
-  "cunnyLicense": "تراخيص النماذج",
-  "cunnyLicenseUnavailable": "تعذّر فتح نص الترخيص."
+  "componentLicenses": "تراخيص المكوّنات",
+  "componentLicenseUnavailable": "تعذّر فتح نص الترخيص."
 }

@@ -2,7 +2,7 @@
 
 **Result, not a rollout recommendation.** On the original synthetic SDR animation illustration, CuNNy veryfast SOFT had higher full-frame luma PSNR and SSIM than the optimized Anime4K A/S chain at **all five requested scales**. It did **not** always beat a plain scaler: at 1080p → 1440p, Off was 35.38 dB versus CuNNy's 35.04 dB. At 480p → 720p on the JPEG-degraded case, Anime4K A/S had slightly better SSIM (0.9358 vs 0.9329) despite worse PSNR. The **isolated** Anime4K S upscale also beat CuNNy veryfast on the clean 2× patch (28.98 vs 28.19 dB), unlike the full A/S chain. Do not equate any of these results with longer battery life, a universal viewer preference, or a Metal quality/performance win.
 
-[Full comparison tables](tables.md) · [Per-frame receipts](measurements.json) · [Movie frames](films.md) · [Crop LPIPS](lpips.json) · [Download the labelled comparison](comparison.png) · [Current in-app comparison: all models and 1× DS](preview.md)
+[Full comparison tables](tables.md) · [Per-frame receipts](measurements.json) · [Movie frames](films.md) · [Crop LPIPS](lpips.json) · [Download the labelled comparison](comparison.png) · [Current in-app shader preview: Anime4K and Hybrid](preview.md)
 
 | HR reference | Off / Spline36 | CuNNy veryfast SOFT | Anime4K A/S |
 |---|---|---|---|

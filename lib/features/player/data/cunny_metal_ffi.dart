@@ -9,7 +9,6 @@ import 'anime4k_metal_bridge.dart';
 import 'anime4k_metal_ffi.dart';
 import 'anime4k_performance.dart';
 import 'hybrid_mpv_shader.dart' show hybridRestoreShaderSha256;
-import 'upscaling_preferences.dart';
 
 typedef _ConfigureNative = Int32 Function(Uint64, Pointer<Utf8>);
 typedef _ConfigureDart = int Function(int, Pointer<Utf8>);
@@ -125,25 +124,24 @@ bool _configureCunnyMetal(_MetalRequest request) {
 /// Absent ABI, unsupported textures, or failed numerical self-test all leave
 /// standard playback in charge. Libraries/symbols are not touched while Off.
 class CunnyMetalBridge implements UpscalingMetalOwner {
-  const CunnyMetalBridge._(this._disable, this._status, this._hybridRestore);
-  final bool _hybridRestore;
+  const CunnyMetalBridge._(this._disable, this._status);
   final _DisableDart _disable;
   final _StatusDart _status;
   @override
   bool isReady(int handle) => handle > 0 && _status(handle) == 1;
 
-  static CunnyMetalBridge? tryCreate({bool hybridRestore = false}) {
+  static CunnyMetalBridge? tryCreate() {
     if (!Platform.isIOS && !Platform.isMacOS) return null;
     try {
       final library = DynamicLibrary.process();
-      if (hybridRestore && !cunnyMetalHybridSupported(library)) return null;
+      if (!cunnyMetalHybridSupported(library)) return null;
       final disable = library.lookupFunction<_DisableNative, _DisableDart>(
         'animewitcher_cunny_metal_disable',
       );
       final status = library.lookupFunction<_StatusNative, _StatusDart>(
         'animewitcher_cunny_metal_status',
       );
-      return CunnyMetalBridge._(disable, status, hybridRestore);
+      return CunnyMetalBridge._(disable, status);
     } catch (_) {
       return null;
     }
@@ -158,13 +156,8 @@ class CunnyMetalBridge implements UpscalingMetalOwner {
     required int outputHeight,
     required String matrix,
     required String range,
-    bool nativeResolutionDS = false,
-    CunnyDsSharpness sharpness = CunnyDsSharpness.original,
   }) async {
-    if (handle <= 0 ||
-        modelPath.isEmpty ||
-        (_hybridRestore && nativeResolutionDS))
-      return false;
+    if (handle <= 0 || modelPath.isEmpty) return false;
     final json = jsonEncode(<String, Object>{
       'modelPath': modelPath,
       'sourceWidth': sourceWidth,
@@ -173,9 +166,7 @@ class CunnyMetalBridge implements UpscalingMetalOwner {
       'outputHeight': outputHeight,
       'colorMatrix': matrix,
       'videoRange': range,
-      if (nativeResolutionDS) 'nativeResolutionDS': true,
-      if (_hybridRestore) 'hybridRestore': true,
-      if (sharpness != CunnyDsSharpness.original) 'dsSharpness': sharpness.name,
+      'hybridRestore': true,
     });
     try {
       return await compute(_configureCunnyMetal, (handle: handle, json: json));

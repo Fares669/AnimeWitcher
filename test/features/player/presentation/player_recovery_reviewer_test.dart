@@ -398,14 +398,8 @@ class _Settings extends PlayerSettingsNotifier {
   void selectEngine(UpscalingEngine engine, [CunnyPreset? preset]) {
     state = AsyncData(state.requireValue.copyWith(
       upscalingEngine: engine,
-      cunnyDsPreset: engine == UpscalingEngine.cunnyDs ? preset : null,
       cunnyNvlPreset: engine == UpscalingEngine.hybrid ? preset : null,
     ));
-  }
-
-  @override
-  Future<void> setCunnyDsSharpness(CunnyDsSharpness value) async {
-    state = AsyncData(state.requireValue.copyWith(cunnyDsSharpness: value));
   }
 
   @override

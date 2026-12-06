@@ -83,11 +83,7 @@ class HybridShaderAssets {
     // In particular, never load weights (or their manifest) for restore-only.
     final model = nativeSize
         ? null
-        : await _nvl.shader(
-            preset,
-            legacyGl: legacyGl,
-            family: CunnyFamily.nvl,
-          );
+        : await _nvl.shader(preset, legacyGl: legacyGl);
     final cache = (await _cache()).path;
     return Isolate.run(() {
       _verifyRestore(restore);
@@ -102,7 +98,7 @@ class HybridShaderAssets {
           digest = sha256.convert(bytes).toString();
       final name = nativeSize
           ? 'Hybrid-RestoreS'
-          : 'Hybrid-${cunnyAssetStem(CunnyFamily.nvl, preset)}';
+          : 'Hybrid-${cunnyAssetStem(preset)}';
       return publishVerifiedVideoAsset(
         p.join(cache, 'hybrid', digest, '$name.glsl'),
         bytes,
