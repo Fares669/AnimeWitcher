@@ -208,7 +208,9 @@ enum Anime4KMetalDartAPI {
                 colorSpace: colorSpace
             )
 
-            let runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1)
+            let runtime = try Anime4KMetalRuntime(
+                device: device, maxInflightFrames: 1, opaqueOutput: true
+            )
             try runtime.configure(
                 Anime4KMetalRuntimeConfiguration(
                     shaderPaths: payload.shaderPaths,

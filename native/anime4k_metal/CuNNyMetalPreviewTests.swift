@@ -72,6 +72,7 @@ import Metal
         guard MTLCreateSystemDefaultDevice() != nil else { exit(77) }
         let models = URL(fileURLWithPath: CommandLine.arguments[1])
         let tmp = URL(fileURLWithPath: CommandLine.arguments[2])
+        let packagedNVL = URL(fileURLWithPath: CommandLine.arguments[3])
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let golden = try JSONDecoder().decode(CuNNyGolden.self, from: Data(contentsOf: models.appendingPathComponent("goldens.json")))
         let png = tmp.appendingPathComponent("sample.png")
@@ -80,6 +81,8 @@ import Metal
 
         let ds = "CuNNy-4x12-DS", soft = "CuNNy-fast-SOFT"
         let nvlModels = ["veryfast", "faster", "fast", "4x12", "4x16"].map { "CuNNy2-\($0)-NVL" }
+        let cachedFiles = try FileManager.default.contentsOfDirectory(atPath: packagedNVL.path)
+        precondition(Set(cachedFiles) == Set(nvlModels.map { $0 + ".cny" } + ["goldens.json"]))
         let rgbPng = tmp.appendingPathComponent("rgb.png")
         writeInput(golden, to:rgbPng, space:space, rgb:true)
         _ = compare(rgbPng, width:golden.width, height:golden.height, expected:golden.rgbInput!, space:space)
@@ -110,6 +113,10 @@ import Metal
                 outputHeight: 2 * golden.height, colorMatrix: "bt.709", videoRange: "full")
             precondition((try? surface.configure(live)) == true && animewitcherCuNNyStatus(key) == 1)
             let previous = surface.active
+            func send(_ request: [String: Any]) -> Int32 {
+                let json = String(decoding: try! JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+                return json.withCString { animewitcherCuNNyPreview($0) }
+            }
             func invoke(input: URL, output: URL, model: String, native: Bool, sharpness: String, hybrid: Bool = false) -> Int32 {
                 var request: [String: Any] = [
                     "inputPath": input.path, "outputPath": output.path,
@@ -117,8 +124,7 @@ import Metal
                     "nativeResolutionDS": native, "dsSharpness": sharpness,
                 ]
                 if hybrid { request["hybridRestore"] = true }
-                let json = String(decoding: try! JSONSerialization.data(withJSONObject: request), as: UTF8.self)
-                return json.withCString { animewitcherCuNNyPreview($0) }
+                return send(request)
             }
             var lastNative: [UInt8]?
             for (i, (model, native, sharpness, expected)) in cases.enumerated() {
@@ -138,10 +144,16 @@ import Metal
             }
 
             let rejected = tmp.appendingPathComponent("rejected.png")
+            func hybridPayload(model: String, output: URL) -> [String: Any] {
+                // Exact four keys sent by renderCunnyMetalPreview() in Flutter.
+                ["inputPath": rgbPng.path, "outputPath": output.path,
+                 "modelPath": packagedNVL.appendingPathComponent(model + ".cny").path,
+                 "hybridRestore": true]
+            }
             for nvl in nvlModels {
                 let out = tmp.appendingPathComponent(nvl + ".png")
                 let combined = tmp.appendingPathComponent("Hybrid-" + nvl + ".png")
-                precondition(invoke(input:rgbPng, output:combined, model:nvl, native:false, sharpness:"original", hybrid:true) == 1)
+                precondition(send(hybridPayload(model: nvl, output: combined)) == 1, "Flutter Hybrid payload failed: \(nvl)")
                 _ = compare(combined, width:golden.width*2, height:golden.height*2,
                             expected:CuNNyMetalHybridTables.reference(nvl)!, space:space)
                 let rgbExpected = golden.rgbExpected?[nvl]
@@ -153,6 +165,21 @@ import Metal
                 precondition(invoke(input:source, output:rejected, model:nvl, native:true, sharpness:"original") == 0)
                 precondition(invoke(input:source, output:rejected, model:nvl, native:false, sharpness:"strong") == 0)
             }
+            // Explicit legacy options still enforce their old type and range:
+            // do not silently turn an invalid request into a plausible image.
+            let badFields: [[String: Any]] = [
+                ["nativeResolutionDS": true], ["dsSharpness": "strong"],
+                ["nativeResolutionDS": "false"], ["dsSharpness": "unknown"],
+                ["nativeResolutionDS": NSNull()], ["dsSharpness": NSNull()],
+                ["hybridRestore": false],
+            ]
+            for fields in badFields {
+                let request = hybridPayload(model: nvlModels[0], output: rejected).merging(fields) { _, rhs in rhs }
+                precondition(send(request) == 0)
+            }
+            let compatible = tmp.appendingPathComponent("legacy-hybrid.png")
+            precondition(invoke(input: rgbPng, output: compatible, model: nvlModels[0], native: false,
+                                sharpness: "original", hybrid: true) == 1)
             precondition(invoke(input: png, output: rejected, model: ds, native: false, sharpness: "original", hybrid: true) == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: true, sharpness: "original") == 0)
             precondition(invoke(input: png, output: rejected, model: soft, native: false, sharpness: "light") == 0)

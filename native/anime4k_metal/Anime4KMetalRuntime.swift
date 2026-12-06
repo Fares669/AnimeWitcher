@@ -208,7 +208,7 @@ final class Anime4KMetalRuntime {
         }
     }
 
-    init(device: MTLDevice, maxInflightFrames: Int = 3) throws {
+    init(device: MTLDevice, maxInflightFrames: Int = 3, opaqueOutput: Bool = false) throws {
         guard maxInflightFrames > 0 else {
             throw Anime4KMetalRuntimeError.invalidDimensions
         }
@@ -246,6 +246,11 @@ final class Anime4KMetalRuntime {
             throw Anime4KMetalRuntimeError.shaderCompile("linear sampler")
         }
 
+        // The CNN's fourth lane can contain a signed luminance residual, not
+        // transparency. The still preview represents opaque video: discard that
+        // lane only at export, before Core Image interprets it as premultiplied
+        // alpha. Leave intermediate features, RGB and normal playback untouched.
+        let outputPixel = opaqueOutput ? "float4(pixel.rgb, 1.0f)" : "pixel"
         let copySource = """
         #include <metal_stdlib>
         using namespace metal;
@@ -257,7 +262,8 @@ final class Anime4KMetalRuntime {
             if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
             float2 size = float2(output.get_width(), output.get_height());
             float2 uv = (float2(gid) + 0.5) / max(size, float2(1.0));
-            output.write(input.sample(linearSampler, uv), gid);
+            float4 pixel = input.sample(linearSampler, uv);
+            output.write(\(outputPixel), gid);
         }
         """
         let copyLibrary: MTLLibrary

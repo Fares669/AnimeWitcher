@@ -14,6 +14,28 @@ private struct CuNNyMetalPreviewRequest: Decodable {
     let nativeResolutionDS: Bool
     let dsSharpness: CuNNyDsSharpness
     let hybridRestore: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case inputPath, outputPath, modelPath, nativeResolutionDS, dsSharpness, hybridRestore
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        inputPath = try fields.decode(String.self, forKey: .inputPath)
+        outputPath = try fields.decode(String.self, forKey: .outputPath)
+        modelPath = try fields.decode(String.self, forKey: .modelPath)
+        let hybrid = try fields.decodeIfPresent(Bool.self, forKey: .hybridRestore)
+        hybridRestore = hybrid
+        // The shipping Hybrid request carries only the paths and hybridRestore.
+        // Absent DS-only options mean neutral for Hybrid, not for older callers.
+        // Decode any supplied value strictly (including null / unknown modes).
+        func legacy<T: Decodable>(_ key: CodingKeys, neutral: T) throws -> T {
+            if hybrid == true && !fields.contains(key) { return neutral }
+            return try fields.decode(T.self, forKey: key)
+        }
+        nativeResolutionDS = try legacy(.nativeResolutionDS, neutral: false)
+        dsSharpness = try legacy(.dsSharpness, neutral: .original)
+    }
 }
 
 private enum CuNNyMetalPreview {

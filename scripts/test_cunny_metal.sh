@@ -28,8 +28,13 @@ xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry
   "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
 if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json" "$p/CuNNyMetalHybridFixture.json"; then
-  "$tmp/preview" "$root/assets/cunny/metal" "$tmp"
-  "$tmp/anime4k-preview"
+  # Match the Flutter materializer: each NVL model sits beside the shipped
+  # NVL-only witness, not the larger archived DS/SOFT parity fixture.
+  mkdir "$tmp/packaged-nvl"
+  cp "$root/assets/cunny/nvl/metal/goldens.json" "$root/assets/cunny/metal"/CuNNy2-*-NVL.cny "$tmp/packaged-nvl/"
+  "$tmp/preview" "$root/assets/cunny/metal" "$tmp" "$tmp/packaged-nvl"
+  unzip -q "$root/assets/anime4k-preview/Anime4K_v4.0.zip" 'Anime4K_*.glsl' -d "$tmp/anime4k-shaders"
+  "$tmp/anime4k-preview" "$root/assets/images/anime4k_sample.jpg" "$tmp/anime4k-shaders"
   # Identical synthetic frame sequence, scale and NVL weights, isolated
   # processes, both orders. NOT an iPhone, video decode or battery benchmark.
   python3 - "$tmp/synthetic.bgra" <<'PYBENCH'

@@ -388,6 +388,60 @@ void main() {
     expect(result.enhancedPng, outputs.last);
   }, skip: !Platform.isLinux);
 
+  test(
+    'Apple still preview requires opaque RGB on the actual bundled sample',
+    () async {
+      final sample = await File('assets/images/anime4k_sample.jpg')
+          .readAsBytes();
+      final installed = await makeAnime4kShaders('preview-opaque');
+      var attempts = 0;
+      final renderer = DefaultUpscalingPreviewRenderer(
+        tempRoot: scratch,
+        useAppleMetal: true,
+        anime4kMetalRenderer: (input, output, _, _, width, height) async {
+          final source = img.decodePng(await File(input).readAsBytes())!;
+          expect((width, height), (source.width * 2, source.height * 2));
+          final pixels = img.copyResize(
+            source.convert(numChannels: 4),
+            width: width!,
+            height: height!,
+            interpolation: img.Interpolation.linear,
+          );
+          // Simulate a learned RGB correction with and without leaking the
+          // shader's fourth arithmetic channel into PNG alpha.
+          final changed = pixels.getPixel(12, 12);
+          changed.g = (changed.g.toInt() + 16) & 255;
+          if (attempts++ == 0) changed.a = 239;
+          await File(output).writeAsBytes(img.encodePng(pixels));
+          return true;
+        },
+      );
+      final request = UpscalingPreviewRequest(
+        engine: UpscalingEngine.anime4k,
+        sourceImageBytes: sample,
+        anime4kShaderDirectory: installed,
+        installedAnime4kPipeline: const Anime4kPipeline(
+          value: 'fixture-installed',
+          files: ['Anime4K_Restore_CNN_M.glsl'],
+          missing: [],
+          pipelineHash: 'opaque-rgb',
+        ),
+      );
+
+      final rejected = await renderer.render(request);
+      expect(rejected.unavailableReason, UpscalingPreviewUnavailable.failed);
+      expect(rejected.enhancedPng, isNull);
+
+      final accepted = await renderer.render(request);
+      expect(accepted.unavailableReason, isNull);
+      final original = img.decodePng(accepted.originalPng!)!.getPixel(12, 12);
+      final enhanced = img.decodePng(accepted.enhancedPng!)!.getPixel(12, 12);
+      expect(enhanced.a, 255);
+      expect(enhanced.g, isNot(original.g));
+      expect(scratch.listSync(), isEmpty);
+    },
+  );
+
   test('a complete custom folder is used; missing folders fall back or report missing', () async {
     final custom = await makeAnime4kShaders('custom');
     final bundle = await makeAnime4kShaders('bundled');
