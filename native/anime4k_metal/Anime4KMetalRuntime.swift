@@ -14,6 +14,7 @@
 
 import CoreVideo
 import Foundation
+import IOSurface
 import Metal
 
 struct Anime4KMetalRuntimeConfiguration: Equatable {
@@ -115,6 +116,7 @@ enum Anime4KMetalRuntimeError: Error, LocalizedError {
     case inputTextureCreation(CVReturn)
     case outputTextureCreation(CVReturn)
     case missingTexture(String)
+    case scratchTextureUnavailable(width: Int, height: Int)
     case commandBufferUnavailable
     case encoderUnavailable(String)
     case invalidWhen(String)
@@ -143,6 +145,8 @@ enum Anime4KMetalRuntimeError: Error, LocalizedError {
             return "Anime4K Metal output texture creation failed: \(value)"
         case .missingTexture(let name):
             return "Anime4K Metal input texture is missing: \(name)"
+        case let .scratchTextureUnavailable(width, height):
+            return "Anime4K Metal scratch texture allocation failed: \(width)×\(height)"
         case .commandBufferUnavailable:
             return "Anime4K Metal command buffer is unavailable"
         case .encoderUnavailable(let name):
@@ -159,33 +163,50 @@ final class Anime4KMetalRuntime {
         let pipeline: MTLComputePipelineState
     }
 
-    /// A shader file is one mpv stage. Its private SAVE textures are local to
-    /// the file and its final output becomes MAIN for the next file. Keeping
-    /// this boundary avoids accidentally flattening A+A/B+B into one mpv file.
-    private struct CompiledGroup {
-        let passes: [CompiledPass]
-    }
-
-    private struct TextureKey: Hashable {
-        let name: String
+    private struct ScratchDescriptor: Equatable {
         let width: Int
         let height: Int
+        let format: MTLPixelFormat
+    }
+
+    /// During planning, inputs and output identify logical SAVE versions. In
+    /// the executable plan they identify physical scratch slots (-1 = input).
+    private struct PassBinding {
+        let compiled: CompiledPass
+        let inputs: [Int]
+        let output: Int
+    }
+
+    private struct FramePlan {
+        let passes: [PassBinding]
+        let final: Int
+        let scratch: [ScratchDescriptor]
+    }
+
+    /// Mutated only by the holder of this in-flight slot's lease. A new
+    /// configuration gets fresh workspaces; old commands retain their own.
+    private final class SlotWorkspace {
+        var inputWidth = 0
+        var inputHeight = 0
+        var plan: FramePlan?
+        var textures: [MTLTexture] = []
+        var opaqueCopySource: MTLTexture?
     }
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let textureCache: CVMetalTextureCache
-    private let nearestSampler: MTLSamplerState
     private let linearSampler: MTLSamplerState
     private let finalCopyPipeline: MTLComputePipelineState
+    private let opaqueOutput: Bool
     private let maxInflightFrames: Int
     private let stateLock = NSLock()
 
-    private var compiledGroups: [CompiledGroup] = []
+    private var compiledPasses: [CompiledPass] = []
     private var activeConfiguration: Anime4KMetalRuntimeConfiguration?
     private var outputPool: CVPixelBufferPool?
     private var slotLedger: Anime4KMetalSlotLedger
-    private var slotTextures: [[TextureKey: MTLTexture]]
+    private var workspaces: [SlotWorkspace]
     private var telemetryAccumulator = Anime4KMetalTelemetryAccumulator()
     private var _status: Anime4KMetalRuntimeStatus = .disabled
     private var _compileGeneration = 0
@@ -226,15 +247,6 @@ final class Anime4KMetalRuntime {
         )
         guard cacheResult == kCVReturnSuccess, let cache else {
             throw Anime4KMetalRuntimeError.textureCacheCreation(cacheResult)
-        }
-
-        let nearestDescriptor = MTLSamplerDescriptor()
-        nearestDescriptor.minFilter = .nearest
-        nearestDescriptor.magFilter = .nearest
-        nearestDescriptor.sAddressMode = .clampToEdge
-        nearestDescriptor.tAddressMode = .clampToEdge
-        guard let nearest = device.makeSamplerState(descriptor: nearestDescriptor) else {
-            throw Anime4KMetalRuntimeError.shaderCompile("nearest sampler")
         }
 
         let linearDescriptor = MTLSamplerDescriptor()
@@ -285,12 +297,12 @@ final class Anime4KMetalRuntime {
         self.device = device
         self.commandQueue = queue
         self.textureCache = cache
-        self.nearestSampler = nearest
         self.linearSampler = linear
         self.finalCopyPipeline = copyPipeline
+        self.opaqueOutput = opaqueOutput
         self.maxInflightFrames = maxInflightFrames
         self.slotLedger = Anime4KMetalSlotLedger(capacity: maxInflightFrames)
-        self.slotTextures = Array(repeating: [:], count: maxInflightFrames)
+        self.workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
     }
 
     func configure(_ configuration: Anime4KMetalRuntimeConfiguration) throws {
@@ -309,8 +321,7 @@ final class Anime4KMetalRuntime {
         do {
             let shaderPaths = configuration.shaderPaths
 
-            var nextGroups: [CompiledGroup] = []
-            nextGroups.reserveCapacity(shaderPaths.count)
+            var compiled: [CompiledPass] = []
 
             for path in shaderPaths {
                 let url = URL(fileURLWithPath: path)
@@ -318,8 +329,6 @@ final class Anime4KMetalRuntime {
                     throw Anime4KMetalRuntimeError.shaderRead(path)
                 }
                 let shaders = try Anime4KMetalShader.parse(source)
-                var compiled: [CompiledPass] = []
-                compiled.reserveCapacity(shaders.count)
                 for shader in shaders {
                     let library: MTLLibrary
                     do {
@@ -338,8 +347,8 @@ final class Anime4KMetalRuntime {
                     let pipeline = try device.makeComputePipelineState(function: function)
                     compiled.append(CompiledPass(shader: shader, pipeline: pipeline))
                 }
-                nextGroups.append(CompiledGroup(passes: compiled))
             }
+            let ordered = try Anime4KMetalShader.executionOrder(compiled) { $0.shader.hook }
 
             let pool = try makeOutputPool(
                 width: configuration.outputWidth,
@@ -347,20 +356,20 @@ final class Anime4KMetalRuntime {
             )
 
             stateLock.withLock {
-                compiledGroups = nextGroups
+                compiledPasses = ordered
                 outputPool = pool
                 activeConfiguration = configuration
-                slotTextures = Array(repeating: [:], count: maxInflightFrames)
+                workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
                 slotLedger.advanceEpoch()
                 _compileGeneration += 1
                 _status = .ready
             }
         } catch {
             stateLock.withLock {
-                compiledGroups = []
+                compiledPasses = []
                 outputPool = nil
                 activeConfiguration = nil
-                slotTextures = Array(repeating: [:], count: maxInflightFrames)
+                workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
                 slotLedger.advanceEpoch()
                 _status = .failed(String(describing: error))
             }
@@ -370,10 +379,10 @@ final class Anime4KMetalRuntime {
 
     func disable() {
         stateLock.withLock {
-            compiledGroups = []
+            compiledPasses = []
             outputPool = nil
             activeConfiguration = nil
-            slotTextures = Array(repeating: [:], count: maxInflightFrames)
+            workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
             slotLedger.advanceEpoch()
             _status = .disabled
         }
@@ -388,7 +397,8 @@ final class Anime4KMetalRuntime {
         var busy = false
         let snapshot: (
             lease: Anime4KMetalSlotLease,
-            groups: [CompiledGroup],
+            passes: [CompiledPass],
+            workspace: SlotWorkspace,
             configuration: Anime4KMetalRuntimeConfiguration,
             pool: CVPixelBufferPool
         )? = stateLock.withLock {
@@ -402,7 +412,7 @@ final class Anime4KMetalRuntime {
                 busy = true
                 return nil
             }
-            return (lease, compiledGroups, configuration, pool)
+            return (lease, compiledPasses, workspaces[lease.slot], configuration, pool)
         }
 
         guard let snapshot else {
@@ -410,25 +420,54 @@ final class Anime4KMetalRuntime {
         }
 
         do {
-    let outputBuffer: CVPixelBuffer
-    if let destinationPixelBuffer {
-        guard CVPixelBufferGetWidth(destinationPixelBuffer) == snapshot.configuration.outputWidth,
-              CVPixelBufferGetHeight(destinationPixelBuffer) == snapshot.configuration.outputHeight else {
-            throw Anime4KMetalRuntimeError.invalidDimensions
-        }
-        outputBuffer = destinationPixelBuffer
-    } else {
-        var pooledOutputBuffer: CVPixelBuffer?
-        let outputResult = CVPixelBufferPoolCreatePixelBuffer(
-            kCFAllocatorDefault,
-            snapshot.pool,
-            &pooledOutputBuffer
-        )
-        guard outputResult == kCVReturnSuccess, let pooledOutputBuffer else {
-            throw Anime4KMetalRuntimeError.outputBufferCreation(outputResult)
-        }
-        outputBuffer = pooledOutputBuffer
-    }
+            let inputWidth = CVPixelBufferGetWidth(inputBuffer)
+            let inputHeight = CVPixelBufferGetHeight(inputBuffer)
+            let outputWidth = snapshot.configuration.outputWidth
+            let outputHeight = snapshot.configuration.outputHeight
+            let workspace = snapshot.workspace
+            if let destinationPixelBuffer,
+               CVPixelBufferGetWidth(destinationPixelBuffer) != outputWidth ||
+               CVPixelBufferGetHeight(destinationPixelBuffer) != outputHeight {
+                throw Anime4KMetalRuntimeError.invalidDimensions
+            }
+            // Use the surface actually provided by media_kit, not an estimate
+            // of the decoder size. Most frames never run the planner.
+            let plan: FramePlan
+            if let cached = workspace.plan,
+               workspace.inputWidth == inputWidth, workspace.inputHeight == inputHeight {
+                plan = cached
+            } else {
+                plan = try makePlan(snapshot.passes, nativeWidth: inputWidth, nativeHeight: inputHeight,
+                                    outputWidth: outputWidth, outputHeight: outputHeight)
+                // Never accumulate old and new working sets across a resize.
+                // This lease's previous GPU work already completed.
+                workspace.textures = []
+                workspace.opaqueCopySource = nil
+                workspace.plan = plan
+                workspace.inputWidth = inputWidth
+                workspace.inputHeight = inputHeight
+            }
+
+            // media_kit normally supplies the exact same CVPixelBuffer as both
+            // source and destination; two CVMetalTexture wrappers would mask
+            // this alias. A fully gated/SAVE-only graph has nothing to publish.
+            let sharedSurface = destinationPixelBuffer.map { Self.sharesSurface(inputBuffer, $0) } ?? false
+            if plan.final < 0 && sharedSurface && !opaqueOutput {
+                stateLock.withLock { slotLedger.release(snapshot.lease) }
+                return .bypassed
+            }
+
+            let outputBuffer: CVPixelBuffer
+            if let destinationPixelBuffer {
+                outputBuffer = destinationPixelBuffer
+            } else {
+                var pooledOutputBuffer: CVPixelBuffer?
+                let outputResult = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, snapshot.pool, &pooledOutputBuffer)
+                guard outputResult == kCVReturnSuccess, let pooledOutputBuffer else {
+                    throw Anime4KMetalRuntimeError.outputBufferCreation(outputResult)
+                }
+                outputBuffer = pooledOutputBuffer
+            }
 
             let inputTextureRef = try makeCVTexture(
                 pixelBuffer: inputBuffer,
@@ -450,23 +489,18 @@ final class Anime4KMetalRuntime {
                 throw Anime4KMetalRuntimeError.commandBufferUnavailable
             }
 
-            var currentMain = nativeTexture
-            for group in snapshot.groups {
-                currentMain = try encode(
-                    group: group,
-                    main: currentMain,
-                    native: nativeTexture,
-                    outputWidth: snapshot.configuration.outputWidth,
-                    outputHeight: snapshot.configuration.outputHeight,
-                    slot: snapshot.lease.slot,
-                    commandBuffer: commandBuffer
-                )
+            let final: MTLTexture
+            if plan.final >= 0 {
+                final = try encode(plan, workspace: workspace, native: nativeTexture, commandBuffer: commandBuffer)
+            } else if sharedSurface {
+                // A caller asking for opaque output still needs RGB copied and
+                // alpha normalized. Never sample and write its IOSurface in
+                // the same dispatch, even if it passed two CVBuffer wrappers.
+                final = try stageOpaqueCopy(nativeTexture, workspace: workspace, commandBuffer: commandBuffer)
+            } else {
+                final = nativeTexture
             }
-            try encodeFinalCopy(
-                input: currentMain,
-                output: destinationTexture,
-                commandBuffer: commandBuffer
-            )
+            try encodeFinalCopy(input: final, output: destinationTexture, commandBuffer: commandBuffer)
 
             let submittedAt = ProcessInfo.processInfo.systemUptime
 
@@ -532,92 +566,182 @@ final class Anime4KMetalRuntime {
         }
     }
 
+    private static func sharesSurface(_ input: CVPixelBuffer, _ output: CVPixelBuffer) -> Bool {
+        if input === output { return true }
+        guard let source = CVPixelBufferGetIOSurface(input),
+              let destination = CVPixelBufferGetIOSurface(output) else { return false }
+        return IOSurfaceGetID(source.takeUnretainedValue()) == IOSurfaceGetID(destination.takeUnretainedValue())
+    }
+
+    /// The public API permits in-place opaque export, although normal preview
+    /// uses a distinct pool buffer. Allocate this staging surface only if that
+    /// edge case is requested for a graph which has no active-stage output.
+    private func stageOpaqueCopy(
+        _ input: MTLTexture, workspace: SlotWorkspace, commandBuffer: MTLCommandBuffer
+    ) throws -> MTLTexture {
+        let target: MTLTexture
+        if let texture = workspace.opaqueCopySource {
+            target = texture
+        } else {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: input.pixelFormat, width: input.width, height: input.height, mipmapped: false
+            )
+            desc.usage = .shaderRead
+            desc.storageMode = .private
+            guard let texture = device.makeTexture(descriptor: desc) else {
+                throw Anime4KMetalRuntimeError.scratchTextureUnavailable(width: input.width, height: input.height)
+            }
+            target = texture
+            workspace.opaqueCopySource = texture
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw Anime4KMetalRuntimeError.encoderUnavailable("opaque copy staging")
+        }
+        let origin = MTLOrigin(x: 0, y: 0, z: 0)
+        blit.copy(from: input, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin,
+                  sourceSize: MTLSize(width: input.width, height: input.height, depth: 1),
+                  to: target, destinationSlice: 0, destinationLevel: 0, destinationOrigin: origin)
+        blit.endEncoding()
+        return target
+    }
+
     private func encode(
-        group: CompiledGroup,
-        main: MTLTexture,
-        native: MTLTexture,
-        outputWidth: Int,
-        outputHeight: Int,
-        slot: Int,
+        _ plan: FramePlan, workspace: SlotWorkspace, native: MTLTexture,
         commandBuffer: MTLCommandBuffer
     ) throws -> MTLTexture {
-        var textures: [String: MTLTexture] = [
-            "MAIN": main,
-            "NATIVE": native,
-        ]
-        var sizes: [String: (Int, Int)] = [
-            "MAIN": (main.width, main.height),
-            "NATIVE": (native.width, native.height),
-            "OUTPUT": (outputWidth, outputHeight),
-        ]
-        var lastOutput: MTLTexture = main
-
-        for compiled in group.passes {
-            let shader = compiled.shader
-            if let when = shader.when,
-               try !evaluateWhen(when, sizes: sizes) {
-                continue
-            }
-
-            let hookName = shader.hook ?? "MAIN"
-            guard let hookTexture = textures[hookName] else {
-                throw Anime4KMetalRuntimeError.missingTexture(hookName)
-            }
-            sizes["HOOKED"] = (hookTexture.width, hookTexture.height)
-
-            var width = hookTexture.width
-            var height = hookTexture.height
-            if let dimension = shader.width {
-                guard let base = sizes[dimension.0] else {
-                    throw Anime4KMetalRuntimeError.missingTexture(dimension.0)
+        if workspace.textures.isEmpty {
+            workspace.textures = try plan.scratch.map { spec in
+                let desc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: spec.format, width: spec.width, height: spec.height, mipmapped: false
+                )
+                desc.usage = [.shaderRead, .shaderWrite]
+                desc.storageMode = .private
+                guard let texture = device.makeTexture(descriptor: desc) else {
+                    throw Anime4KMetalRuntimeError.scratchTextureUnavailable(width: spec.width, height: spec.height)
                 }
-                width = max(1, Int((Float(base.0) * dimension.1).rounded()))
+                return texture
             }
-            if let dimension = shader.height {
-                guard let base = sizes[dimension.0] else {
-                    throw Anime4KMetalRuntimeError.missingTexture(dimension.0)
-                }
-                height = max(1, Int((Float(base.1) * dimension.1).rounded()))
-            }
-
-            let outputName = shader.outputTextureName
-            let outputTexture = reusableTexture(
-                slot: slot,
-                name: outputName,
-                width: width,
-                height: height
-            )
-            textures[outputName] = outputTexture
-            if let save = shader.save, save != "MAIN" {
-                sizes[save] = (width, height)
-            }
-
-            guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
-                throw Anime4KMetalRuntimeError.encoderUnavailable(shader.functionName)
-            }
-            encoder.label = "Anime4K \(shader.name)"
-            encoder.setComputePipelineState(compiled.pipeline)
-            encoder.setSamplerState(
-                width < hookTexture.width || height < hookTexture.height
-                    ? linearSampler
-                    : nearestSampler,
-                index: 0
-            )
-
-            for (index, requestedName) in shader.inputTextureNames.enumerated() {
-                let resolvedName = requestedName == "HOOKED" ? hookName : requestedName
-                guard let texture = textures[resolvedName] else {
-                    encoder.endEncoding()
-                    throw Anime4KMetalRuntimeError.missingTexture(resolvedName)
-                }
-                encoder.setTexture(texture, index: index)
-            }
-            encoder.setTexture(outputTexture, index: shader.inputTextureNames.count)
-            dispatch(encoder: encoder, pipeline: compiled.pipeline, texture: outputTexture)
-            encoder.endEncoding()
-            lastOutput = outputTexture
         }
-        return lastOutput
+
+        for step in plan.passes {
+            let pipeline = step.compiled.pipeline
+            let output = workspace.textures[step.output]
+            guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                throw Anime4KMetalRuntimeError.encoderUnavailable(step.compiled.shader.functionName)
+            }
+            encoder.label = step.compiled.shader.name
+            encoder.setComputePipelineState(pipeline)
+            encoder.setSamplerState(linearSampler, index: 0)
+            for (index, input) in step.inputs.enumerated() {
+                encoder.setTexture(input == -1 ? native : workspace.textures[input], index: index)
+            }
+            encoder.setTexture(output, index: step.inputs.count)
+            dispatch(encoder: encoder, pipeline: pipeline, texture: output)
+            encoder.endEncoding()
+        }
+        return workspace.textures[plan.final]
+    }
+
+    /// mpv's hooks run in stage order, updating the hooked image only on an
+    /// implicit SAVE or SAVE to that hook. All other SAVE names are auxiliaries
+    /// available to later passes, including later stages. Resolve bindings
+    /// *before* publishing a SAVE, even for an identically named input/output.
+    private func makePlan(
+        _ passes: [CompiledPass], nativeWidth: Int, nativeHeight: Int,
+        outputWidth: Int, outputHeight: Int
+    ) throws -> FramePlan {
+        let nativeSize = (nativeWidth, nativeHeight)
+        var sizes = ["MAIN": nativeSize, "NATIVE": nativeSize, "OUTPUT": (outputWidth, outputHeight)]
+        var versions = ["MAIN": -1, "NATIVE": -1]
+        var currentStage = "MAIN"
+        var descriptors: [ScratchDescriptor] = []
+        var lastRead: [Int] = []
+        var bindings: [PassBinding] = []
+        for compiled in passes {
+            let shader = compiled.shader
+            let stage = shader.hook ?? "MAIN"
+            if stage != currentStage {
+                // In the supported subset PREKERNEL starts with the fully
+                // restored/upscaled MAIN, immediately before the final scale.
+                versions[stage] = versions[currentStage]
+                sizes[stage] = sizes[currentStage]
+                currentStage = stage
+            }
+            guard let hookSize = sizes[stage] else {
+                throw Anime4KMetalRuntimeError.missingTexture(stage)
+            }
+            sizes["HOOKED"] = hookSize
+            if let when = shader.when, try !evaluateWhen(when, sizes: sizes) { continue }
+
+            func dimension(_ expression: (String, Float)?, _ axis: Int) throws -> Int {
+                guard let expression else { return axis == 0 ? hookSize.0 : hookSize.1 }
+                guard let size = sizes[expression.0] else {
+                    throw Anime4KMetalRuntimeError.missingTexture(expression.0)
+                }
+                let span = (Float(axis == 0 ? size.0 : size.1) * expression.1).rounded()
+                guard span.isFinite, span >= 0, span < Float(Int32.max) else {
+                    throw Anime4KMetalRuntimeError.invalidDimensions
+                }
+                return max(1, Int(span))
+            }
+
+            let step = bindings.count
+            let inputs = try shader.inputTextureNames.map { bind -> Int in
+                let name = bind == "HOOKED" ? stage : bind
+                guard let source = versions[name] else {
+                    throw Anime4KMetalRuntimeError.missingTexture(name)
+                }
+                if source >= 0 { lastRead[source] = step }
+                return source
+            }
+            let width = try dimension(shader.width, 0)
+            let height = try dimension(shader.height, 1)
+            let name = shader.outputTextureName
+            if stage == "PREKERNEL" && name == stage && (width != hookSize.0 || height != hookSize.1) {
+                // mpv supplies no transform at this stage. Auxiliary SAVE
+                // targets may resize, but replacing the stage may not.
+                throw Anime4KMetalRuntimeError.invalidDimensions
+            }
+            // Both upstream STATSMAX passes only read/write red. Two R16
+            // versions cost less than one RGBA16 surface. Keep other CNN
+            // intermediates at their original precision and channel layout.
+            let scalarStats = name == "STATSMAX" && shader.components == 1
+            let spec = ScratchDescriptor(width: width, height: height,
+                                         format: scalarStats ? .r16Float : .rgba16Float)
+            descriptors.append(spec)
+            lastRead.append(step)
+            bindings.append(PassBinding(compiled: compiled, inputs: inputs, output: step))
+            versions[name] = step
+            sizes[name] = (width, height)
+        }
+        let final = versions[currentStage] ?? -1
+        if final >= 0 { lastRead[final] = bindings.count }
+
+        // Liveness-based ping-pong: no destination may reuse storage until
+        // *after* the dispatch that last sampled it. Computed on geometry
+        // changes, not for individual video frames. Standard Metal tracked
+        // resources and serial encoders supply the inter-dispatch dependency.
+        var scratch: [ScratchDescriptor] = []
+        var busyThrough: [Int] = []
+        var physical: [Int] = []
+        for index in bindings.indices {
+            let binding = bindings[index]
+            let spec = descriptors[index]
+            let slot: Int
+            if let reusable = scratch.indices.first(where: { scratch[$0] == spec && busyThrough[$0] < index }) {
+                slot = reusable
+                busyThrough[slot] = lastRead[index]
+            } else {
+                slot = scratch.count
+                scratch.append(spec)
+                busyThrough.append(lastRead[index])
+            }
+            let inputs = binding.inputs.map { $0 < 0 ? $0 : physical[$0] }
+            assert(!inputs.contains(slot))
+            bindings[index] = PassBinding(compiled: binding.compiled, inputs: inputs, output: slot)
+            physical.append(slot)
+        }
+        return FramePlan(passes: bindings, final: final >= 0 ? physical[final] : -1, scratch: scratch)
     }
 
     private func encodeFinalCopy(
@@ -651,31 +775,6 @@ final class Anime4KMetalRuntime {
             depth: 1
         )
         encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)
-    }
-
-    private func reusableTexture(
-        slot: Int,
-        name: String,
-        width: Int,
-        height: Int
-    ) -> MTLTexture {
-        let key = TextureKey(name: name, width: width, height: height)
-        if let existing = stateLock.withLock({ slotTextures[slot][key] }) {
-            return existing
-        }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        descriptor.usage = [.shaderRead, .shaderWrite]
-        descriptor.storageMode = .private
-        let texture = device.makeTexture(descriptor: descriptor)!
-        stateLock.withLock {
-            slotTextures[slot][key] = texture
-        }
-        return texture
     }
 
     private func makeOutputPool(width: Int, height: Int) throws -> CVPixelBufferPool {
@@ -774,10 +873,10 @@ final class Anime4KMetalRuntime {
 
     private func failAndThrow<T>(_ error: Anime4KMetalRuntimeError) throws -> T {
         stateLock.withLock {
-            compiledGroups = []
+            compiledPasses = []
             outputPool = nil
             activeConfiguration = nil
-            slotTextures = Array(repeating: [:], count: maxInflightFrames)
+            workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
             slotLedger.advanceEpoch()
             _status = .failed(String(describing: error))
         }

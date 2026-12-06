@@ -24,6 +24,13 @@ done
 xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalPreviewTests.swift" -o "$tmp/preview"
 # The shared comparison also exercises Anime4K's existing one-shot ABI with
 # both its legacy sizing and the new bounded 2× output.
+xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" \
+  "$p/Anime4KMetalShaderTests.swift" -o "$tmp/anime4k-shader"
+"$tmp/anime4k-shader"
+xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
+  "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMetalParityTests.swift" -o "$tmp/anime4k-parity"
+xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
+  "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMetalRuntimeTests.swift" -o "$tmp/anime4k-runtime"
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
   "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
@@ -35,6 +42,8 @@ if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/C
   "$tmp/preview" "$root/assets/cunny/metal" "$tmp" "$tmp/packaged-nvl"
   unzip -q "$root/assets/anime4k-preview/Anime4K_v4.0.zip" 'Anime4K_*.glsl' -d "$tmp/anime4k-shaders"
   "$tmp/anime4k-preview" "$root/assets/images/anime4k_sample.jpg" "$tmp/anime4k-shaders"
+  "$tmp/anime4k-runtime"
+  "$tmp/anime4k-parity" "$tmp/anime4k-shaders" "$p/Anime4KMetalParityFixture.json"
   # Identical synthetic frame sequence, scale and NVL weights, isolated
   # processes, both orders. NOT an iPhone, video decode or battery benchmark.
   python3 - "$tmp/synthetic.bgra" <<'PYBENCH'

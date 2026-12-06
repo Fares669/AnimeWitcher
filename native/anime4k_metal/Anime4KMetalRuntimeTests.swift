@@ -121,6 +121,8 @@ struct Anime4KMetalRuntimeTests {
             device: device,
             root: root
         )
+        try testPixelCenterPhaseAndBilinearResidual(device: device, root: root)
+        try testNoStageOutputOnSharedVideoSurface(device: device, root: root)
         try testRapidReconfigurationAndPoolReuse(
             device: device,
             shaderPath: shaderURL.path
@@ -228,6 +230,100 @@ struct Anime4KMetalRuntimeTests {
             maxDelta <= 2,
             "mixed FP16 drift exceeded the 2/255 BGRA acceptance bound: \(maxDelta)"
         )
+    }
+
+    // At 2x, Anime4K's depth-to-space stage takes the lane from the
+    // fractional source coordinate, then adds a linearly sampled MAIN.
+    // Check the two operations independently, including both image borders.
+    private static func testPixelCenterPhaseAndBilinearResidual(
+        device: MTLDevice, root: URL
+    ) throws {
+        let url = root.appendingPathComponent("sampling.glsl")
+        try """
+        //!DESC Sampling-Phase-And-Residual
+        //!HOOK MAIN
+        //!BIND MAIN
+        //!WIDTH MAIN.w 2 *
+        //!HEIGHT MAIN.h 2 *
+        vec4 hook() {
+            vec2 phase = fract(MAIN_pos * MAIN_size);
+            return vec4(phase.x, MAIN_tex(MAIN_pos).g, phase.y, 1.0);
+        }
+        """.write(to: url, atomically: true, encoding: .utf8)
+
+        let runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1)
+        for (w, h) in [(7, 5), (1, 5), (7, 1)] {
+            let width = 2 * w, height = 2 * h
+            let input = try makePixelBuffer(width: w, height: h)
+            fillGradient(input)
+            for precision in Anime4KMetalPrecisionPolicy.allCases {
+                try runtime.configure(Anime4KMetalRuntimeConfiguration(
+                    shaderPaths: [url.path], pipelineHash: "sampling",
+                    sourceWidth: w, sourceHeight: h, outputWidth: width, outputHeight: height,
+                    precision: precision
+                ))
+                let output = try processAndWait(runtime: runtime, input: input)
+                precondition(CVPixelBufferGetWidth(output) == width && CVPixelBufferGetHeight(output) == height)
+                let bytes = pixelBytes(output)
+                for y in 0..<height {
+                    for x in 0..<width {
+                        // Green input is the affine ramp 5*x + 17*y. Clamp
+                        // continuous texel coordinates before interpolation.
+                        let sx = min(Double(w - 1), max(0, Double(x) / 2 - 0.25))
+                        let sy = min(Double(h - 1), max(0, Double(y) / 2 - 0.25))
+                        let green = Int((5 * sx + 17 * sy).rounded())
+                        let offset = 4 * (y * width + x)
+                        precondition(
+                            abs(Int(bytes[offset]) - (y.isMultiple(of: 2) ? 64 : 191)) <= 1 &&
+                            abs(Int(bytes[offset + 1]) - green) <= 1 &&
+                            abs(Int(bytes[offset + 2]) - (x.isMultiple(of: 2) ? 64 : 191)) <= 1 &&
+                            bytes[offset + 3] == 255,
+                            "2x sampling mismatch at (\(x),\(y)), \(w)x\(h), \(precision)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private static func testNoStageOutputOnSharedVideoSurface(
+        device: MTLDevice, root: URL
+    ) throws {
+        let runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1)
+        let input = try makePixelBuffer(width: 7, height: 5)
+        fillGradient(input)
+        let original = pixelBytes(input)
+        for (index, directive) in ["//!WHEN OUTPUT.w MAIN.w >", "//!SAVE AUX"].enumerated() {
+            let url = root.appendingPathComponent("no-stage-output-\(index).glsl")
+            try """
+            //!DESC No-Stage-Output
+            //!HOOK MAIN
+            //!BIND MAIN
+            \(directive)
+            vec4 hook() {
+                return vec4(1.0, 0.0, 0.0, 1.0);
+            }
+            """.write(to: url, atomically: true, encoding: .utf8)
+            try runtime.configure(Anime4KMetalRuntimeConfiguration(
+                shaderPaths: [url.path], pipelineHash: "no-stage-output-\(index)",
+                sourceWidth: 7, sourceHeight: 5, outputWidth: 7, outputHeight: 5
+            ))
+            let before = runtime.telemetry
+            // media_kit passes the same IOSurface as input and output. A no-op
+            // must return ownership immediately, not sample/write it in place.
+            let submission = runtime.process(pixelBuffer: input, destinationPixelBuffer: input) { _ in
+                preconditionFailure("bypassed frame is published directly by media_kit")
+            }
+            precondition(submission == .bypassed && runtime.status == .ready)
+            precondition(pixelBytes(input) == original)
+            precondition(runtime.telemetry.processedFrames == before.processedFrames)
+            precondition(runtime.telemetry.lateOrDroppedFrames == before.lateOrDroppedFrames)
+
+            // A *different* surface still needs original pixels copied into it.
+            // Also proves the single in-flight lease was released by the bypass.
+            let copied = try processAndWait(runtime: runtime, input: input)
+            precondition(copied !== input && pixelBytes(copied) == original)
+        }
     }
 
     private static func testRapidReconfigurationAndPoolReuse(
@@ -357,12 +453,15 @@ struct Anime4KMetalRuntimeTests {
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return [] }
         let height = CVPixelBufferGetHeight(pixelBuffer)
         let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        return Array(
-            UnsafeBufferPointer(
-                start: base.assumingMemoryBound(to: UInt8.self),
-                count: height * stride
-            )
-        )
+        let rowBytes = CVPixelBufferGetWidth(pixelBuffer) * 4
+        // Padding is not written by the shader and is not part of its image.
+        var result: [UInt8] = []
+        result.reserveCapacity(height * rowBytes)
+        for y in 0..<height {
+            let row = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
+            result.append(contentsOf: UnsafeBufferPointer(start: row, count: rowBytes))
+        }
+        return result
     }
 
     private static func makePixelBuffer(
