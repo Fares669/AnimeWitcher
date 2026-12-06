@@ -48,7 +48,6 @@ class _UpscalingSettingsDialogState
   bool _saveFailed = false;
   bool _previewOpen = false;
   int _anime4kShaderRevision = 0;
-  UpscalingEngine _resumeEngine = UpscalingEngine.anime4k;
 
   Future<void> _refreshReplacedShaders() async {
     if (!mounted) return;
@@ -76,19 +75,16 @@ class _UpscalingSettingsDialogState
   void _selectEngine(PlayerSettings current, UpscalingEngine next) {
     if (next == current.upscalingEngine) return;
     _save((notifier) async {
-      await notifier.setUpscalingEngine(next);
       if (next == UpscalingEngine.anime4k &&
           current.anime4kMode == Anime4kMode.off) {
         // An explicit choice of Anime4K should enable a real mode. A stored
         // mode is otherwise preserved, even when switching off and back on.
         await notifier.setAnime4kMode(Anime4kMode.a);
       }
+      await notifier.setUpscalingEngine(next);
       if (!mounted) return;
       if (next == UpscalingEngine.off) {
-        _resumeEngine = current.upscalingEngine;
         _previewOpen = false;
-      } else {
-        _resumeEngine = next;
       }
     });
   }
@@ -137,7 +133,9 @@ class _UpscalingSettingsDialogState
                 ? null
                 : (on) => _selectEngine(
                     current,
-                    on ? _resumeEngine : UpscalingEngine.off,
+                    on
+                        ? current.lastUpscalingEngine ?? UpscalingEngine.anime4k
+                        : UpscalingEngine.off,
                   ),
           ),
         ),

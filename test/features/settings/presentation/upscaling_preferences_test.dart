@@ -265,6 +265,25 @@ void main() {
       expect(storage.settings['player_anime4k_mode'], 'b');
       expect(storage.settings['player_anime4k_enabled'], isFalse);
       expect(storage.settings[CunnyPreset.nvlStorageKey], 'balanced');
+      final dialog = find.byType(UpscalingSettingsDialog);
+      await _tap(
+        tester,
+        find.descendant(of: dialog, matching: find.text('إغلاق')),
+      );
+      expect(dialog, findsNothing);
+      await Scrollable.ensureVisible(tester.element(title), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(title.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Switch>(_key('upscaling-engine-off')).value,
+        isFalse,
+      );
+      await _tap(tester, _key('upscaling-engine-off'));
+      expect(_selected(tester, UpscalingEngine.hybrid), isTrue);
+      expect(storage.settings[UpscalingEngine.storageKey], 'hybrid');
+      expect(storage.settings[CunnyPreset.nvlStorageKey], 'balanced');
+      expect(find.byType(Anime4kSamplePreview), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

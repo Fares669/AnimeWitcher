@@ -149,6 +149,16 @@ class PlayerSettings {
   bool get anime4kEnabled => upscalingEngine == UpscalingEngine.anime4k;
 
   final UpscalingEngine upscalingEngine;
+  final UpscalingEngine? _lastUpscalingEngine;
+
+  /// The engine whose controls remain available while processing is off.
+  /// Playback must use [upscalingEngine], never this preference.
+  UpscalingEngine? get lastUpscalingEngine =>
+      upscalingEngine != UpscalingEngine.off
+      ? upscalingEngine
+      : _lastUpscalingEngine == UpscalingEngine.off
+      ? null
+      : _lastUpscalingEngine;
   final CunnyPreset cunnyNvlPreset;
 
   /// Which Anime4K pipeline to run while it is enabled.
@@ -167,6 +177,7 @@ class PlayerSettings {
     this.prefetchNextEpisode = true,
     bool anime4kEnabled = false,
     UpscalingEngine? upscalingEngine,
+    UpscalingEngine? lastUpscalingEngine,
     this.cunnyNvlPreset = CunnyPreset.hybridDefault,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
@@ -214,7 +225,8 @@ class PlayerSettings {
     this.skipSegmentsEnabled = true,
     this.autoSkipIntro = false,
     this.autoSkipCredits = false,
-  }) : upscalingEngine =
+  }) : _lastUpscalingEngine = lastUpscalingEngine,
+       upscalingEngine =
            upscalingEngine ??
            (anime4kEnabled ? UpscalingEngine.anime4k : UpscalingEngine.off);
 
@@ -333,6 +345,7 @@ class PlayerSettings {
               : anime4kEnabled
               ? UpscalingEngine.anime4k
               : UpscalingEngine.off),
+      lastUpscalingEngine: lastUpscalingEngine,
       cunnyNvlPreset: cunnyNvlPreset ?? this.cunnyNvlPreset,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
@@ -346,6 +359,8 @@ class PlayerSettings {
 
 @Riverpod(keepAlive: true)
 class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
+  static const _lastUpscalingEngineKey = 'player_last_upscaling_engine';
+
   SettingsRepository get _repository => ref.read(settingsRepositoryProvider);
 
   @override
@@ -665,6 +680,12 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
         storedEngine,
         legacyAnime4kEnabled: anime4kEnabled,
       ),
+      lastUpscalingEngine: storedEngine == UpscalingEngine.off.name
+          ? UpscalingEngine.fromStored(
+              storage.getPlayerSetting<Object>(_lastUpscalingEngineKey),
+              legacyAnime4kEnabled: false,
+            )
+          : null,
       cunnyNvlPreset: CunnyPreset.hybridFromStored(
         engine: storedEngine,
         nvl: storage.getPlayerSetting<Object>(CunnyPreset.nvlStorageKey),
@@ -886,6 +907,13 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
         CunnyPreset.nvlStorageKey,
         state.requireValue.cunnyNvlPreset.name,
       );
+    }
+    final lastEngine = state.requireValue.lastUpscalingEngine;
+    if (engine == UpscalingEngine.off &&
+        lastEngine != null &&
+        storage.getPlayerSetting<Object>(_lastUpscalingEngineKey) !=
+            lastEngine.name) {
+      await storage.setPlayerSetting(_lastUpscalingEngineKey, lastEngine.name);
     }
     await storage.setPlayerSetting(UpscalingEngine.storageKey, engine.name);
     state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine));

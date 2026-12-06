@@ -39,6 +39,7 @@ void main() {
         final first = open();
         final restored = await first.read(playerSettingsProvider.future);
         expect(restored.upscalingEngine, UpscalingEngine.off);
+        expect(restored.lastUpscalingEngine, isNull);
         expect(restored.anime4kEnabled, isFalse);
         expect(restored.anime4kMode.name, 'b');
         expect(restored.anime4kQuality.name, 'l');
@@ -93,8 +94,38 @@ void main() {
       final second = open();
       final restarted = await second.read(playerSettingsProvider.future);
       expect(restarted.upscalingEngine, UpscalingEngine.off);
+      expect(restarted.lastUpscalingEngine, UpscalingEngine.hybrid);
       expect(restarted.cunnyNvlPreset, expected);
       second.dispose();
     }
+  });
+
+  test('an explicitly disabled Anime4K resumes its remembered controls after restart', () async {
+    final storage = _Storage()
+      ..settings.addAll({
+        UpscalingEngine.storageKey: 'anime4k',
+        'player_anime4k_mode': 'aa',
+        'player_anime4k_quality': 's',
+      });
+    ProviderContainer open() => ProviderContainer(
+      overrides: [storageServiceProvider.overrideWithValue(storage)],
+    );
+    final first = open();
+    await first.read(playerSettingsProvider.future);
+    await first
+        .read(playerSettingsProvider.notifier)
+        .setUpscalingEngine(UpscalingEngine.off);
+    first.dispose();
+    final priorPreferences = Map.of(storage.settings);
+
+    final second = open();
+    final restored = await second.read(playerSettingsProvider.future);
+    expect(restored.upscalingEngine, UpscalingEngine.off);
+    expect(restored.anime4kEnabled, isFalse);
+    expect(restored.lastUpscalingEngine, UpscalingEngine.anime4k);
+    expect(restored.anime4kMode.name, 'aa');
+    expect(restored.anime4kQuality.name, 's');
+    expect(storage.settings, priorPreferences);
+    second.dispose();
   });
 }

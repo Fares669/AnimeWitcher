@@ -31,6 +31,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.maxSpeed,
     required this.onSpeed,
     this.cunnyPreset,
+    this.cunnyEnabled = true,
     this.onCunnyPreset,
     this.upscalingLabel,
     this.onOpenUpscaling,
@@ -41,6 +42,9 @@ class PlayerSettingsPanel extends StatefulWidget {
   /// Null hides this row; selecting null from a visible row disables
   /// Hybrid without overwriting its saved preset.
   final CunnyPreset? cunnyPreset;
+
+  /// Off is highlighted without dropping the remembered preset or its chips.
+  final bool cunnyEnabled;
   final ValueChanged<CunnyPreset?>? onCunnyPreset;
 
   final String? upscalingLabel;
@@ -304,6 +308,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                                   )
                                 : mode.label,
                             accent: accent,
+                            exposeSelection: true,
                             onSelected: widget.onAnime4kMode,
                           ),
                           const SizedBox(height: 12),
@@ -312,14 +317,18 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                           _RowLabel(AppLocalizations.of(context)!.cunnyPreset),
                           _Chips<CunnyPreset?>(
                             values: const [...CunnyPreset.values, null],
-                            selected: preset,
+                            selected: widget.cunnyEnabled ? preset : null,
                             label: (option) =>
                                 option?.label(AppLocalizations.of(context)!) ??
                                 AppLocalizations.of(context)!.off,
                             accent: accent,
                             exposeSelection: true,
                             onSelected: (option) {
-                              if (option != preset) {
+                              // A tap on an already-highlighted Off can also
+                              // cancel an in-progress request to re-enable.
+                              if (option == null ||
+                                  option !=
+                                      (widget.cunnyEnabled ? preset : null)) {
                                 widget.onCunnyPreset?.call(option);
                               }
                             },

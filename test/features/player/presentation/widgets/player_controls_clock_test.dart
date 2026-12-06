@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
@@ -32,6 +33,8 @@ import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
 
 class _Settings extends PlayerSettingsNotifier {
+  Future<void>? pendingPreset;
+
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
 
@@ -60,7 +63,13 @@ class _Settings extends PlayerSettingsNotifier {
 
   @override
   Future<void> setCunnyNvlPreset(CunnyPreset value) async {
+    if (pendingPreset case final pending?) await pending;
     state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: value));
+  }
+
+  @override
+  Future<void> setAnime4kMode(Anime4kMode mode) async {
+    state = AsyncData(state.requireValue.copyWith(anime4kMode: mode));
   }
 
   @override
@@ -631,22 +640,123 @@ void main() {
       await tester.pumpAndSettle();
       expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
           CunnyPreset.balanced);
-      final off = find.descendant(of: picker, matching: find.text('إيقاف'));
+      final off = find.byKey(const ValueKey<CunnyPreset?>(null));
       await tester.ensureVisible(off);
       await tester.tap(off);
       await tester.pumpAndSettle();
       final saved = prefs.read(playerSettingsProvider).requireValue;
       expect(saved.upscalingEngine, UpscalingEngine.off);
       expect(saved.cunnyNvlPreset, CunnyPreset.balanced);
-      await settings.setUpscalingEngine(UpscalingEngine.hybrid);
+      expect(tester.widget<Semantics>(off).properties.selected, isTrue);
+      expect(balanced, findsOneWidget);
+      expect(
+        find.descendant(of: picker, matching: find.text('إيقاف')),
+        findsNWidgets(2),
+      );
+      await tester.ensureVisible(balanced);
+      await tester.tap(balanced);
       await tester.pumpAndSettle();
-      expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset, CunnyPreset.balanced);
+      final enabled = prefs.read(playerSettingsProvider).requireValue;
+      expect(enabled.upscalingEngine, UpscalingEngine.hybrid);
+      expect(enabled.cunnyNvlPreset, CunnyPreset.balanced);
+      expect(tester.widget<Semantics>(off).properties.selected, isFalse);
+
+      await tester.ensureVisible(off);
+      await tester.tap(off);
+      await tester.pumpAndSettle();
+      final write = Completer<void>();
+      (settings as _Settings).pendingPreset = write.future;
+      final engines = <UpscalingEngine>[];
+      final observer = prefs.listen(playerSettingsProvider, (_, next) {
+        engines.add(next.requireValue.upscalingEngine);
+      });
+      await tester.ensureVisible(option);
+      await tester.tap(option); // Choose a different tier from Off.
+      await tester.pump();
+      await tester.ensureVisible(off);
+      // Cancel even while Off is still highlighted.
+      await tester.tap(off);
+      write.complete();
+      await tester.pumpAndSettle();
+      observer.close();
+      expect(engines, [UpscalingEngine.off]);
+      expect(
+        prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
+        CunnyPreset.ultraQuality,
+      );
+      expect(tester.widget<Semantics>(off).properties.selected, isTrue);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
     }
   });
+
+  testWidgets(
+    'Anime4K keeps its in-player modes visible and re-enables from Off',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = mk.Player(platformPlayer: _FixtureMediaKit());
+      try {
+        await _mount(tester, player, _Controller());
+        await tester.tapAt(const Offset(160, 154));
+        await tester.pumpAndSettle();
+        final controls = find.byType(AnimeWitcherPlayerControls);
+        final prefs = ProviderScope.containerOf(tester.element(controls));
+        final settings = prefs.read(playerSettingsProvider.notifier);
+        await settings.setAnime4kMode(Anime4kMode.aa);
+        await settings.setUpscalingEngine(UpscalingEngine.anime4k);
+        await tester.pumpAndSettle();
+        final settingsButton = find.byKey(
+          const ValueKey<String>('playerSettingsButton'),
+        );
+        await tester.tap(settingsButton);
+        await tester.pumpAndSettle();
+
+        Finder chip(Anime4kMode mode) => find.byKey(ValueKey(mode));
+        bool? selected(Anime4kMode mode) =>
+            tester.widget<Semantics>(chip(mode)).properties.selected;
+        final off = chip(Anime4kMode.off);
+        expect(selected(Anime4kMode.aa), isTrue);
+        await tester.ensureVisible(off);
+        await tester.tap(off);
+        await tester.pumpAndSettle();
+        final disabled = prefs.read(playerSettingsProvider).requireValue;
+        expect(disabled.upscalingEngine, UpscalingEngine.off);
+        expect(disabled.anime4kMode, Anime4kMode.aa);
+        expect(disabled.lastUpscalingEngine, UpscalingEngine.anime4k);
+        expect(selected(Anime4kMode.off), isTrue);
+        expect(selected(Anime4kMode.aa), isFalse);
+
+        await tester.tapAt(const Offset(40, 154));
+        await tester.pumpAndSettle();
+        expect(find.byType(PlayerSettingsPanel), findsNothing);
+        await tester.tap(settingsButton);
+        await tester.pumpAndSettle();
+        expect(selected(Anime4kMode.off), isTrue);
+
+        final edits = <(UpscalingEngine, Anime4kMode)>[];
+        final observer = prefs.listen(playerSettingsProvider, (_, next) {
+          final value = next.requireValue;
+          edits.add((value.upscalingEngine, value.anime4kMode));
+        });
+        await tester.ensureVisible(chip(Anime4kMode.b));
+        await tester.tap(chip(Anime4kMode.b));
+        await tester.pumpAndSettle();
+        expect(edits, [
+          (UpscalingEngine.off, Anime4kMode.b),
+          (UpscalingEngine.anime4k, Anime4kMode.b),
+        ]);
+        observer.close();
+        expect(selected(Anime4kMode.b), isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+  );
 
   testWidgets('TV upscaling is remote reachable without widening transport', (
     tester,

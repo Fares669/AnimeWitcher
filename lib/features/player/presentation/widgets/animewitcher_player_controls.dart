@@ -251,6 +251,8 @@ class AnimeWitcherPlayerControlsState
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
   bool _upscalingDialogOpen = false;
+  Future<void>? _inlineUpscalingWrite;
+  int _inlineUpscalingVersion = 0;
 
   static const List<BoxFit> _resizeModes = <BoxFit>[
     BoxFit.contain,
@@ -1186,11 +1188,13 @@ class AnimeWitcherPlayerControlsState
     final playerSettings = ref.watch(
       playerSettingsProvider.select((snapshot) {
         final settings = snapshot.asData?.value ?? const PlayerSettings();
+        final inlineEngine = settings.lastUpscalingEngine;
         return (
           upscalingEngine: settings.upscalingEngine,
+          inlineEngine: inlineEngine,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
-          cunnyPreset: settings.upscalingEngine == UpscalingEngine.hybrid
+          cunnyPreset: inlineEngine == UpscalingEngine.hybrid
               ? settings.cunnyNvlPreset
               : null,
           showResize: settings.showResize,
@@ -1205,24 +1209,19 @@ class AnimeWitcherPlayerControlsState
       onOpenUpscaling: showUpscaling ? _showUpscalingSettings : null,
       showAnime4k:
           showUpscaling &&
-          playerSettings.upscalingEngine == UpscalingEngine.anime4k &&
+          playerSettings.inlineEngine == UpscalingEngine.anime4k &&
           _anime4kSupported(),
       cunnyPreset: showUpscaling ? playerSettings.cunnyPreset : null,
-      onCunnyPreset: (preset) => _saveUpscalingPreference(
-        (notifier) => preset == null
-            ? notifier.setUpscalingEngine(UpscalingEngine.off)
-            : notifier.setCunnyNvlPreset(preset),
+      cunnyEnabled: playerSettings.upscalingEngine == UpscalingEngine.hybrid,
+      onCunnyPreset: (preset) =>
+          _selectInlineUpscaling(UpscalingEngine.hybrid, preset: preset),
+      anime4kMode: playerSettings.upscalingEngine == UpscalingEngine.anime4k
+          ? playerSettings.anime4kMode
+          : Anime4kMode.off,
+      onAnime4kMode: (mode) => _selectInlineUpscaling(
+        UpscalingEngine.anime4k,
+        anime4kMode: mode == Anime4kMode.off ? null : mode,
       ),
-      anime4kMode: playerSettings.anime4kMode,
-      onAnime4kMode: (mode) async {
-        final notifier = ref.read(playerSettingsProvider.notifier);
-        if (mode == Anime4kMode.off) {
-          await notifier.setUpscalingEngine(UpscalingEngine.off);
-        } else {
-          await notifier.setAnime4kMode(mode);
-        }
-        // The controller listens for preference changes on the active engine.
-      },
       showResize: playerSettings.showResize,
       resizeIndex: _resizeMode,
       resizeLabels: [l10n.fit, l10n.zoom, l10n.stretch],
@@ -1238,18 +1237,52 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
-  Future<void> _saveUpscalingPreference(
-    Future<void> Function(PlayerSettingsNotifier) write,
-  ) async {
-    try {
-      await write(ref.read(playerSettingsProvider.notifier));
-    } catch (_) {
-      if (!mounted) return;
-      final strings = AppLocalizations.of(context)!;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(strings.upscalingSaveFailed)),
-      );
+  Future<void> _selectInlineUpscaling(
+    UpscalingEngine engine, {
+    Anime4kMode? anime4kMode,
+    CunnyPreset? preset,
+  }) async {
+    if (_upscalingDialogOpen) return;
+    final version = ++_inlineUpscalingVersion;
+    final previous = _inlineUpscalingWrite;
+    bool current() => mounted && version == _inlineUpscalingVersion;
+
+    Future<void> save() async {
+      if (previous != null) await previous;
+      if (!current()) return;
+      try {
+        final settings = ref.read(playerSettingsProvider).asData?.value;
+        if (settings == null) return;
+        final notifier = ref.read(playerSettingsProvider.notifier);
+        if (anime4kMode == null && preset == null) {
+          if (settings.upscalingEngine == engine) {
+            await notifier.setUpscalingEngine(UpscalingEngine.off);
+          }
+          return;
+        }
+        if (anime4kMode != null && anime4kMode != settings.anime4kMode) {
+          await notifier.setAnime4kMode(anime4kMode);
+        }
+        if (preset != null && preset != settings.cunnyNvlPreset) {
+          await notifier.setCunnyNvlPreset(preset);
+        }
+        // A later tap may have selected Off or another tier while storage
+        // was saving. Never start the obsolete pipeline in that case.
+        if (current() && settings.upscalingEngine != engine) {
+          await notifier.setUpscalingEngine(engine);
+        }
+      } catch (_) {
+        if (!current()) return;
+        final strings = AppLocalizations.of(context)!;
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(SnackBar(content: Text(strings.upscalingSaveFailed)));
+      }
     }
+
+    final pending = _inlineUpscalingWrite = save();
+    await pending;
+    if (identical(_inlineUpscalingWrite, pending)) _inlineUpscalingWrite = null;
   }
 
   /// A desktop button with its keyboard key under it.
@@ -1435,6 +1468,8 @@ class AnimeWitcherPlayerControlsState
     _upscalingDialogOpen = true;
     _cancelHideTimer();
     try {
+      if (_inlineUpscalingWrite case final pending?) await pending;
+      if (!mounted) return;
       await showUpscalingSettings(
         context,
         playbackStatus: ref
