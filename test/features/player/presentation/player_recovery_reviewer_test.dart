@@ -15,6 +15,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/cunny_mpv_backend.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';

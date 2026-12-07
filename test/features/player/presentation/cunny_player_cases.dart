@@ -17,6 +17,7 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
     required Future<void> Function(String, String) setProperty,
     required CunnyPreset preset,
     bool nativeSize = false,
+    AdaptiveLines adaptiveLines = AdaptiveLines.off,
     String? colorMatrix,
     String? colorRange,
     required bool Function() isCurrent,
@@ -29,6 +30,7 @@ class _CunnyDriver extends Fake implements CunnyMpvBackend {
     if (!isCurrent() || !supports) return false;
     colors.add((colorMatrix, colorRange));
     final stages = [
+      if (adaptiveLines != AdaptiveLines.off) 'fixture-adaptive-${adaptiveLines.name}.glsl',
       'fixture-Restore-S.glsl',
       if (!nativeSize) 'fixture-CuNNy-${preset.name}-NVL.glsl',
     ];
@@ -105,6 +107,18 @@ void _registerCunnyCases({
     await flush();
     return (ctrl: ctrl, prefs: prefs, mpv: mpv, sizes: sizes);
   }
+
+  test('Hybrid fits a greater-than-2x drawable without a second neural stage', () async {
+    final f = await open(
+      local: false,
+      viewport: () => (width: 2560, height: 1500, cover: false),
+    );
+    f.prefs.selectEngine(UpscalingEngine.hybrid, CunnyPreset.performance);
+    await f.ctrl.applyAnime4kShaders();
+    expect(f.ctrl.cunnyPlaybackStatus.value, CunnyPlaybackStatus.active);
+    expect(f.sizes, [(width: 2000, height: 1500)]); // 640×480 root, physical contain
+    expect(gpu().submitted.single, ['fixture-Restore-S.glsl', 'fixture-CuNNy-performance-NVL.glsl']);
+  });
 
   for (final local in [false, true]) {
     test(
