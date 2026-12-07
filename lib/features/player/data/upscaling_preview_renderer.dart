@@ -18,6 +18,7 @@ import 'anime4k_shader_library.dart';
 import 'cunny_metal_preview.dart';
 import 'cunny_pass_evidence.dart';
 import 'hybrid_mpv_shader.dart';
+import 'preview_lanczos.dart';
 import 'upscaling_preferences.dart';
 import 'upscaling_preview_mpv.dart';
 
@@ -195,7 +196,9 @@ final class DefaultUpscalingPreviewRenderer
           UpscalingPreviewUnavailable.shadersMissing,
         );
       }
-      var shaders = chain?.pipeline.value ?? '';
+      var shaders = !apple && chain != null
+          ? await chain.pipeline.valueForMpv()
+          : '';
       String? nativeRestore;
       Set<String> requiredPasses = const {};
       if (hybrid && apple && request.nativeSize) {
@@ -413,6 +416,8 @@ Future<_Preparation?> _prepare(
   if (info == null ||
       info.width <= 0 ||
       info.height <= 0 ||
+      info.width > 8192 ||
+      info.height > 8192 ||
       info.width * info.height > 16 * 1024 * 1024) {
     return null;
   }
@@ -423,37 +428,32 @@ Future<_Preparation?> _prepare(
   final shrink = max > 256 ? 256 / max : 1.0;
   final srcW = math.max(1, (oriented.width * shrink).round());
   final srcH = math.max(1, (oriented.height * shrink).round());
-  final resized = srcW == oriented.width && srcH == oriented.height
+  // Composite alpha onto black before either convolution. Creating RGB from
+  // unassociated transparent colors first would bleed invisible color edges.
+  final opaque =
+      oriented.numChannels == 3 &&
+          !oriented.hasPalette &&
+          oriented.format == img.Format.uint8
       ? oriented
-      : img.copyResize(
+      : img.compositeImage(
+          img.Image(
+            width: oriented.width,
+            height: oriented.height,
+            numChannels: 3,
+          ),
           oriented,
-          width: srcW,
-          height: srcH,
-          interpolation: img.Interpolation.average,
         );
-  // Sample inputs are SDR; flatten any transparency like regular video.
-  final rgb = img.compositeImage(
-    img.Image(width: srcW, height: srcH, numChannels: 3),
-    resized,
-  );
+  final rgb = previewLanczos3(opaque, srcW, srcH);
   final width = srcW * scale;
   final height = srcH * scale;
   final png = apple || scale == 1 ? img.encodePng(rgb, level: 2) : null;
   return (
     input: apple ? png! : _stillYuv444(rgb),
-    // Keep an untouched copy of the exact source crop. Ordinary linear
-    // enlargement is only for matching the generated result's display grid.
+    // Both halves start from the same source. Off has only presentation
+    // Lanczos; it is not JPEG/bilinear on one side and RGB on the other.
     original: scale == 1
         ? png!
-        : img.encodePng(
-            img.copyResize(
-              rgb,
-              width: width,
-              height: height,
-              interpolation: img.Interpolation.linear,
-            ),
-            level: 2,
-          ),
+        : img.encodePng(previewLanczos3(rgb, width, height), level: 2),
     width: width,
     height: height,
   );
