@@ -138,6 +138,7 @@ struct Anime4KMetalRuntimeTests {
             } == .bypassed
         )
 
+        try testReferencePreservesSubHalfValues(device, root)
         try testPrecisionIsPartOfConfigurationAndNumericallyBounded(
             device: device,
             root: root
@@ -186,6 +187,34 @@ struct Anime4KMetalRuntimeTests {
         ledger.release(newEpochLease!)
         precondition(ledger.inflightCount == 0)
         precondition(ledger.availableCount == 2)
+    }
+
+    private static func testReferencePreservesSubHalfValues(_ device: MTLDevice, _ root: URL) throws {
+        let path = root.appendingPathComponent("reference-storage.glsl")
+        try """
+        //!DESC Reference-storage-seed
+        //!HOOK MAIN
+        //!BIND MAIN
+        //!SAVE fine
+        vec4 hook() {
+            return vec4(0.5001220703125);
+        }
+        //!DESC Reference-storage-read
+        //!HOOK MAIN
+        //!BIND fine
+        vec4 hook() {
+            return vec4((fine_tex(fine_pos).r - 0.5) * 1024.0);
+        }
+        """.write(to: path, atomically: true, encoding: .utf8)
+        let runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1)
+        let input = try makePixelBuffer(width: 8, height: 8)
+        for precision in Anime4KMetalPrecisionPolicy.allCases {
+            try runtime.configure(.init(shaderPaths: [path.path], pipelineHash: "storage",
+                sourceWidth: 8, sourceHeight: 8, outputWidth: 8, outputHeight: 8, precision: precision))
+            let output = try processAndWait(runtime: runtime, input: input)
+            let first = pixelBytes(output)[0]
+            precondition(first == (precision == .fp32 ? 32 : 0), "reference scratch silently rounded: \(first)")
+        }
     }
 
     private static func testPrecisionIsPartOfConfigurationAndNumericallyBounded(

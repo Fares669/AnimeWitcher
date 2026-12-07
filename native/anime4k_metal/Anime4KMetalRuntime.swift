@@ -232,6 +232,7 @@ final class Anime4KMetalRuntime {
         let passes: [PassBinding]
         let final: Int
         let scratch: [ScratchDescriptor]
+        let fullFloat: Bool
     }
 
     /// Mutated only by the holder of this in-flight slot's lease. A new
@@ -376,7 +377,8 @@ final class Anime4KMetalRuntime {
                         let library: MTLLibrary
                         do {
                             library = try device.makeLibrary(
-                                source: shader.metalSource(precision: configuration.precision),
+                                source: shader.metalSource(precision: configuration.precision,
+                                    manualFloatFiltering: configuration.precision == .fp32),
                                 options: nil
                             )
                         } catch {
@@ -402,7 +404,8 @@ final class Anime4KMetalRuntime {
             if let limit = liveWorkingSetLimit {
                 let plan = try makePlan(ordered, nativeWidth: configuration.sourceWidth,
                     nativeHeight: configuration.sourceHeight,
-                    outputWidth: configuration.outputWidth, outputHeight: configuration.outputHeight)
+                    outputWidth: configuration.outputWidth, outputHeight: configuration.outputHeight,
+                    fullFloat: configuration.precision == .fp32)
                 try Self.admitLivePlan(plan, configuration, limit: limit)
                 preflight = plan
             }
@@ -508,7 +511,8 @@ final class Anime4KMetalRuntime {
                 plan = cached
             } else {
                 plan = try makePlan(snapshot.passes, nativeWidth: inputWidth, nativeHeight: inputHeight,
-                                    outputWidth: outputWidth, outputHeight: outputHeight)
+                                    outputWidth: outputWidth, outputHeight: outputHeight,
+                                    fullFloat: snapshot.configuration.precision == .fp32)
                 // Never accumulate old and new working sets across a resize.
                 // This lease's previous GPU work already completed.
                 workspace.textures = []
@@ -737,7 +741,7 @@ final class Anime4KMetalRuntime {
     /// *before* publishing a SAVE, even for an identically named input/output.
     private func makePlan(
         _ passes: [CompiledPass], nativeWidth: Int, nativeHeight: Int,
-        outputWidth: Int, outputHeight: Int
+        outputWidth: Int, outputHeight: Int, fullFloat: Bool
     ) throws -> FramePlan {
         let nativeSize = (nativeWidth, nativeHeight)
         var sizes = ["MAIN": nativeSize, "NATIVE": nativeSize, "OUTPUT": (outputWidth, outputHeight)]
@@ -791,12 +795,12 @@ final class Anime4KMetalRuntime {
                 // targets may resize, but replacing the stage may not.
                 throw Anime4KMetalRuntimeError.invalidDimensions
             }
-            // Both upstream STATSMAX passes only read/write red. Two R16
-            // versions cost less than one RGBA16 surface. Keep other CNN
-            // intermediates at their original precision and channel layout.
+            // STATSMAX is scalar. Reference mode must not quantize between
+            // layers: FP32 arithmetic over RGBA16F is not an FP32 oracle.
             let scalarStats = name == "STATSMAX" && shader.components == 1
             let spec = ScratchDescriptor(width: width, height: height,
-                                         format: scalarStats ? .r16Float : .rgba16Float)
+                                         format: fullFloat ? (scalarStats ? .r32Float : .rgba32Float)
+                                                           : (scalarStats ? .r16Float : .rgba16Float))
             descriptors.append(spec)
             lastRead.append(step)
             bindings.append(PassBinding(compiled: compiled, inputs: inputs, output: step))
@@ -830,7 +834,7 @@ final class Anime4KMetalRuntime {
             bindings[index] = PassBinding(compiled: binding.compiled, inputs: inputs, output: slot)
             physical.append(slot)
         }
-        return FramePlan(passes: bindings, final: final >= 0 ? physical[final] : -1, scratch: scratch)
+        return FramePlan(passes: bindings, final: final >= 0 ? physical[final] : -1, scratch: scratch, fullFloat: fullFloat)
     }
 
     private func resize(_ input: MTLTexture, into output: MTLTexture, workspace: SlotWorkspace,
@@ -843,7 +847,8 @@ final class Anime4KMetalRuntime {
         let plan: VideoResizePlan
         if let cached = workspace.resizes[stage] { plan = cached }
         else {
-            plan = try VideoResizePlan(device, input.width, input.height, output.width, output.height)
+            plan = try VideoResizePlan(device, input.width, input.height, output.width, output.height,
+                                       fullFloat: workspace.plan?.fullFloat == true)
             workspace.resizes[stage] = plan
         }
         try resizer.encode(plan, src: input, dst: output, opaque: opaque, cb: commandBuffer)
@@ -883,7 +888,15 @@ final class Anime4KMetalRuntime {
             estimated += target * 12 // capped output pool, including Flutter's retained buffer
         }
         for desc in plan.scratch {
-            estimated += try pixels(desc.width, desc.height) * (desc.format == .r16Float ? 2 : 8)
+            let bytes: UInt64
+            switch desc.format {
+            case .r16Float: bytes = 2
+            case .r32Float: bytes = 4
+            case .rgba16Float: bytes = 8
+            case .rgba32Float: bytes = 16
+            default: throw Anime4KMetalRuntimeError.invalidDimensions
+            }
+            estimated += try pixels(desc.width, desc.height) * bytes
             guard estimated <= limit else { throw Anime4KMetalRuntimeError.workingSetLimit }
         }
         // A separate cached separable plan exists for each active pure
@@ -891,7 +904,7 @@ final class Anime4KMetalRuntime {
         // each vertical temporary and the amortized two-axis tap buffers.
         func reserveResize(_ w: Int, _ h: Int, _ dw: Int, _ dh: Int) throws {
             if w == dw && h == dh { return }
-            estimated += UInt64(VideoResizePlan.scratchBytes(w, h, dw, dh))
+            estimated += UInt64(VideoResizePlan.scratchBytes(w, h, dw, dh, fullFloat: plan.fullFloat))
             if w != dw { estimated += UInt64(4 * (6 * max(w, dw) + 4 * dw)) }
             if h != dh { estimated += UInt64(4 * (6 * max(h, dh) + 4 * dh)) }
             if estimated > limit { throw Anime4KMetalRuntimeError.workingSetLimit }

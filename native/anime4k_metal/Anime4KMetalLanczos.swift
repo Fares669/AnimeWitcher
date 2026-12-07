@@ -70,18 +70,18 @@ struct VideoResizeAxis {
     }
 }
 
-/// A plan owns just one private half-float separable intermediate for a
+/// A plan owns just one private separable intermediate (half-float in production) for a
 /// two-axis resize. Each instance belongs to a serial runtime/in-flight slot.
 final class VideoResizePlan {
     let widths: SIMD4<Int32> // source w/h and destination w/h
     let first: VideoResizeAxis?
     let second: VideoResizeAxis?
     let middle: MTLTexture?
-    static func scratchBytes(_ w: Int, _ h: Int, _ dw: Int, _ dh: Int) -> Int {
-        w != dw && h != dh ? w * dh * 8 : 0
+    static func scratchBytes(_ w: Int, _ h: Int, _ dw: Int, _ dh: Int, fullFloat: Bool = false) -> Int {
+        w != dw && h != dh ? w * dh * (fullFloat ? 16 : 8) : 0
     }
 
-    init(_ device: MTLDevice, _ w: Int, _ h: Int, _ dw: Int, _ dh: Int) throws {
+    init(_ device: MTLDevice, _ w: Int, _ h: Int, _ dw: Int, _ dh: Int, fullFloat: Bool = false) throws {
         guard [w,h,dw,dh].allSatisfy({ (1...32768).contains($0) }) else { throw VideoResizeError.dimensions }
         widths = SIMD4(Int32(w), Int32(h), Int32(dw), Int32(dh))
         let vertical = h == dh ? nil : try VideoResizeAxis(device, vertical: true, source: h, width: w, height: dh)
@@ -89,7 +89,7 @@ final class VideoResizePlan {
         first = vertical ?? horizontal
         second = vertical == nil ? nil : horizontal
         if Self.scratchBytes(w, h, dw, dh) != 0 {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: dh, mipmapped: false)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fullFloat ? .rgba32Float : .rgba16Float, width: w, height: dh, mipmapped: false)
             d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private
             guard let t = device.makeTexture(descriptor: d) else { throw VideoResizeError.allocation }
             t.label = "Lanczos3 separable intermediate"; middle = t

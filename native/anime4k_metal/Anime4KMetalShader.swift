@@ -113,7 +113,12 @@ struct Anime4KMetalShader {
         metalSource(precision: .fp32)
     }
 
-    func metalSource(precision: Anime4KMetalPrecisionPolicy) -> String {
+    func metalSource(precision: Anime4KMetalPrecisionPolicy, manualFloatFiltering: Bool = false) -> String {
+        // Old Apple GPUs cannot linearly filter an RGBA32Float texture. The
+        // validation route emulates the exact normalized clamp-to-edge kernel
+        // with float reads; production half sampling remains hardware-native.
+        let manual = precision == .fp32 && manualFloatFiltering
+        let inputAccess = manual ? "read" : "sample"
         let colorScalar = precision.colorScalar
         var header = """
         #include <metal_stdlib>
@@ -142,12 +147,28 @@ struct Anime4KMetalShader {
             """
         }
 
+        if manual {
+            header += """
+            inline float4 awRefSample(texture2d<float, access::read> t, float2 uv) {
+                int2 hi = int2(t.get_width(), t.get_height()) - 1;
+                float2 pos = uv * float2(hi + 1) - 0.5f;
+                int2 i = int2(floor(pos));
+                float2 f = pos - floor(pos);
+                int2 a = clamp(i, int2(0), hi), b = clamp(i + 1, int2(0), hi);
+                return mix(mix(t.read(uint2(a)), t.read(uint2(b.x, a.y)), f.x),
+                           mix(t.read(uint2(a.x, b.y)), t.read(uint2(b)), f.x), f.y);
+            }
+
+            """
+        }
+
         for bind in binds {
+            let sample = manual ? "awRefSample(\(bind), (pos))" : "\(bind).sample(textureSampler, pos)"
             header += """
             #define \(bind)_pos mtlPos
             #define \(bind)_size float2(\(bind).get_width(), \(bind).get_height())
             #define \(bind)_pt (vec2(1, 1) / \(bind)_size)
-            #define \(bind)_tex(pos) \(bind).sample(textureSampler, pos)
+            #define \(bind)_tex(pos) \(sample)
             #define \(bind)_texOff(off) \(bind)_tex(\(bind)_pos + \(bind)_pt * vec2(off))
 
             """
@@ -169,9 +190,9 @@ struct Anime4KMetalShader {
         var entryArgs = ""
 
         for (index, bind) in binds.enumerated() {
-            extraArgs += "texture2d<\(colorScalar), access::sample> \(bind), "
+            extraArgs += "texture2d<\(colorScalar), access::\(inputAccess)> \(bind), "
             extraCallArgs += "\(bind), "
-            entryArgs += "texture2d<\(colorScalar), access::sample> \(bind) [[texture(\(index))]], "
+            entryArgs += "texture2d<\(colorScalar), access::\(inputAccess)> \(bind) [[texture(\(index))]], "
         }
 
         entryArgs += "texture2d<\(colorScalar), access::write> output [[texture(\(binds.count))]], "

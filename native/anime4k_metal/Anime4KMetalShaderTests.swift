@@ -151,6 +151,10 @@ struct Anime4KMetalShaderTests {
         precondition(fp32.contains("texture2d<float, access::sample> MAIN"))
         precondition(fp32.contains("texture2d<float, access::write> output"))
 
+        let reference = shader.metalSource(precision: .fp32, manualFloatFiltering: true)
+        precondition(reference.contains("awRefSample(MAIN, (pos))"))
+        precondition(reference.contains("texture2d<float, access::read> MAIN"))
+        precondition(!reference.contains(".sample(textureSampler"))
         let mixed = shader.metalSource(precision: .mixedFP16)
         precondition(
             mixed.contains("using vec2 = float2;"),
@@ -248,7 +252,7 @@ struct Anime4KMetalShaderTests {
                         pass.functionName
                     )
                     let output = outputDirectory.appendingPathComponent(filename)
-                    try pass.metalSource(precision: precision).write(
+                    try pass.metalSource(precision: precision, manualFloatFiltering: precision == .fp32).write(
                         to: output,
                         atomically: true,
                         encoding: .utf8
