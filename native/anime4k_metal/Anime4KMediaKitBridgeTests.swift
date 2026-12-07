@@ -83,12 +83,12 @@ struct Anime4KMediaKitBridgeTests {
             bridge.disable(handle: handle)
         }
 
-        func configuration(_ hash: String) -> Anime4KMetalRuntimeConfiguration {
+        func configuration(_ hash: String, sourceWidth: Int = 16, sourceHeight: Int = 9) -> Anime4KMetalRuntimeConfiguration {
             Anime4KMetalRuntimeConfiguration(
                 shaderPaths: [shaderURL.path],
                 pipelineHash: hash,
-                sourceWidth: 16,
-                sourceHeight: 9,
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
                 outputWidth: 32,
                 outputHeight: 18
             )
@@ -151,13 +151,27 @@ struct Anime4KMediaKitBridgeTests {
             (CVBufferCopyAttachment(frame, kCVImageBufferYCbCrMatrixKey, nil) as? String) ==
                 (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
         )
+        // Source grid changes at constant viewport (e.g. ABR). A delayed
+        // old frame cannot leak across the configuration; identity retains
+        // the input rather than allocating another presentation surface.
+        try bridge.configure(handle: handle, configuration: configuration("changed-mode", sourceWidth: 32, sourceHeight: 18))
+        precondition(redrawRequests == 3)
+        precondition(!bridge.process(handle: handle, pixelBuffer: frame,
+            waitForProducer: { preconditionFailure("fenced a retired source") },
+            completion: { _ in preconditionFailure("retired source published") }))
+        let switched = DispatchSemaphore(value: 0)
+        precondition(bridge.process(handle: handle, pixelBuffer: mismatched, waitForProducer: {}) { output in
+            precondition(output === mismatched)
+            switched.signal()
+        })
+        precondition(switched.wait(timeout: .now() + 5) == .success)
         bridge.disable(handle: handle)
-        precondition(redrawRequests == 3, "disable requests the unfiltered redraw")
+        precondition(redrawRequests == 4, "disable requests the unfiltered redraw")
         bridge.disable(handle: handle)
-        precondition(redrawRequests == 3, "repeated disable is a no-op")
+        precondition(redrawRequests == 4, "repeated disable is a no-op")
         bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(owner))
         try bridge.configure(handle: handle, configuration: configuration("observer-removed"))
-        precondition(redrawRequests == 3, "disposed output does not receive redraws")
+        precondition(redrawRequests == 4, "disposed output does not receive redraws")
     }
 
     private static func makePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {

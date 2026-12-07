@@ -41,10 +41,23 @@ that actually execute. On Apple use `bash scripts/test_cunny_metal.sh`; an
 explicit no-device skip is not a GPU pass. Synthetic offscreen checks exercise
 fixed inputs and stage behavior. They do not measure display-layer behavior, live playback
 performance, HDR output, battery impact, or the cause of screenshots that look
-darker in another player. In particular, the classic live Apple route consumes
-the pixels provided by MediaKit, which may have already been scaled by mpv.
-The offscreen parity input is explicitly source-sized; it does not claim that
-the live player always executes the same CNN upscale passes.
+darker in another player. The pinned Apple plug-in now renders a registered
+Metal lease's source FBO at the decoded grid and publishes the physical-sized
+processed pixel buffer separately. No mpv video display-width/height property
+is treated as a Flutter drawable. Square-pixel, unrotated, supported SDR is
+admitted; otherwise the renderer stays responsible. MediaKit exposes mpv's
+converted BGRA FBO, not VideoToolbox's native YUV surface. This avoids an
+unnecessary geometric resize before Restore; it is not raw-decoder processing
+or proof of end-to-end color fidelity.
+
+The drawable is the aspect-fitted content in physical pixels. Black bars added
+by layout aren't shader inputs (bars baked into the video remain); cover crops
+only at display. Identity runs the CNN without allocating a separate output
+CVPixelBuffer. Different dimensions use bounded pooled IOSurfaces; Hybrid
+restores the original grid, and NVL runs at most once regardless of viewport
+size. The OpenGL-to-Metal handoff needs a producer fence on admitted frames
+because the locked plugin exposes no cross-API shared fence. Benchmark that
+handoff on a device; a software or macOS offscreen result isn't iPhone timing.
 
 For device validation use the [Apple color acceptance checklist](anime4k_apple_color_acceptance.md).
 For a cross-app comparison, first compare Off against Off using one local SDR

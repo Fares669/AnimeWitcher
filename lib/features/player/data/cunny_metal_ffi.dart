@@ -17,7 +17,14 @@ typedef _StatusDart = int Function(int handle);
 typedef _DisableNative = Void Function(Uint64);
 typedef _DisableDart = void Function(int handle);
 typedef _MetalRequest = ({int handle, String json});
-typedef _RestoreRequest = ({int handle, String shader, int width, int height});
+typedef _RestoreRequest = ({
+  int handle,
+  String shader,
+  int width,
+  int height,
+  int outputWidth,
+  int outputHeight,
+});
 
 /// Older plugins accept unknown JSON fields. Never identify their plain NVL
 /// result as Hybrid, even if they report success from the CuNNy configure ABI.
@@ -69,14 +76,23 @@ class HybridRestoreMetalBridge implements UpscalingMetalOwner {
     required String shader,
     required int width,
     required int height,
+    required int outputWidth,
+    required int outputHeight,
   }) async {
-    if (handle <= 0 || shader.isEmpty || width <= 0 || height <= 0)
+    if (handle <= 0 ||
+        shader.isEmpty ||
+        width <= 0 ||
+        height <= 0 ||
+        outputWidth <= 0 ||
+        outputHeight <= 0)
       return false;
     return compute(_configureHybridRestore, (
       handle: handle,
       shader: shader,
       width: width,
       height: height,
+      outputWidth: outputWidth,
+      outputHeight: outputHeight,
     ));
   }
 
@@ -102,7 +118,10 @@ bool _configureHybridRestore(_RestoreRequest request) {
         // stages, weights, output scale or shader directory affect this identity.
         pipelineHash: hybridRestoreShaderSha256,
         source: dimensions,
-        output: dimensions,
+        output: Anime4kProcessingDimensions(
+          width: request.outputWidth,
+          height: request.outputHeight,
+        ),
       ) ==
       Anime4kNativeMetalState.ready;
 }

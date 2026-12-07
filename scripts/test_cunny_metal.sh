@@ -38,6 +38,9 @@ xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
   "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
+xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
+  "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
+  "$p/Anime4KMediaKitBridgeTests.swift" -o "$tmp/anime4k-bridge"
 if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json" "$p/CuNNyMetalHybridFixture.json"; then
   # Match the Flutter materializer: each NVL model sits beside the shipped
   # NVL-only witness, not the larger archived DS/SOFT parity fixture.
@@ -47,6 +50,7 @@ if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/C
   unzip -q "$root/assets/anime4k-preview/Anime4K_v4.0.zip" 'Anime4K_*.glsl' -d "$tmp/anime4k-shaders"
   "$tmp/anime4k-preview" "$root/assets/images/anime4k_sample.jpg" "$tmp/anime4k-shaders"
   "$tmp/anime4k-runtime"
+  "$tmp/anime4k-bridge"
   "$tmp/anime4k-parity" "$tmp/anime4k-shaders" "$p/Anime4KMetalParityFixture.json"
   # Identical synthetic frame sequence, scale and NVL weights, isolated
   # processes, both orders. NOT an iPhone, video decode or battery benchmark.

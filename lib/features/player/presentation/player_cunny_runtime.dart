@@ -78,17 +78,24 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     if (!identical(_surfaceOwner, player)) return null;
     final view = _surface?.viewport();
     final video = player.state.videoParams;
-    final w = video.w, h = video.h;
-    // Leave rotation/SAR correction to the renderer. Processing a corrected
-    // display raster would violate the decoder-grid contract.
-    if (view == null || w == null || h == null ||
-        video.rotate != 0 || video.dw != w || video.dh != h) return null;
-    final target = fittedVideoPixels(videoWidth: w, videoHeight: h,
-        viewportWidth: view.width, viewportHeight: view.height, cover: view.cover);
-    if (target == null) return null;
+    final grid = decodedGridToDisplay(
+      width: video.w,
+      height: video.h,
+      displayWidth: video.dw,
+      displayHeight: video.dh,
+      rotation: video.rotate,
+      viewport: view,
+    );
+    if (grid == null) return null;
     return (
-      source: Anime4kProcessingDimensions(width: w, height: h),
-      output: Anime4kProcessingDimensions(width: target.width, height: target.height),
+      source: Anime4kProcessingDimensions(
+        width: grid.source.width,
+        height: grid.source.height,
+      ),
+      output: Anime4kProcessingDimensions(
+        width: grid.output.width,
+        height: grid.output.height,
+      ),
     );
   }
 
@@ -216,13 +223,31 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       restoreAtSourceSize: true,
     );
     final nativeSize = target != null && target == src;
-    // At 1x Hybrid is exactly Restore S. The NVL quality is saved for the
-    // next enlargement; it does not identify a different source-size shader.
+    // The model scale determines whether NVL is used, not the presentation
+    // resolution. A source-size restoration still needs MTL Lanczos for
+    // downscale/near-1×; above 2× run NVL once, then resize its output.
+    final useAppleMetal =
+        _isApplePlatform &&
+        anime4kCanRestoreOnBgra8(
+          pixelFormat: params.pixelformat,
+          hwPixelFormat: params.hwPixelformat,
+          alpha: params.alpha,
+        );
+    final presented = decodedGridToDisplay(
+      width: params.w,
+      height: params.h,
+      displayWidth: params.dw,
+      displayHeight: params.dh,
+      rotation: params.rotate,
+      viewport: viewport,
+    )?.output;
+    // At 1x Hybrid uses Restore S (not a neural upscaler). Store the NVL
+    // quality for the next enlargement; it does not identify this shader.
     final activePreset = nativeSize ? null : preset;
     final activeStatus = nativeSize
         ? CunnyPlaybackStatus.activeNativeSize
         : CunnyPlaybackStatus.active;
-    final key = (params: params, target: target, preset: activePreset);
+    final key = (params: params, target: presented, preset: activePreset);
     final previous = _cunny;
     if (!_hidden &&
         !owner.state.completed &&
@@ -241,7 +266,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         identical(platform, previous.platform) &&
         view == previous.surface &&
         previous.key.params == params &&
-        previous.key.target == target &&
+        previous.key.target == presented &&
         previous.key.preset != activePreset) {
       // A quality change at the same size only changes the shader slot. In
       // particular, don't rebind Android's SurfaceProducer twice (its plugin
@@ -313,7 +338,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       _report(CunnyPlaybackStatus.unsupported);
       return;
     }
-    if (target == null) {
+    if (target == null || presented == null) {
       _report(CunnyPlaybackStatus.notNeeded);
       return;
     }
@@ -341,12 +366,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       // High-depth SDR must not be reduced to the BGRA8 carrier before
       // restoration. Use the same model's GL hook prior to presentation
       // where supported, otherwise leave the underlying player untouched.
-      if (_isApplePlatform &&
-          anime4kCanRestoreOnBgra8(
-            pixelFormat: params.pixelformat,
-            hwPixelFormat: params.hwPixelformat,
-            alpha: params.alpha,
-          )) {
+      if (useAppleMetal) {
         final matrix = params.colormatrix;
         final range = switch (params.colorlevels) {
           'tv' || 'limited' => 'limited',
@@ -368,6 +388,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
             shader: shader,
             width: src.width,
             height: src.height,
+            outputWidth: presented.width,
+            outputHeight: presented.height,
           );
         } else {
           final metal = CunnyMetalBridge.tryCreate();
@@ -380,8 +402,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
             modelPath: model,
             sourceWidth: src.width,
             sourceHeight: src.height,
-            outputWidth: target.width,
-            outputHeight: target.height,
+            outputWidth: presented.width,
+            outputHeight: presented.height,
             matrix: matrix!,
             range: range,
           );
@@ -400,7 +422,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         // Never rebind a live Android surface just to restore a 1:1 frame.
         if (!nativeSize) {
           lease.resized = true;
-          await view.resize(target, src);
+          await view.resize(presented, src);
           if (!live()) return;
         }
         // The Android plugin rebinds its SurfaceProducer asynchronously. A
@@ -417,8 +439,8 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               (await platform.getProperty('osd-height')).trim(),
             );
             if (anime4kGpuRendererSupportsShaders(vo) &&
-                w == target.width &&
-                h == target.height) {
+                w == presented.width &&
+                h == presented.height) {
               drawableReady = true;
               break;
             }
