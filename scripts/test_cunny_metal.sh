@@ -12,14 +12,18 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 xcrun swiftc "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalModelTests.swift" -o "$tmp/model"
 "$tmp/model" "$root/assets/cunny/metal"
+xcrun swiftc "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalLanczosTests.swift" -o "$tmp/lanczos"
+"$tmp/lanczos"
 sources=("$p/Anime4KMetalTelemetry.swift" "$p/Anime4KMetalLanczos.swift" "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalKernels.swift"
          "$p/CuNNyMetalHybridTables.swift" "$p/CuNNyMetalHybrid.swift"
          "$p/CuNNyMetalRuntime.swift" "$p/CuNNyMetalAdmission.swift" "$p/CuNNyMetalBridge.swift"
          "$p/CuNNyMetalPreview.swift")
 xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalTests.swift" -o "$tmp/test"
 "$tmp/test" --emit-msl "$tmp/cunny.metal"
+"$tmp/lanczos" --emit-msl "$tmp/lanczos.metal"
 for sdk in macosx iphoneos; do
   xcrun -sdk "$sdk" metal -c "$tmp/cunny.metal" -o "$tmp/$sdk.air"
+  xcrun -sdk "$sdk" metal -c "$tmp/lanczos.metal" -o "$tmp/$sdk-resize.air"
 done
 xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalPreviewTests.swift" -o "$tmp/preview"
 # The shared comparison also exercises Anime4K's existing one-shot ABI with

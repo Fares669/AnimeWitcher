@@ -6,7 +6,7 @@ OpenGL and libmpv development packages). Run:
   python3 tool/anime4k_parity/generate.py /path/to/probe > /tmp/fixture.json
   cmp native/anime4k_metal/Anime4KMetalParityFixture.json /tmp/fixture.json
 
-Reference: libmpv 0.40, Mesa llvmpipe 25.0.7, bilinear scale/dscale/cscale,
+Reference: libmpv 0.40, Mesa llvmpipe 25.0.7, Lanczos3 scale/dscale/cscale (0.7 anti-ringing),
 no dither/linear/sigmoid processing. No ML framework or Metal code is used.
 """
 import base64
@@ -40,6 +40,10 @@ vec4 hook() {
 CASES = [
     ("post-restore-highlight-witness", [CLAMP, "ParityLift.glsl"], W, H),
     ("restore-m-native", [CLAMP, RESTORE_M], W, H),
+    ("restore-s-native", [CLAMP, RESTORE_S], W, H),
+    ("restore-vl-native", [CLAMP, "Anime4K_Restore_CNN_VL.glsl"], W, H),
+    ("restore-m-display-enlarge", [CLAMP, RESTORE_M], W*3//2, H*3//2),
+    ("restore-m-display-reduce", [CLAMP, RESTORE_M], W//2, H//2),
     ("mode-a-s-twofold", [CLAMP, RESTORE_S, UPSCALE_S, *DOWNSCALE], W*2, H*2),
     ("mode-a-s-fractional", [CLAMP, RESTORE_S, UPSCALE_S, *DOWNSCALE], W*3//2, H*3//2),
 ]
@@ -95,8 +99,15 @@ def capture(probe, work, shaders, width, height):
         [probe, work / "pattern.mkv", ":".join(str(work / s) for s in shaders),
          str(width), str(height), "capture", dest],
         text=True, capture_output=True,
-        env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1", "EGL_PLATFORM": "surfaceless"},
-        check=True, timeout=100)
+        env={**os.environ, "LIBGL_ALWAYS_SOFTWARE": "1", "EGL_PLATFORM": "surfaceless",
+             "AW_PROBE_SCALE":"lanczos", "AW_PROBE_DSCALE":"lanczos", "AW_PROBE_CSCALE":"lanczos",
+             "AW_PROBE_RADIUS":"3", "AW_PROBE_RING":"0.7", "AW_PROBE_LINEAR_UP":"no",
+             "AW_PROBE_LINEAR_DOWN":"no", "AW_PROBE_CORRECT_DOWN":"yes", "AW_PROBE_SIGMOID":"no"},
+        timeout=100)
+    if p.returncode:
+        raise RuntimeError(f"probe returned {p.returncode}: {p.stderr}\n{p.stdout[-2000:]}")
+    for option in ("scale", "dscale", "cscale"):
+        assert f"option,{option},lanczos" in p.stdout, f"build the current probe: missing {option} readback"
     assert "repeat,max=0,mae=0.000000" in p.stdout, p.stdout
     header = f"P6\n{width} {height}\n255\n".encode()
     ppm = dest.read_bytes()
@@ -120,6 +131,11 @@ def main():
         with zipfile.ZipFile(ARCHIVE) as z:
             for name in {f for _, chain, _, _ in CASES for f in chain if f != "ParityLift.glsl"}:
                 (work / name).write_bytes(z.read(name))
+        # Metal specializes the two pure-geometry passes; mpv receives
+        # their portable equivalents under the same logical names.
+        for n in (2, 4):
+            (work / f"Anime4K_AutoDownscalePre_x{n}.glsl").write_bytes(
+                (ROOT / f"assets/video_scalers/AutoPre-x{n}.glsl").read_bytes())
         (work / "ParityLift.glsl").write_text(LIFT)
         # Exact RGB source: an FFV1 lossless BGR0 frame, no YUV/chroma conversion.
         subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
@@ -138,10 +154,10 @@ def main():
             clamp = next(i for i, l in enumerate(labels) if "De-Ring-Clamp" in l)
             main = "Parity-lift" if "witness" in name else "Restore-CNN"
             assert any(main in l for l in labels[:clamp]), (name, labels)
-            if width > W:
+            if UPSCALE_S in chain and width > W:
                 assert any("Depth-to-Space" in l for l in labels[:clamp])
             if "fractional" in name:
-                assert any("AutoDownscalePre-x2" in l for l in labels[:clamp])
+                assert all(any(f"AW-Lanczos3-AutoPre-x2-{axis}" in l for l in labels[:clamp]) for axis in ("V","H")), labels
             if "witness" in name:
                 check_witness(src, out)
             result["cases"].append({"name": name, "shaderFiles": chain, "width": width,

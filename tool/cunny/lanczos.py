@@ -24,3 +24,12 @@ def resize_lanczos(img, width, height):
             result.append(.3*s + .7*np.clip(s, np.minimum(a0, a1), np.maximum(a0, a1)))
         a = np.moveaxis(np.asarray(result), 0, axis)
     return a
+
+
+def display_rgb8(image):
+    # Different BLAS reductions may place an FP32 model output within ~1e-5
+    # of either side of an exact half RGB8 code. Define a deterministic tie
+    # only in that narrow band of this display oracle. Never touch the weights.
+    codes = np.clip(np.asarray(image, dtype=np.float64), 0, 1) * 255
+    half = np.floor(codes) + .5
+    return np.rint(np.where(np.abs(codes-half) < 1e-4, half, codes)).astype(np.uint8)

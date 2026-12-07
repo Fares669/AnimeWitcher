@@ -9,7 +9,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tool" / "cunny"))
-from lanczos import resize_lanczos
+from lanczos import resize_lanczos, display_rgb8
 from reference import load_glsl, sharpen_ds_y, upscale_y  # noqa: E402
 
 
@@ -58,7 +58,7 @@ def generate(family, model):
         lh, lw = sharpened.shape
         base = bilinear(image,lw,lh)
         delta = (sharpened[:,:,None] - ((base @ k) * scale + offset)[:,:,None]) / scale
-        ref = np.rint(np.clip(resize_lanczos(base+delta,w,h),0,1)*255).astype(np.uint8)
+        ref = display_rgb8(resize_lanczos(base+delta,w,h))
         test = dict(outputWidth=w,outputHeight=h,colorMatrix=matrix,videoRange=rng,rgb=ref.ravel().tolist())
         if family == "ds":
             test["dsSharpness"] = sharp

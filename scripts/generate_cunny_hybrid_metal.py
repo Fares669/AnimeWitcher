@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tool" / "cunny"))
 from goldens import RGB_INPUT
 from nvl import PROFILES
-from lanczos import resize_lanczos
+from lanczos import resize_lanczos, display_rgb8
 from reference import load_glsl, resize_linear, upscale_rgb, upscale_y
 
 RESTORE = "Anime4K_Restore_CNN_S.glsl"
@@ -164,7 +164,7 @@ def stress_fixture():
                 lattice = base + (y2[...,None] - ((base @ k) * scale + offset)[...,None]) / scale
                 image = resize_lanczos(lattice, ow, oh)
                 case["alpha"] = quant(resize_lanczos(resize_linear(alpha, 2*w, 2*h), ow, oh)).ravel().tolist()
-            case["rgb"] = quant(image).ravel().tolist()
+            case["rgb"] = display_rgb8(image).ravel().tolist()
             tests.append(case)
         result.append(dict(model=profile.stem, width=w, height=h, inputRGB=rgb8.ravel().tolist(),
                            inputAlpha=quant(alpha).ravel().tolist(), hybridRestore=True, tests=tests))

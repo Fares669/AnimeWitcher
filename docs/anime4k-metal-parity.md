@@ -15,16 +15,27 @@ unsupported or HDR material.
 - Sampling is defined at texel centers. A 2× pass must preserve the correct
   subpixel lane at edges. A linear texture sampler reproduces GLSL interpolation
   at fractional offsets while pixel-centered convolution taps stay on texels.
-- The final bilinear resize is intentional: AnimeWitcher's pinned MediaKit
-  config sets both mpv `scale` and `dscale` to `bilinear`. Changing only Metal
-  would compare different filters. FP32 controls shader arithmetic, not
-  intermediate storage, which is RGBA16Float in both arithmetic policies.
+- The final geometric scale and the two otherwise purely geometric
+  AutoDownscalePre passes use separable Lanczos3, vertical then horizontal,
+  widened for minification, with 0.7 central-neighbor anti-ringing. The
+  Metal path reuses precomputed coefficient buffers and a private RGBA16F
+  intermediate per two-axis resize per in-flight slot. Exact 1× uses texel
+  reads/format packing; it never resamples. The original weights and linear
+  interpolation used in the CNN's residual/phase math are unchanged.
+- Fractional CuNNy/Hybrid presentation filters the virtual reconstructed 2×
+  lattice into its first axis directly; no full 2× RGBA intermediate and no
+  CPU readback. The model's own skip interpolation is not a display scaler.
+  The intermediate is `2 × sourceWidth × targetHeight × 8` bytes when both
+  axes change; there is none on exact 2×. These are storage sizes, not a
+  memory or battery measurement. FP32 controls shader arithmetic; both classic
+  policies retain RGBA16F intermediate activation storage.
 
 ## Scope of verification
 
 The offscreen parity suite uses reference RGB8 captures from real libmpv 0.40
 with Mesa llvmpipe. It covers an overshoot witness and the shipped shaders
-for Restore M at 1× and A S at 1.5× and 2×, checking both arithmetic modes.
+for Restore S/M/VL at 1×, M at 0.5× and 1.5×, and A S at 1.5× and 2×,
+checking both arithmetic modes.
 The [fixture generator](../tool/anime4k_parity/generate.py) records the passes
 that actually execute. On Apple use `bash scripts/test_cunny_metal.sh`; an
 explicit no-device skip is not a GPU pass. Synthetic offscreen checks exercise
