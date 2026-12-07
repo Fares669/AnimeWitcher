@@ -109,7 +109,8 @@ jobs:
     name: iOS Build (Unsigned)
     # The feature branch opts in per commit. Ordinary test/fix pushes do not
     # consume a second macOS runner slot or publish an unsigned IPA.
-    if: ${{ github.event.inputs.build_ios == 'true' || (github.event_name == 'push' && (github.ref_name == 'fix/download-manager-performance-v2' || startsWith(github.event.head_commit.message, 'preview: ios'))) }}
+    if: >-
+      ${{ github.event.inputs.build_ios == 'true' || (github.event_name == 'push' && (github.ref_name == 'fix/download-manager-performance-v2' || startsWith(github.event.head_commit.message, 'preview: ios'))) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -126,7 +127,7 @@ jobs:
           
       - name: Install Dependencies
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
 
