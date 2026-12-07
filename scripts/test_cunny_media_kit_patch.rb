@@ -3,6 +3,7 @@
 require 'tmpdir'
 require_relative 'cunny_media_kit_patch'
 require_relative 'anime4k_mpv_pacing_patch'
+require_relative 'test_source_grid_patches'
 
 package = ARGV.fetch(0) { abort 'usage: ruby scripts/test_cunny_media_kit_patch.rb /path/to/locked/media_kit_video-2.0.1' }
 native = File.expand_path('../native/anime4k_metal', __dir__)
@@ -23,6 +24,8 @@ Dir.mktmpdir('cunny-patch') do |copy|
     paths = %w[TextureHW.swift common/VideoOutput.swift common/SwappableObjectManager.swift]
     sources = paths.map { |file| File.read(File.join(to, file)) }
     tex, video, ring = sources
+    swiftc = ENV.fetch('AW_SOURCE_GRID_SWIFTC', RUBY_PLATFORM.include?('darwin') ? 'swiftc' : '')
+    verify_generated_source_grid(swiftc: swiftc, video: video, ring: ring, work: copy) unless swiftc.empty?
     raise 'decoder FBO must precede any fixed display override' unless video.index('AnimeWitcherSourceGridV1') < video.index('// fixed size')
     raise 'frame and resized output must be published under one lock' unless ring.include?('return (source, currentMetalOutput)') &&
       ring.include?('currentMetalOutput = output') && tex.include?('pushAsReady(textureContext!, output: enhanced)')
