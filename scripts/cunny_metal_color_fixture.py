@@ -9,6 +9,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tool" / "cunny"))
+from lanczos import resize_lanczos
 from reference import load_glsl, sharpen_ds_y, upscale_y  # noqa: E402
 
 
@@ -52,17 +53,17 @@ def generate(family, model):
             # need that full-size intermediate to produce matching RGB.
             neural = neural.reshape(h, 2, w, 2).mean(axis=(1,3))
         sharpened = sharpen_ds_y(neural, sharp)
-        if (w, h) == (sw, sh):
-            new_y = sharpened[:,:,None]
-        else:
-            new_y = bilinear(sharpened[:,:,None],w,h)
-        base = bilinear(image,w,h)
-        delta = (new_y - ((base @ k) * scale + offset)[:,:,None]) / scale
-        ref = np.rint(np.clip(base+delta,0,1)*255).astype(np.uint8)
+        # Reconstruct the model's original (native DS or 2x) pixel lattice
+        # first. The model's RGB/chroma skip samples keep their linear math.
+        lh, lw = sharpened.shape
+        base = bilinear(image,lw,lh)
+        delta = (sharpened[:,:,None] - ((base @ k) * scale + offset)[:,:,None]) / scale
+        ref = np.rint(np.clip(resize_lanczos(base+delta,w,h),0,1)*255).astype(np.uint8)
         test = dict(outputWidth=w,outputHeight=h,colorMatrix=matrix,videoRange=rng,rgb=ref.ravel().tolist())
         if family == "ds":
             test["dsSharpness"] = sharp
-            test["alpha"] = np.rint(bilinear(alpha.astype(np.float32)[:,:,None], w, h)).astype(np.uint8).ravel().tolist()
+            a = resize_lanczos(bilinear(alpha.astype(np.float32)[:,:,None],lw,lh),w,h)
+            test["alpha"] = np.rint(np.clip(a,0,255)).astype(np.uint8).ravel().tolist()
         tests.append(test)
     result = dict(model=model,width=sw,height=sh,inputRGB=rgb.ravel().tolist(),tests=tests)
     if family == "ds":

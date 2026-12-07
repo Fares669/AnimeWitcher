@@ -12,7 +12,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 xcrun swiftc "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalModelTests.swift" -o "$tmp/model"
 "$tmp/model" "$root/assets/cunny/metal"
-sources=("$p/Anime4KMetalTelemetry.swift" "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalKernels.swift"
+sources=("$p/Anime4KMetalTelemetry.swift" "$p/Anime4KMetalLanczos.swift" "$p/CuNNyMetalModel.swift" "$p/CuNNyMetalKernels.swift"
          "$p/CuNNyMetalHybridTables.swift" "$p/CuNNyMetalHybrid.swift"
          "$p/CuNNyMetalRuntime.swift" "$p/CuNNyMetalAdmission.swift" "$p/CuNNyMetalBridge.swift"
          "$p/CuNNyMetalPreview.swift")
@@ -28,11 +28,11 @@ xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" \
   "$p/Anime4KMetalShaderTests.swift" -o "$tmp/anime4k-shader"
 "$tmp/anime4k-shader"
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
-  "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMetalParityTests.swift" -o "$tmp/anime4k-parity"
+  "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMetalParityTests.swift" -o "$tmp/anime4k-parity"
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
-  "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMetalRuntimeTests.swift" -o "$tmp/anime4k-runtime"
+  "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMetalRuntimeTests.swift" -o "$tmp/anime4k-runtime"
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
-  "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
+  "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMetalCAPI.swift" "$p/Anime4KMetalCAPITests.swift" -o "$tmp/anime4k-preview"
 if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json" "$p/CuNNyMetalHybridFixture.json"; then
   # Match the Flutter materializer: each NVL model sits beside the shipped

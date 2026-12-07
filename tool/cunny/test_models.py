@@ -8,6 +8,7 @@ import numpy as np
 
 from goldens import INPUT, RGB_INPUT, golden
 from models import load_glsl, parse_glsl, pack_metal
+from lanczos import resize_lanczos
 from reference import resize_linear, upscale_rgb, upscale_y
 import vendor
 
@@ -194,7 +195,7 @@ class ModelTests(unittest.TestCase):
                     self.assertEqual(q(oracle), g["rgbExpected"][stem])
                     frac = g["rgbFractionalExpected"][stem]
                     self.assertEqual((frac["width"], frac["height"]), (10, 7))
-                    self.assertEqual(q(resize_linear(oracle, 10, 7)), frac["rgb"])
+                    self.assertEqual(q(resize_lanczos(oracle, 10, 7)), frac["rgb"])
                     self.assertNotIn(stem, g["expected"])
                 else:
                     self.assertEqual(q(oracle), g["expected"][stem])

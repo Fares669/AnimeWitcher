@@ -13,6 +13,17 @@ final class CuNNyMetalProgram {
     private var sharpPipeline: MTLComputePipelineState?
     private var cachedRGB: (input: MTLComputePipelineState, output: MTLComputePipelineState)?
 
+    private var resizePair: (scaler: VideoMetalResizer, reconstruction: MTLComputePipelineState)?
+
+    /// Exact 2x and native DS never compile or allocate the fractional path.
+    func fractionalPipelines() throws -> (scaler: VideoMetalResizer, reconstruction: MTLComputePipelineState) {
+        pipelineLock.lock(); defer { pipelineLock.unlock() }
+        if let pair = resizePair { return pair }
+        let lib = try Self.makeLibrary(device:device, source:CuNNyMetalKernels.fractionalSource)
+        let pair = (scaler: try VideoMetalResizer(device), reconstruction: try Self.pipeline(lib,"cunnyLanczosFirst"))
+        resizePair = pair; return pair
+    }
+
     private static func makeLibrary(device: MTLDevice, source: String) throws -> MTLLibrary {
         let options = MTLCompileOptions()
         options.fastMathEnabled = false
@@ -102,6 +113,7 @@ final class CuNNyMetalRuntime {
     private let isRGB: Bool
     private let inputPipeline, finalPipeline: MTLComputePipelineState
     private let sharpen: SIMD2<Float>?
+    private let fractional: (scaler: VideoMetalResizer, reconstruction: MTLComputePipelineState, plan: VideoResizePlan)?
 
     init(program: CuNNyMetalProgram, weights: CuNNyWeights, configuration c: CuNNyMetalConfiguration) throws {
         guard c.eligible, let color = c.color else { throw CuNNyError.unsupported }
@@ -137,13 +149,19 @@ final class CuNNyMetalRuntime {
         let wantsHybrid = c.hybridRestore == true
         // The extra half-RGBA restored RGB texture must live through the last
         // CuNNy residual; the restore front-end reuses both CuNNy scratch arrays.
-        let byteEstimate = width * height * 8 * (depths[0] + depths[1] + (wantsHybrid ? 1 : 0))
+        let useFractional = c.nativeResolutionDS != true && (outputW != 2 * width || outputH != 2 * height)
+        let resizeBytes = useFractional ? VideoResizePlan.scratchBytes(2 * width, 2 * height, outputW, outputH) : 0
+        let byteEstimate = resizeBytes + width * height * 8 * (depths[0] + depths[1] + (wantsHybrid ? 1 : 0))
             + outputW * outputH * 4 * 3
         estimatedImageBytes = byteEstimate
         // Do not attempt a 256 MiB budget on a low-memory device. This
         // is an upper admission bound, not a measured total VRAM figure.
         let budget = min(UInt64(256 * 1024 * 1024), ProcessInfo.processInfo.physicalMemory / 16)
         guard UInt64(byteEstimate) <= budget else { throw CuNNyError.outOfMemory }
+        if useFractional {
+            let pair = try program.fractionalPipelines()
+            fractional = (pair.scaler, pair.reconstruction, try VideoResizePlan(d, width*2, height*2, outputW, outputH))
+        } else { fractional = nil }
         if wantsHybrid {
             hybrid = try program.hybridFrontEnd()
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: c.sourceWidth,
@@ -252,15 +270,33 @@ final class CuNNyMetalRuntime {
                 enc.endEncoding()
             }
             guard let enc = cb.makeComputeCommandEncoder() else { throw CuNNyError.failedGPU }
-            enc.label = sharpen == nil ? "CuNNy shuffle + color reconstruction" : "CuNNy DS sharpen + color reconstruction"
-            enc.setComputePipelineState(finalPipeline)
             enc.setTexture(neuralInput, index:0); enc.setTexture(scratch[(layers.count - 1) % 2], index:1)
-            enc.setTexture(dst, index:2)
-            if !isRGB { enc.setBytes(&k, length:16, index:0) }
-            if var p = sharpen { enc.setBytes(&p, length:8, index:1) }
-            enc.dispatchThreadgroups(MTLSize(width:(outputW+7)/8,height:(outputH+7)/8,depth:1),
-                                     threadsPerThreadgroup:threads)
-            enc.endEncoding()
+            if let f = fractional, let first = f.plan.first {
+                // Reconstruct only the virtual 2x lattice taps needed by the first
+                // Lanczos axis. Never allocate a full-sized RGB 2x scratch image.
+                let out = f.plan.middle ?? dst
+                enc.label = "CuNNy shuffle + Lanczos3 first axis"
+                enc.setComputePipelineState(f.reconstruction)
+                enc.setTexture(out, index:2); enc.setBytes(&k, length:16, index:0)
+                var sharp = sharpen ?? .zero
+                var mode: UInt32 = isRGB ? 2 : (sharpen == nil ? 0 : 1)
+                enc.setBytes(&sharp, length:8, index:1); enc.setBytes(&mode, length:4, index:2)
+                first.bind(enc, opaque:isRGB)
+                VideoMetalResizer.dispatch(enc, f.reconstruction, out.width, out.height)
+                enc.endEncoding()
+                if let mid = f.plan.middle, let second = f.plan.second {
+                    try f.scaler.encodeAxis(second, src:mid, dst:dst, opaque:isRGB, cb:cb)
+                }
+            } else {
+                enc.label = sharpen == nil ? "CuNNy shuffle + color reconstruction" : "CuNNy DS sharpen + color reconstruction"
+                enc.setComputePipelineState(finalPipeline)
+                enc.setTexture(dst, index:2)
+                if !isRGB { enc.setBytes(&k, length:16, index:0) }
+                if var p = sharpen { enc.setBytes(&p, length:8, index:1) }
+                enc.dispatchThreadgroups(MTLSize(width:(outputW+7)/8,height:(outputH+7)/8,depth:1),
+                                         threadsPerThreadgroup:threads)
+                enc.endEncoding()
+            }
             cb.addCompletedHandler { [self, input, out, ir, orr] finished in
                 withExtendedLifetime((input, ir, orr)) {
                     release()

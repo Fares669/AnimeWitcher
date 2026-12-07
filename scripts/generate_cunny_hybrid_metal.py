@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tool" / "cunny"))
 from goldens import RGB_INPUT
 from nvl import PROFILES
+from lanczos import resize_lanczos
 from reference import load_glsl, resize_linear, upscale_rgb, upscale_y
 
 RESTORE = "Anime4K_Restore_CNN_S.glsl"
@@ -154,15 +155,15 @@ def stress_fixture():
         for ow, oh, matrix, rng in [(16, 10, "bt.601", "limited"), (22, 14, "bt.709", "full")]:
             case = dict(outputWidth=ow, outputHeight=oh, colorMatrix=matrix, videoRange=rng)
             if profile.rgb:
-                image = resize_linear(upscale_rgb(layers, restored), ow, oh)
+                image = resize_lanczos(upscale_rgb(layers, restored), ow, oh)
             else:
                 k = np.array([.299, .587, .114] if matrix == "bt.601" else [.2126, .7152, .0722], dtype=np.float32)
                 scale, offset = (219./255, 16./255) if rng == "limited" else (1., 0.)
                 y2 = upscale_y(layers, (restored @ k) * scale + offset)
-                base = resize_linear(restored, ow, oh)
-                new_y = resize_linear(y2[..., None], ow, oh)
-                image = base + (new_y - ((base @ k) * scale + offset)[..., None]) / scale
-                case["alpha"] = quant(resize_linear(alpha, ow, oh)).ravel().tolist()
+                base = resize_linear(restored, 2*w, 2*h)
+                lattice = base + (y2[...,None] - ((base @ k) * scale + offset)[...,None]) / scale
+                image = resize_lanczos(lattice, ow, oh)
+                case["alpha"] = quant(resize_lanczos(resize_linear(alpha, 2*w, 2*h), ow, oh)).ravel().tolist()
             case["rgb"] = quant(image).ravel().tolist()
             tests.append(case)
         result.append(dict(model=profile.stem, width=w, height=h, inputRGB=rgb8.ravel().tolist(),

@@ -28,7 +28,7 @@ for name,marker,var in [
     if data.count(marker)!=1: raise SystemExit('unknown completion: '+name)
     (dst/(name+'.swift')).write_text(data.replace(marker,'CuNNyBenchClock.record('+var+'); '+marker))
 PY
-xcrun -sdk macosx swiftc -O "$p"/Anime4KMetal{Shader,Telemetry}.swift "$tmp/Anime4KMetalRuntime.swift" \
+xcrun -sdk macosx swiftc -O "$p"/Anime4KMetal{Shader,Telemetry,Lanczos}.swift "$tmp/Anime4KMetalRuntime.swift" \
   "$p"/CuNNyMetal{Model,Kernels,HybridTables,Hybrid,Admission,Benchmark}.swift "$tmp/CuNNyMetalRuntime.swift" -o "$tmp/bench"
 # Each invocation is a fresh process, so pipelines, lifetime high-water and
 # GPU allocations do not contaminate the other engine. Do not mix machines.

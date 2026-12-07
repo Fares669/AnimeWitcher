@@ -161,6 +161,7 @@ final class Anime4KMetalRuntime {
     private struct CompiledPass {
         let shader: Anime4KMetalShader
         let pipeline: MTLComputePipelineState
+        let geometryOnly: Bool
     }
 
     private struct ScratchDescriptor: Equatable {
@@ -191,13 +192,14 @@ final class Anime4KMetalRuntime {
         var plan: FramePlan?
         var textures: [MTLTexture] = []
         var opaqueCopySource: MTLTexture?
+        var resizes: [Int: VideoResizePlan] = [:]
     }
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let textureCache: CVMetalTextureCache
     private let linearSampler: MTLSamplerState
-    private let finalCopyPipeline: MTLComputePipelineState
+    private let resizer: VideoMetalResizer
     private let opaqueOutput: Bool
     private let maxInflightFrames: Int
     private let stateLock = NSLock()
@@ -258,47 +260,11 @@ final class Anime4KMetalRuntime {
             throw Anime4KMetalRuntimeError.shaderCompile("linear sampler")
         }
 
-        // The CNN's fourth lane can contain a signed luminance residual, not
-        // transparency. The still preview represents opaque video: discard that
-        // lane only at export, before Core Image interprets it as premultiplied
-        // alpha. Leave intermediate features, RGB and normal playback untouched.
-        let outputPixel = opaqueOutput ? "float4(pixel.rgb, 1.0f)" : "pixel"
-        let copySource = """
-        #include <metal_stdlib>
-        using namespace metal;
-        kernel void anime4kFinalCopy(
-            texture2d<float, access::sample> input [[texture(0)]],
-            texture2d<float, access::write> output [[texture(1)]],
-            uint2 gid [[thread_position_in_grid]],
-            sampler linearSampler [[sampler(0)]]) {
-            if (gid.x >= output.get_width() || gid.y >= output.get_height()) return;
-            float2 size = float2(output.get_width(), output.get_height());
-            float2 uv = (float2(gid) + 0.5) / max(size, float2(1.0));
-            float4 pixel = input.sample(linearSampler, uv);
-            output.write(\(outputPixel), gid);
-        }
-        """
-        let copyLibrary: MTLLibrary
-        do {
-            copyLibrary = try device.makeLibrary(source: copySource, options: nil)
-        } catch {
-            throw Anime4KMetalRuntimeError.shaderCompile(String(describing: error))
-        }
-        guard let copyFunction = copyLibrary.makeFunction(name: "anime4kFinalCopy") else {
-            throw Anime4KMetalRuntimeError.pipelineFunction("anime4kFinalCopy")
-        }
-        let copyPipeline: MTLComputePipelineState
-        do {
-            copyPipeline = try device.makeComputePipelineState(function: copyFunction)
-        } catch {
-            throw Anime4KMetalRuntimeError.shaderCompile(String(describing: error))
-        }
-
         self.device = device
         self.commandQueue = queue
         self.textureCache = cache
         self.linearSampler = linear
-        self.finalCopyPipeline = copyPipeline
+        self.resizer = try VideoMetalResizer(device)
         self.opaqueOutput = opaqueOutput
         self.maxInflightFrames = maxInflightFrames
         self.slotLedger = Anime4KMetalSlotLedger(capacity: maxInflightFrames)
@@ -330,6 +296,15 @@ final class Anime4KMetalRuntime {
                 }
                 let shaders = try Anime4KMetalShader.parse(source)
                 for shader in shaders {
+                    // The pinned AutoDownscalePre shader is purely geometric. Its
+                    // eligibility, ordering, BIND/SAVE and dimensions still come
+                    // from the file. Do NOT rewrite any learned sampling operation.
+                    let copyBody = shader.code.joined().filter { !$0.isWhitespace }
+                    if ["Anime4K-v4.0-AutoDownscalePre-x2", "Anime4K-v4.0-AutoDownscalePre-x4"].contains(shader.name),
+                       shader.binds.first == "HOOKED", copyBody == "vec4hook(){returnHOOKED_tex(HOOKED_pos);}" {
+                        compiled.append(CompiledPass(shader: shader, pipeline: resizer.copy, geometryOnly: true))
+                        continue
+                    }
                     let library: MTLLibrary
                     do {
                         library = try device.makeLibrary(
@@ -345,7 +320,7 @@ final class Anime4KMetalRuntime {
                         throw Anime4KMetalRuntimeError.pipelineFunction(shader.functionName)
                     }
                     let pipeline = try device.makeComputePipelineState(function: function)
-                    compiled.append(CompiledPass(shader: shader, pipeline: pipeline))
+                    compiled.append(CompiledPass(shader: shader, pipeline: pipeline, geometryOnly: false))
                 }
             }
             let ordered = try Anime4KMetalShader.executionOrder(compiled) { $0.shader.hook }
@@ -443,6 +418,7 @@ final class Anime4KMetalRuntime {
                 // This lease's previous GPU work already completed.
                 workspace.textures = []
                 workspace.opaqueCopySource = nil
+                workspace.resizes.removeAll()
                 workspace.plan = plan
                 workspace.inputWidth = inputWidth
                 workspace.inputHeight = inputHeight
@@ -500,7 +476,8 @@ final class Anime4KMetalRuntime {
             } else {
                 final = nativeTexture
             }
-            try encodeFinalCopy(input: final, output: destinationTexture, commandBuffer: commandBuffer)
+            try resize(final, into: destinationTexture, workspace: workspace, stage: -1,
+                       opaque: opaqueOutput, commandBuffer: commandBuffer)
 
             let submittedAt = ProcessInfo.processInfo.systemUptime
 
@@ -623,9 +600,15 @@ final class Anime4KMetalRuntime {
             }
         }
 
-        for step in plan.passes {
+        for (stage, step) in plan.passes.enumerated() {
             let pipeline = step.compiled.pipeline
             let output = workspace.textures[step.output]
+            if step.compiled.geometryOnly, let first = step.inputs.first {
+                let input = first == -1 ? native : workspace.textures[first]
+                try resize(input, into: output, workspace: workspace, stage: stage,
+                           opaque: false, commandBuffer: commandBuffer)
+                continue
+            }
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
                 throw Anime4KMetalRuntimeError.encoderUnavailable(step.compiled.shader.functionName)
             }
@@ -744,21 +727,20 @@ final class Anime4KMetalRuntime {
         return FramePlan(passes: bindings, final: final >= 0 ? physical[final] : -1, scratch: scratch)
     }
 
-    private func encodeFinalCopy(
-        input: MTLTexture,
-        output: MTLTexture,
-        commandBuffer: MTLCommandBuffer
-    ) throws {
-        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
-            throw Anime4KMetalRuntimeError.encoderUnavailable("anime4kFinalCopy")
+    private func resize(_ input: MTLTexture, into output: MTLTexture, workspace: SlotWorkspace,
+                        stage: Int, opaque: Bool, commandBuffer: MTLCommandBuffer) throws {
+        if input.width == output.width && input.height == output.height {
+            // Different texture/format or preview alpha normalization; exact texel read.
+            try resizer.encodeAxis(nil, src: input, dst: output, opaque: opaque, cb: commandBuffer)
+            return
         }
-        encoder.label = "Anime4K final copy"
-        encoder.setComputePipelineState(finalCopyPipeline)
-        encoder.setSamplerState(linearSampler, index: 0)
-        encoder.setTexture(input, index: 0)
-        encoder.setTexture(output, index: 1)
-        dispatch(encoder: encoder, pipeline: finalCopyPipeline, texture: output)
-        encoder.endEncoding()
+        let plan: VideoResizePlan
+        if let cached = workspace.resizes[stage] { plan = cached }
+        else {
+            plan = try VideoResizePlan(device, input.width, input.height, output.width, output.height)
+            workspace.resizes[stage] = plan
+        }
+        try resizer.encode(plan, src: input, dst: output, opaque: opaque, cb: commandBuffer)
     }
 
     private func dispatch(

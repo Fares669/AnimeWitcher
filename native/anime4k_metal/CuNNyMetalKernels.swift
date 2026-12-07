@@ -3,7 +3,8 @@
 // shuffle, not an Anime4K shader translation. The separate model payloads
 // carry their original upstream notices; no network or CPU frame copies.
 enum CuNNyMetalKernels {
-    static var source: String { baseSource + "\n" + sharpening + "\n" + rgbKernels }
+    static var source: String { baseSource + "\n" + sharpening + "\n" + rgbKernels + "\n" + firstAxis }
+    static var fractionalSource: String { baseSource + "\n" + rgbKernels + "\n" + firstAxis }
     static var rgbSource: String { common + "\n" + rgbKernels }
     static var sharpSource: String { baseSource + "\n" + sharpening }
     private static let common = """
@@ -94,7 +95,7 @@ enum CuNNyMetalKernels {
         if (all(size == uint2(doubled))) {
             uint phase = (g.x & 1u) + ((g.y & 1u) << 1);
             yNew = yOld + residual.read(g >> 1, 0)[phase];
-        } else if (all(size == uint2(src.get_width(), src.get_height()))) {
+        } else {
             // Explicit DS restoration at native size, equal to a 2x2 box
             // reduction of the upstream shuffled LUMA BEFORE display clipping.
             // All four phase residuals belong to this single source texel.
@@ -106,13 +107,6 @@ enum CuNNyMetalKernels {
                         + src.sample(linearClamp, uv + float2(-d.x, d.y)).rgb
                         + src.sample(linearClamp, uv + d).rgb) * 0.25f;
             yNew = dot(avg, c.y.xyz) + c.y.w + dot(residual.read(g, 0), float4(0.25f));
-        } else {
-            float2 p = uv * float2(doubled) - 0.5f, f = fract(p);
-            int2 lo = int2(floor(p));
-            yNew = mix(mix(cunnyY(lo, doubled, src, residual, c.y),
-                           cunnyY(lo + int2(1,0), doubled, src, residual, c.y), f.x),
-                       mix(cunnyY(lo + int2(0,1), doubled, src, residual, c.y),
-                           cunnyY(lo + 1, doubled, src, residual, c.y), f.x), f.y);
         }
         // Adding equal R'G'B' offsets changes Y' alone; Cb/Cr differences
         // are preserved exactly until the final SDR display quantisation.
@@ -167,29 +161,14 @@ enum CuNNyMetalKernels {
         uint2 size(dst.get_width(), dst.get_height());
         if (any(g >= size)) return;
         int2 doubled = int2(src.get_width(), src.get_height()) * 2;
-        float3 result;
-        if (all(size == uint2(doubled))) {
-            result = cunnyRGBAt(int2(g), doubled, src, residual);
-        } else {
-            float2 xy = (float2(g) + 0.5f) * float2(doubled) / float2(size) - 0.5f;
-            int2 lo = int2(floor(xy));
-            float2 f = fract(xy);
-            result = mix(mix(cunnyRGBAt(lo, doubled, src, residual),
-                             cunnyRGBAt(lo + int2(1,0), doubled, src, residual), f.x),
-                         mix(cunnyRGBAt(lo + int2(0,1), doubled, src, residual),
-                             cunnyRGBAt(lo + 1, doubled, src, residual), f.x), f.y);
-        }
+        float3 result = cunnyRGBAt(int2(g), doubled, src, residual);
         // The upstream RGB output sets opaque alpha, even on nonopaque input.
         dst.write(float4(result, 1.f), g);
     }
     """
 
     private static let sharpening = """
-    // Optional DS sharpening, fused into the final reconstruction. Each
-    // output group needs at most ceil(7 * 2/1.3) + 4 = 15 pixels across the
-    // reconstruction lattice: eight output centres + bilinear/axial halo.
-    // A native-sized plan uses an exact 1x lattice; 2x inference otherwise.
-    // Use float tile data before SDR clipping and leave chroma/alpha alone.
+    // Optional DS sharpening on its native or 2x lattice, not a resizer.
     inline float cunnyNativeLuma(uint2 p, texture2d<float, access::sample> src,
                                 texture2d_array<float, access::read> residual, float4 coeff) {
         const float2 size(src.get_width(), src.get_height());
@@ -219,12 +198,9 @@ enum CuNNyMetalKernels {
         const uint2 size(dst.get_width(), dst.get_height()), source(src.get_width(), src.get_height());
         const bool native = all(size == source);
         const int2 lattice = int2(source) * (native ? 1 : 2);
-        const bool identity = all(size == uint2(lattice));
-        const float2 ratio = float2(lattice) / float2(size);
         const uint2 first = group.xy * 8, last = min(first + uint2(7), size - 1);
-        const int2 lo = int2(floor((float2(first) + 0.5f) * ratio - 0.5f)) - 1;
-        const int2 hi = int2(floor((float2(last) + 0.5f) * ratio - 0.5f)) + (identity ? 1 : 2);
-        const uint2 span = uint2(hi - lo + 1);
+        const int2 lo = int2(first) - 1;
+        const uint2 span = last - first + 3;
         threadgroup float tile[16 * 16];
         for (uint i = l.y * 8 + l.x; i < span.x * span.y; i += 64) {
             uint2 q(i % span.x, i / span.x);
@@ -234,19 +210,57 @@ enum CuNNyMetalKernels {
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (any(g.xy >= size)) return;
-        const float2 xy = (float2(g.xy) + 0.5f) * ratio - 0.5f;
-        const int2 center = int2(floor(xy)) - lo;
+        const int2 center = int2(g.xy) - lo;
         float yNew = cunnySharpSample(tile, center, sharp);
-        if (!identity) {
-            float2 f = fract(xy);
-            yNew = mix(mix(yNew, cunnySharpSample(tile, center + int2(1,0), sharp), f.x),
-                       mix(cunnySharpSample(tile, center + int2(0,1), sharp),
-                           cunnySharpSample(tile, center + 1, sharp), f.x), f.y);
-        }
         float4 base = src.sample(linearClamp, (float2(g.xy) + 0.5f) / float2(size));
         float oldY = dot(base.rgb, c.y.xyz) + c.y.w;
         float scale = c.y.x + c.y.y + c.y.z;
         dst.write(float4(base.rgb + (yNew - oldY) / scale, base.a), g.xy);
+    }
+    """
+    // The model's skip connection is linear by definition on the *trained*
+    // lattice. Only the subsequent projection to display pixels uses Lanczos.
+    private static let firstAxis = VideoMetalResizer.math + "\n" + """
+    inline float4 cunnyLatticePixel(uint2 q, int2 size2, texture2d<float, access::sample> src,
+                              texture2d_array<float, access::read> residual, float4 coeff,
+                              float2 sharp, uint mode) {
+        if (mode == 2) return float4(cunnyRGBAt(int2(q), size2, src, residual), 1.f);
+        float4 base = src.sample(linearClamp, (float2(q) + 0.5f) / float2(size2));
+        uint phase = (q.x & 1u) + ((q.y & 1u) << 1);
+        float delta = residual.read(q >> 1, 0)[phase];
+        if (mode == 1) {
+            float y = dot(base.rgb, coeff.xyz) + coeff.w + delta;
+            float n = cunnyY(int2(q)+int2(0,-1),size2,src,residual,coeff);
+            float s = cunnyY(int2(q)+int2(0,1),size2,src,residual,coeff);
+            float w = cunnyY(int2(q)+int2(-1,0),size2,src,residual,coeff);
+            float e = cunnyY(int2(q)+int2(1,0),size2,src,residual,coeff);
+            float bump = clamp(sharp.x * (y - (n+s+w+e)*.25f), -sharp.y, sharp.y);
+            delta += clamp(y+bump, min(y,min(min(n,s),min(w,e))), max(y,max(max(n,s),max(w,e)))) - y;
+        }
+        return float4(base.rgb + delta / (coeff.x + coeff.y + coeff.z), base.a);
+    }
+
+    kernel void cunnyLanczosFirst(texture2d<float, access::sample> src [[texture(0)]],
+                            texture2d_array<float, access::read> residual [[texture(1)]],
+                            texture2d<float, access::write> dst [[texture(2)]],
+                            constant Color &c [[buffer(0)]], constant float2 &sharp [[buffer(1)]],
+                            constant uint &mode [[buffer(2)]], device const int *starts [[buffer(3)]],
+                            device const float *weights [[buffer(4)]], constant uint4 &cfg [[buffer(5)]],
+                            uint2 g [[thread_position_in_grid]]) {
+        if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;
+        uint u = cfg.x != 0 ? g.y : g.x, n = cfg.y;
+        int2 lattice = int2(src.get_width(), src.get_height()) * 2;
+        float4 sum = 0.f, a = 0.f, b = 0.f;
+        for (uint j = 0; j < n; ++j) {
+            uint2 q = awTap(g, starts[u] + int(j), cfg);
+            float4 v = cunnyLatticePixel(q, lattice, src, residual, c.y, sharp, mode);
+            sum += v * weights[u*n + j];
+            if (j + 1 == n / 2) a = v;
+            if (j == n / 2) b = v;
+        }
+        float4 v = awRing(sum, a, b);
+        if (cfg.w != 0) v.a = 1.f;
+        dst.write(v, g);
     }
     """
 }

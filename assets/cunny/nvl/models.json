@@ -10,7 +10,7 @@
     "assets/cunny/nvl/float/CuNNy2-fast-NVL.glsl": "b44a33095fa7077d2b0f7e259997ff55e26be930d3302f44169721e2fe00fd3f",
     "assets/cunny/nvl/float/CuNNy2-faster-NVL.glsl": "8bbb3ce003a6d695fb4e6773494256f0701721f6ebf650e1819109a151efbb34",
     "assets/cunny/nvl/float/CuNNy2-veryfast-NVL.glsl": "54811d0a25c4b4be555b436303dce0623ed67d09af66cb29566e6bd32d01ebb4",
-    "assets/cunny/nvl/metal/goldens.json": "748ef3ab6fff751c67ff04ee69738cf6b4e5befb9587c76b281acae91db0755c"
+    "assets/cunny/nvl/metal/goldens.json": "cf8d58202b51ed762a8901683cfe9dcb8d3b3e1571e259dd791e2e6365755890"
   },
   "license": "LGPL-3.0-or-later",
   "schema": 1,

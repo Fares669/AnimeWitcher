@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
+from lanczos import resize_lanczos
 from reference import DS_SHARPNESS, load_glsl, resize_linear, sharpen_ds_y, upscale_rgb, upscale_y
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +42,7 @@ def golden():
         if layers[0].cin == 3:
             recon = upscale_rgb(layers, RGB_INPUT.astype(np.float32) / 255)
             rgb[shader.stem] = quant(recon)
-            fractional[shader.stem] = dict(width=10, height=7, rgb=quant(resize_linear(recon, 10, 7)))
+            fractional[shader.stem] = dict(width=10, height=7, rgb=quant(resize_lanczos(recon, 10, 7)))
             continue
         y2 = upscale_y(layers, luma)
         result[shader.stem] = quant(y2)

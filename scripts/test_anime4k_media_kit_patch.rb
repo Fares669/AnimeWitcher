@@ -73,6 +73,7 @@ SWIFT
 NATIVE_FILES = %w[
   Anime4KMetalShader.swift
   Anime4KMetalTelemetry.swift
+  Anime4KMetalLanczos.swift
   Anime4KMetalRuntime.swift
   Anime4KMediaKitBridge.swift
 ].freeze
