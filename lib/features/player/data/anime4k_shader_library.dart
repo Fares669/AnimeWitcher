@@ -62,7 +62,8 @@ class Anime4kPipeline {
   }) async {
     if (mpvPathOverrides.isEmpty) return value;
     return anime4kGlslShadersValue(
-      await pathsForMpv(materialize: materialize), onWindows: Platform.isWindows,
+      await pathsForMpv(materialize: materialize),
+      onWindows: Platform.isWindows,
     );
   }
 

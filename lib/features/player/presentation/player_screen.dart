@@ -23,6 +23,7 @@ import '../../../features/settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
 import '../data/upscaling_preferences.dart';
 import '../data/upscaling_runtime.dart';
+import '../data/video_display_geometry.dart';
 import 'widgets/animewitcher_player_controls.dart';
 import 'widgets/player_ltr.dart';
 import 'widgets/player_subtitle_overlay.dart';
@@ -102,6 +103,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   late final PlayerStartupWatchdog _startupWatchdog;
 
   late final PlayerController _playerController;
+  StreamSubscription<(int?, int?, int?)>? _displayParams;
+  final _displayWrites = UpscalingMutations();
+  bool _displayScheduled = false;
+  bool _displayHidden = false;
+  CunnySize? _shaderSurface;
+  ({int session, CunnySize decoded, CunnySize target})? _lastDisplayWrite;
   ProviderSubscription<AsyncValue<PlayerSettings>>? _settingsSub;
 
   @override
@@ -216,6 +223,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _playerController = ref.read(playerControllerProvider.notifier);
+    // Geometry notifications, not a frame callback or a playback-position
+    // observer. The plugin may recreate its source-sized surface on ABR.
+    _displayParams = _player.stream.videoParams.map((p) => (p.dw, p.dh, p.rotate)).distinct().listen((_) {
+      _lastDisplayWrite = null;
+      _scheduleDisplayGeometry();
+    });
+    ref.listenManual(
+      playerControllerProvider.select((s) => (s.useExoPlayer, s.sourceSessionId, s.isLive)),
+      (_, _) {
+        _lastDisplayWrite = null;
+        _scheduleDisplayGeometry();
+      },
+    );
+    _videoFit.addListener(_scheduleDisplayGeometry);
     _startupWatchdog = PlayerStartupWatchdog(
       listen: (onChange) {
         final subscription = ref.listenManual<PlayerState>(
@@ -243,6 +264,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         videoViewController: _videoViewController,
         localPlaybackReady: localPlaybackReady,
       );
+      _scheduleDisplayGeometry();
       _playerController.bindUpscalingSurface(_player, (
         viewport: _readCunnyViewport,
         resize: _resizeCunnyShaderTarget,
@@ -262,39 +284,81 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
-  /// media_kit_video 2.0.1 implements public setSize on desktops. Its Android
-  /// renderer uses a SurfaceProducer and exposes SetSurfaceSize on its method
-  /// channel instead (the Dart setSize there throws UnsupportedError).
-  /// The plugin notifies the new texture id/WID/rect after resizing; never
-  /// manipulate WID or recreate the player's decoder from the UI.
-  Future<void> _resizeCunnyShaderTarget(CunnySize? size, CunnySize decoded) async {
-    if (!mounted || _isExiting) return;
-    if (Platform.isAndroid) {
-      final handle = await _player.handle;
-      if (!mounted || _isExiting) return;
-      var target = size ?? decoded;
-      if (size == null) {
-        // ABR may have changed the decoded size while shader teardown awaited.
-        final params = _player.state.videoParams;
-        final w = params.dw, h = params.dh;
-        if (w != null && h != null && w > 0 && h > 0) {
-          final swap = params.rotate == 90 || params.rotate == 270;
-          target = (width: swap ? h : w, height: swap ? w : h);
-        }
-      }
-      await const MethodChannel('com.alexmercerind/media_kit_video')
-          .invokeMethod<void>('VideoOutputManager.SetSurfaceSize', {
-        'handle': handle.toString(),
-        'width': target.width.toString(),
-        'height': target.height.toString(),
-      });
-    } else {
-      await _videoController.setSize(width: size?.width, height: size?.height);
-    }
+  // libmpv has to own the final scale. Its stock Flutter surface normally
+  // follows decoded dimensions, so merely setting scale=lanczos is not enough.
+  // Subscribe only to source/geometry changes. Do not copy pixels into Dart.
+  void _scheduleDisplayGeometry() {
+    if (!mounted || _isExiting || _displayHidden || _displayScheduled) return;
+    _displayScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _displayScheduled = false;
+      if (!mounted || _isExiting || _displayHidden) return;
+      unawaited(_applyDisplayGeometry().catchError((Object error) {
+        if (kDebugMode) debugPrint('Video display sizing unavailable: $error');
+      }));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
+
+  /// Explicit Hybrid output captures the surface until released. Other paths,
+  /// including Off and 1x Restore-only, present at the fitted physical size.
+  Future<void> _resizeCunnyShaderTarget(CunnySize? size, CunnySize decoded) {
+    _shaderSurface = size;
+    return _applyDisplayGeometry();
+  }
+
+  Future<void> _applyDisplayGeometry() => _displayWrites.run((current) async {
+    bool open() => current() && mounted && !_isExiting && !_displayHidden;
+    if (!open()) return;
+    final state = ref.read(playerControllerProvider);
+    final native = _player.platform;
+    if (state.useExoPlayer || native is! NativePlayer) return;
+    final p = _player.state.videoParams;
+    final swap = p.rotate == 90 || p.rotate == 270;
+    final decoded = (
+      width: (swap ? p.dh : p.dw) ?? 0,
+      height: (swap ? p.dw : p.dh) ?? 0,
+    );
+    final vp = _readCunnyViewport();
+    if (vp == null || decoded.width <= 0 || decoded.height <= 0) return;
+    final target = _shaderSurface ?? fittedVideoPixels(
+      videoWidth: decoded.width, videoHeight: decoded.height,
+      viewportWidth: vp.width, viewportHeight: vp.height, cover: vp.cover,
+    );
+    if (target == null) return;
+    final key = (session: state.sourceSessionId, decoded: decoded, target: target);
+    if (_lastDisplayWrite == key) return;
+    bool sameSource() => open() &&
+        !ref.read(playerControllerProvider).useExoPlayer &&
+        ref.read(playerControllerProvider).sourceSessionId == key.session &&
+        _player.state.videoParams == p;
+    // The pinned Android plugin tears down the old WID and seeks when it
+    // changes SurfaceProducer size. Never do this to a live/nonseekable feed.
+    if (Platform.isAndroid) {
+      if (state.isLive || (await native.getProperty('seekable')).trim() != 'yes') return;
+      if (!sameSource()) return;
+    }
+    await _videoController.platform.future;
+    if (!sameSource()) return;
+    final handle = await _player.handle;
+    if (!sameSource()) return;
+    if (_videoController.rect.value?.width != target.width ||
+        _videoController.rect.value?.height != target.height) {
+      // setSize's Dart-side cache misses source-size resets on ABR. Use the
+      // version-pinned native channel and current rect; no VO/WID mutation.
+      await const MethodChannel('com.alexmercerind/media_kit_video')
+          .invokeMethod<void>(
+        Platform.isAndroid ? 'VideoOutputManager.SetSurfaceSize' : 'VideoOutputManager.SetSize', {
+        'handle': handle.toString(),
+        'width': target.width.toString(), 'height': target.height.toString(),
+      });
+    }
+    if (sameSource()) _lastDisplayWrite = key;
+  });
 
   @override
   void didChangeMetrics() {
+    _scheduleDisplayGeometry();
     // Defer reading actual render bounds until the layout after a resize.
     if (!_playerController.observesCunnyViewport) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -306,6 +370,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused ||
         state == AppLifecycleState.resumed) {
+      _displayHidden = state != AppLifecycleState.resumed;
+      if (_displayHidden) {
+        _displayWrites.invalidate();
+      } else {
+        _lastDisplayWrite = null;
+        _scheduleDisplayGeometry();
+      }
       _playerController.setUpscalingHidden(_player, state != AppLifecycleState.resumed);
     }
     // Desktop platforms (Windows, macOS, Linux) do not have mobile OS background
@@ -417,6 +488,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }),
     );
 
+    _displayWrites.invalidate();
+    unawaited(_displayParams?.cancel());
+    _videoFit.removeListener(_scheduleDisplayGeometry);
     _settingsSub?.close();
     _startupWatchdog.close();
     _playerController.disposeController(player: _player);
@@ -922,6 +996,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             return Video(
                               controller: _videoController,
                               fit: fit,
+                              // The drawable is already sized in physical
+                              // pixels; do not blur it again in Flutter.
+                              filterQuality: FilterQuality.none,
                               subtitleViewConfiguration:
                                   const SubtitleViewConfiguration(
                                     visible: false,
