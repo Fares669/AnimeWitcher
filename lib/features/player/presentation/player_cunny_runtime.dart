@@ -72,6 +72,37 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     if (_paramsSubscription != null) unawaited(applyAnime4kShaders());
   }
 
+  @override
+  ({Anime4kProcessingDimensions source, Anime4kProcessingDimensions output})?
+  get classicMetalGeometry {
+    if (!identical(_surfaceOwner, player)) return null;
+    final view = _surface?.viewport();
+    final video = player.state.videoParams;
+    final w = video.w, h = video.h;
+    // Leave rotation/SAR correction to the renderer. Processing a corrected
+    // display raster would violate the decoder-grid contract.
+    if (view == null || w == null || h == null ||
+        video.rotate != 0 || video.dw != w || video.dh != h) return null;
+    final target = fittedVideoPixels(videoWidth: w, videoHeight: h,
+        viewportWidth: view.width, viewportHeight: view.height, cover: view.cover);
+    if (target == null) return null;
+    return (
+      source: Anime4kProcessingDimensions(width: w, height: h),
+      output: Anime4kProcessingDimensions(width: target.width, height: target.height),
+    );
+  }
+
+  void _observeEnhancementGeometry(Player owner) {
+    // Subscribe only after explicit opt-in, not once per video frame. mpv
+    // emits new video parameters for the first decoded stream, ABR changes,
+    // pixel format or color changes, but not ordinary frames or seeks.
+    _paramsSubscription ??= owner.stream.videoParams.distinct().listen((_) {
+      if (!isDisposed && _mediaOpen && identical(owner, player)) {
+        unawaited(applyAnime4kShaders());
+      }
+    });
+  }
+
   void _stopCunnyObservations() {
     _viewportDebounce?.cancel();
     _viewportDebounce = null;
@@ -89,6 +120,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     _mediaOpen = false;
     ++_anime4kApplySerial;
     _stopCunnyObservations();
+    disableActiveAnime4kMetal();
     _cunny?.disableNative();
     _report(CunnyPlaybackStatus.inactive);
     if (_cunny == null && !_effects.busy) return null;
@@ -153,14 +185,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
       return;
     }
     final owner = player;
-    // Subscribe only after explicit opt-in, not once per video frame. mpv
-    // emits new video parameters for the first decoded stream, ABR changes,
-    // pixel format or color changes, but not ordinary frames or seeks.
-    _paramsSubscription ??= owner.stream.videoParams.distinct().listen((_) {
-      if (!isDisposed && _mediaOpen && identical(owner, player)) {
-        unawaited(applyAnime4kShaders());
-      }
-    });
+    _observeEnhancementGeometry(owner);
     _playingSubscription ??= owner.stream.playing.distinct().listen((playing) {
       if (playing &&
           !_status.isProcessing &&

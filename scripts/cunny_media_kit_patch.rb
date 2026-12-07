@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'anime4k_paused_redraw_patch'
+require_relative 'anime4k_source_grid_patch'
 
 # Extend the *already patched* 2.0.1 package; never replace the Anime4K
 # implementation, its frame ownership, or mpv's target-time pacing.
@@ -110,6 +111,8 @@ def install_cunny_metal(plugin_root:, native_dir:, platform:)
     File.write(texture_file, tex)
     File.write(video_file, video)
   end
+
+  anime4k_install_source_grid(directory)
 
   dst = File.join(directory, 'anime4k')
   CUNNY_METAL_SOURCES.each do |name|

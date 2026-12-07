@@ -106,6 +106,7 @@ struct Anime4KMetalSlotLedger {
 
 enum Anime4KMetalRuntimeError: Error, LocalizedError {
     case invalidDimensions
+    case workingSetLimit
     case commandQueueUnavailable
     case textureCacheCreation(CVReturn)
     case shaderRead(String)
@@ -123,6 +124,8 @@ enum Anime4KMetalRuntimeError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .workingSetLimit:
+            return "Anime4K live working set exceeds its admission budget"
         case .invalidDimensions:
             return "Anime4K Metal runtime received invalid dimensions"
         case .commandQueueUnavailable:
@@ -201,6 +204,10 @@ final class Anime4KMetalRuntime {
     private let linearSampler: MTLSamplerState
     private let resizer: VideoMetalResizer
     private let opaqueOutput: Bool
+    private let liveWorkingSetLimit: UInt64?
+    private let poolAllocationLimit = [
+        kCVPixelBufferPoolAllocationThresholdKey as String: 3
+    ] as CFDictionary
     private let maxInflightFrames: Int
     private let stateLock = NSLock()
 
@@ -231,7 +238,7 @@ final class Anime4KMetalRuntime {
         }
     }
 
-    init(device: MTLDevice, maxInflightFrames: Int = 3, opaqueOutput: Bool = false) throws {
+    init(device: MTLDevice, maxInflightFrames: Int = 3, opaqueOutput: Bool = false, liveWorkingSetLimit: UInt64? = nil) throws {
         guard maxInflightFrames > 0 else {
             throw Anime4KMetalRuntimeError.invalidDimensions
         }
@@ -266,16 +273,17 @@ final class Anime4KMetalRuntime {
         self.linearSampler = linear
         self.resizer = try VideoMetalResizer(device)
         self.opaqueOutput = opaqueOutput
+        self.liveWorkingSetLimit = liveWorkingSetLimit
         self.maxInflightFrames = maxInflightFrames
         self.slotLedger = Anime4KMetalSlotLedger(capacity: maxInflightFrames)
         self.workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
     }
 
     func configure(_ configuration: Anime4KMetalRuntimeConfiguration) throws {
-        guard configuration.sourceWidth > 0,
-              configuration.sourceHeight > 0,
-              configuration.outputWidth > 0,
-              configuration.outputHeight > 0,
+        guard (1...16384).contains(configuration.sourceWidth),
+              (1...16384).contains(configuration.sourceHeight),
+              (1...16384).contains(configuration.outputWidth),
+              (1...16384).contains(configuration.outputHeight),
               !configuration.shaderPaths.isEmpty else {
             return try failAndThrow(.invalidDimensions)
         }
@@ -285,46 +293,72 @@ final class Anime4KMetalRuntime {
         }
 
         do {
-            let shaderPaths = configuration.shaderPaths
-
-            var compiled: [CompiledPass] = []
-
-            for path in shaderPaths {
-                let url = URL(fileURLWithPath: path)
-                guard let source = try? String(contentsOf: url, encoding: .utf8) else {
-                    throw Anime4KMetalRuntimeError.shaderRead(path)
-                }
-                let shaders = try Anime4KMetalShader.parse(source)
-                for shader in shaders {
-                    // The pinned AutoDownscalePre shader is purely geometric. Its
-                    // eligibility, ordering, BIND/SAVE and dimensions still come
-                    // from the file. Do NOT rewrite any learned sampling operation.
-                    let copyBody = shader.code.joined().filter { !$0.isWhitespace }
-                    if ["Anime4K-v4.0-AutoDownscalePre-x2", "Anime4K-v4.0-AutoDownscalePre-x4"].contains(shader.name),
-                       shader.binds.first == "HOOKED", copyBody == "vec4hook(){returnHOOKED_tex(HOOKED_pos);}" {
-                        compiled.append(CompiledPass(shader: shader, pipeline: resizer.copy, geometryOnly: true))
-                        continue
-                    }
-                    let library: MTLLibrary
-                    do {
-                        library = try device.makeLibrary(
-                            source: shader.metalSource(precision: configuration.precision),
-                            options: nil
-                        )
-                    } catch {
-                        throw Anime4KMetalRuntimeError.shaderCompile(
-                            "\(url.lastPathComponent)/\(shader.name): \(error)"
-                        )
-                    }
-                    guard let function = library.makeFunction(name: shader.functionName) else {
-                        throw Anime4KMetalRuntimeError.pipelineFunction(shader.functionName)
-                    }
-                    let pipeline = try device.makeComputePipelineState(function: function)
-                    compiled.append(CompiledPass(shader: shader, pipeline: pipeline, geometryOnly: false))
-                }
+            // Geometry, unlike shader paths/hash/arithmetic, is not part of
+            // MSL specialization. A window resize or ABR event must not
+            // compile every layer again. Keep one current program, not an
+            // unbounded cache. New workspaces own any differently sized data.
+            let reusable = stateLock.withLock { () -> [CompiledPass]? in
+                guard _status == .ready, let old = activeConfiguration,
+                      old.shaderPaths == configuration.shaderPaths,
+                      old.pipelineHash == configuration.pipelineHash,
+                      old.precision == configuration.precision else { return nil }
+                return compiledPasses
             }
-            let ordered = try Anime4KMetalShader.executionOrder(compiled) { $0.shader.hook }
+            let ordered: [CompiledPass]
+            if let reusable {
+                ordered = reusable
+            } else {
+                var compiled: [CompiledPass] = []
 
+                for path in configuration.shaderPaths {
+                    let url = URL(fileURLWithPath: path)
+                    guard let source = try? String(contentsOf: url, encoding: .utf8) else {
+                        throw Anime4KMetalRuntimeError.shaderRead(path)
+                    }
+                    let shaders = try Anime4KMetalShader.parse(source)
+                    for shader in shaders {
+                        // The pinned AutoDownscalePre shader is purely geometric. Its
+                        // eligibility, ordering, BIND/SAVE and dimensions still come
+                        // from the file. Do NOT rewrite any learned sampling operation.
+                        let copyBody = shader.code.joined().filter { !$0.isWhitespace }
+                        if ["Anime4K-v4.0-AutoDownscalePre-x2", "Anime4K-v4.0-AutoDownscalePre-x4"].contains(shader.name),
+                           shader.binds.first == "HOOKED", copyBody == "vec4hook(){returnHOOKED_tex(HOOKED_pos);}" {
+                            compiled.append(CompiledPass(shader: shader, pipeline: resizer.copy, geometryOnly: true))
+                            continue
+                        }
+                        let library: MTLLibrary
+                        do {
+                            library = try device.makeLibrary(
+                                source: shader.metalSource(precision: configuration.precision),
+                                options: nil
+                            )
+                        } catch {
+                            throw Anime4KMetalRuntimeError.shaderCompile(
+                                "\(url.lastPathComponent)/\(shader.name): \(error)"
+                            )
+                        }
+                        guard let function = library.makeFunction(name: shader.functionName) else {
+                            throw Anime4KMetalRuntimeError.pipelineFunction(shader.functionName)
+                        }
+                        let pipeline = try device.makeComputePipelineState(function: function)
+                        compiled.append(CompiledPass(shader: shader, pipeline: pipeline, geometryOnly: false))
+                    }
+                }
+                ordered = try Anime4KMetalShader.executionOrder(compiled) { $0.shader.hook }
+            }
+
+            // The live plug-in accepts a single in-flight publication. Preflight
+            // on its configuration worker, before committing to a decoder FBO
+            // resize or allocating GPU textures. Unbounded file input must not
+            // dictate an unbounded allocation on a small phone.
+            var preflight: FramePlan?
+            if let limit = liveWorkingSetLimit {
+                let plan = try makePlan(ordered, nativeWidth: configuration.sourceWidth,
+                    nativeHeight: configuration.sourceHeight,
+                    outputWidth: configuration.outputWidth, outputHeight: configuration.outputHeight)
+                try Self.admitLivePlan(plan, configuration, limit: limit)
+                preflight = plan
+            }
             let pool = try makeOutputPool(
                 width: configuration.outputWidth,
                 height: configuration.outputHeight
@@ -336,7 +370,14 @@ final class Anime4KMetalRuntime {
                 activeConfiguration = configuration
                 workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
                 slotLedger.advanceEpoch()
-                _compileGeneration += 1
+                if let preflight {
+                    for slot in workspaces {
+                        slot.plan = preflight
+                        slot.inputWidth = configuration.sourceWidth
+                        slot.inputHeight = configuration.sourceHeight
+                    }
+                }
+                if reusable == nil { _compileGeneration += 1 }
                 _status = .ready
             }
         } catch {
@@ -367,6 +408,7 @@ final class Anime4KMetalRuntime {
     func process(
         pixelBuffer inputBuffer: CVPixelBuffer,
         destinationPixelBuffer: CVPixelBuffer? = nil,
+        expectedConfiguration: Anime4KMetalRuntimeConfiguration? = nil,
         completion: @escaping (CVPixelBuffer) -> Void
     ) -> Anime4KMetalRuntimeSubmission {
         var busy = false
@@ -379,6 +421,7 @@ final class Anime4KMetalRuntime {
         )? = stateLock.withLock {
             guard _status == .ready,
                   let configuration = activeConfiguration,
+                  expectedConfiguration == nil || expectedConfiguration == configuration,
                   let pool = outputPool else {
                 return nil
             }
@@ -438,7 +481,17 @@ final class Anime4KMetalRuntime {
                 outputBuffer = destinationPixelBuffer
             } else {
                 var pooledOutputBuffer: CVPixelBuffer?
-                let outputResult = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, snapshot.pool, &pooledOutputBuffer)
+                let outputResult = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+                    kCFAllocatorDefault, snapshot.pool,
+                    liveWorkingSetLimit == nil ? nil : poolAllocationLimit, &pooledOutputBuffer
+                )
+                if outputResult == kCVReturnWouldExceedAllocationThreshold {
+                    stateLock.withLock {
+                        slotLedger.release(snapshot.lease)
+                        telemetryAccumulator.recordLateOrDroppedFrame()
+                    }
+                    return .busy
+                }
                 guard outputResult == kCVReturnSuccess, let pooledOutputBuffer else {
                     throw Anime4KMetalRuntimeError.outputBufferCreation(outputResult)
                 }
@@ -757,6 +810,53 @@ final class Anime4KMetalRuntime {
             depth: 1
         )
         encoder.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)
+    }
+
+    /// Conservative estimated texture bytes, not a physical RAM measurement.
+    /// Input/output CV rings, the planner's actual ping-pong slots, and optional
+    /// vertical-first intermediate. Native playback admits one Metal job.
+    private static func admitLivePlan(_ plan: FramePlan, _ c: Anime4KMetalRuntimeConfiguration,
+                                      limit: UInt64) throws {
+        func pixels(_ w: Int, _ h: Int) throws -> UInt64 {
+            guard (1...16384).contains(w), (1...16384).contains(h) else {
+                throw Anime4KMetalRuntimeError.invalidDimensions
+            }
+            return UInt64(w) * UInt64(h)
+        }
+        let source = try pixels(c.sourceWidth, c.sourceHeight)
+        let target = try pixels(c.outputWidth, c.outputHeight)
+        var estimated = source * 12 // three mpv GL BGRA IOSurfaces
+        if c.sourceWidth != c.outputWidth || c.sourceHeight != c.outputHeight {
+            estimated += target * 12 // capped output pool, including Flutter's retained buffer
+        }
+        for desc in plan.scratch {
+            estimated += try pixels(desc.width, desc.height) * (desc.format == .r16Float ? 2 : 8)
+            guard estimated <= limit else { throw Anime4KMetalRuntimeError.workingSetLimit }
+        }
+        // A separate cached separable plan exists for each active pure
+        // geometry pass and for the final presentation resize. Include
+        // each vertical temporary and the amortized two-axis tap buffers.
+        func reserveResize(_ w: Int, _ h: Int, _ dw: Int, _ dh: Int) throws {
+            if w == dw && h == dh { return }
+            estimated += UInt64(VideoResizePlan.scratchBytes(w, h, dw, dh))
+            if w != dw { estimated += UInt64(4 * (6 * max(w, dw) + 4 * dw)) }
+            if h != dh { estimated += UInt64(4 * (6 * max(h, dh) + 4 * dh)) }
+            if estimated > limit { throw Anime4KMetalRuntimeError.workingSetLimit }
+        }
+        func size(_ index: Int) -> (Int, Int) {
+            index < 0 ? (c.sourceWidth, c.sourceHeight) :
+                (plan.scratch[index].width, plan.scratch[index].height)
+        }
+        for step in plan.passes where step.compiled.geometryOnly {
+            guard let input = step.inputs.first else { throw Anime4KMetalRuntimeError.invalidDimensions }
+            let src = size(input), dst = size(step.output)
+            try reserveResize(src.0, src.1, dst.0, dst.1)
+        }
+        let final = size(plan.final)
+        try reserveResize(final.0, final.1, c.outputWidth, c.outputHeight)
+        guard estimated <= limit - limit / 8 else {
+            throw Anime4KMetalRuntimeError.workingSetLimit
+        }
     }
 
     private func makeOutputPool(width: Int, height: Int) throws -> CVPixelBufferPool {

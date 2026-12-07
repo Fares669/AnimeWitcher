@@ -59,6 +59,26 @@ struct Anime4KMetalRuntimeTests {
         try runtime.configure(first)
         precondition(runtime.compileGeneration == 1)
 
+        let viewportResize = Anime4KMetalRuntimeConfiguration(
+            shaderPaths: first.shaderPaths, pipelineHash: first.pipelineHash,
+            sourceWidth: 8, sourceHeight: 8, outputWidth: 16, outputHeight: 16
+        )
+        try runtime.configure(viewportResize)
+        precondition(runtime.compileGeneration == 1, "resize must not recompile CNNs")
+        let resizeInput = try makePixelBuffer(width: 8, height: 8)
+        let resized = try processAndWait(runtime: runtime, input: resizeInput)
+        precondition(CVPixelBufferGetWidth(resized) == 16)
+        precondition(runtime.process(pixelBuffer: resizeInput, expectedConfiguration: first) { _ in
+            preconditionFailure("stale config submitted")
+        } == .bypassed)
+
+        let tinyBudget = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1,
+                                                   liveWorkingSetLimit: 1024)
+        do {
+            try tinyBudget.configure(viewportResize)
+            preconditionFailure("over-budget live plan admitted")
+        } catch Anime4KMetalRuntimeError.workingSetLimit { }
+
         let changed = Anime4KMetalRuntimeConfiguration(
             shaderPaths: [shaderURL.path],
             pipelineHash: "pipeline-b",

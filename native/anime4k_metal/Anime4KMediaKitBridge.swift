@@ -109,7 +109,12 @@ final class Anime4KMediaKitBridge {
         if let current = lock.anime4kWithLock({ runtimes[key] }) {
             runtime = current
         } else {
-            runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 3)
+            // VideoOutput serializes/coalesces until presentation completes.
+            // Retaining three independent CNN workspaces cannot improve that
+            // path. Leave memory for the decoder, Flutter and other apps.
+            let budget = min(ProcessInfo.processInfo.physicalMemory / 8, 768 * 1024 * 1024)
+            runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1,
+                                             liveWorkingSetLimit: budget)
         }
         do {
             try runtime.configure(configuration)
@@ -140,9 +145,7 @@ final class Anime4KMediaKitBridge {
         return runtime?.status
     }
 
-    /// Returns the configuration the native render path is actually using.
-    /// Unlike the initial Dart estimate, output dimensions are retargeted to
-    /// media_kit's live CVPixelBuffer size before a frame is processed.
+    /// The decoded grid and the separately fitted physical display grid.
     func activeConfiguration(
         handle: OpaquePointer
     ) -> Anime4KMetalRuntimeConfiguration? {
@@ -162,121 +165,68 @@ final class Anime4KMediaKitBridge {
     func process(
         handle: OpaquePointer,
         pixelBuffer: CVPixelBuffer,
-        completion: @escaping () -> Void
+        waitForProducer: () -> Void,
+        completion: @escaping (CVPixelBuffer) -> Void
     ) -> Bool {
         let key = handleKey(handle)
-        guard let prepared = lock.anime4kWithLock({ () -> (
-            runtime: Anime4KMetalRuntime,
-            configuration: Anime4KMetalRuntimeConfiguration
+        let inputWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let inputHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let prepared = lock.anime4kWithLock { () -> (
+            runtime: Anime4KMetalRuntime, configuration: Anime4KMetalRuntimeConfiguration
         )? in
-            guard let runtime = runtimes[key],
-                  let configuration = configurations[key] else {
-                return nil
-            }
-            return (runtime, configuration)
-        }) else {
-            return false
-        }
-
-        let frameWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let frameHeight = CVPixelBufferGetHeight(pixelBuffer)
-        guard frameWidth > 0, frameHeight > 0 else { return false }
-
-        if prepared.configuration.outputWidth != frameWidth ||
-            prepared.configuration.outputHeight != frameHeight {
-            let retargeted = Anime4KMetalRuntimeConfiguration(
-                shaderPaths: prepared.configuration.shaderPaths,
-                pipelineHash: prepared.configuration.pipelineHash,
-                sourceWidth: prepared.configuration.sourceWidth,
-                sourceHeight: prepared.configuration.sourceHeight,
-                outputWidth: frameWidth,
-                outputHeight: frameHeight,
-                precision: prepared.configuration.precision
-            )
-            do {
-                // Resize/reconfigure only when the real media_kit surface
-                // changes. Identical frames keep the existing output pool and
-                // intermediate texture working set untouched.
-                try prepared.runtime.configure(retargeted)
-                let stillCurrent = lock.anime4kWithLock { () -> Bool in
-                    guard let current = runtimes[key], current === prepared.runtime else {
-                        return false
-                    }
-                    configurations[key] = retargeted
-                    return true
-                }
-                guard stillCurrent else { return false }
-            } catch {
-                disable(key: key)
-                return false
-            }
-        }
-
-        guard let runtime = lock.anime4kWithLock({ () -> Anime4KMetalRuntime? in
-            guard let runtime = runtimes[key], runtime === prepared.runtime else {
-                return nil
-            }
+            // Never run the network on a scaled, letterboxed or stale FBO.
+            // A stream/ABR change can reach the renderer before Dart admission.
+            guard let runtime = runtimes[key], let config = configurations[key],
+                  config.sourceWidth == inputWidth, config.sourceHeight == inputHeight
+            else { return nil }
             guard publicationLedger.reserve(for: key) else {
                 runtime.recordLateOrDroppedFrame()
                 return nil
             }
-            return runtime
-        }) else {
-            // Saturation is non-blocking:
-            // TextureHW immediately publishes the untouched mpv frame.
+            return (runtime, config)
+        }
+        guard let prepared else { return false }
+
+        // mpv's GL producer and our Metal queue do not share an ordered queue.
+        // The GL barrier runs on VideoOutput's worker, never the UI thread;
+        // it is not invoked for Off, rejected geometry or a saturated engine.
+        waitForProducer()
+        let config = prepared.configuration
+        let sameGrid = config.outputWidth == inputWidth && config.outputHeight == inputHeight
+        let decisionLock = NSLock()
+        var decision: Bool?
+        var earlyOutput: CVPixelBuffer?
+
+        let publish: (CVPixelBuffer) -> Void = { [self] output in
+            releasePublication(for: key)
+            completion(output)
+        }
+        let submission = prepared.runtime.process(
+            pixelBuffer: pixelBuffer,
+            destinationPixelBuffer: sameGrid ? pixelBuffer : nil,
+            expectedConfiguration: config
+        ) { output in
+            // A setup failure is allowed to call back synchronously and return
+            // .bypassed. In that case the caller retains sole publication rights.
+            let accepted = decisionLock.anime4kWithLock { () -> Bool in
+                if let decision { return decision }
+                earlyOutput = output
+                return false
+            }
+            if accepted { publish(output) }
+        }
+        let accepted = submission == .submitted
+        let early = decisionLock.anime4kWithLock { () -> CVPixelBuffer? in
+            decision = accepted
+            return earlyOutput
+        }
+        guard accepted else {
+            releasePublication(for: key)
             return false
         }
-
-        // The runtime final-writes directly into media_kit's owned destination.
-        // The reservation remains held until that command buffer completes.
-        let publicationCompletion: () -> Void = { [self] in
-            releasePublication(for: key)
-            completion()
-        }
-
-        // Anime4KMetalRuntime may call completion synchronously if setup fails
-        // after reserving a slot. Gate the callback until we know whether the
-        // submission was actually accepted, avoiding double publication when
-        // TextureHW takes its immediate fallback path.
-        let decisionLock = NSLock()
-    var decisionKnown = false
-    var accepted = false
-    var completedBeforeDecision = false
-
-    let submission = runtime.process(
-        pixelBuffer: pixelBuffer,
-        destinationPixelBuffer: pixelBuffer
-    ) { _ in
-        var shouldPublish = false
-        decisionLock.lock()
-        if decisionKnown {
-            shouldPublish = accepted
-        } else {
-            completedBeforeDecision = true
-        }
-        decisionLock.unlock()
-
-        if shouldPublish {
-            publicationCompletion()
-        }
+        if let early { publish(early) }
+        return true
     }
-
-    decisionLock.lock()
-    decisionKnown = true
-    accepted = submission == .submitted
-    let publishEarlyCompletion = accepted && completedBeforeDecision
-    decisionLock.unlock()
-
-    guard accepted else {
-        releasePublication(for: key)
-        return false
-    }
-
-    if publishEarlyCompletion {
-        publicationCompletion()
-    }
-    return true
-}
 
     private func releasePublication(for key: UInt) {
         lock.anime4kWithLock { publicationLedger.release(for: key) }

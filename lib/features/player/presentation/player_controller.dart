@@ -12,6 +12,8 @@ import '../data/cunny_mpv_backend.dart';
 import '../data/hybrid_mpv_shader.dart' show resolveHybridRestoreShader;
 import '../data/upscaling_preferences.dart';
 import '../data/upscaling_runtime.dart';
+import '../data/video_display_geometry.dart';
+import '../data/anime4k_performance.dart';
 import '../data/anime4k_color_signal.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
@@ -189,7 +191,13 @@ class PlayerController extends base.PlayerController
           await _applyHybrid(settings.cunnyNvlPreset, live);
           return;
         }
-        _stopCunnyObservations();
+        if (_isApplePlatform && !currentState.useExoPlayer &&
+            settings?.anime4kEnabled == true &&
+            settings?.anime4kMode != Anime4kMode.off) {
+          _observeEnhancementGeometry(player);
+        } else {
+          _stopCunnyObservations();
+        }
         if (_cunny != null) await _releaseCunny();
         if (!live()) return;
         _report(CunnyPlaybackStatus.inactive);

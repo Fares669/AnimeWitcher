@@ -11,7 +11,7 @@ Dir.mktmpdir('cunny-patch') do |copy|
   %i[ios macos].each do |platform|
     from = anime4k_media_kit_plugin_dir(plugin_root: package, platform: platform)
     to = File.join(copy, platform.to_s, 'Classes', 'plugin')
-    ANIME4K_MEDIA_KIT_REQUIRED_FILES.each do |name|
+    (ANIME4K_MEDIA_KIT_REQUIRED_FILES + ['common/SwappableObjectManager.swift']).each do |name|
       FileUtils.mkdir_p(File.dirname(File.join(to, name)))
       FileUtils.cp(File.join(from, name), File.join(to, name))
     end
@@ -20,8 +20,13 @@ Dir.mktmpdir('cunny-patch') do |copy|
     patch_anime4k_mpv_render_pacing(**opts)
     patch_anime4k_paused_redraw(**opts)
     install_cunny_metal(**opts, native_dir: native)
-    sources = %w[TextureHW.swift common/VideoOutput.swift].map { |file| File.read(File.join(to, file)) }
-    tex, video = sources
+    paths = %w[TextureHW.swift common/VideoOutput.swift common/SwappableObjectManager.swift]
+    sources = paths.map { |file| File.read(File.join(to, file)) }
+    tex, video, ring = sources
+    raise 'decoder FBO must precede any fixed display override' unless video.index('AnimeWitcherSourceGridV1') < video.index('// fixed size')
+    raise 'frame and resized output must be published under one lock' unless ring.include?('return (source, currentMetalOutput)') &&
+      ring.include?('currentMetalOutput = output') && tex.include?('pushAsReady(textureContext!, output: enhanced)')
+    raise 'classic Metal must wait for the GL producer' unless tex.include?('waitForProducer: { glFinish() }')
     raise 'CuNNy not bound to hardware texture' unless tex.include?('attach(cunnySurface, handle)') && tex.include?('detach(cunnySurface, handle)')
     raise 'CuNNy must not take over plain synchronous render' unless tex.include?('allowCuNNy: false')
     raise 'deduplication/target presentation lost' unless tex.include?('MPV_RENDER_FRAME_INFO_REPEAT') && tex.include?('mpv_get_time_us') && tex.include?('anime4kDelayUs')
@@ -40,7 +45,7 @@ Dir.mktmpdir('cunny-patch') do |copy|
     raise 'missing sources' unless CUNNY_METAL_SOURCES.all? { |name| File.exist?(File.join(to, 'anime4k', "#{name}.swift")) }
     patch_anime4k_paused_redraw(**opts)
     install_cunny_metal(**opts, native_dir: native)
-    raise 'not idempotent' unless sources == %w[TextureHW.swift common/VideoOutput.swift].map { |n| File.read(File.join(to, n)) }
+    raise 'not idempotent' unless sources == paths.map { |n| File.read(File.join(to, n)) }
     puts "PASS #{platform}: real locked source; render ownership, output and idempotence"
   end
 end

@@ -7,7 +7,7 @@ struct Anime4KMediaKitBridgeTests {
     static func main() throws {
         testPublicationLedgerBoundsEndToEndOwnershipPerPlayer()
         testFrameGenerationDeduplicatesPerPlayer()
-        try testActualPixelBufferRetargetsProcessingDimensions()
+        try testDecodedGridAndPhysicalOutputRemainIndependent()
         print("Anime4KMediaKitBridgeTests: PASS")
     }
 
@@ -46,7 +46,7 @@ struct Anime4KMediaKitBridgeTests {
         precondition(ledger.claim(frameGeneration: 1, for: firstPlayer))
     }
 
-    private static func testActualPixelBufferRetargetsProcessingDimensions() throws {
+    private static func testDecodedGridAndPhysicalOutputRemainIndependent() throws {
         guard MTLCreateSystemDefaultDevice() != nil else {
             preconditionFailure("Apple CI must expose a Metal device")
         }
@@ -87,8 +87,8 @@ struct Anime4KMediaKitBridgeTests {
             Anime4KMetalRuntimeConfiguration(
                 shaderPaths: [shaderURL.path],
                 pipelineHash: hash,
-                sourceWidth: 32,
-                sourceHeight: 18,
+                sourceWidth: 16,
+                sourceHeight: 9,
                 outputWidth: 32,
                 outputHeight: 18
             )
@@ -107,21 +107,37 @@ struct Anime4KMediaKitBridgeTests {
         CVBufferSetAttachment(frame, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(frame, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
 
+        // Old code silently retargeted the model to this wrong surface. No
+        // GL fence or publication is allowed when source geometry disagrees.
+        let mismatched = try makePixelBuffer(width: 32, height: 18)
+        var wrongFence = false
+        precondition(!bridge.process(handle: handle, pixelBuffer: mismatched,
+            waitForProducer: { wrongFence = true },
+            completion: { _ in preconditionFailure("stale grid published") }))
+        precondition(!wrongFence)
         let completed = DispatchSemaphore(value: 0)
+        var waited = false
         precondition(
-            bridge.process(handle: handle, pixelBuffer: frame, completion: { completed.signal() })
+            bridge.process(handle: handle, pixelBuffer: frame, waitForProducer: { waited = true }) { output in
+                precondition(output !== frame)
+                precondition(CVPixelBufferGetWidth(output) == 32)
+                precondition(CVPixelBufferGetHeight(output) == 18)
+                completed.signal()
+            }
         )
         precondition(completed.wait(timeout: .now() + 5) == .success)
+
+        precondition(waited)
 
         guard let active = bridge.activeConfiguration(handle: handle) else {
             preconditionFailure("configured bridge must expose active dimensions")
         }
-        precondition(active.sourceWidth == 32)
-        precondition(active.sourceHeight == 18)
-        precondition(active.outputWidth == 16)
-        precondition(active.outputHeight == 9)
+        precondition(active.sourceWidth == 16)
+        precondition(active.sourceHeight == 9)
+        precondition(active.outputWidth == 32)
+        precondition(active.outputHeight == 18)
         precondition(bridge.runtimeStatus(handle: handle) == .ready)
-        precondition(redrawRequests == 2, "internal surface retarget does not schedule another draw")
+        precondition(redrawRequests == 2, "admission and publication do not request another draw")
         precondition(CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA)
         precondition(
             (CVBufferCopyAttachment(frame, kCVImageBufferColorPrimariesKey, nil) as? String) ==

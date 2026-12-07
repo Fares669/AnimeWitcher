@@ -58,7 +58,6 @@ import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
 import '../data/anime4k_shader_library.dart';
 import '../data/anime4k_performance.dart';
-import '../data/anime4k_video_dimensions_probe.dart';
 import '../data/hls_master_rewriter.dart';
 import '../data/playback_live_url.dart';
 import '../data/mpv_playback_headers.dart';
@@ -3161,49 +3160,12 @@ class PlayerController extends Notifier<PlayerState> {
     _anime4kProcessingDimensions = null;
   }
 
-  /// Hands the selected Anime4K pipeline to the platform backend, or clears it.
-  ///
-  /// Apple media_kit playback prefers the native Metal renderer. Metal and
-  /// mpv's `glsl-shaders` are mutually exclusive: a ready Metal runtime clears
-  /// the mpv property, while any unavailable/failed Metal setup falls back to
-  /// the exact same resolved GLSL pipeline. Non-Apple behavior is unchanged.
-  Future<
-    ({Anime4kProcessingDimensions source, Anime4kProcessingDimensions output})?
-  >
-  _resolveAnime4kMetalDimensions(NativePlayer platform) async {
-    Future<int?> positiveProperty(String name) async {
-      try {
-        final value = num.tryParse((await platform.getProperty(name)).trim());
-        final rounded = value?.round();
-        return rounded != null && rounded > 0 ? rounded : null;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    // mpv can expose source dimensions a few frames after open().
-    final dimensions = await probeAnime4kVideoDimensions(
-      readPositiveProperty: positiveProperty,
-      isDisposed: () => _isDisposed,
-    );
-    if (dimensions == null) return null;
-    final (:sourceWidth, :sourceHeight, :drawableWidth, :drawableHeight) =
-        dimensions;
-
-    final sourceDimensions = Anime4kProcessingDimensions(
-      width: sourceWidth,
-      height: sourceHeight,
-    );
-    final resolved = resolveAnime4kProcessingDimensions(
-      sourceWidth: sourceWidth,
-      sourceHeight: sourceHeight,
-      drawableWidth: drawableWidth ?? sourceWidth,
-      drawableHeight: drawableHeight ?? sourceHeight,
-      previous: _anime4kProcessingDimensions,
-    );
-    _anime4kProcessingDimensions = resolved;
-    return (source: sourceDimensions, output: resolved);
-  }
+  /// Overridden by the presentation owner. mpv dwidth/dheight report video
+  /// display geometry (SAR), NOT the Flutter drawable. Missing or unsupported
+  /// geometry must leave source sampling under mpv's control.
+  @protected
+  ({Anime4kProcessingDimensions source, Anime4kProcessingDimensions output})?
+  get classicMetalGeometry => null;
 
   Anime4kMetalBridge? _appleAnime4kMetalBridge() {
     if (!Platform.isIOS && !Platform.isMacOS) return null;
@@ -3264,19 +3226,37 @@ class PlayerController extends Notifier<PlayerState> {
         metalBridge = _appleAnime4kMetalBridge();
         if (metalBridge != null) {
           metalHandle = await platform.handle;
-          final dimensions = await _resolveAnime4kMetalDimensions(platform);
+          final dimensions = classicMetalGeometry;
           if (!ownsRenderer()) return;
-          if (dimensions != null && shaderDirectory.isNotEmpty) {
+          if (dimensions != null && shaderDirectory.isNotEmpty &&
+              anime4kHasHardwareSurface(metalHandle)) {
             final shaderPaths = pipeline.files
                 .map((name) => p.join(shaderDirectory, name))
                 .toList(growable: false);
-            metalState = metalBridge.configure(
+            // A GLSL fallback from the preceding source may still own mpv's
+            // pre-FBO stage. Clear it before Metal is allowed to see frames.
+            if ((await platform.getProperty('glsl-shaders')).trim().isNotEmpty) {
+              if (!ownsRenderer()) return;
+              await platform.setProperty('glsl-shaders', '');
+              if (!ownsRenderer()) return;
+              if ((await platform.getProperty('glsl-shaders')).trim().isNotEmpty) {
+                return;
+              }
+            }
+            if (!ownsRenderer()) return;
+            metalState = await compute(configureClassicMetalWorker, (
               handle: metalHandle,
               shaderPaths: shaderPaths,
               pipelineHash: pipeline.pipelineHash,
               source: dimensions.source,
               output: dimensions.output,
-            );
+            ));
+            // The async compile may outlive playback or a source switch.
+            if (!ownsRenderer()) {
+              metalBridge.disable(handle: metalHandle);
+              return;
+            }
+            _anime4kProcessingDimensions = dimensions.output;
           }
         }
       }
@@ -3289,8 +3269,7 @@ class PlayerController extends Notifier<PlayerState> {
       );
 
       if (route.enableMetal && metalBridge != null && metalHandle != null) {
-        // Never run both implementations for the same frame.
-        await platform.setProperty('glsl-shaders', '');
+        // The mpv slot was verified empty before native admission.
         _anime4kApplied = '';
         _anime4kMetalHandle = metalHandle;
         if (kDebugMode) {
