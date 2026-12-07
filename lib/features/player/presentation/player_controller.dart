@@ -7,11 +7,8 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
+import '../data/anime4k_mpv_audit.dart';
 import '../data/adaptive_line_source.dart';
-import '../data/cunny_metal_ffi.dart';
-import '../data/cunny_mpv_backend.dart';
-import '../data/hybrid_mpv_shader.dart' show resolveHybridRestoreShader;
-import '../data/upscaling_preferences.dart';
 import '../data/upscaling_runtime.dart';
 import '../data/video_display_geometry.dart';
 import '../data/anime4k_performance.dart';
@@ -24,7 +21,7 @@ import 'player_controller_base.dart' as base;
 export 'player_controller_base.dart'
     hide PlayerController, playerControllerProvider;
 
-part 'player_cunny_runtime.dart';
+part 'player_anime4k_runtime.dart';
 
 /// Serializes enhancement selection around the established playback controller.
 ///
@@ -32,8 +29,7 @@ part 'player_cunny_runtime.dart';
 /// validated end-to-end. HDR or ambiguous color metadata therefore
 /// restores the exact resolved mpv GLSL pipeline before native Metal
 /// can process a frame.
-class PlayerController extends base.PlayerController
-    with _OptionalCunnyRendering {
+class PlayerController extends base.PlayerController with _Anime4kRendering {
   Anime4kMetalBridge? _anime4kMetalBridge;
   @override
   bool get _isApplePlatform => Platform.isIOS || Platform.isMacOS;
@@ -41,10 +37,6 @@ class PlayerController extends base.PlayerController
   @override
   base.PlayerState build() {
     final initial = super.build();
-    ref.onDispose(() {
-      _statusNotifier?.dispose();
-      _statusNotifier = null;
-    });
     ref.listen(playerSettingsProvider, (previous, next) {
       final before = previous?.asData?.value;
       final after = next.asData?.value;
@@ -57,10 +49,7 @@ class PlayerController extends base.PlayerController
   bool _anime4kSettingsChanged(PlayerSettings? previous, PlayerSettings? next) {
     if (identical(previous, next)) return false;
     if (previous == null || next == null) return previous != next;
-    return previous.upscalingEngine != next.upscalingEngine ||
-        previous.adaptiveLines != next.adaptiveLines ||
-        (next.upscalingEngine == UpscalingEngine.hybrid &&
-            previous.cunnyNvlPreset != next.cunnyNvlPreset) ||
+    return previous.adaptiveLines != next.adaptiveLines ||
         previous.anime4kEnabled != next.anime4kEnabled ||
         previous.anime4kMode != next.anime4kMode ||
         previous.anime4kQuality != next.anime4kQuality ||
@@ -189,30 +178,25 @@ class PlayerController extends base.PlayerController
         final settings = await _readAnime4kSettingsReady();
         if (!live()) return;
         _watchAdaptiveTransfer(
-          settings != null && settings.adaptiveLines != AdaptiveLines.off &&
-              !_isApplePlatform && settings.upscalingEngine != UpscalingEngine.hybrid &&
-              !currentState.useExoPlayer && player.platform is NativePlayer,
+          settings != null &&
+              settings.adaptiveLines != AdaptiveLines.off &&
+              !_isApplePlatform &&
+              !currentState.useExoPlayer &&
+              player.platform is NativePlayer,
         );
-        if (settings != null &&
-            settings.upscalingEngine == UpscalingEngine.hybrid) {
-          await _applyHybrid(settings.cunnyNvlPreset, settings.adaptiveLines, live);
-          return;
-        }
-        if (_isApplePlatform && !currentState.useExoPlayer &&
+        if (_isApplePlatform &&
+            !currentState.useExoPlayer &&
             settings != null &&
-            ((settings.anime4kEnabled && settings.anime4kMode != Anime4kMode.off) ||
+            ((settings.anime4kEnabled &&
+                    settings.anime4kMode != Anime4kMode.off) ||
                 settings.adaptiveLines != AdaptiveLines.off)) {
           _observeEnhancementGeometry(player);
         } else {
-          _stopCunnyObservations();
+          _stopAnime4kObservations();
         }
-        if (_cunny != null) await _releaseCunny();
         if (!live()) return;
-        _report(CunnyPlaybackStatus.inactive);
         await _applyClassic(applySerial, sourceSessionId, settings);
       } catch (error) {
-        await _releaseCunny();
-        if (live()) _report(CunnyPlaybackStatus.unsupported);
         if (kDebugMode)
           debugPrint('Optional video enhancement unavailable: $error');
       }
@@ -235,7 +219,8 @@ class PlayerController extends base.PlayerController
 
         final platform = player.platform;
         if (settings != null &&
-            ((settings.anime4kEnabled && settings.anime4kMode != Anime4kMode.off) ||
+            ((settings.anime4kEnabled &&
+                    settings.anime4kMode != Anime4kMode.off) ||
                 settings.adaptiveLines != AdaptiveLines.off) &&
             platform is NativePlayer) {
           final playbackReady = await _waitForAnime4kPlaybackReadiness(
@@ -372,19 +357,20 @@ class PlayerController extends base.PlayerController
     final gpuDumbMode = (await nativePlatform.getProperty('gpu-dumb-mode'))
         .trim()
         .toLowerCase();
-    if (current() && gpuDumbMode == 'yes') {
+    if (!current()) return;
+    if (gpuDumbMode == 'yes') {
       await nativePlatform.setProperty('glsl-shaders', '');
+      return;
     }
+    auditClassicMpvShader(
+      player: nativePlatform,
+      vo: currentVo,
+      requestedShaders: applied,
+      files: pipeline.files,
+      isCurrent: current,
+    );
   }
 }
-
-// Do not instantiate the mpv backend until a user-selected, eligible shader
-// reaches the apply path. The factory also allows real controller tests to
-// substitute GPU/VO outcomes without inventing performance numbers.
-final cunnyMpvBackendFactoryProvider = Provider<CunnyMpvBackend Function()>(
-  (ref) =>
-      () => CunnyMpvBackend(),
-);
 
 final playerControllerProvider =
     NotifierProvider.autoDispose<PlayerController, base.PlayerState>(

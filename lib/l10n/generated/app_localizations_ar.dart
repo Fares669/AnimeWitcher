@@ -1315,39 +1315,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get videoUpscaling => 'تكبير الفيديو';
 
   @override
-  String get cunnyPreset => 'جودة النموذج';
-
-  @override
-  String get cunnyUltraPerformance => 'أقصى أداء';
-
-  @override
-  String get cunnyPerformance => 'أداء';
-
-  @override
-  String get cunnyBalanced => 'متوازن';
-
-  @override
-  String get cunnyQuality => 'جودة';
-
-  @override
-  String get cunnyUltraQuality => 'أقصى جودة';
-
-  @override
-  String get hybridEngine => 'هجين (Hybrid)';
-
-  @override
-  String get hybridHint =>
-      'يستعيد Anime4K الخطوط أولًا. إذا احتاج العرض إلى التكبير، يرفع CuNNy2 الدقة بعد ذلك. عند الدقة الأصلية تعمل استعادة الخطوط وحدها.';
-
-  @override
-  String get hybridStatusActive =>
-      'استعادة الخطوط بـ Anime4K والتكبير بـ CuNNy2 نشطان.';
-
-  @override
-  String get hybridStatusRestoreOnly =>
-      'استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.';
-
-  @override
   String get previewMissingAnime4k =>
       'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.';
 
@@ -1355,29 +1322,10 @@ class AppLocalizationsAr extends AppLocalizations {
   String get upscalingOriginal => 'بدون تحسين';
 
   @override
-  String get cunnyPreviewSlider => 'نسبة الصورة الأصلية';
-
-  @override
   String get upscalingSaveFailed => 'تعذّر حفظ الإعداد. حاول مرة أخرى.';
 
   @override
   String get upscalingPreviewUnavailable => 'تعذّر تحميل صورة المقارنة.';
-
-  @override
-  String get cunnyStatusInactive => 'محرك التحسين غير نشط لهذه اللقطة.';
-
-  @override
-  String get cunnyStatusChecking => 'جارٍ التحقق من دعم المحرك…';
-
-  @override
-  String get cunnyStatusActive => 'CuNNy نشط أثناء التشغيل.';
-
-  @override
-  String get cunnyStatusNotNeeded => 'لا تحتاج الصورة إلى التكبير بهذا الحجم.';
-
-  @override
-  String get cunnyStatusUnsupported =>
-      'مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.';
 
   @override
   String get componentLicenses => 'تراخيص المكوّنات';

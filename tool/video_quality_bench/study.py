@@ -4,6 +4,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
+from provenance import cached, capture_key, digest, key_id, write_json
+from witness import fixture_kind, fixture_witness, rgb_thumb, thumbnail_witness, valid_thumbnail
 
 LUMA=(.2126,.7152,.0722)
 def y(im):
@@ -26,7 +28,8 @@ def metrics(o,r):
     excess=np.maximum(0,np.maximum(a-hi,lo-a))
     mse=float(np.mean(e*e)); dark=b<.12;light=b>.85
     return dict(y_psnr_db=None if mse==0 else -10*np.log10(mse),
-      y_ssim=float(ss.mean()),edge_mae=float(gv[m].mean()),edge_gain=float(np.hypot(dx,dy)[m].mean()/g[m].mean()),
+      y_ssim=float(ss.mean()),edge_mae=float(gv[m].mean()) if m.any() else None,
+      edge_gain=float(np.hypot(dx,dy)[m].mean()/g[m].mean()) if m.any() else None,
       gradient_mae=float(gv.mean()),luma_bias_8bit=float(e.mean()*255),
       abs_rgb_8bit=float(np.mean(np.abs(o.astype(np.int16)-r.astype(np.int16)))),
       overshoot_8bit=float(excess.mean()*255),
@@ -66,47 +69,82 @@ def chain(mode,root,auto=None,dark=None):
         seq=[auto/('AutoPre-'+f.split('_')[-1]+'.glsl') if auto and f.startswith('AutoDownscale') else root/(scalePrefix+f+'.glsl') for f in seq]
     if dark:seq.insert(1 if seq else 0,dark)
     return ':'.join(str(p.resolve()) for p in seq)
+def renderer_line(stderr):
+    # The probe prints GL_VERSION | GL_RENDERER. Dependency/cache warnings can
+    # appear first, so don't accidentally record a warning as the renderer.
+    return next((line for line in stderr.splitlines() if ' | ' in line), 'unreported GL renderer')
+
+
+def readback_options(lines,env):
+    opts={l.split(',')[1]:l.split(',')[2] for l in lines if l.startswith('option,')}
+    for k,j in [('scale','SCALE'),('dscale','DSCALE'),('cscale','CSCALE'),('linear-upscaling','LINEAR_UP'),('linear-downscaling','LINEAR_DOWN'),('sigmoid-upscaling','SIGMOID')]:
+        if opts.get(k)!=env['AW_PROBE_'+j]:
+            raise ValueError(f'option {k}: wanted {env["AW_PROBE_"+j]}, got {opts.get(k)}')
+    return opts
+
+
 def render(args,inp,w,h,mode,kind,target,auto=None,dark=None):
     target=Path(target);log=target.with_suffix('.json')
-    if target.exists() and log.exists():
-        old=json.loads(log.read_text()); ordered=list(old.get('shaders',{}))
-        current=[Path(f) for f in chain(mode,args.shaders,auto=auto,dark=dark).split(':') if f]
-        hashes={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in current}
-        if 'spatial_sentinel' in old and ordered==list(hashes) and old['shaders']==hashes:return
     env={**os.environ,**options(kind)}
-    ppm=target.with_suffix('.ppm')
     sh=chain(mode,args.shaders,auto=auto,dark=dark)
+    paths=sh.split(':') if sh else []
+    key=capture_key(inp,args.probe,w,h,paths,mode,kind,env,
+                    arm={'entry':'capture','source_frame':0})
+    old=cached(log,key,target)
+    if old and 'spatial_sentinel' in old:
+        return old
+    # An interrupted or now-invalid replacement must never leave the old sidecar
+    # looking like an accepted result for this new run.
+    log.unlink(missing_ok=True)
+    ppm=target.with_suffix('.ppm')
     # Independent decoder thumbnail: a stable, nonzero row is NOT a valid
     # image. Some headless drivers returned a single lit scanline consistently.
     tn=subprocess.check_output(['ffmpeg','-nostdin','-v','error','-i',str(inp),'-frames:v','1','-vf','scale=64:36:flags=area','-threads','1','-f','rawvideo','-pix_fmt','rgb24','-'])
-    source=np.frombuffer(tn,np.uint8).reshape((36,64,3)).mean(axis=2)
-    if source.std()<2:raise ValueError('scene unsuited to spatial sentinel')
+    source=np.frombuffer(tn,np.uint8).reshape((36,64,3))
+    if source.mean(axis=-1).std()<2:raise ValueError('scene unsuited to spatial sentinel')
     failures=[]
     for attempt in range(12):
+        ppm.unlink(missing_ok=True)
         p=subprocess.run([args.probe,inp,sh,str(w),str(h),'capture',ppm],capture_output=True,env=env,timeout=140,text=True)
-        if p.returncode:
-            failures.append('renderer-error: '+p.stderr.splitlines()[-1])
+        if p.returncode or not ppm.is_file():
+            lines=p.stderr.splitlines()
+            failures.append('renderer-error: '+(lines[-1] if lines else f'exit {p.returncode}'))
             continue
-        with Image.open(ppm) as im: candidate=im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-        sample=np.array(candidate.resize((64,36),Image.Resampling.BOX)).mean(axis=2)
-        mae=float(np.abs(sample-source).mean());corr=float(np.corrcoef(sample.flat,source.flat)[0,1]) if sample.std()>2 else 0
-        if corr>.88 and mae<18:break
-        failures.append(f'content mismatch corr={corr:.3f}, MAE={mae:.3f}')
+        try:
+            with Image.open(ppm) as im: candidate=im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        except OSError:
+            failures.append('unreadable capture');continue
+        if candidate.size!=(w,h) or candidate.mode!='RGB':
+            failures.append(f'wrong capture shape or format: {candidate.size} {candidate.mode}');continue
+        witness=thumbnail_witness(rgb_thumb(candidate),source)
+        if not valid_thumbnail(witness):
+            failures.append(f"content mismatch corr={witness['correlation']:.3f}, MAE={witness['thumbnail_mae_8bit']:.3f}")
+            continue
+        fixture_stats, rejected=fixture_witness(np.asarray(candidate),fixture_kind(inp))
+        if rejected:
+            failures.append('; '.join(rejected));continue
+        break
     else: raise RuntimeError(f'{p.args}: {failures} {p.stderr[-1200:]}')
-    candidate.save(target,compress_level=2); ppm.unlink()
     lines=p.stdout.splitlines();names=list(dict.fromkeys(l.split("':",1)[0][6:] for l in lines if l.startswith("pass '")))
     assert any('Restore-CNN' in x for x in names) == (mode!='off'),(mode,names)
     assert sum('user shader:' in x for x in names)>0 or mode=='off'
-    opts={l.split(',')[1]:l.split(',')[2] for l in lines if l.startswith('option,')}
-    for k,j in [('scale','SCALE'),('dscale','DSCALE'),('cscale','CSCALE'),('linear-upscaling','LINEAR_UP'),('linear-downscaling','LINEAR_DOWN'),('sigmoid-upscaling','SIGMOID')]:
-        assert opts[k]==env['AW_PROBE_'+j],(k,opts[k],env['AW_PROBE_'+j])
+    opts=readback_options(lines,env)
     if dark:assert any('adaptive-lines' in x.lower() for x in names),names
-    log.write_text(json.dumps({'spatial_sentinel':{'correlation':corr,'thumbnail_mae_8bit':mae,'rejected_attempts':failures},'options':opts,'stages':names,'decoded':next(l for l in lines if l.startswith('decoded,')),'shaders':{Path(p).name:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in sh.split(':') if p},'renderer':p.stderr.splitlines()[0]}))
+    candidate.save(target,compress_level=2); ppm.unlink()
+    record={'spatial_sentinel':{**witness,**fixture_stats,'rejected_attempts':failures},
+            'options':opts,'stages':names,'decoded':next(l for l in lines if l.startswith('decoded,')),
+            'shaders':{Path(x['path']).name:x['sha256'] for x in key['shaders']},
+            'renderer':renderer_line(p.stderr),'provenance':key,'capture_id':key_id(key),
+            'capture_sha256':digest(target)}
+    write_json(log,record)
+    return record
 def mats(case,candidates,dark):
     # Tier before/after is a matched isolated variable; native physical routes
     # are not claimed. Compressed and blurred scenes span 2 open works.
     base=[('Off-bilinear','off','bilinear',None,None),('Off-lanczos','off','lanczos',None,None),
           ('A-S-stock','A-S','bilinear',None,None),('A-S-lanczos','A-S','lanczos',None,None)]
+    if case.startswith('chroma-'):
+        return base[:2] + [('G-only','off','geometry',None,None),('C-only','off','chroma',None,None)]
     if not case.startswith('chart-2160'):
         base+= [('Vyse-M-matched','V-M','bilinear',None,None),('A-M-stock','A-M','bilinear',None,None)]
     if case in ('more-145-1080-blur','nama-67-blur','more-55-720-compressed','chart-720-1080'):
@@ -131,15 +169,16 @@ def main():
             raise ValueError(f'input no longer matches prepared fixture: {fname}')
     for case in a.cases or choices:
         src,ref,w,h=choices[case];r=a.out/f'ref-{Path(ref).stem}-{w}x{h}.png'
-        render(a,a.data/ref,w,h,'off','reference',r)
+        reference_record=render(a,a.data/ref,w,h,'off','reference',r)
         with Image.open(r) as im: reference=np.array(im)
         for tag,mode,kind,auto,dark in mats(case,a.auto,a.dark):
             if not re.fullmatch(a.arm_regex,tag):continue
             f=a.out/f'{case}__{tag}.png';score=f.with_suffix('.metrics')
-            render(a,a.data/src,w,h,mode,kind,f,auto,dark)
+            output_record=render(a,a.data/src,w,h,mode,kind,f,auto,dark)
             with Image.open(f) as im: arr=np.array(im)
             m=metrics(arr,reference)
             if case.startswith('chart-'):m['stroke_width_bias_px']=geometry_chart(arr,reference)
-            score.write_text(json.dumps(dict(case=case,arm=tag,**m),allow_nan=False))
-            print(case,tag,'%.4f'%m['edge_mae'],flush=True)
+            write_json(score,dict(case=case,arm=tag,capture_id=output_record['capture_id'],
+                                  reference_capture_id=reference_record['capture_id'],**m))
+            print(case,tag,'%.4f'%m['edge_mae'] if m['edge_mae'] is not None else 'no reference luma edge',flush=True)
 if __name__=='__main__':main()

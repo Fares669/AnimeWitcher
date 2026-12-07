@@ -33,11 +33,7 @@ void main() {
     }
   });
 
-  test('GLSL and fused Metal share scalar model; golden is from the production shader', () {
-    String tokens(String s) => s.replaceAll(RegExp(r'\s+'), '');
-    final metal = File('native/anime4k_metal/CuNNyMetalHybrid.swift')
-        .readAsStringSync();
-    expect(tokens(metal), contains(tokens(adaptiveLineMath)));
+  test('adaptive golden uses the same GLSL source as Anime4K playback and Metal translation', () {
     final fixture = jsonDecode(
       File('native/anime4k_metal/Anime4KMetalAdaptiveLinesFixture.json')
           .readAsStringSync(),

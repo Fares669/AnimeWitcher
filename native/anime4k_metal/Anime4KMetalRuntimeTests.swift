@@ -145,6 +145,7 @@ struct Anime4KMetalRuntimeTests {
         )
         try testPixelCenterPhaseAndBilinearResidual(device: device, root: root)
         try testNoStageOutputOnSharedVideoSurface(device: device, root: root)
+        try testLiveCompilesOnlyActivePasses(device: device, root: root)
         try testRapidReconfigurationAndPoolReuse(
             device: device,
             shaderPath: shaderURL.path
@@ -374,6 +375,60 @@ struct Anime4KMetalRuntimeTests {
             let copied = try processAndWait(runtime: runtime, input: input)
             precondition(copied !== input && pixelBytes(copied) == original)
         }
+    }
+
+    private static func testLiveCompilesOnlyActivePasses(
+        device: MTLDevice, root: URL
+    ) throws {
+        let path = root.appendingPathComponent("live-when.glsl")
+        try """
+        //!DESC Active-main
+        //!HOOK MAIN
+        //!BIND MAIN
+        vec4 hook() {
+            return MAIN_tex(MAIN_pos);
+        }
+        //!DESC Only-when-enlarging
+        //!HOOK MAIN
+        //!BIND MAIN
+        //!WHEN OUTPUT.w MAIN.w / 1.2 > OUTPUT.h MAIN.h / 1.2 > *
+        vec4 hook() {
+            return vec4(0.0, 0.0, 1.0, 1.0);
+        }
+        """.write(to: path, atomically: true, encoding: .utf8)
+        let runtime = try Anime4KMetalRuntime(
+            device: device, maxInflightFrames: 1, liveWorkingSetLimit: 1024 * 1024
+        )
+        let width = 7, height = 5
+        func configuration(_ multiplier: Int) -> Anime4KMetalRuntimeConfiguration {
+            Anime4KMetalRuntimeConfiguration(shaderPaths: [path.path], pipelineHash: "live-when",
+                sourceWidth: width, sourceHeight: height,
+                outputWidth: width * multiplier, outputHeight: height * multiplier)
+        }
+        let input = try makePixelBuffer(width: width, height: height)
+        fillGradient(input)
+        let original = pixelBytes(input)
+        try runtime.configure(configuration(1))
+        precondition(runtime.materializedPipelineCount == 1, "cold native-size plan compiled an inactive shader")
+        let identity = try processAndWait(runtime: runtime, input: input)
+        precondition(pixelBytes(identity) == original)
+
+        let unconfiguredGrid = try makePixelBuffer(width: width + 1, height: height)
+        precondition(runtime.process(pixelBuffer: unconfiguredGrid) { _ in
+            preconditionFailure("unexpected decoded grid must not submit or invoke completion")
+        } == .bypassed)
+        precondition(runtime.status == .ready && runtime.materializedPipelineCount == 1)
+
+        try runtime.configure(configuration(2))
+        precondition(runtime.materializedPipelineCount == 2, "resize did not compile the newly active shader")
+        let enlarged = try processAndWait(runtime: runtime, input: input)
+        precondition(CVPixelBufferGetWidth(enlarged) == 2 * width)
+        precondition(Array(pixelBytes(enlarged).prefix(4)) == [255, 0, 0, 255])
+        precondition(runtime.compileGeneration == 1, "a geometry update must keep the same cached program")
+        try runtime.configure(configuration(1))
+        precondition(runtime.materializedPipelineCount == 2, "do not recompile the same branches on each resize")
+        let restored = try processAndWait(runtime: runtime, input: input)
+        precondition(pixelBytes(restored) == original)
     }
 
     private static func testRapidReconfigurationAndPoolReuse(

@@ -1,5 +1,0 @@
-*.glsl text eol=lf
-*.cny binary
-*.json text eol=lf
-COPYING* text eol=lf
-NOTICE.txt text eol=lf

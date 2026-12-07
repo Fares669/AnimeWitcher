@@ -9,7 +9,6 @@ Reference baselines: AnimeWitcher `6de51af95ca7e86635d9621267b040f13b5ea350` and
 | [VyseTV Anime4K](https://gitlab.com/ayman707-ux/vysetv/-/blob/872fee82e63263ff311f783996d93bd049cef73b/lib/mpv/extras/picture_effects.dart#L28-40) | Clamp Highlights → Restore M | Neural upscalers are present in assets, but absent from this preset. mpv / platform still scales on demand. |
 | VyseTV Anime4K High Quality | Clamp Highlights → Restore VL | Same policy, different network. |
 | AnimeWitcher classic A | Clamp Highlights → Restore at selected tier → conditional CNN upscale and AutoDownscale stages | At source size, an M setting is the appropriate counterpart for the regular VyseTV preset. |
-| AnimeWitcher Hybrid | Restore S and conditional CuNNy2 | Not equivalent to either VyseTV preset. |
 
 Matched Git blob hashes for Restore M (`7f5ea9d87da38b7db82a5e115c5fd0980ed72f5e`) and VL (`0810c8d5691f5ea4bfb6dcf85c02fdb703e2dbb6`). The weights are not re-trained or changed to imitate a screenshot. Clamp Highlights differs only in CRLF vs LF.
 

@@ -4,6 +4,14 @@ require 'fileutils'
 
 class Anime4KMediaKitPatchError < StandardError; end
 
+def anime4k_replace_source_once(source, needle, replacement)
+  unless source.scan(needle).length == 1
+    raise Anime4KMediaKitPatchError, 'media_kit Anime4K source changed; update the patch'
+  end
+
+  source.sub(needle) { replacement }
+end
+
 ANIME4K_MEDIA_KIT_SUPPORT_FILES = %w[
   Anime4KMetalShader.swift
   Anime4KMetalTelemetry.swift

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate both adaptive-line reference fixtures from real mpv software GL.
-Usage: python3 tool/adaptive_lines/generate.py path/to/hybrid_bench/probe
+"""Regenerate the adaptive-line reference fixture from real mpv software GL.
+Usage: python3 tool/adaptive_lines/generate.py path/to/probe
 Requires ffmpeg, Dart, libmpv, EGL, and the compatible probe documented in
 tool/anime4k_parity/generate.py. No external images, weights or Apple runtime.
 """
-import base64, json, os, subprocess, sys, tempfile
+import json, subprocess, sys, tempfile
 from pathlib import Path
 from importlib.util import spec_from_file_location, module_from_spec
 
@@ -29,15 +29,14 @@ def sample(x, y):
 
 
 def main():
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
     probe = Path(sys.argv[1]).resolve()
     src = bytes(v for y in range(H) for x in range(W) for v in sample(x,y))
     def pix(data,x,y):
         i = 3*(W*y+x)
         return data[i:i+3]
     chart = dict(sourceWidth=W, sourceHeight=H, inputRGB=parity.encode(src), inlineShaders={}, cases=[])
-    # Compare fused Native Hybrid to the independently rendered, two-file
-    # app GLSL chain. The encoded source and all levels are exactly the same.
-    hybrid = dict(width=W,height=H,inputRGB=parity.encode(src), tests=[])
     with tempfile.TemporaryDirectory() as t:
         p = Path(t)
         subprocess.run(["dart", str(ROOT/"tool/adaptive_lines/emit.dart"), str(p)], check=True)
@@ -47,17 +46,8 @@ def main():
             "-colorspace","rgb",str(p/"pattern.mkv")], input=src*24,check=True)
         original,_ = parity.capture(probe,p,[],W,H)
         assert original == src
-        for strength in range(5):
+        for strength in range(1, 5):
             name = f"Adaptive-{strength}.glsl"
-            files = [name] if strength else []
-            merged, trace = parity.capture(probe,p,files+["Hybrid.glsl"],W*2,H*2)
-            assert all(f"AWHybrid-RestoreS-{i}" in trace for i in range(1,5)), trace
-            assert "AWHybrid-NVL" in trace or "CuNNy" in trace, trace
-            hybrid["tests"].append(dict(level=strength, expectedRGB=parity.encode(merged)))
-            if strength == 0:
-                neutral = merged
-                continue
-            assert "AW-Adaptive-Lines-v1" in trace and merged != neutral
             out,trace = parity.capture(probe,p,[name],W,H)
             assert "AW-Adaptive-Lines-v1" in trace
             for x,y in [(4,4),(1,4),(9,4),(3,13),(18,3),(16,12),(17,12)]:
@@ -67,9 +57,8 @@ def main():
             chart["inlineShaders"][name]=(p/name).read_text()
             chart["cases"].append(dict(name=f"adaptive-lines-{strength}", shaderFiles=[name],
                 width=W,height=H,expectedRGB=parity.encode(out)))
-    for name,obj in [("Anime4KMetalAdaptiveLinesFixture",chart),("CuNNyMetalAdaptiveHybridFixture",hybrid)]:
-        path=ROOT/f"native/anime4k_metal/{name}.json"
-        path.write_text(json.dumps(obj,indent=2)+"\n")
+    path = ROOT / "native/anime4k_metal/Anime4KMetalAdaptiveLinesFixture.json"
+    path.write_text(json.dumps(chart, indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import 'package:image/image.dart' as img;
 import 'package:media_kit/lanczos_scaling.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as gen;
 
-import 'cunny_pass_evidence.dart';
+import 'mpv_pass_evidence.dart';
 
 /// Read the enhanced PNG from the exact-size render target. In particular,
 /// it never comes from media_kit's `screenshot`/`screenshot-raw` fallback:
@@ -526,12 +526,8 @@ final class _Mpv {
       var renderedReadyFrame = false;
       var sawShaderPass = false;
       var readbackAttempts = 0;
-      final hybrid =
-          requiredPasses.any((name) => name.startsWith('AWHybrid-RestoreS-'))
-          ? HybridPassSequence(requiredPasses)
-          : null;
-      final missing = hybrid == null ? requiredPasses.toSet() : <String>{};
-      bool proven() => sawShaderPass && (hybrid?.complete ?? missing.isEmpty);
+      final missing = requiredPasses.toSet();
+      bool proven() => sawShaderPass && missing.isEmpty;
       // A synchronous cold shader compile can finish just past the polling
       // deadline. If that draw has already supplied the full pass evidence
       // and the still is ready, allow exactly one held-frame draw/readback.
@@ -573,7 +569,7 @@ final class _Mpv {
           if (event.event_id == gen.mpv_event_id.MPV_EVENT_LOG_MESSAGE) {
             final message = event.data.cast<gen.mpv_event_log_message>().ref;
             final prefix = message.prefix.cast<Utf8>().toDartString();
-            if (!CunnyTraceEvidence.isRenderer(prefix)) continue;
+            if (!MpvPassEvidence.isRenderer(prefix)) continue;
             if (message.log_level > 0 && message.log_level <= 20) {
               return null;
             }
@@ -584,13 +580,9 @@ final class _Mpv {
                 // This is the executed pass list, not hook registration or
                 // a shader echo. A still's first GPU timing may be zero.
                 sawShaderPass = true;
-                if (hybrid != null) {
-                  hybrid.record(log);
-                } else {
-                  missing.removeWhere(
-                    (name) => log.startsWith("pass 'user shader: $name ("),
-                  );
-                }
+                missing.removeWhere(
+                  (name) => log.startsWith("pass 'user shader: $name ("),
+                );
               }
             }
           }

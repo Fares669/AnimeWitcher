@@ -569,7 +569,8 @@ static void video_view_lanczos3(mpv_handle* mpv) {
 	static const char *opt[][2] = {
 		{"scale","lanczos"}, {"dscale","lanczos"}, {"cscale","lanczos"},
 		{"scale-radius","3"}, {"dscale-radius","3"}, {"cscale-radius","3"},
-		{"scale-antiring","0.7"}, {"dscale-antiring","0.7"}, {"cscale-antiring","0.7"},
+		// Match MediaKit: do not clamp the low-pass separable downscaler.
+		{"scale-antiring","0.7"}, {"dscale-antiring","0"}, {"cscale-antiring","0.7"},
 		{"correct-downscaling","yes"},
 		{"sws-scaler","lanczos"}, {"zimg-scaler","lanczos"}, {"zimg-scaler-chroma","lanczos"},
 		{"linear-upscaling","no"}, {"linear-downscaling","no"}, {"sigmoid-upscaling","no"},

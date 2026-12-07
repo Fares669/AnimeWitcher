@@ -2500,66 +2500,6 @@ abstract class AppLocalizations {
   /// **'تكبير الفيديو'**
   String get videoUpscaling;
 
-  /// No description provided for @cunnyPreset.
-  ///
-  /// In ar, this message translates to:
-  /// **'جودة النموذج'**
-  String get cunnyPreset;
-
-  /// No description provided for @cunnyUltraPerformance.
-  ///
-  /// In ar, this message translates to:
-  /// **'أقصى أداء'**
-  String get cunnyUltraPerformance;
-
-  /// No description provided for @cunnyPerformance.
-  ///
-  /// In ar, this message translates to:
-  /// **'أداء'**
-  String get cunnyPerformance;
-
-  /// No description provided for @cunnyBalanced.
-  ///
-  /// In ar, this message translates to:
-  /// **'متوازن'**
-  String get cunnyBalanced;
-
-  /// No description provided for @cunnyQuality.
-  ///
-  /// In ar, this message translates to:
-  /// **'جودة'**
-  String get cunnyQuality;
-
-  /// No description provided for @cunnyUltraQuality.
-  ///
-  /// In ar, this message translates to:
-  /// **'أقصى جودة'**
-  String get cunnyUltraQuality;
-
-  /// No description provided for @hybridEngine.
-  ///
-  /// In ar, this message translates to:
-  /// **'هجين (Hybrid)'**
-  String get hybridEngine;
-
-  /// Anime4K restores lines first. CuNNy2 runs afterward only when enlargement is needed. At native size, only restoration runs.
-  ///
-  /// In ar, this message translates to:
-  /// **'يستعيد Anime4K الخطوط أولًا. إذا احتاج العرض إلى التكبير، يرفع CuNNy2 الدقة بعد ذلك. عند الدقة الأصلية تعمل استعادة الخطوط وحدها.'**
-  String get hybridHint;
-
-  /// No description provided for @hybridStatusActive.
-  ///
-  /// In ar, this message translates to:
-  /// **'استعادة الخطوط بـ Anime4K والتكبير بـ CuNNy2 نشطان.'**
-  String get hybridStatusActive;
-
-  /// No description provided for @hybridStatusRestoreOnly.
-  ///
-  /// In ar, this message translates to:
-  /// **'استعادة الخطوط بـ Anime4K نشطة. لا حاجة إلى تكبير CuNNy2 بهذا الحجم.'**
-  String get hybridStatusRestoreOnly;
-
   /// No description provided for @previewMissingAnime4k.
   ///
   /// In ar, this message translates to:
@@ -2572,12 +2512,6 @@ abstract class AppLocalizations {
   /// **'بدون تحسين'**
   String get upscalingOriginal;
 
-  /// No description provided for @cunnyPreviewSlider.
-  ///
-  /// In ar, this message translates to:
-  /// **'نسبة الصورة الأصلية'**
-  String get cunnyPreviewSlider;
-
   /// No description provided for @upscalingSaveFailed.
   ///
   /// In ar, this message translates to:
@@ -2589,36 +2523,6 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'تعذّر تحميل صورة المقارنة.'**
   String get upscalingPreviewUnavailable;
-
-  /// No description provided for @cunnyStatusInactive.
-  ///
-  /// In ar, this message translates to:
-  /// **'محرك التحسين غير نشط لهذه اللقطة.'**
-  String get cunnyStatusInactive;
-
-  /// No description provided for @cunnyStatusChecking.
-  ///
-  /// In ar, this message translates to:
-  /// **'جارٍ التحقق من دعم المحرك…'**
-  String get cunnyStatusChecking;
-
-  /// No description provided for @cunnyStatusActive.
-  ///
-  /// In ar, this message translates to:
-  /// **'CuNNy نشط أثناء التشغيل.'**
-  String get cunnyStatusActive;
-
-  /// No description provided for @cunnyStatusNotNeeded.
-  ///
-  /// In ar, this message translates to:
-  /// **'لا تحتاج الصورة إلى التكبير بهذا الحجم.'**
-  String get cunnyStatusNotNeeded;
-
-  /// No description provided for @cunnyStatusUnsupported.
-  ///
-  /// In ar, this message translates to:
-  /// **'مسار العرض الحالي لا يدعم المحرك المحدد. يستمر التشغيل دون تحسين.'**
-  String get cunnyStatusUnsupported;
 
   /// No description provided for @componentLicenses.
   ///

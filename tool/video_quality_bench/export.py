@@ -4,6 +4,7 @@ from pathlib import Path
 from statistics import mean
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
+from provenance import digest, read_json
 
 def writecsv(file,rows):
     if not rows:return
@@ -14,9 +15,22 @@ def writecsv(file,rows):
 def export(d,out):
     out.mkdir(parents=True,exist_ok=True)
     quality=[]
+    cases=read_json(d/'data'/'cases.json')
     for f in sorted((d/'results').glob('*.metrics')):
-        x=json.loads(f.read_text());a=json.loads(f.with_suffix('.json').read_text())
-        if 'spatial_sentinel' not in a:continue
+        x=read_json(f);a=read_json(f.with_suffix('.json'))
+        if 'spatial_sentinel' not in a or not x:continue
+        if 'capture_id' in a or 'capture_id' in x:
+            case=cases.get(x['case'])
+            if not case:continue
+            _,ref,w,h=case
+            gold=f.parent/f'ref-{Path(ref).stem}-{w}x{h}.png'
+            gold_meta=read_json(gold.with_suffix('.json'))
+            actual=f.with_suffix('.png')
+            if not (x.get('capture_id')==a.get('capture_id') and
+                    x.get('reference_capture_id')==gold_meta.get('capture_id') and
+                    gold.is_file() and actual.is_file() and
+                    digest(gold)==gold_meta.get('capture_sha256') and
+                    digest(actual)==a.get('capture_sha256')):continue
         shaderlist=list(a['shaders'])
         if 'dark' in x['arm'] and (len(shaderlist)<3 or 'Clamp_Highlights' not in shaderlist[0] or 'Restore_CNN' not in shaderlist[2] or not any('adaptive-lines' in k.lower() for k in a['stages'])):continue
         x.update(rejected_capture_attempts=len(a['spatial_sentinel']['rejected_attempts']),min_input_correlation=a['spatial_sentinel']['correlation'],source_size=a['decoded'].removeprefix('decoded,').replace(',','x'))

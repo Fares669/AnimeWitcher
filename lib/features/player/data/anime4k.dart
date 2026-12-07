@@ -247,6 +247,7 @@ class Anime4kChain {
     required this.files,
     required this.missing,
     this.optionalMissing = const <String>[],
+    this.secondaryRestore,
   });
 
   /// The filenames to hand mpv, in order. Empty when nothing usable was
@@ -264,6 +265,10 @@ class Anime4kChain {
   /// do not make [isComplete] false. Keeping them separate lets diagnostics
   /// explain why a pipeline may be heavier without falsely calling it broken.
   final List<String> optionalMissing;
+
+  /// Only the second selected Restore in A+A/B+B. The primary selection (and
+  /// C+A's sole Restore) must not disappear when no enlargement is performed.
+  final String? secondaryRestore;
 
   bool get isEmpty => files.isEmpty;
   bool get isComplete => missing.isEmpty && files.isNotEmpty;
@@ -315,6 +320,8 @@ Anime4kChain resolveAnime4kChainFromNames({
   final missing = <String>[];
   final optionalMissing = <String>[];
   var hasUpscaled = false;
+  _Family? firstRestore;
+  String? secondaryRestore;
 
   for (final family in _steps(mode)) {
     final stageQuality = hasUpscaled && _isCnnFamily(family)
@@ -348,6 +355,10 @@ Anime4kChain resolveAnime4kChainFromNames({
     used.add(chosen);
     files.add(chosen);
     if (_isX2Upscale(family)) hasUpscaled = true;
+    if (family == _Family.restore || family == _Family.restoreSoft) {
+      if (firstRestore == family) secondaryRestore = chosen;
+      firstRestore ??= family;
+    }
   }
 
   // Clamp_Highlights on its own does nothing worth a pipeline; it only makes
@@ -365,6 +376,7 @@ Anime4kChain resolveAnime4kChainFromNames({
     files: files,
     missing: missing,
     optionalMissing: optionalMissing,
+    secondaryRestore: secondaryRestore,
   );
 }
 

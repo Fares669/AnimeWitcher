@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, json, subprocess, hashlib
 import numpy as np
 from PIL import Image, ImageDraw
+from witness import CHART_SWATCH_RGB8, CHROMA_CB_CR, CHROMA_Y
 
 
 def run(cmd, b=None):
@@ -30,7 +31,7 @@ def chart(w,h):
         d=ImageDraw.Draw(canvas); sy=4*h/1080; sx=4*w/1920
         def xy(p): return (round(p[0]*sx),round(p[1]*sy)-j*4)
         def poly(points,fill): d.polygon(list(map(xy,points)),fill=fill)
-        for k,c in enumerate([(18,23,37),(50,58,68),(191,198,207),(236,224,202)]):
+        for k,c in enumerate(CHART_SWATCH_RGB8):
             poly([(k*480,-1),((k+1)*480,-1),((k+1)*480,1081),(k*480,1081)],c)
         for k in range(22):
             points=[(x,140+5*k+.00009*(x-830)**2+15*np.sin(x/90+k/16)) for x in range(-2,1924,4)]
@@ -43,6 +44,30 @@ def chart(w,h):
             poly([(x,780),(x+18,782),(x+75,1013),(x+60,1013)],(143,161,185) if k%2==0 else (51,63,75))
         out.paste(canvas.resize((w,n),Image.Resampling.BOX),(0,j))
     return np.asarray(out)
+
+
+def chroma_planes(w,h):
+    if w % 2 or h % 2:
+        raise ValueError('4:2:0 fixture dimensions must be even')
+    luma=np.full((h,w),CHROMA_Y,dtype=np.uint8)
+    cb=np.zeros((h//2,w//2),dtype=np.uint8);cr=np.zeros_like(cb)
+    for k,(u,v) in enumerate(CHROMA_CB_CR):
+        x,y=k%3,k//3
+        tile=np.s_[y*cb.shape[0]//2:(y+1)*cb.shape[0]//2,
+                   x*cb.shape[1]//3:(x+1)*cb.shape[1]//3]
+        cb[tile]=u;cr[tile]=v
+    return luma,cb,cr
+
+
+def chroma_framefile(w,h,out):
+    # Preserve the exact Y/Cb/Cr codes rather than re-encoding a raster to 4:2:0.
+    ff=['ffmpeg','-nostdin','-v','error','-y','-f','rawvideo','-pix_fmt','yuv420p',
+        '-s',f'{w}x{h}','-r','24','-i','pipe:0','-frames:v','1',
+        '-vf','setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+        '-c:v','ffv1',
+        '-threads','2','-pix_fmt','yuv420p','-colorspace','bt709','-color_trc','bt709',
+        '-color_primaries','bt709','-color_range','tv',str(out)]
+    run(ff,b''.join(p.tobytes() for p in chroma_planes(w,h)))
 
 
 def extract(src,dst,vf, codec='ffv1'):
@@ -77,6 +102,9 @@ def main():
         framefile(chart(w,h),d/f'chart-{h}.mkv')
     for s,t,w,h in [(480,1080,1920,1080),(720,1080,1920,1080),(1080,1080,1920,1080),(1080,1440,2560,1440),(2160,1080,1920,1080)]:
         cases[f'chart-{s}-{t}']=(f'chart-{s}.mkv',f'chart-{t}.mkv',w,h)
+    for w,h in ((1280,720),(1920,1080)):
+        chroma_framefile(w,h,d/f'chroma-{h}.mkv')
+    cases['chroma-720-1080']=('chroma-720.mkv','chroma-1080.mkv',1920,1080)
     # Repeat the very same encoded intra packet. Decoding 8 different compressed
     # frames would silently change the intended capture as P-frames settle.
     for f in d.glob('*.mkv'):

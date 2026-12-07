@@ -1,3 +1,4 @@
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_player_sheet.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 Future<List<Anime4kMode>> _open(
   WidgetTester tester, {
   Anime4kMode mode = Anime4kMode.a,
+  ValueChanged<AdaptiveLines>? onLines,
 }) async {
   final chosen = <Anime4kMode>[];
   await tester.pumpWidget(
@@ -20,6 +22,8 @@ Future<List<Anime4kMode>> _open(
             context: context,
             currentMode: mode,
             onModeSelected: chosen.add,
+            lineStrength: onLines == null ? null : AdaptiveLines.off,
+            onLineStrengthSelected: onLines,
           ),
           child: const Text('open'),
         ),
@@ -99,4 +103,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(chosen, <Anime4kMode>[Anime4kMode.off]);
   });
+  testWidgets(
+    'sets the complete Arabic line-strength choice with Anime4K Off',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final lines = <AdaptiveLines>[];
+      final modes = await _open(
+        tester,
+        mode: Anime4kMode.off,
+        onLines: lines.add,
+      );
+      final strong = find.text('قوي جدًا');
+      await tester.ensureVisible(strong);
+      await tester.pumpAndSettle();
+      expect(strong.hitTestable(), findsOneWidget);
+      await tester.tap(strong);
+      await tester.pumpAndSettle();
+      expect(modes, isEmpty);
+      expect(lines, [AdaptiveLines.veryStrong]);
+      expect(find.text('ANIME4K'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

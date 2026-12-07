@@ -217,7 +217,8 @@ enum Anime4KVideoColor {
 final class Anime4KMetalRuntime {
     private struct CompiledPass {
         let shader: Anime4KMetalShader
-        let pipeline: MTLComputePipelineState
+        let sourceName: String
+        var pipeline: MTLComputePipelineState?
         let geometryOnly: Bool
     }
 
@@ -230,6 +231,7 @@ final class Anime4KMetalRuntime {
     /// During planning, inputs and output identify logical SAVE versions. In
     /// the executable plan they identify physical scratch slots (-1 = input).
     private struct PassBinding {
+        let index: Int
         let compiled: CompiledPass
         let inputs: [Int]
         let output: Int
@@ -281,6 +283,10 @@ final class Anime4KMetalRuntime {
 
     var compileGeneration: Int {
         stateLock.withLock { _compileGeneration }
+    }
+
+    var materializedPipelineCount: Int {
+        stateLock.withLock { compiledPasses.lazy.filter { !$0.geometryOnly && $0.pipeline != nil }.count }
     }
 
     var telemetry: Anime4KMetalRuntimeTelemetry {
@@ -359,7 +365,7 @@ final class Anime4KMetalRuntime {
                       old.precision == configuration.precision else { return nil }
                 return compiledPasses
             }
-            let ordered: [CompiledPass]
+            var ordered: [CompiledPass]
             if let reusable {
                 ordered = reusable
             } else {
@@ -376,28 +382,11 @@ final class Anime4KMetalRuntime {
                         // eligibility, ordering, BIND/SAVE and dimensions still come
                         // from the file. Do NOT rewrite any learned sampling operation.
                         let copyBody = shader.code.joined().filter { !$0.isWhitespace }
-                        if ["Anime4K-v4.0-AutoDownscalePre-x2", "Anime4K-v4.0-AutoDownscalePre-x4"].contains(shader.name),
-                           shader.binds.first == "HOOKED", copyBody == "vec4hook(){returnHOOKED_tex(HOOKED_pos);}" {
-                            compiled.append(CompiledPass(shader: shader, pipeline: resizer.copy, geometryOnly: true))
-                            continue
-                        }
-                        let library: MTLLibrary
-                        do {
-                            library = try device.makeLibrary(
-                                source: shader.metalSource(precision: configuration.precision,
-                                    manualFloatFiltering: configuration.precision == .fp32),
-                                options: nil
-                            )
-                        } catch {
-                            throw Anime4KMetalRuntimeError.shaderCompile(
-                                "\(url.lastPathComponent)/\(shader.name): \(error)"
-                            )
-                        }
-                        guard let function = library.makeFunction(name: shader.functionName) else {
-                            throw Anime4KMetalRuntimeError.pipelineFunction(shader.functionName)
-                        }
-                        let pipeline = try device.makeComputePipelineState(function: function)
-                        compiled.append(CompiledPass(shader: shader, pipeline: pipeline, geometryOnly: false))
+                        let geometryOnly =
+                            ["Anime4K-v4.0-AutoDownscalePre-x2", "Anime4K-v4.0-AutoDownscalePre-x4"].contains(shader.name) &&
+                            shader.binds.first == "HOOKED" && copyBody == "vec4hook(){returnHOOKED_tex(HOOKED_pos);}"
+                        compiled.append(CompiledPass(shader: shader, sourceName: url.lastPathComponent,
+                                                     pipeline: nil, geometryOnly: geometryOnly))
                     }
                 }
                 ordered = try Anime4KMetalShader.executionOrder(compiled) { $0.shader.hook }
@@ -407,14 +396,31 @@ final class Anime4KMetalRuntime {
             // on its configuration worker, before committing to a decoder FBO
             // resize or allocating GPU textures. Unbounded file input must not
             // dictate an unbounded allocation on a small phone.
-            var preflight: FramePlan?
+            let preflight: FramePlan?
             if let limit = liveWorkingSetLimit {
                 let plan = try makePlan(ordered, nativeWidth: configuration.sourceWidth,
                     nativeHeight: configuration.sourceHeight,
                     outputWidth: configuration.outputWidth, outputHeight: configuration.outputHeight,
                     fullFloat: configuration.precision == .fp32)
                 try Self.admitLivePlan(plan, configuration, limit: limit)
-                preflight = plan
+                // Compile only the active WHEN branches on the configuration
+                // worker. A new viewport can activate more passes; keep the
+                // already built states of this same bounded program.
+                for binding in plan.passes {
+                    try materializePipeline(&ordered[binding.index], precision: configuration.precision)
+                }
+                let bound = plan.passes.map {
+                    PassBinding(index: $0.index, compiled: ordered[$0.index], inputs: $0.inputs, output: $0.output)
+                }
+                preflight = FramePlan(passes: bound, final: plan.final,
+                                      scratch: plan.scratch, fullFloat: plan.fullFloat)
+            } else {
+                // Still/export callers can submit an input size other than the
+                // configuration's advisory source size; preserve that contract.
+                for index in ordered.indices {
+                    try materializePipeline(&ordered[index], precision: configuration.precision)
+                }
+                preflight = nil
             }
             let pool = try makeOutputPool(
                 width: configuration.outputWidth,
@@ -427,6 +433,7 @@ final class Anime4KMetalRuntime {
                 activeConfiguration = configuration
                 workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
                 slotLedger.advanceEpoch()
+                telemetryAccumulator.resetTimingWindow()
                 if let preflight {
                     for slot in workspaces {
                         slot.plan = preflight
@@ -444,10 +451,31 @@ final class Anime4KMetalRuntime {
                 activeConfiguration = nil
                 workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
                 slotLedger.advanceEpoch()
+                telemetryAccumulator.resetTimingWindow()
                 _status = .failed(String(describing: error))
             }
             throw error
         }
+    }
+
+    private func materializePipeline(
+        _ pass: inout CompiledPass, precision: Anime4KMetalPrecisionPolicy
+    ) throws {
+        guard pass.pipeline == nil, !pass.geometryOnly else { return }
+        let shader = pass.shader
+        let library: MTLLibrary
+        do {
+            library = try device.makeLibrary(
+                source: shader.metalSource(precision: precision, manualFloatFiltering: precision == .fp32),
+                options: nil
+            )
+        } catch {
+            throw Anime4KMetalRuntimeError.shaderCompile("\(pass.sourceName)/\(shader.name): \(error)")
+        }
+        guard let function = library.makeFunction(name: shader.functionName) else {
+            throw Anime4KMetalRuntimeError.pipelineFunction(shader.functionName)
+        }
+        pass.pipeline = try device.makeComputePipelineState(function: function)
     }
 
     func disable() {
@@ -457,6 +485,7 @@ final class Anime4KMetalRuntime {
             activeConfiguration = nil
             workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
             slotLedger.advanceEpoch()
+            telemetryAccumulator.resetTimingWindow()
             _status = .disabled
         }
     }
@@ -502,6 +531,13 @@ final class Anime4KMetalRuntime {
             }
             let inputWidth = CVPixelBufferGetWidth(inputBuffer)
             let inputHeight = CVPixelBufferGetHeight(inputBuffer)
+            // Live reconfiguration owns compilation; a decoded-grid change
+            // arriving first must not compile shaders on the render worker.
+            if liveWorkingSetLimit != nil &&
+                (inputWidth != snapshot.configuration.sourceWidth || inputHeight != snapshot.configuration.sourceHeight) {
+                stateLock.withLock { slotLedger.release(snapshot.lease) }
+                return .bypassed
+            }
             let outputWidth = snapshot.configuration.outputWidth
             let outputHeight = snapshot.configuration.outputHeight
             let workspace = snapshot.workspace
@@ -629,7 +665,8 @@ final class Anime4KMetalRuntime {
                     self.slotLedger.release(snapshot.lease)
                     if buffer.status == .completed {
                         self.telemetryAccumulator.recordCompletedFrame(
-                            milliseconds: gpuMilliseconds ?? fallbackMilliseconds
+                            milliseconds: gpuMilliseconds ?? fallbackMilliseconds,
+                            includeInTimingWindow: belongsToCurrentEpoch
                         )
                     } else {
                         self.telemetryAccumulator.recordLateOrDroppedFrame()
@@ -718,13 +755,15 @@ final class Anime4KMetalRuntime {
         }
 
         for (stage, step) in plan.passes.enumerated() {
-            let pipeline = step.compiled.pipeline
             let output = workspace.textures[step.output]
             if step.compiled.geometryOnly, let first = step.inputs.first {
                 let input = first == -1 ? native : workspace.textures[first]
                 try resize(input, into: output, workspace: workspace, stage: stage,
                            opaque: false, commandBuffer: commandBuffer)
                 continue
+            }
+            guard let pipeline = step.compiled.pipeline else {
+                throw Anime4KMetalRuntimeError.pipelineFunction(step.compiled.shader.functionName)
             }
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
                 throw Anime4KMetalRuntimeError.encoderUnavailable(step.compiled.shader.functionName)
@@ -757,7 +796,7 @@ final class Anime4KMetalRuntime {
         var descriptors: [ScratchDescriptor] = []
         var lastRead: [Int] = []
         var bindings: [PassBinding] = []
-        for compiled in passes {
+        for (index, compiled) in passes.enumerated() {
             let shader = compiled.shader
             let stage = shader.hook ?? "MAIN"
             if stage != currentStage {
@@ -810,7 +849,7 @@ final class Anime4KMetalRuntime {
                                                            : (scalarStats ? .r16Float : .rgba16Float))
             descriptors.append(spec)
             lastRead.append(step)
-            bindings.append(PassBinding(compiled: compiled, inputs: inputs, output: step))
+            bindings.append(PassBinding(index: index, compiled: compiled, inputs: inputs, output: step))
             versions[name] = step
             sizes[name] = (width, height)
         }
@@ -838,7 +877,7 @@ final class Anime4KMetalRuntime {
             }
             let inputs = binding.inputs.map { $0 < 0 ? $0 : physical[$0] }
             assert(!inputs.contains(slot))
-            bindings[index] = PassBinding(compiled: binding.compiled, inputs: inputs, output: slot)
+            bindings[index] = PassBinding(index: binding.index, compiled: binding.compiled, inputs: inputs, output: slot)
             physical.append(slot)
         }
         return FramePlan(passes: bindings, final: final >= 0 ? physical[final] : -1, scratch: scratch, fullFloat: fullFloat)
@@ -1033,6 +1072,7 @@ final class Anime4KMetalRuntime {
             activeConfiguration = nil
             workspaces = (0..<maxInflightFrames).map { _ in SlotWorkspace() }
             slotLedger.advanceEpoch()
+            telemetryAccumulator.resetTimingWindow()
             _status = .failed(String(describing: error))
         }
         throw error

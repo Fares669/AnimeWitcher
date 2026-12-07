@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate compact RGB8 pixel oracles by executing the bundled GLSL with libmpv.
 
-Linux: build tool/hybrid_bench/probe.c with the command in its header (EGL,
+Linux: build tool/video_quality_bench/probe.c with the command in its header (EGL,
 OpenGL and libmpv development packages). Run:
   python3 tool/anime4k_parity/generate.py /path/to/probe > /tmp/fixture.json
   cmp native/anime4k_metal/Anime4KMetalParityFixture.json /tmp/fixture.json

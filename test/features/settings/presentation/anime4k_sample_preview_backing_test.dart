@@ -7,7 +7,7 @@ import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_sample_preview.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
-import 'package:animewitcher/features/settings/presentation/widgets/upscaling_dialog.dart';
+import 'package:animewitcher/features/settings/presentation/widgets/anime4k_dialog.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
@@ -153,9 +153,9 @@ Uint8List _view(ByteData bytes) => bytes.buffer.asUint8List(
 );
 
 Finder get _preview => find.byType(Anime4kSamplePreview);
-Finder get _dialog => find.byType(UpscalingSettingsDialog);
+Finder get _dialog => find.byType(Anime4kDialog);
 Finder get _tile => find.byWidgetPredicate(
-  (widget) => widget is SettingsTile && widget.key == const ValueKey('video-upscaling-settings'),
+  (widget) => widget is SettingsTile && widget.title == 'Anime4K',
   description: 'the actual Anime4K Settings tile',
 );
 
@@ -278,6 +278,7 @@ Future<bool> _assertVisiblePreview(
   expect(panel.mode, Anime4kMode.a);
   expect(panel.shaderDirectory, folder);
   expect(_dialog, findsOneWidget);
+  expect(find.byKey(const ValueKey('shader-preview-enhanced')), findsNothing);
   await _alignInScroll(tester, _preview);
   final raw = find.descendant(
     of: _preview,
@@ -342,28 +343,26 @@ Future<bool> _assertVisiblePreview(
 }
 
 Future<void> _openByTitle(WidgetTester tester) async {
-  final title = find.descendant(of: _tile, matching: find.text('تكبير الفيديو'));
+  final title = find.descendant(of: _tile, matching: find.text('Anime4K'));
   await _alignInScroll(tester, title);
   expect(title.hitTestable(), findsOneWidget);
   await tester.tap(title);
-  await tester.pumpAndSettle();
-  final engine = find.byKey(const ValueKey('upscaling-engine-anime4k'));
-  if (tester.widget<Semantics>(engine).properties.selected != true) {
-    await tester.ensureVisible(engine);
-    await tester.tap(engine);
-    await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+  final enable = find.byKey(const ValueKey('anime4k-enable'));
+  if (!tester.widget<SwitchListTile>(enable).value) {
+    await _alignInScroll(tester, enable);
+    await tester.tap(enable);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
   }
-  final previewLocal = find.byKey(const ValueKey('open-shader-preview'));
-  await tester.ensureVisible(previewLocal);
-  await tester.pumpAndSettle();
-  await tester.tap(previewLocal);
-  await tester.pump(); // _assertVisiblePreview waits for real file IO and decode.
+  // Preview is inline; no extra click or model substitution is needed.
 }
 
 Future<void> _close(WidgetTester tester) async {
   final done = find.descendant(
     of: _dialog,
-    matching: find.widgetWithText(TextButton, 'إغلاق'),
+    matching: find.widgetWithText(TextButton, 'تم'),
   );
   expect(done.hitTestable(), findsOneWidget);
   await tester.tap(done);
@@ -420,7 +419,6 @@ void main() {
               tester, expected, folder: '', dpr: dpr, sharesBacking: !stock,
             );
             expect(storage.settings['player_upscaling_engine'], 'anime4k');
-            expect(storage.settings['player_anime4k_mode'], 'a');
             final first = List<_IoEvent>.of(io.events);
             final firstOpens = io.sampleOpens;
             expect(first, isEmpty);

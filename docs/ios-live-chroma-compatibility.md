@@ -6,4 +6,4 @@ On 45,116 flat colored samples of a private before/after scene, modeling Cr←Cb
 
 Restore the pinned iOS **live GPU chroma** option (cscale=bilinear), with no video-size filter, tone map, decoder, network weights, user shaders, or Metal changes. scale/dscale remain Lanczos; offline/preview and other platforms keep their previous options. Do not remove the compatibility exception until an updated pinned mapper is proven to preserve distinct Cb and Cr through real iPhone playback.
 
-Acceptance: with Anime4K, Hybrid and adaptive lines all Off, compare the same full frame before/after; also exercise multiple sources and seek/pause/resume. On a calibrated chart, test independent positive/negative Cb and Cr and neutral patches, not just natural hues or a monochrome frame.
+Acceptance: with Anime4K and adaptive lines Off, compare the same full frame before/after; also exercise multiple sources and seek/pause/resume. On a calibrated chart, test independent positive/negative Cb and Cr and neutral patches, not just natural hues or a monochrome frame.

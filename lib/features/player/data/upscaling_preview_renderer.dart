@@ -17,9 +17,6 @@ import 'adaptive_line_source.dart';
 import 'anime4k_metal_ffi.dart';
 import 'anime4k_preview_assets.dart';
 import 'anime4k_shader_library.dart';
-import 'cunny_metal_preview.dart';
-import 'cunny_pass_evidence.dart';
-import 'hybrid_mpv_shader.dart';
 import 'preview_lanczos.dart';
 import 'upscaling_preferences.dart';
 import 'upscaling_preview_mpv.dart';
@@ -36,7 +33,6 @@ final class UpscalingPreviewRequest {
     this.installedAnime4kPipeline,
     this.anime4kMode = Anime4kMode.a,
     this.anime4kQuality = Anime4kQuality.m,
-    this.cunnyPreset = CunnyPreset.hybridDefault,
     this.nativeSize = false,
     this.adaptiveLines = AdaptiveLines.off,
   });
@@ -50,7 +46,6 @@ final class UpscalingPreviewRequest {
   final Anime4kPipeline? installedAnime4kPipeline;
   final Anime4kMode anime4kMode;
   final Anime4kQuality anime4kQuality;
-  final CunnyPreset cunnyPreset;
   final bool nativeSize;
   final AdaptiveLines adaptiveLines;
 }
@@ -115,7 +110,6 @@ typedef UpscalingPreviewMpvRenderer = Future<Uint8List?> Function({
 final class DefaultUpscalingPreviewRenderer
     implements UpscalingPreviewRenderer {
   DefaultUpscalingPreviewRenderer({
-    HybridShaderAssets? hybridAssets,
     bool? useAppleMetal,
     UpscalingPreviewAppleRenderer? anime4kMetalRenderer,
     Future<String> Function()? bundledAnime4kDirectory,
@@ -124,7 +118,6 @@ final class DefaultUpscalingPreviewRenderer
     UpscalingPreviewMpvRenderer? mpvRenderer,
   }) : _apple = useAppleMetal ?? (Platform.isMacOS || Platform.isIOS),
        _anime4kMetalRenderer = anime4kMetalRenderer ?? _renderAppleAnime4k,
-       _hybridAssets = hybridAssets ?? HybridShaderAssets(),
        _bundledAnime4kDirectory =
            bundledAnime4kDirectory ?? resolveBundledAnime4kPreviewDirectory,
        _mpvLibrary = mpvLibrary ?? (() => NativeLibrary.path),
@@ -133,7 +126,6 @@ final class DefaultUpscalingPreviewRenderer
 
   final bool _apple;
   final UpscalingPreviewAppleRenderer _anime4kMetalRenderer;
-  final HybridShaderAssets _hybridAssets;
   final Future<String> Function() _bundledAnime4kDirectory;
   final String Function() _mpvLibrary;
   final Directory _tempRoot;
@@ -162,13 +154,12 @@ final class DefaultUpscalingPreviewRenderer
     Directory? scratch;
     try {
       if (cancelled()) return _cancelled;
-      final hybrid = request.engine == UpscalingEngine.hybrid;
-      final standalone = request.engine == UpscalingEngine.off &&
+      final standalone =
+          request.engine == UpscalingEngine.off &&
           request.adaptiveLines != AdaptiveLines.off;
       if ((request.engine == UpscalingEngine.off && !standalone) ||
           (request.engine == UpscalingEngine.anime4k &&
-              request.anime4kMode == Anime4kMode.off) ||
-          (request.nativeSize && !hybrid && !standalone)) {
+              request.anime4kMode == Anime4kMode.off)) {
         return const UpscalingPreviewResult.unavailable(
           UpscalingPreviewUnavailable.invalidInput,
         );
@@ -202,45 +193,27 @@ final class DefaultUpscalingPreviewRenderer
           UpscalingPreviewUnavailable.shadersMissing,
         );
       }
-      final line = apple && hybrid && !request.nativeSize
-          ? null
-          : await adaptiveLinePath(request.adaptiveLines, cacheRoot: _tempRoot);
+      final line = await adaptiveLinePath(
+        request.adaptiveLines,
+        cacheRoot: _tempRoot,
+      );
       if (cancelled()) return _cancelled;
       var shaders = '';
       if (!apple && (chain != null || standalone)) {
         shaders = line == null
             ? await chain!.pipeline.valueForMpv()
             : anime4kGlslShadersValue(
-                insertAdaptiveLine(await chain?.pipeline.pathsForMpv() ?? const [],
-                    chain?.pipeline.files ?? const [], line),
+                insertAdaptiveLine(
+                  await chain?.pipeline.pathsForMpv() ?? const [],
+                  chain?.pipeline.files ?? const [],
+                  line,
+                ),
                 onWindows: Platform.isWindows,
               );
       }
-      String? nativeRestore;
-      Set<String> requiredPasses = line != null ? {adaptiveLinePassName} : const {};
-      if (hybrid && apple && request.nativeSize) {
-        // At source resolution the exact model is Restore S alone. Do not
-        // materialize NVL weights or run a 2× network just to downsample.
-        nativeRestore = await _hybridAssets.restore();
-      } else if (!apple && hybrid) {
-        final shader = await _hybridAssets.shader(
-          request.cunnyPreset,
-          legacyGl: true,
-          nativeSize: request.nativeSize,
-          // Match the deterministic Y4M input, not a guessed matrix from the player.
-          colorMatrix: 'bt.601',
-          colorRange: 'full',
-        );
-        shaders = anime4kGlslShadersValue([
-          if (line != null) line,
-          shader,
-        ], onWindows: Platform.isWindows);
-        requiredPasses = hybridRequiredPasses(
-          request.cunnyPreset,
-          nativeSize: request.nativeSize, withAdaptiveLines: line != null,
-        );
-        if (requiredPasses.isEmpty) return _failed;
-      }
+      final requiredPasses = line != null
+          ? {adaptiveLinePassName}
+          : const <String>{};
       if (cancelled()) return _cancelled;
       if (!apple && shaders.isEmpty) return _failed;
 
@@ -253,28 +226,26 @@ final class DefaultUpscalingPreviewRenderer
       final Uint8List? filtered;
       if (apple) {
         final output = File(p.join(scratch.path, 'result.png'));
-        final rendered = standalone || chain != null || nativeRestore != null
-            ? await _anime4kMetalRenderer(
-                input.path,
-                output.path,
-                chain == null
-                  ? [if (line != null) line, if (nativeRestore != null) nativeRestore]
-                  : classicLinePaths(chain.directory, chain.pipeline.files, line),
-                adaptivePipelineIdentity(
-                  chain?.pipeline.pipelineHash ?? (standalone ? 'source' : hybridRestoreShaderSha256),
-                  request.adaptiveLines,
+        final rendered = await _anime4kMetalRenderer(
+          input.path,
+          output.path,
+          chain == null
+              ? [if (line != null) line]
+              : chain.pipeline.sourcePaths.isEmpty
+              ? classicLinePaths(chain.directory, chain.pipeline.files, line)
+              : insertAdaptiveLine(
+                  chain.pipeline.sourcePaths,
+                  chain.pipeline.files,
+                  line,
                 ),
-                // Native ABI: omitted dimensions mean 1×; explicitly supplied
-                // dimensions must be exactly 2×, never the source size.
-                request.nativeSize || standalone ? null : prepared.width,
-                request.nativeSize || standalone ? null : prepared.height,
-              )
-            : await renderCunnyMetalPreview(
-                inputPath: input.path,
-                outputPath: output.path,
-                preset: request.cunnyPreset,
-                adaptiveLines: request.adaptiveLines,
-              );
+          adaptivePipelineIdentity(
+            chain?.pipeline.pipelineHash ?? 'source',
+            request.adaptiveLines,
+          ),
+          // Native ABI: omitted dimensions mean 1×.
+          request.nativeSize || standalone ? null : prepared.width,
+          request.nativeSize || standalone ? null : prepared.height,
+        );
         if (cancelled()) return _cancelled;
         if (!rendered ||
             !await output.exists() ||
@@ -479,8 +450,7 @@ Future<_Preparation?> _prepare(
 }, debugName: 'Prepare upscaling sample');
 
 /// One still sample in full-range BT.601 YUV, without chroma subsampling.
-/// Sending JPEG/PNG directly to mpv exposes RGB instead of its LUMA plane;
-/// the Hybrid luma adapter needs known colorimetry.
+/// This keeps the preview color conversion explicit and reproducible.
 Uint8List _stillYuv444(img.Image input) {
   final header = ascii.encode(
     'YUV4MPEG2 W${input.width} H${input.height} F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n',

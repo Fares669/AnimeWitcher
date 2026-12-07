@@ -15,11 +15,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
-import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
-import 'package:animewitcher/features/player/data/cunny_mpv_backend.dart';
-import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
-import 'package:animewitcher/features/player/data/upscaling_runtime.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart' as enhanced;
 import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
@@ -40,8 +36,6 @@ import 'package:media_kit/media_kit.dart' as media;
 // Set the platform facade directly so integration files stay in the fixture.
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
-
-part 'cunny_player_cases.dart';
 
 class _ReadCountEpisode extends Episode {
   _ReadCountEpisode(
@@ -396,16 +390,9 @@ class _Settings extends PlayerSettingsNotifier {
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
 
-  void selectEngine(UpscalingEngine engine, [CunnyPreset? preset]) {
-    state = AsyncData(state.requireValue.copyWith(
-      upscalingEngine: engine,
-      cunnyNvlPreset: engine == UpscalingEngine.hybrid ? preset : null,
-    ));
-  }
-
   @override
-  Future<void> setCunnyNvlPreset(CunnyPreset preset) async {
-    state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: preset));
+  Future<void> setAnime4kEnabled(bool value) async {
+    state = AsyncData(state.requireValue.copyWith(anime4kEnabled: value));
   }
 
   void useShaderFixture(String directory) {
@@ -779,7 +766,6 @@ void main() {
   });
 
   late ProviderContainer container;
-  late _CunnyDriver gpuFixture;
   late PlayerController controller;
   late _Catalog catalog;
   late _Player player;
@@ -817,10 +803,8 @@ void main() {
     aniSkip = _AniSkip();
     introDb = _IntroDb();
     skipCache = _SkipCache();
-    gpuFixture = _CunnyDriver();
     container = ProviderContainer(
       overrides: [
-        enhanced.cunnyMpvBackendFactoryProvider.overrideWithValue(() => gpuFixture),
         extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
         activeProviderProvider.overrideWithValue(catalog),
         playerSettingsProvider.overrideWith(_Settings.new),
@@ -863,13 +847,6 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
   }
-
-  _registerCunnyCases(
-    container: () => container,
-    player: () => player,
-    gpu: () => gpuFixture,
-    flush: flush,
-  );
 
   Future<void> startSource({
     bool local = false,
@@ -1256,6 +1233,81 @@ void main() {
     expect(publishes, 1);
     expect(player.opened, isEmpty);
   });
+
+  for (final local in [false, true]) {
+    test(
+      'paused Anime4K toggles without seek/reopen (${local ? 'downloaded' : 'streaming'})',
+      () async {
+        final native = _ShaderProbeNative()..renderer.complete();
+        player.native = native;
+        player.value = player.value.copyWith(
+          videoParams: const media.VideoParams(
+            w: 1920,
+            h: 1080,
+            dw: 1920,
+            dh: 1080,
+            rotate: 0,
+            gamma: 'bt.1886',
+            pixelformat: 'yuv420p',
+            colormatrix: 'bt.709',
+            colorlevels: 'tv',
+          ),
+        );
+        final ctrl = container.read(enhanced.playerControllerProvider.notifier);
+        final url = local
+            ? '/saved/anime4k-test.mp4'
+            : 'https://video.test/anime4k.mp4';
+        final episode = _episode(1);
+        await ctrl.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: url,
+          episode: episode,
+          selectedSource: local
+              ? null
+              : StreamResult(url: url, source: 'Test source'),
+        );
+        addTearDown(() => ctrl.disposeController(player: player));
+        player.advance(const Duration(seconds: 9));
+        await ctrl.pause();
+        final prefs =
+            container.read(playerSettingsProvider.notifier) as _Settings;
+        final shaderFolder = await testDirectory.createTemp('paused-anime4k-');
+        addTearDown(() => shaderFolder.delete(recursive: true));
+        for (final name in [
+          'Anime4K_Clamp_Highlights.glsl',
+          'Anime4K_Restore_CNN_M.glsl',
+          'Anime4K_Upscale_CNN_x2_M.glsl',
+          'Anime4K_Upscale_CNN_x2_S.glsl',
+        ]) {
+          File('${shaderFolder.path}/$name')
+              .writeAsStringSync('// deterministic shim, not executed');
+        }
+        final held = player.state.position;
+        final initialSeeks = List.of(player.seeks);
+        final initialOpens = List.of(player.opened);
+        prefs.useShaderFixture(shaderFolder.path);
+        await ctrl.applyAnime4kShaders();
+        expect(
+          native.shaderWrites.last,
+          contains('Anime4K_Restore_CNN_M.glsl'),
+        );
+        await prefs.setAnime4kEnabled(false);
+        await ctrl.applyAnime4kShaders();
+        expect(native.shaderWrites.last, '');
+        await prefs.setAnime4kEnabled(true);
+        await ctrl.applyAnime4kShaders();
+        expect(
+          native.shaderWrites.last,
+          contains('Anime4K_Restore_CNN_M.glsl'),
+        );
+        expect(player.state.playing, isFalse);
+        expect(player.state.position, held);
+        expect(player.seeks, initialSeeks);
+        expect(player.opened, initialOpens);
+      },
+    );
+  }
 
   test('clearing an inactive shader pipeline skips acceptance reads', () async {
     final native = _ShaderProbeNative()..renderer.complete();

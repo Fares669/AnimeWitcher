@@ -38,7 +38,21 @@ import '../../details/presentation/widgets/details_seasons_bar.dart';
 import '../../details/presentation/widgets/seasons_bar_style_picker.dart';
 import '../../home/presentation/latest_episodes_provider.dart';
 import '../../../shared/widgets/app_layout_picker.dart';
-import 'widgets/upscaling_dialog.dart';
+import '../../player/data/anime4k.dart';
+import 'widgets/anime4k_dialog.dart';
+
+Future<void> _setAnime4k(BuildContext context, WidgetRef ref, bool on) async {
+  final notifier = ref.read(playerSettingsProvider.notifier);
+  final settings =
+      ref.read(playerSettingsProvider).asData?.value ?? const PlayerSettings();
+  if (on && settings.anime4kMode == Anime4kMode.off) {
+    await notifier.setAnime4kMode(Anime4kMode.a);
+  }
+  await notifier.setAnime4kEnabled(on);
+  if (on && settings.anime4kShaderDirectory.trim().isEmpty && context.mounted) {
+    await showAnime4kDialog(context);
+  }
+}
 
 /// The same ordered, localized groups for the full Settings list and the
 /// desktop More sidebar, without building the rows to get their titles.
@@ -589,18 +603,40 @@ class _SettingsSectionView extends ConsumerWidget {
                 .read(playerSettingsProvider.notifier)
                 .setPrefetchNextEpisode(!playerSettings.prefetchNextEpisode),
           ),
-          // Both engines and their shader preview share one settings entry.
           if (Platform.isWindows ||
               Platform.isMacOS ||
               Platform.isLinux ||
               Platform.isAndroid ||
               Platform.isIOS)
             SettingsTile(
-              key: const ValueKey('video-upscaling-settings'),
+              key: const ValueKey('anime4k-settings'),
               icon: Icons.auto_awesome_rounded,
-              title: l10n.videoUpscaling,
-              subtitle: playerSettings.upscalingEngine.label(l10n),
-              onTap: () => showUpscalingSettings(routeContext),
+              title: 'Anime4K',
+              subtitle: appText(
+                context,
+                english: 'Upscales anime as it plays',
+                arabic: 'يرفع جودة الأنمي أثناء التشغيل',
+              ),
+              // On and off on the row, and the model under it once on. The
+              // dialog keeps the rest: the shader download and the size.
+              trailing: Switch(
+                value: playerSettings.anime4kEnabled,
+                onChanged: (on) => _setAnime4k(routeContext, ref, on),
+              ),
+              onTap: () => showAnime4kDialog(routeContext),
+              below: !playerSettings.anime4kEnabled
+                  ? null
+                  : SettingsChoices<Anime4kMode>(
+                      values: [
+                        for (final mode in Anime4kMode.values)
+                          if (mode != Anime4kMode.off) mode,
+                      ],
+                      selected: playerSettings.anime4kMode,
+                      label: (mode) => mode.label,
+                      onSelected: (mode) => ref
+                          .read(playerSettingsProvider.notifier)
+                          .setAnime4kMode(mode),
+                    ),
             ),
           SettingsTile(
             icon: Icons.tune_rounded,
@@ -865,7 +901,7 @@ class _SettingsSectionView extends ConsumerWidget {
             key: const ValueKey('component-licenses-settings'),
             icon: Icons.description_outlined,
             title: l10n.componentLicenses,
-            subtitle: 'Anime4K · CuNNy',
+            subtitle: 'Anime4K',
             onTap: () => showComponentLicenses(routeContext),
           ),
           SettingsTile(

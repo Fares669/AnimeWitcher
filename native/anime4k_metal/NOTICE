@@ -8,8 +8,5 @@ Anime4KMetal is licensed under the Apache License, Version 2.0.
 Copyright 2021 Yi Xie.
 
 Anime4K GLSL shaders are by bloc97/Anime4K (MIT). The comparison preview
-ships the official release shader archive, and Hybrid ships Restore CNN S.
-Its unchanged float32 coefficients are packed for Metal by
-scripts/generate_cunny_hybrid_metal.py; CuNNyMetalHybridTables.swift retains
-the original MIT notice, also present in the shipped Restore shader asset.
-CuNNy/CuNNy2 model licenses are separate; see assets/cunny/licenses/.
+ships the official release shader archive and Restore CNN S shader asset,
+which retain the original MIT notices.

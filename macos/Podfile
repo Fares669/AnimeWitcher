@@ -27,7 +27,7 @@ require_relative '../scripts/anime4k_media_kit_patch'
 require_relative '../scripts/anime4k_mpv_pacing_patch'
 require_relative '../scripts/anime4k_paused_redraw_patch'
 require_relative '../scripts/anime4k_metal_capi_install'
-require_relative '../scripts/cunny_media_kit_patch'
+require_relative '../scripts/anime4k_source_grid_patch'
 require_relative '../scripts/media_kit_apple_frameworks'
 
 flutter_macos_podfile_setup
@@ -66,9 +66,8 @@ pre_install do |_installer|
     native_dir: anime4k_native_dir,
     platform: :macos
   )
-  install_cunny_metal(
+  patch_anime4k_source_grid(
     plugin_root: anime4k_plugin_root,
-    native_dir: anime4k_native_dir,
     platform: :macos
   )
 end
@@ -80,6 +79,5 @@ post_install do |installer|
     end
     flutter_additional_macos_build_settings(target)
     retain_anime4k_metal_capi_symbols(target)
-    retain_cunny_metal_symbols(target)
   end
 end

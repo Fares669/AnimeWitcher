@@ -56,6 +56,7 @@ import 'playback_resume.dart';
 import 'player_platform_service.dart';
 import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
+import '../data/anime4k_mpv_audit.dart';
 import '../data/anime4k_color_signal.dart';
 import '../data/adaptive_line_source.dart';
 import '../data/adaptive_line_assets.dart';
@@ -3365,6 +3366,14 @@ class PlayerController extends Notifier<PlayerState> {
           return;
         }
       }
+      auditClassicMpvShader(
+        player: platform,
+        vo: currentVo,
+        requestedShaders: _anime4kApplied,
+        files: pipeline.files,
+        withAdaptive: linePath != null,
+        isCurrent: ownsRenderer,
+      );
       if (kDebugMode) {
         _debugPrint(
           'Anime4K: backend=${route.backend.name}, asked for '

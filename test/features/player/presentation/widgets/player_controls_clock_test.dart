@@ -6,7 +6,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
-import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -33,8 +33,6 @@ import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
 
 class _Settings extends PlayerSettingsNotifier {
-  Future<void>? pendingPreset;
-
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
 
@@ -57,14 +55,13 @@ class _Settings extends PlayerSettingsNotifier {
   }
 
   @override
-  Future<void> setUpscalingEngine(UpscalingEngine engine) async {
-    state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine));
+  Future<void> setAnime4kEnabled(bool value) async {
+    state = AsyncData(state.requireValue.copyWith(anime4kEnabled: value));
   }
 
   @override
-  Future<void> setCunnyNvlPreset(CunnyPreset value) async {
-    if (pendingPreset case final pending?) await pending;
-    state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: value));
+  Future<void> setAdaptiveLines(AdaptiveLines value) async {
+    state = AsyncData(state.requireValue.copyWith(adaptiveLines: value));
   }
 
   @override
@@ -608,89 +605,40 @@ void main() {
   });
 
 
-  testWidgets('landscape player selects Hybrid grades and can switch off without losing the saved tier', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(844, 390));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final player = mk.Player(platformPlayer: _FixtureMediaKit());
-    try {
-      await _mount(tester, player, _Controller());
-      await tester.tapAt(const Offset(160, 154));
-      await tester.pumpAndSettle();
-      final controls = find.byType(AnimeWitcherPlayerControls);
-      final prefs = ProviderScope.containerOf(tester.element(controls));
-      final settings = prefs.read(playerSettingsProvider.notifier);
-      await settings.setUpscalingEngine(UpscalingEngine.hybrid);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('playerSettingsButton')));
-      await tester.pumpAndSettle();
-      final picker = find.byType(PlayerSettingsPanel);
-      final option = find.descendant(of: picker, matching: find.text('أقصى جودة'));
-      await tester.ensureVisible(option);
-      expect(option.hitTestable(), findsOneWidget);
-      await tester.tap(option);
-      await tester.pumpAndSettle();
-      expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
-          CunnyPreset.ultraQuality);
-      expect(find.text('قوة الحدة'), findsNothing);
-      final balanced = find.descendant(of: picker, matching: find.text('متوازن'));
-      await tester.ensureVisible(balanced);
-      await tester.tap(balanced);
-      await tester.pumpAndSettle();
-      expect(prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
-          CunnyPreset.balanced);
-      final off = find.byKey(const ValueKey<CunnyPreset?>(null));
-      await tester.ensureVisible(off);
-      await tester.tap(off);
-      await tester.pumpAndSettle();
-      final saved = prefs.read(playerSettingsProvider).requireValue;
-      expect(saved.upscalingEngine, UpscalingEngine.off);
-      expect(saved.cunnyNvlPreset, CunnyPreset.balanced);
-      expect(tester.widget<Semantics>(off).properties.selected, isTrue);
-      expect(balanced, findsOneWidget);
-      expect(
-        find.descendant(of: picker, matching: find.text('إيقاف')),
-        findsNWidgets(2),
-      );
-      await tester.ensureVisible(balanced);
-      await tester.tap(balanced);
-      await tester.pumpAndSettle();
-      final enabled = prefs.read(playerSettingsProvider).requireValue;
-      expect(enabled.upscalingEngine, UpscalingEngine.hybrid);
-      expect(enabled.cunnyNvlPreset, CunnyPreset.balanced);
-      expect(tester.widget<Semantics>(off).properties.selected, isFalse);
-
-      await tester.ensureVisible(off);
-      await tester.tap(off);
-      await tester.pumpAndSettle();
-      final write = Completer<void>();
-      (settings as _Settings).pendingPreset = write.future;
-      final engines = <UpscalingEngine>[];
-      final observer = prefs.listen(playerSettingsProvider, (_, next) {
-        engines.add(next.requireValue.upscalingEngine);
-      });
-      await tester.ensureVisible(option);
-      await tester.tap(option); // Choose a different tier from Off.
-      await tester.pump();
-      await tester.ensureVisible(off);
-      // Cancel even while Off is still highlighted.
-      await tester.tap(off);
-      write.complete();
-      await tester.pumpAndSettle();
-      observer.close();
-      expect(engines, [UpscalingEngine.off]);
-      expect(
-        prefs.read(playerSettingsProvider).requireValue.cunnyNvlPreset,
-        CunnyPreset.ultraQuality,
-      );
-      expect(tester.widget<Semantics>(off).properties.selected, isTrue);
-      expect(tester.takeException(), isNull);
-    } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await player.dispose();
-    }
-  });
+  testWidgets(
+    'landscape picture panel changes adaptive lines while Anime4K is off',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = mk.Player(platformPlayer: _FixtureMediaKit());
+      try {
+        await _mount(tester, player, _Controller());
+        await tester.tapAt(const Offset(160, 154));
+        await tester.pumpAndSettle();
+        final controls = find.byType(AnimeWitcherPlayerControls);
+        final prefs = ProviderScope.containerOf(tester.element(controls));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('playerSettingsButton')),
+        );
+        await tester.pumpAndSettle();
+        final panel = find.byType(PlayerSettingsPanel);
+        Finder chip(AdaptiveLines level) =>
+            find.descendant(of: panel, matching: find.byKey(ValueKey(level)));
+        final strong = chip(AdaptiveLines.strong);
+        await tester.ensureVisible(strong);
+        await tester.tap(strong);
+        await tester.pumpAndSettle();
+        final actual = prefs.read(playerSettingsProvider).requireValue;
+        expect(actual.anime4kEnabled, isFalse);
+        expect(actual.adaptiveLines, AdaptiveLines.strong);
+        expect(tester.widget<Semantics>(strong).properties.selected, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+  );
 
   testWidgets(
     'Anime4K keeps its in-player modes visible and re-enables from Off',
@@ -706,7 +654,7 @@ void main() {
         final prefs = ProviderScope.containerOf(tester.element(controls));
         final settings = prefs.read(playerSettingsProvider.notifier);
         await settings.setAnime4kMode(Anime4kMode.aa);
-        await settings.setUpscalingEngine(UpscalingEngine.anime4k);
+        await settings.setAnime4kEnabled(true);
         await tester.pumpAndSettle();
         final settingsButton = find.byKey(
           const ValueKey<String>('playerSettingsButton'),
@@ -723,9 +671,8 @@ void main() {
         await tester.tap(off);
         await tester.pumpAndSettle();
         final disabled = prefs.read(playerSettingsProvider).requireValue;
-        expect(disabled.upscalingEngine, UpscalingEngine.off);
+        expect(disabled.anime4kEnabled, isFalse);
         expect(disabled.anime4kMode, Anime4kMode.aa);
-        expect(disabled.lastUpscalingEngine, UpscalingEngine.anime4k);
         expect(selected(Anime4kMode.off), isTrue);
         expect(selected(Anime4kMode.aa), isFalse);
 
@@ -736,18 +683,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(selected(Anime4kMode.off), isTrue);
 
-        final edits = <(UpscalingEngine, Anime4kMode)>[];
+        final edits = <(bool, Anime4kMode)>[];
         final observer = prefs.listen(playerSettingsProvider, (_, next) {
           final value = next.requireValue;
-          edits.add((value.upscalingEngine, value.anime4kMode));
+          edits.add((value.anime4kEnabled, value.anime4kMode));
         });
         await tester.ensureVisible(chip(Anime4kMode.b));
         await tester.tap(chip(Anime4kMode.b));
         await tester.pumpAndSettle();
-        expect(edits, [
-          (UpscalingEngine.off, Anime4kMode.b),
-          (UpscalingEngine.anime4k, Anime4kMode.b),
-        ]);
+        expect(edits, [(false, Anime4kMode.b), (true, Anime4kMode.b)]);
         observer.close();
         expect(selected(Anime4kMode.b), isTrue);
         expect(tester.takeException(), isNull);
@@ -758,17 +702,16 @@ void main() {
     },
   );
 
-  testWidgets('TV upscaling is remote reachable without widening transport', (
+  testWidgets('TV restores the Anime4K remote shortcut without moving the transport controls', (
     tester,
   ) async {
     final source = _FixtureMediaKit()..tick(3723000, durationMs: 7322000);
     final player = mk.Player(platformPlayer: source);
     final visibility = <bool>[];
-    const shortcutKey = ValueKey<String>('playerUpscalingButton');
-    final shortcut = find.byKey(shortcutKey);
+    final shortcut = find.byKey(const ValueKey<String>('playerAnime4kButton'));
     final top = find.byType(PlayerTopBar);
     final bottom = find.byType(PlayerBottomBar);
-    final choices = find.byKey(const ValueKey('upscaling-engine-hybrid'));
+    final sheet = find.text('ANIME4K');
     try {
       await _mount(
         tester,
@@ -779,58 +722,35 @@ void main() {
       );
       final settings = ProviderScope.containerOf(tester.element(top))
           .read(playerSettingsProvider.notifier) as _Settings;
-      final transport = find.descendant(
-        of: bottom,
-        matching: find.byType(PlayerIconButton),
-      );
-      final oldBounds = [
-        for (final element in transport.evaluate())
-          tester.getRect(find.byWidget(element.widget)),
+      List<Rect> bounds() => [
+        for (final widget in tester.widget<PlayerBottomBar>(bottom).leading)
+          tester.getRect(find.descendant(of: bottom, matching: find.byWidget(widget))),
       ];
+      final oldBounds = bounds();
       expect(oldBounds, isNotEmpty);
-      expect(find.descendant(of: top, matching: shortcut), findsOneWidget);
-      expect(find.descendant(of: bottom, matching: shortcut), findsNothing);
+      expect(find.descendant(of: top, matching: shortcut), findsNothing);
+      expect(find.descendant(of: bottom, matching: shortcut), findsOneWidget);
       settings.change(showAnime4kButton: false);
       await tester.pumpAndSettle();
       expect(shortcut, findsNothing);
-      expect([
-        for (final element in transport.evaluate())
-          tester.getRect(find.byWidget(element.widget)),
-      ], oldBounds);
+      expect(bounds(), oldBounds);
       settings.change(showAnime4kButton: true);
       await tester.pumpAndSettle();
       expect(find.text('1:02:03 / 2:02:02'), findsOneWidget);
-      final scrubber = tester.widget<PlayerProgressBar>(
-        find.byType(PlayerProgressBar),
-      ).focusNode!;
-      scrubber.requestFocus();
+      final icon = find.descendant(of: shortcut, matching: find.byType(Icon));
+      final shortcutFocus = Focus.of(tester.element(icon.last));
+      shortcutFocus.requestFocus();
       await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-      await tester.pump();
-      expect(tester.widget<PlayerTopBar>(top).backFocusNode!.hasPrimaryFocus,
-          isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pump();
-      final shortcutFocus = FocusManager.instance.primaryFocus!;
-      expect(
-        shortcutFocus.context!
-            .findAncestorWidgetOfExactType<PlayerIconButton>()?.key,
-        shortcutKey,
-      );
+      expect(shortcutFocus.hasPrimaryFocus, isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
-      expect(choices, findsOneWidget);
-      expect(
-        tester.widget<Switch>(
-          find.byKey(const ValueKey('upscaling-engine-off')),
-        ).value,
-        isFalse,
-      );
+      expect(sheet, findsOneWidget);
+      expect(find.text('تُترك الصورة كما هي من المصدر.'), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
       expect(visibility.last, isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(choices, findsNothing);
+      expect(sheet, findsNothing);
       expect(shortcutFocus.hasPrimaryFocus, isTrue);
       expect(tester.takeException(), isNull);
     } finally {

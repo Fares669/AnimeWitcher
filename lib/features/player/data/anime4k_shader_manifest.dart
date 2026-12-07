@@ -27,6 +27,13 @@ class Anime4kShaderEntry {
   final String sha256;
 }
 
+typedef ResolvedAnime4kShaders = ({
+  List<String> files,
+  List<String> missing,
+  String hash,
+  Anime4kShaderEntry? secondaryRestore,
+});
+
 class Anime4kShaderManifest {
   Anime4kShaderManifest._(Iterable<Anime4kShaderEntry> entries)
     : entries = List<Anime4kShaderEntry>.unmodifiable(entries) {
@@ -53,15 +60,12 @@ class Anime4kShaderManifest {
   bool get isEmpty => entries.isEmpty;
 
   late final _resolvedChains =
-      <
-        (Anime4kMode, Anime4kQuality),
-        ({List<String> files, List<String> missing, String hash})
-      >{};
+      <(Anime4kMode, Anime4kQuality), ResolvedAnime4kShaders>{};
 
   /// Resolves an exact chain once per mode and quality on this immutable
   /// manifest. The enum pair bounds the cache, and directory revalidation
   /// creates a new manifest (and cache) whenever shader metadata changes.
-  ({List<String> files, List<String> missing, String hash}) resolveChain(
+  ResolvedAnime4kShaders resolveChain(
     Anime4kMode mode,
     Anime4kQuality quality,
   ) => _resolvedChains.putIfAbsent((mode, quality), () {
@@ -74,6 +78,7 @@ class Anime4kShaderManifest {
       files: List<String>.unmodifiable(chain.files),
       missing: List<String>.unmodifiable(chain.missing),
       hash: pipelineHash(chain.files),
+      secondaryRestore: _byName[chain.secondaryRestore],
     );
   });
 
@@ -219,10 +224,7 @@ class Anime4kShaderManifestCache {
     return true;
   }
 
-  Future<Anime4kShaderManifest> _rebuild(
-    String path,
-    Directory folder,
-  ) async {
+  Future<Anime4kShaderManifest> _rebuild(String path, Directory folder) async {
     final entries = <Anime4kShaderEntry>[];
     final fingerprints = <String, _FileFingerprint>{};
 

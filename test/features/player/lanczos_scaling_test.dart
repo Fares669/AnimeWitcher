@@ -6,29 +6,33 @@ import 'package:image/image.dart' as img;
 import 'package:media_kit/lanczos_scaling.dart';
 
 void main() {
-  test(
-    'reference luma and chroma Lanczos options are verifiable',
-    () {
-      for (final k in ['scale', 'dscale', 'cscale']) {
-        expect(mpvLanczos3Options[k], 'lanczos');
-        expect(mpvLanczos3Options['$k-radius'], '3');
-        expect(mpvLanczos3Options['$k-antiring'], '0.7');
-      }
-      expect(mpvLanczos3Options['correct-downscaling'], 'yes');
-      expect(mpvScalingOptionMatches('0.7', '0.700000'), isTrue);
-      expect(mpvScalingOptionMatches('3', '2'), isFalse);
-      expect(mpvScalingOptionMatches('lanczos', 'bilinear'), isFalse);
-      expect(mpvSoftwareLanczosOptions.values.toSet(), {'lanczos'});
-    },
-  );
+  test('reference luma and chroma Lanczos options are verifiable', () {
+    for (final k in ['scale', 'dscale', 'cscale']) {
+      expect(mpvLanczos3Options[k], 'lanczos');
+      expect(mpvLanczos3Options['$k-radius'], '3');
+    }
+    expect(mpvLanczos3Options['scale-antiring'], '0.7');
+    expect(mpvLanczos3Options['cscale-antiring'], '0.7');
+    expect(mpvLanczos3Options['dscale-antiring'], '0');
+    expect(mpvLanczos3Options['correct-downscaling'], 'yes');
+    expect(mpvScalingOptionMatches('0.7', '0.700000'), isTrue);
+    expect(mpvScalingOptionMatches('3', '2'), isFalse);
+    expect(mpvScalingOptionMatches('lanczos', 'bilinear'), isFalse);
+    expect(mpvSoftwareLanczosOptions.values.toSet(), {'lanczos'});
+  });
 
   test('only live iOS chroma bypasses the broken mpv 0.36 plane pass', () {
     final otherPlayback = mpvPlaybackScalingOptions(legacyIosChroma: false);
     final iosPlayback = mpvPlaybackScalingOptions(legacyIosChroma: true);
-    expect(otherPlayback, {...mpvLanczos3Options, ...mpvSoftwareLanczosOptions});
+    expect(otherPlayback, {
+      ...mpvLanczos3Options,
+      ...mpvSoftwareLanczosOptions,
+    });
     expect(iosPlayback, {...otherPlayback, 'cscale': 'bilinear'});
     expect(iosPlayback['scale'], 'lanczos');
     expect(iosPlayback['dscale'], 'lanczos');
+    expect(iosPlayback['dscale-antiring'], '0');
+    expect(iosPlayback['scale-antiring'], '0.7');
     expect(iosPlayback['zimg-scaler-chroma'], 'lanczos');
     // Software-decoded previews do not use the affected VideoToolbox mapper.
     expect(mpvLanczos3Options['cscale'], 'lanczos');

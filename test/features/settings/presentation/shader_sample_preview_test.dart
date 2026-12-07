@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_sample_preview.dart';
@@ -44,21 +45,19 @@ UpscalingPreviewResult _pair(UpscalingPreviewRequest request) {
 }
 
 Widget _sample({
-  UpscalingEngine engine = UpscalingEngine.hybrid,
+  UpscalingEngine engine = UpscalingEngine.off,
   Anime4kMode mode = Anime4kMode.a,
   Anime4kQuality quality = Anime4kQuality.s,
   String dir = '',
   int revision = 0,
-  CunnyPreset preset = CunnyPreset.hybridDefault,
-  bool native = false,
+  AdaptiveLines lines = AdaptiveLines.light,
 }) => Anime4kSamplePreview(
   engine: engine,
   mode: mode,
   quality: quality,
   shaderDirectory: dir,
   shaderRevision: revision,
-  nvlPreset: preset,
-  nativeSize: native,
+  adaptiveLines: lines,
   titleColor: Colors.white,
   bodyColor: Colors.white,
 );
@@ -82,15 +81,16 @@ Future<void> _ready(WidgetTester t, {required int px}) => pumpUntil(t, () {
 
 void main() {
   testWidgets(
-    'same swipe panel renders selected Hybrid; changes coalesce; native size ignores irrelevant tiers',
+    'line-only swipe preview is 1×; changes coalesce and reopening drops cached results',
     (t) async {
       final r = _Renderer();
       await t.pumpWidget(_host(r, const SizedBox.shrink()));
       expect(r.calls, isEmpty);
       await t.pumpWidget(_host(r, _sample(mode: Anime4kMode.off)));
-      await _ready(t, px: 44);
+      await _ready(t, px: 22);
       expect(r.calls, hasLength(1));
-      expect(r.calls.single.request.engine, UpscalingEngine.hybrid);
+      expect(r.calls.single.request.engine, UpscalingEngine.off);
+      expect(r.calls.single.request.adaptiveLines, AdaptiveLines.light);
       expect(r.calls.single.request.sourceImageBytes.take(2), [0xff, 0xd8]);
       expect(r.calls.single.request.installedAnime4kPipeline, isNull);
       // The sample itself has no second engine/quality selector.
@@ -116,59 +116,27 @@ void main() {
       await t.pump();
       expect(r.calls, hasLength(1));
 
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.performance)));
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.medium)));
       expect(_key('enhanced'), findsNothing);
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.balanced)));
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.strong)));
       await t.pump(const Duration(milliseconds: 140));
       expect(r.calls, hasLength(1));
-      await _ready(t, px: 44);
-      expect(r.calls, hasLength(2));
-      expect(r.calls.last.request.cunnyPreset, CunnyPreset.balanced);
-
-      await t.pumpWidget(
-        _host(r, _sample(native: true, preset: CunnyPreset.balanced)),
-      );
       await _ready(t, px: 22);
-      expect(r.calls, hasLength(3));
+      expect(r.calls, hasLength(2));
+      expect(r.calls.last.request.adaptiveLines, AdaptiveLines.strong);
       expect(r.calls.last.request.nativeSize, isTrue);
-      expect(find.text('Restore S'), findsOneWidget);
       expect(
-        r.calls.every(
-          (c) => identical(
-            c.request.sourceImageBytes,
-            r.calls.first.request.sourceImageBytes,
-          ),
+        identical(
+          r.calls.first.request.sourceImageBytes,
+          r.calls.last.request.sourceImageBytes,
         ),
         isTrue,
       );
-      await t.pumpWidget(
-        _host(
-          r,
-          _sample(
-            native: true,
-            preset: CunnyPreset.ultraQuality,
-            mode: Anime4kMode.bb,
-            dir: '/irrelevant',
-            revision: 3,
-          ),
-        ),
-      );
-      await t.pump(const Duration(milliseconds: 300));
-      expect(r.calls, hasLength(3));
-      expect(_key('enhanced'), findsOneWidget);
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.balanced)));
-      await _ready(t, px: 44);
-      expect(
-        r.calls,
-        hasLength(3),
-        reason: 'same selection reuses bounded local frames',
-      );
 
-      // Closing discards all frames; reopening does not inherit a stale sample.
       await t.pumpWidget(_host(r, const SizedBox.shrink()));
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.balanced)));
-      await _ready(t, px: 44);
-      expect(r.calls, hasLength(4));
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.strong)));
+      await _ready(t, px: 22);
+      expect(r.calls, hasLength(3));
       expect(t.takeException(), isNull);
     },
   );
@@ -202,10 +170,10 @@ void main() {
       expect(first.installedAnime4kPipeline!.value, file.path);
       expect(first.installedAnime4kPipeline!.pipelineHash, isNotEmpty);
 
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.quality)));
-      await _ready(t, px: 44);
-      expect(r.calls.last.request.engine, UpscalingEngine.hybrid);
-      expect(r.calls.last.request.cunnyPreset, CunnyPreset.quality);
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.medium)));
+      await _ready(t, px: 22);
+      expect(r.calls.last.request.engine, UpscalingEngine.off);
+      expect(r.calls.last.request.adaptiveLines, AdaptiveLines.medium);
       expect(r.calls.last.request.installedAnime4kPipeline, isNull);
       file.writeAsStringSync('//!DESC corrected fixture\n');
       await t.pumpWidget(
@@ -237,15 +205,20 @@ void main() {
       r.respond = (_) => pending.future;
       await t.pumpWidget(_host(r, _sample()));
       await pumpUntil(t, () => r.calls.length == 1, 'first rendering');
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.quality)));
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.strong)));
       expect(r.calls.single.stale(), isTrue);
       expect(_key('enhanced'), findsNothing);
       await t.pump(const Duration(milliseconds: 200));
       expect(r.calls, hasLength(1), reason: 'one rendering session in flight');
 
       // Choosing an unconfigured Anime4K pack must show the original, not the
-      // old Hybrid result or a substitute bundle sold as installed shaders.
-      await t.pumpWidget(_host(r, _sample(engine: UpscalingEngine.anime4k)));
+      // old adaptive sample or a substitute bundle sold as installed shaders.
+      await t.pumpWidget(
+        _host(
+          r,
+          _sample(engine: UpscalingEngine.anime4k, lines: AdaptiveLines.off),
+        ),
+      );
       pending.complete(_pair(r.calls.single.request));
       await pumpUntil(
         t,
@@ -253,12 +226,11 @@ void main() {
         'installed-shader fallback',
       );
       expect(_key('enhanced'), findsNothing);
-      expect(find.text('Hybrid'), findsNothing);
       expect(r.calls, hasLength(1));
 
       final closing = Completer<UpscalingPreviewResult>();
       r.respond = (_) => closing.future;
-      await t.pumpWidget(_host(r, _sample(native: true)));
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.strong)));
       await pumpUntil(t, () => r.calls.length == 2, 'new render');
       await t.pumpWidget(_host(r, const SizedBox.shrink()));
       expect(r.calls.last.stale(), isTrue);
@@ -283,12 +255,11 @@ void main() {
         'failed state',
       );
       expect(_key('enhanced'), findsNothing);
-      expect(find.text('Hybrid'), findsNothing);
       expect(find.byType(Image), findsOneWidget);
       r.respond = null;
       await t.tap(_key('retry'));
       await t.pump();
-      await _ready(t, px: 44);
+      await _ready(t, px: 22);
       expect(r.calls, hasLength(2));
       expect(t.takeException(), isNull);
     },
@@ -314,7 +285,7 @@ void main() {
         width: 9999,
         height: 0,
       );
-      await t.pumpWidget(_host(r, _sample(preset: CunnyPreset.balanced)));
+      await t.pumpWidget(_host(r, _sample(lines: AdaptiveLines.medium)));
       await pumpUntil(
         t,
         () => _key('retry').evaluate().isNotEmpty,

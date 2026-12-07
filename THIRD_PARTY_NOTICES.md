@@ -34,20 +34,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## CuNNy
-
-AnimeWitcher includes selected CuNNy mpv user shaders and their embedded model
-coefficients (© 2024 funnyplanter, **LGPL-3.0-or-later**). Metal weight assets
-are repackaged derivatives under the same license. See [provenance, rebuild
-instructions and distribution checklist](third_party/cunny/README.md).
-The [notice](assets/cunny/licenses/NOTICE.txt), [LGPL](assets/cunny/licenses/COPYING.LESSER)
-and [GPL](assets/cunny/licenses/COPYING) accompany the shader sources.
-
 ## Anime4K preview shaders
 
 The on-demand comparison bundles the unmodified
 [Anime4K v4.0.1 shader archive](https://github.com/bloc97/Anime4K/releases/tag/v4.0.1)
-(© 2019–2021 bloc97, MIT). Its shader files include the copyright and MIT
-permission notice. The preview verifies the full archive and extracts only
+(© 2019–2021 bloc97, MIT). Its shader files include the copyright and
+[MIT permission notice](assets/anime4k-preview/Anime4K-LICENSE.txt).
+The preview verifies the full archive and extracts only
 the existing pinned shader subset in its own cache, independently of the
 shader directory chosen for video playback.

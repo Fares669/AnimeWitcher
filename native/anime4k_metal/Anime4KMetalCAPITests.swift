@@ -96,7 +96,31 @@ struct Anime4KMetalCAPITests {
         print("Anime4K settings preview: opaque PNG, exact RGB, real A/S 2× and Restore S 1× passed")
     }
 
+    private static func checkHardwareSurfaceLifecycle() {
+        let handleAddress: UInt64 = 0xA41E5
+        let handle = OpaquePointer(bitPattern: UInt(handleAddress))!
+        let first = NSObject(), second = NSObject()
+        let bridge = Anime4KMediaKitBridge.shared
+        precondition(animewitcherAnime4KMetalSurface(0) == 0)
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 0,
+                     "unknown or software texture must not advertise hardware")
+        bridge.registerRedrawObserver(handle: handle, owner: ObjectIdentifier(first)) {}
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 1,
+                     "hardware surface must be visible even before configuration")
+        bridge.registerRedrawObserver(handle: handle, owner: ObjectIdentifier(second)) {}
+        bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(first))
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 1,
+                     "an old renderer must not unregister its replacement")
+        animewitcherAnime4KMetalDisable(handleAddress)
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 1,
+                     "Off must not lose the renderer's hardware capability")
+        bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(second))
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 0,
+                     "disposed renderer must cease advertising hardware")
+    }
+
     static func main() throws {
+        checkHardwareSurfaceLifecycle()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "anime4k-capi-tests-\(UUID().uuidString)",
             isDirectory: true

@@ -1,5 +1,7 @@
 # Video quality review: implementation, evidence and limits
 
+Historical report for its stated revision; current playback uses Anime4K and optional Adaptive Lines only.
+
 Base: `6de51af95ca7e86635d9621267b040f13b5ea350` on `feature/cunny-upscaling`. This is a pipeline and validation change; original Anime4K and CuNNy model parameters are unchanged. No production release or main-branch merge is implied by an unsigned iOS Preview.
 
 ## Findings and changes

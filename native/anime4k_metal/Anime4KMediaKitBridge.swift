@@ -76,11 +76,13 @@ final class Anime4KMediaKitBridge {
         }
     }
 
-    /// Other opt-in engines on the same MediaKit hardware texture use the
-    /// existing per-player worker/pause check, not a seek or a new observer.
-    func requestCurrentFrameRedraw(handle: OpaquePointer) {
-        let request = lock.anime4kWithLock { redrawObservers[handleKey(handle)]?.request }
-        request?()
+    /// The Apple renderer registers this observer for an actual hardware
+    /// texture only. It is intentionally independent of whether Anime4K is
+    /// Off, ready, or has not yet been configured.
+    func hasHardwareSurface(handle: OpaquePointer) -> Bool {
+        guard device != nil else { return false }
+        let key = handleKey(handle)
+        return lock.anime4kWithLock { redrawObservers[key] != nil }
     }
 
     func unregisterRedrawObserver(handle: OpaquePointer, owner: ObjectIdentifier) {
@@ -91,7 +93,6 @@ final class Anime4KMediaKitBridge {
             }
         }
     }
-
 
     private init() {
         self.device = MTLCreateSystemDefaultDevice()

@@ -8,7 +8,10 @@ const mpvLanczos3Options = <String, String>{
   'dscale-radius': '3',
   'cscale-radius': '3',
   'scale-antiring': '0.7',
-  'dscale-antiring': '0.7',
+  // mpv's separable antiring uses the two center texels as bounds. For
+  // minification they are narrower than the low-pass support, so clamping
+  // reintroduces aliased detail. gpu-next already disables this combination.
+  'dscale-antiring': '0',
   'cscale-antiring': '0.7',
   'correct-downscaling': 'yes',
   // Keep the neural layers and Clamp's saved neighborhood in the same,

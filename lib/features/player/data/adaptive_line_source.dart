@@ -15,7 +15,7 @@ enum AdaptiveLines {
 
 const adaptiveLinePassName = 'AW-Adaptive-Lines-v1';
 
-/// Keep the neutral scalar core identical to the native Hybrid kernel
+/// Keep the scalar core consistent across rendering backends.
 /// (the cross-backend regression test enforces the shared expression). At a pixel
 /// already on a line we require two brighter sides, and a similar neighbour
 /// along its tangent. A single step, inter-line gap and flat fill cannot pass.

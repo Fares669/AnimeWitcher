@@ -112,16 +112,7 @@ flutter:
     - assets/images/anime4k_sample.jpg
     - assets/anime4k-preview/Anime4K_v4.0.zip
     - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl
-    - assets/cunny/nvl/models.json
-    - assets/cunny/licenses/
-    - assets/cunny/nvl/float/
-    # Archived DS/SOFT weights are parity fixtures, never player assets.
-    - assets/cunny/metal/CuNNy2-4x12-NVL.cny
-    - assets/cunny/metal/CuNNy2-4x16-NVL.cny
-    - assets/cunny/metal/CuNNy2-fast-NVL.cny
-    - assets/cunny/metal/CuNNy2-faster-NVL.cny
-    - assets/cunny/metal/CuNNy2-veryfast-NVL.cny
-    - assets/cunny/nvl/metal/goldens.json
+    - assets/anime4k-preview/Anime4K-LICENSE.txt
 
   shaders:
     - shaders/progressive_header_blur.frag

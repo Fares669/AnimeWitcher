@@ -32,7 +32,7 @@ bool anime4kHasHardwareSurface(int handle) {
   if (handle <= 0 || !(Platform.isIOS || Platform.isMacOS)) return false;
   try {
     return DynamicLibrary.process().lookupFunction<_StatusNative, _StatusDart>(
-          'animewitcher_cunny_metal_hybrid_surface',
+          'animewitcher_anime4k_metal_surface',
         )(handle) ==
         1;
   } catch (_) {

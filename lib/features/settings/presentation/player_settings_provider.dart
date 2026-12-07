@@ -147,20 +147,7 @@ class PlayerSettings {
   /// "off" from the player's mode list should stop the shaders without
   /// retiring the button that chose them — conflating the two hid the only
   /// control that could bring them back.
-  bool get anime4kEnabled => upscalingEngine == UpscalingEngine.anime4k;
-
-  final UpscalingEngine upscalingEngine;
-  final UpscalingEngine? _lastUpscalingEngine;
-
-  /// The engine whose controls remain available while processing is off.
-  /// Playback must use [upscalingEngine], never this preference.
-  UpscalingEngine? get lastUpscalingEngine =>
-      upscalingEngine != UpscalingEngine.off
-      ? upscalingEngine
-      : _lastUpscalingEngine == UpscalingEngine.off
-      ? null
-      : _lastUpscalingEngine;
-  final CunnyPreset cunnyNvlPreset;
+  final bool anime4kEnabled;
 
   /// Which Anime4K pipeline to run while it is enabled.
   final Anime4kMode anime4kMode;
@@ -177,10 +164,7 @@ class PlayerSettings {
   const PlayerSettings({
     this.fillerBehaviour = FillerBehaviour.note,
     this.prefetchNextEpisode = true,
-    bool anime4kEnabled = false,
-    UpscalingEngine? upscalingEngine,
-    UpscalingEngine? lastUpscalingEngine,
-    this.cunnyNvlPreset = CunnyPreset.hybridDefault,
+    this.anime4kEnabled = false,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
     this.adaptiveLines = AdaptiveLines.off,
@@ -228,10 +212,7 @@ class PlayerSettings {
     this.skipSegmentsEnabled = true,
     this.autoSkipIntro = false,
     this.autoSkipCredits = false,
-  }) : _lastUpscalingEngine = lastUpscalingEngine,
-       upscalingEngine =
-           upscalingEngine ??
-           (anime4kEnabled ? UpscalingEngine.anime4k : UpscalingEngine.off);
+  });
 
   PlayerSettings copyWith({
     int? seekDuration,
@@ -279,8 +260,6 @@ class PlayerSettings {
     FillerBehaviour? fillerBehaviour,
     bool? prefetchNextEpisode,
     bool? anime4kEnabled,
-    UpscalingEngine? upscalingEngine,
-    CunnyPreset? cunnyNvlPreset,
     Anime4kMode? anime4kMode,
     Anime4kQuality? anime4kQuality,
     AdaptiveLines? adaptiveLines,
@@ -342,15 +321,7 @@ class PlayerSettings {
       skipSegmentsEnabled: skipSegmentsEnabled ?? this.skipSegmentsEnabled,
       fillerBehaviour: fillerBehaviour ?? this.fillerBehaviour,
       prefetchNextEpisode: prefetchNextEpisode ?? this.prefetchNextEpisode,
-      upscalingEngine:
-          upscalingEngine ??
-          (anime4kEnabled == null
-              ? this.upscalingEngine
-              : anime4kEnabled
-              ? UpscalingEngine.anime4k
-              : UpscalingEngine.off),
-      lastUpscalingEngine: lastUpscalingEngine,
-      cunnyNvlPreset: cunnyNvlPreset ?? this.cunnyNvlPreset,
+      anime4kEnabled: anime4kEnabled ?? this.anime4kEnabled,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
       adaptiveLines: adaptiveLines ?? this.adaptiveLines,
@@ -364,8 +335,6 @@ class PlayerSettings {
 
 @Riverpod(keepAlive: true)
 class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
-  static const _lastUpscalingEngineKey = 'player_last_upscaling_engine';
-
   SettingsRepository get _repository => ref.read(settingsRepositoryProvider);
 
   @override
@@ -681,26 +650,17 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       fillerBehaviour: fillerBehaviour,
       prefetchNextEpisode: prefetchNextEpisode,
       autoSkipCredits: autoSkipCredits,
-      upscalingEngine: UpscalingEngine.fromStored(
-        storedEngine,
-        legacyAnime4kEnabled: anime4kEnabled,
-      ),
-      lastUpscalingEngine: storedEngine == UpscalingEngine.off.name
-          ? UpscalingEngine.fromStored(
-              storage.getPlayerSetting<Object>(_lastUpscalingEngineKey),
-              legacyAnime4kEnabled: false,
-            )
-          : null,
-      cunnyNvlPreset: CunnyPreset.hybridFromStored(
-        engine: storedEngine,
-        nvl: storage.getPlayerSetting<Object>(CunnyPreset.nvlStorageKey),
-        soft: storedEngine == 'cunny'
-            ? storage.getPlayerSetting<Object>(CunnyPreset.storageKey)
-            : null,
-      ),
+      anime4kEnabled:
+          UpscalingEngine.fromStored(
+            storedEngine,
+            legacyAnime4kEnabled: anime4kEnabled,
+          ) ==
+          UpscalingEngine.anime4k,
       anime4kMode: anime4kMode,
       anime4kQuality: anime4kQuality,
-      adaptiveLines: AdaptiveLines.parse(storage.getPlayerSetting<Object>(AdaptiveLines.storageKey)),
+      adaptiveLines: AdaptiveLines.parse(
+        storage.getPlayerSetting<Object>(AdaptiveLines.storageKey),
+      ),
       anime4kShaderDirectory: anime4kShaderDirectory,
     );
   }
@@ -888,46 +848,15 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     state = AsyncData(state.requireValue.copyWith(prefetchNextEpisode: val));
   }
 
-  /// Old setup screens and onboarding use this entry point. There is only
-  /// one active engine; changing it does not erase Anime4K's saved pipeline.
+  /// Keep the original switch and update the newer compatibility key so a
+  /// removed saved engine cannot override the user's next explicit choice.
   Future<void> setAnime4kEnabled(bool val) async {
     await _repository.setPlayerSetting('player_anime4k_enabled', val);
-    if (!val && state.requireValue.upscalingEngine == UpscalingEngine.hybrid) {
-      return;
-    }
-    await setUpscalingEngine(
-      val ? UpscalingEngine.anime4k : UpscalingEngine.off,
-    );
-  }
-
-  Future<void> setUpscalingEngine(UpscalingEngine engine) async {
-    final storage = _repository;
-    final previous = storage.getPlayerSetting<Object>(
+    await _repository.setPlayerSetting(
       UpscalingEngine.storageKey,
+      val ? UpscalingEngine.anime4k.name : UpscalingEngine.off.name,
     );
-    if ((previous == 'cunny2' || previous == 'cunny') &&
-        storage.getPlayerSetting<Object>(CunnyPreset.nvlStorageKey) == null) {
-      // Only now, as the user actually saves a new choice, persist the legacy
-      // tier that would otherwise be lost when we replace the old engine tag.
-      await storage.setPlayerSetting(
-        CunnyPreset.nvlStorageKey,
-        state.requireValue.cunnyNvlPreset.name,
-      );
-    }
-    final lastEngine = state.requireValue.lastUpscalingEngine;
-    if (engine == UpscalingEngine.off &&
-        lastEngine != null &&
-        storage.getPlayerSetting<Object>(_lastUpscalingEngineKey) !=
-            lastEngine.name) {
-      await storage.setPlayerSetting(_lastUpscalingEngineKey, lastEngine.name);
-    }
-    await storage.setPlayerSetting(UpscalingEngine.storageKey, engine.name);
-    state = AsyncData(state.requireValue.copyWith(upscalingEngine: engine));
-  }
-
-  Future<void> setCunnyNvlPreset(CunnyPreset preset) async {
-    await _repository.setPlayerSetting(CunnyPreset.nvlStorageKey, preset.name);
-    state = AsyncData(state.requireValue.copyWith(cunnyNvlPreset: preset));
+    state = AsyncData(state.requireValue.copyWith(anime4kEnabled: val));
   }
 
   Future<void> setAnime4kMode(Anime4kMode val) async {

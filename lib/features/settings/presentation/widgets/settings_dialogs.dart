@@ -28,15 +28,19 @@ import 'package:animewitcher/core/services/notification_service.dart';
 Future<void> showComponentLicenses(BuildContext context) {
   final strings = AppLocalizations.of(context)!;
   final bundle = DefaultAssetBundle.of(context);
-  late final Future<String> document = Future.wait([
-    for (final name in const [
-      'NOTICE.txt',
-      'Anime4K-Restore-MIT.txt',
-      'COPYING.LESSER',
-      'COPYING',
-    ])
-      bundle.loadString('assets/cunny/licenses/$name', cache: false),
-  ]).then((parts) => parts.join('\n\n'));
+  Future<String?> readLicense() async {
+    try {
+      return await bundle.loadString(
+        'assets/anime4k-preview/Anime4K-LICENSE.txt',
+        cache: false,
+      );
+    } catch (_) {
+      // The bundle can fail before the dialog's first build subscribes.
+      return null;
+    }
+  }
+
+  final document = readLicense();
   return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
@@ -44,19 +48,20 @@ Future<void> showComponentLicenses(BuildContext context) {
       title: Text(strings.componentLicenses),
       content: SizedBox(
         width: 460,
-        child: FutureBuilder<String>(
+        child: FutureBuilder<String?>(
           future: document,
           builder: (_, snapshot) {
-            if (snapshot.hasError) {
-              return Text(strings.componentLicenseUnavailable);
-            }
-            if (!snapshot.hasData) {
+            if (snapshot.connectionState != ConnectionState.done) {
               return const Center(child: CircularProgressIndicator());
+            }
+            final license = snapshot.data;
+            if (license == null) {
+              return Text(strings.componentLicenseUnavailable);
             }
             return SingleChildScrollView(
               child: Directionality(
                 textDirection: TextDirection.ltr,
-                child: SelectableText(snapshot.requireData),
+                child: SelectableText(license),
               ),
             );
           },

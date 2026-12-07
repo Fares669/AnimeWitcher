@@ -314,8 +314,17 @@ class PlayerBottomBar extends StatelessWidget {
                   child: Row(mainAxisSize: MainAxisSize.min, children: actions),
                 ),
               )
+            else if (isTv)
+              // Keep transport geometry and D-pad traversal. Constrain only
+              // the trailing group on narrow TV viewports, without scrolling.
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+                ),
+              )
             else ...[
-              // TV/desktop: fixed right-aligned group (D-pad nav).
               const Spacer(),
               ...actions,
             ],

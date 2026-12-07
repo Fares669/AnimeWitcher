@@ -399,6 +399,14 @@ public func animewitcherAnime4KMetalProcessPreview(
     )
 }
 
+/// A simulator/software renderer does not register a hardware observer.
+@_cdecl("animewitcher_anime4k_metal_surface")
+public func animewitcherAnime4KMetalSurface(_ handleAddress: UInt64) -> Int32 {
+    guard let address = UInt(exactly: handleAddress), let handle = OpaquePointer(bitPattern: address)
+    else { return 0 }
+    return Anime4KMediaKitBridge.shared.hasHardwareSurface(handle: handle) ? 1 : 0
+}
+
 @_cdecl("animewitcher_anime4k_metal_status")
 public func animewitcherAnime4KMetalStatus(_ handleAddress: UInt64) -> Int32 {
     Anime4KMetalDartAPI.status(handleAddress: handleAddress)

@@ -13,6 +13,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'anime4k.dart';
 import 'anime4k_lanczos_assets.dart';
+import 'anime4k_secondary_restore.dart';
 import 'anime4k_shader_manifest.dart';
 
 part 'anime4k_shader_library.g.dart';
@@ -52,8 +53,8 @@ class Anime4kPipeline {
   /// whenever no pipeline is active.
   final String pipelineHash;
 
-  /// Native Metal accepts the exact upstream file/hash. Only the mpv arm
-  /// needs the GLSL implementation of the two recognized geometric passes.
+  /// Render paths including the guarded secondary Restore, when applicable.
+  /// Only mpv needs the alternate GLSL implementation of geometric passes.
   final List<String> sourcePaths;
   final Map<String, String> mpvPathOverrides;
 
@@ -94,10 +95,14 @@ class Anime4kPipeline {
 }
 
 class Anime4kShaderLibrary {
-  const Anime4kShaderLibrary({Anime4kShaderManifestCache? manifestCache})
-    : _manifestCacheOverride = manifestCache;
+  const Anime4kShaderLibrary({
+    Anime4kShaderManifestCache? manifestCache,
+    Directory? secondaryRestoreCache,
+  }) : _manifestCacheOverride = manifestCache,
+       _secondaryRestoreCache = secondaryRestoreCache;
 
   final Anime4kShaderManifestCache? _manifestCacheOverride;
+  final Directory? _secondaryRestoreCache;
 
   Anime4kShaderManifestCache get _manifestCache =>
       _manifestCacheOverride ?? Anime4kShaderManifestCache.shared;
@@ -135,20 +140,36 @@ class Anime4kShaderLibrary {
         missing: chain.missing,
       );
     }
-    final paths = chain.files
-        .map((name) => p.join(directory.trim(), name))
-        .toList(growable: false);
+    final folder = directory.trim();
+    final secondary = chain.secondaryRestore;
+    final guarded = secondary == null
+        ? null
+        : await materializeAnime4kSecondaryRestore(
+            name: secondary.name,
+            sourceDigest: secondary.sha256,
+            sourcePath: p.join(folder, secondary.name),
+            cacheRoot: _secondaryRestoreCache,
+          );
+    final paths = List<String>.unmodifiable([
+      for (final name in chain.files)
+        if (guarded != null && name == secondary?.name)
+          guarded.path
+        else
+          p.join(folder, name),
+    ]);
     return Anime4kPipeline(
       value: anime4kGlslShadersValue(paths, onWindows: Platform.isWindows),
       files: chain.files,
       missing: chain.missing,
-      pipelineHash: chain.hash,
+      pipelineHash: guarded == null
+          ? chain.hash
+          : '${chain.hash}/secondary-restore/${guarded.digest}',
       sourcePaths: paths,
       mpvPathOverrides: {
         for (final e in manifest.entries)
           if (chain.files.contains(e.name))
             if (autoPreLanczosAsset(e.name, e.sha256) case final asset?)
-              p.join(directory.trim(), e.name): asset,
+              p.join(folder, e.name): asset,
       },
     );
   }

@@ -1,32 +1,41 @@
 # frozen_string_literal: true
 
-# Apply last, including over a previously patched media_kit_video 2.0.1.
+require_relative 'anime4k_paused_redraw_patch'
+require_relative 'anime4k_frame_publication_patch'
+
+# Apply after paused redraw, to the locked media_kit_video 2.0.1 package.
 # mpv renders one decoded-size BGRA IOSurface. Metal publishes an independent
 # fitted output only when needed. The GL producer and GPU consumer are ordered.
-def anime4k_install_source_grid(directory)
+def patch_anime4k_source_grid(plugin_root:, platform:)
+  directory = anime4k_media_kit_plugin_dir(plugin_root: plugin_root, platform: platform)
   files = %w[TextureHW.swift common/VideoOutput.swift common/SwappableObjectManager.swift]
   texture, video, ring = files.map { |f| File.read(File.join(directory, f)) }
+  unless [texture, video].all? { |s| s.include?(ANIME4K_PAUSED_REDRAW_MARKER) }
+    raise 'source-grid patch must follow the Anime4K paused-redraw patch'
+  end
+  if [texture, video].any? { |s| s.include?('AnimeWitcherCuNNyMetalV') } ||
+     !Dir.glob(File.join(directory, 'anime4k', 'CuNNy*.swift')).empty?
+    raise 'media_kit_video contains legacy Hybrid source; refresh the locked media_kit_video 2.0.1 pub cache before rebuilding'
+  end
   marker = 'AnimeWitcherSourceGridV1'
   count = [texture, video, ring].count { |s| s.include?(marker) }
-  return if count == 3
+  return anime4k_install_frame_publication(directory) if count == 3
   raise 'partial source-grid patch; restore locked media_kit_video' unless count.zero?
 
   # Do not let a fixed-size display override change the neural input lattice.
   # Use mpv's live *video* dimensions rather than stale configuration when the
   # decoder changes format. Dart admits only square, unrotated decoded grids.
   # In normal playback videoSize retains the stock fast path.
-  # Reuse the two readiness checks VideoOutput already needs. No additional
+  # Reuse the readiness check VideoOutput already needs. No additional
   # lock or video-out-params query in steady-state Off playback.
-  video = cunny_replace(video, '    let cunnyReady = CuNNyMetalRegistry.shared.surface(UInt(bitPattern: handle))?.active != nil', '')
-  video = cunny_replace(video, '    let size = videoSize', <<~'SWIFT'.gsub(/^/, '    ').chomp)
-    let cunnyReady = CuNNyMetalRegistry.shared.surface(UInt(bitPattern: handle))?.active != nil
+  video = anime4k_replace_source_once(video, '    let size = videoSize', <<~'SWIFT'.gsub(/^/, '    ').chomp)
     let classicReady = Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready
-    let size = videoSize(preferVideoGrid: classicReady || cunnyReady)
+    let size = videoSize(preferVideoGrid: classicReady)
   SWIFT
-  video = cunny_replace(video, 'if forceAnime4kRedraw || cunnyReady || Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready {',
-    'if forceAnime4kRedraw || cunnyReady || classicReady {')
-  video = cunny_replace(video, 'private var videoSize: CGSize {', 'private func videoSize(preferVideoGrid: Bool) -> CGSize {')
-  video = cunny_replace(video, '        // fixed size', <<~'SWIFT'.gsub(/^/, '        ').rstrip)
+  video = anime4k_replace_source_once(video, 'if forceAnime4kRedraw || Anime4KMediaKitBridge.shared.runtimeStatus(handle: handle) == .ready {',
+    'if forceAnime4kRedraw || classicReady {')
+  video = anime4k_replace_source_once(video, 'private var videoSize: CGSize {', 'private func videoSize(preferVideoGrid: Bool) -> CGSize {')
+  video = anime4k_replace_source_once(video, '        // fixed size', <<~'SWIFT'.gsub(/^/, '        ').rstrip)
     // AnimeWitcherSourceGridV1
     if preferVideoGrid {
       let params = MPVHelpers.getVideoOutParams(handle)
@@ -41,7 +50,7 @@ def anime4k_install_source_grid(directory)
   # output can otherwise mismatch the source when Flutter retains an older
   # publication during a resize/reconfigure. Only one resized output is retained.
   ring = "import CoreVideo\n\n// #{marker}\n" + ring
-  ring = cunny_replace(ring, '  private var _current: T?', <<~'SWIFT'.gsub(/^/, '  ').rstrip)
+  ring = anime4k_replace_source_once(ring, '  private var _current: T?', <<~'SWIFT'.gsub(/^/, '  ').rstrip)
     private var _current: T?
     private var currentMetalOutput: CVPixelBuffer?
     public var published: (source: T, output: CVPixelBuffer?)? {
@@ -51,36 +60,30 @@ def anime4k_install_source_grid(directory)
       return (source, currentMetalOutput)
     }
   SWIFT
-  ring = cunny_replace(ring, '    _current = nil', "    _current = nil\n    currentMetalOutput = nil")
-  ring = cunny_replace(ring, 'public func pushAsReady(_ object: T)', 'public func pushAsReady(_ object: T, output: CVPixelBuffer? = nil)')
-  ring = cunny_replace(ring, '    ready.append(object)', "    currentMetalOutput = output\n    ready.append(object)")
+  ring = anime4k_replace_source_once(ring, '    _current = nil', "    _current = nil\n    currentMetalOutput = nil")
+  ring = anime4k_replace_source_once(ring, 'public func pushAsReady(_ object: T)', 'public func pushAsReady(_ object: T, output: CVPixelBuffer? = nil)')
+  ring = anime4k_replace_source_once(ring, '    ready.append(object)', "    currentMetalOutput = output\n    ready.append(object)")
 
-  texture = cunny_replace(texture, <<~'SWIFT'.gsub(/^(?=\S| )/, '    ').chomp, <<~'SWIFT'.gsub(/^/, '    ').chomp)
+  texture = anime4k_replace_source_once(texture, <<~'SWIFT'.gsub(/^(?=\S| )/, '    ').chomp, <<~'SWIFT'.gsub(/^/, '    ').chomp)
     let textureContext = textureContexts.current
     if textureContext == nil {
       return nil
     }
 
-    let original = textureContext!.pixelBuffer
-    return Unmanaged.passRetained(cunnySurface.enhanced(for: original) ?? original)
+    return Unmanaged.passRetained(textureContext!.pixelBuffer)
   SWIFT
     // AnimeWitcherSourceGridV1
     guard let frame = textureContexts.published else { return nil }
-    let original = frame.source.pixelBuffer
-    return Unmanaged.passRetained(frame.output ?? cunnySurface.enhanced(for: original) ?? original)
+    return Unmanaged.passRetained(frame.output ?? frame.source.pixelBuffer)
   SWIFT
-  texture = cunny_replace(texture, 'let publish: (@escaping () -> Void) -> Void = { [weak self] installEnhanced in',
-    'let publish: (CVPixelBuffer?, @escaping () -> Void) -> Void = { [weak self] enhanced, installEnhanced in')
-  texture = cunny_replace(texture, 'strongSelf.textureContexts.pushAsReady(textureContext!)', 'strongSelf.textureContexts.pushAsReady(textureContext!, output: enhanced)')
-  texture = cunny_replace(texture, 'publish { self?.cunnySurface.publish(output, for: source, plan: plan) }',
-    'publish(nil) { self?.cunnySurface.publish(output, for: source, plan: plan) }')
-  texture = cunny_replace(texture, 'publish { [weak self] in self?.cunnySurface.publish(nil, for: source, plan: plan) }',
-    'publish(nil) { [weak self] in self?.cunnySurface.publish(nil, for: source, plan: plan) }')
-  texture = cunny_replace(texture, '      completion: { publish({}) }', <<~'SWIFT'.gsub(/^/, '      ').chomp)
+  texture = anime4k_replace_source_once(texture, '      completion: { [weak self] in', <<~'SWIFT'.gsub(/^/, '      ').chomp)
     waitForProducer: { glFinish() },
-    completion: { output in
-      publish(output === textureContext!.pixelBuffer ? nil : output, {})
-    }
+    completion: { [weak self] output in
+  SWIFT
+  texture = anime4k_replace_source_once(texture, '          strongSelf.textureContexts.pushAsReady(textureContext!)', <<~'SWIFT'.gsub(/^/, '          ').chomp)
+    let enhanced = output === textureContext!.pixelBuffer ? nil : output
+    strongSelf.textureContexts.pushAsReady(textureContext!, output: enhanced)
   SWIFT
   [texture, video, ring].zip(files).each { |src, f| File.write(File.join(directory, f), src) }
+  anime4k_install_frame_publication(directory)
 end

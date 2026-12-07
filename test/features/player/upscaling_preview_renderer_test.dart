@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -7,7 +6,6 @@ import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
-import 'package:animewitcher/features/player/data/hybrid_mpv_shader.dart';
 import 'package:animewitcher/features/player/data/preview_lanczos.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_mpv.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
@@ -21,12 +19,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
   late Directory scratch;
-  late Directory models;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('preview-renderer-test-');
     scratch = await Directory(p.join(root.path, 'scratch')).create();
-    models = await Directory(p.join(root.path, 'models')).create();
   });
   tearDown(() async => root.delete(recursive: true));
 
@@ -44,7 +40,6 @@ void main() {
   }
 
   test('upscaler Off + a line level previews only one 1× shader; no network assets', () async {
-    final bundle = _AssetProbe();
     final source = _image(45, 37);
     for (final apple in [false, true]) {
       var calls = 0;
@@ -52,31 +47,48 @@ void main() {
         useAppleMetal: apple,
         tempRoot: scratch,
         mpvLibrary: () => 'fake-mpv',
-        bundledAnime4kDirectory: () async => throw StateError('loaded upstream CNN for standalone'),
-        hybridAssets: HybridShaderAssets(bundle: bundle, cache: () async => models),
-        anime4kMetalRenderer: (input, output, paths, hash, width, height) async {
-          calls++;
-          expect(paths.length, 1);
-          expect(await File(paths.single).readAsString(), adaptiveLineShader(AdaptiveLines.medium));
-          expect((width,height), (null,null));
-          await File(output).writeAsBytes(_image(45,37,offset:7));
-          return true;
-        },
-        mpvRenderer: ({required libraryPath, required inputPath, required shaderChain,
-          required width, required height, required requiredPasses}) async {
-          calls++;
-          expect(requiredPasses, {adaptiveLinePassName});
-          expect(await File(shaderChain).readAsString(), adaptiveLineShader(AdaptiveLines.medium));
-          expect((width,height), (45,37));
-          return _image(width,height,offset:7);
-        },
+        bundledAnime4kDirectory: () async =>
+            throw StateError('loaded upstream CNN for standalone'),
+        anime4kMetalRenderer:
+            (input, output, paths, hash, width, height) async {
+              calls++;
+              expect(paths.length, 1);
+              expect(
+                await File(paths.single).readAsString(),
+                adaptiveLineShader(AdaptiveLines.medium),
+              );
+              expect((width, height), (null, null));
+              await File(output).writeAsBytes(_image(45, 37, offset: 7));
+              return true;
+            },
+        mpvRenderer:
+            ({
+              required libraryPath,
+              required inputPath,
+              required shaderChain,
+              required width,
+              required height,
+              required requiredPasses,
+            }) async {
+              calls++;
+              expect(requiredPasses, {adaptiveLinePassName});
+              expect(
+                await File(shaderChain).readAsString(),
+                adaptiveLineShader(AdaptiveLines.medium),
+              );
+              expect((width, height), (45, 37));
+              return _image(width, height, offset: 7);
+            },
       );
-      final result = await r.render(UpscalingPreviewRequest(
-        engine: UpscalingEngine.off, sourceImageBytes: source, adaptiveLines: AdaptiveLines.medium,
-      ));
+      final result = await r.render(
+        UpscalingPreviewRequest(
+          engine: UpscalingEngine.off,
+          sourceImageBytes: source,
+          adaptiveLines: AdaptiveLines.medium,
+        ),
+      );
       expect(result.unavailableReason, isNull);
-      expect((result.width,result.height), (45,37));
-      expect(bundle.reads, isEmpty);
+      expect((result.width, result.height), (45, 37));
       expect(calls, 1);
     }
   }, skip: !Platform.isLinux);
@@ -103,7 +115,7 @@ void main() {
       );
       final malformed = await renderer.render(
         UpscalingPreviewRequest(
-          engine: UpscalingEngine.hybrid,
+          engine: UpscalingEngine.anime4k,
           sourceImageBytes: Uint8List.fromList([0, 1, 2, 3]),
         ),
       );
@@ -119,7 +131,7 @@ void main() {
             mpvLibrary: () => throw StateError('unavailable'),
           ).render(
             UpscalingPreviewRequest(
-              engine: UpscalingEngine.hybrid,
+              engine: UpscalingEngine.anime4k,
               sourceImageBytes: _image(32, 24),
             ),
           );
@@ -141,175 +153,24 @@ void main() {
     skip: !Platform.isLinux,
   );
 
-  test('native-size Hybrid fits the held frame without resizing its aspect or reading NVL', () async {
-    late String input;
-    final renderer = DefaultUpscalingPreviewRenderer(
-      hybridAssets: HybridShaderAssets(cache: () async => models),
-      tempRoot: scratch,
-      mpvLibrary: () => 'fake-mpv',
-      mpvRenderer:
-          ({
-            required libraryPath,
-            required inputPath,
-            required shaderChain,
-            required width,
-            required height,
-            required requiredPasses,
-          }) async {
-            input = inputPath;
-            expect(libraryPath, 'fake-mpv');
-            expect((width, height), (256, 128));
-            final bytes = await File(inputPath).readAsBytes();
-            const header =
-                'YUV4MPEG2 W256 H128 F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n';
-            expect(ascii.decode(bytes.sublist(0, header.length)), header);
-            const frameLength = 6 + 256 * 128 * 3;
-            expect(bytes.length, header.length + 5 * frameLength);
-            final first = bytes.sublist(
-              header.length,
-              header.length + frameLength,
-            );
-            expect(ascii.decode(first.sublist(0, 6)), 'FRAME\n');
-            // Warm-up never changes the chosen still.
-            for (var n = 1; n < 5; n++) {
-              final start = header.length + n * frameLength;
-              expect(bytes.sublist(start, start + frameLength), first);
-            }
-            final source = await File(shaderChain).readAsString();
-            expect(requiredPasses, {
-              for (var i = 1; i <= 4; i++) 'AWHybrid-RestoreS-$i-Only',
-            });
-            expect(source, contains('AWHybrid-RestoreS-4-Only'));
-            expect(source, isNot(contains('//!COMPUTE')));
-            return _image(width, height, offset: 7);
-          },
-    );
-    final result = await renderer.render(
-      UpscalingPreviewRequest(
-        engine: UpscalingEngine.hybrid,
-        sourceImageBytes: _image(640, 320),
-        nativeSize: true,
-        cunnyPreset: CunnyPreset.performance,
-      ),
-    );
-    expect(result.unavailableReason, isNull);
-    expect((result.width, result.height), (256, 128));
-    expect(await File(input).exists(), isFalse);
-    expect(scratch.listSync(), isEmpty);
-  }, skip: !Platform.isLinux);
-
-  test('Hybrid 1× never reads NVL; 2× proves Restore then the chosen NVL on the same input', () async {
-    final bundle = _AssetProbe();
-    final hybrid = HybridShaderAssets(
-      bundle: bundle,
-      cache: () async => models,
-    );
-    final original = _image(45, 37);
-    final calls =
-        <({int width, int height, String glsl, Set<String> passes})>[];
-    final renderer = DefaultUpscalingPreviewRenderer(
-      tempRoot: scratch,
-      hybridAssets: hybrid,
-      mpvLibrary: () => 'fake-mpv',
-      mpvRenderer:
-          ({
-            required libraryPath,
-            required inputPath,
-            required shaderChain,
-            required width,
-            required height,
-            required requiredPasses,
-          }) async {
-            calls.add((
-              width: width,
-              height: height,
-              glsl: await File(shaderChain).readAsString(),
-              passes: requiredPasses,
-            ));
-            return _image(width, height, offset: 7);
-          },
-    );
-    Future<UpscalingPreviewResult> run(bool native, CunnyPreset preset) =>
-        renderer.render(
-          UpscalingPreviewRequest(
-            engine: UpscalingEngine.hybrid,
-            nativeSize: native,
-            cunnyPreset: preset,
-            sourceImageBytes: original,
-          ),
-        );
-    final source = await run(true, CunnyPreset.ultraQuality);
-    expect(source.unavailableReason, isNull);
-    expect(bundle.reads, [hybridRestoreAsset]); // Not even an NVL manifest.
-    final first = calls.single;
-    expect((first.width, first.height), (45, 37));
-    expect(first.passes, {
-      for (final i in [1, 2, 3, 4]) 'AWHybrid-RestoreS-$i-Only',
-    });
-    expect(first.glsl, isNot(contains('//!COMPUTE')));
-    expect(source.originalPng, original);
-    for (final (tier, stem) in [
-      (CunnyPreset.performance, 'faster'),
-      (CunnyPreset.ultraQuality, '4x16'),
-    ]) {
-      bundle.reads.clear();
-      final scaled = await run(false, tier);
-      expect(scaled.unavailableReason, isNull);
-      final expectedNvl = 'CuNNy-$stem-NVL';
-      expect(bundle.reads.where((e) => e.contains('/float/')), hasLength(1));
-      expect(
-        bundle.reads.singleWhere((e) => e.contains('/float/')),
-        contains('$stem-NVL.glsl'),
-      );
-      final last = calls.last;
-      expect((last.width, last.height), (90, 74));
-      expect(
-        last.passes,
-        containsAll([for (var i = 1; i <= 4; i++) 'AWHybrid-RestoreS-$i']),
-      );
-      expect(
-        last.passes.where((e) => e.startsWith(expectedNvl)),
-        hasLength(tier == CunnyPreset.performance ? 4 : 6),
-      );
-      expect(
-        last.glsl.indexOf('//!DESC AWHybrid-RestoreS-4'),
-        lessThan(last.glsl.indexOf('//!DESC $expectedNvl')),
-      );
-      expect(last.glsl, isNot(contains('//!HOOK LUMA')));
-      if (tier == CunnyPreset.performance) {
-        expect(last.glsl, contains('vec3(0.299, 0.587, 0.114)'));
-      }
-    }
-    bundle.denyNvl = true;
-    final failed = await run(false, CunnyPreset.performance);
-    expect(failed.unavailableReason, UpscalingPreviewUnavailable.failed);
-    expect(failed.enhancedPng, isNull);
-    expect(
-      calls,
-      hasLength(3),
-    ); // No restore-only picture mislabeled as Hybrid 2×.
-    expect(scratch.listSync(), isEmpty);
-  }, skip: !Platform.isLinux);
-
-  test('Apple still bridge keeps Restore at 1× and uses the installed Anime4K chain at 2×', () async {
+  test('Apple still bridge uses the native-size adaptive pass or the installed Anime4K chain at 2×', () async {
     // Exercise the real request preparation, path selection and PNG validation
     // with an injected final FFI call; this is not physical Metal validation.
     final input = _image(45, 37);
     final calls = <({List<String> files, String hash, int? w, int? h})>[];
-    final bundle = _AssetProbe();
     final installed = await makeAnime4kShaders('custom-apple');
     const names = [
       'Anime4K_Clamp_Highlights.glsl',
       'Anime4K_Restore_CNN_M.glsl',
     ];
+    final paths = [
+      p.join(installed, names.first),
+      p.join(root.path, 'guarded', names.last),
+    ];
     var bundledLookups = 0;
     final renderer = DefaultUpscalingPreviewRenderer(
       tempRoot: scratch,
       useAppleMetal: true,
-      hybridAssets: HybridShaderAssets(
-        bundle: bundle,
-        cache: () async => models,
-      ),
       bundledAnime4kDirectory: () async {
         bundledLookups++;
         throw StateError(
@@ -320,6 +181,13 @@ void main() {
           (inputPath, outputPath, paths, hash, width, height) async {
             final decoded = img.decodePng(await File(inputPath).readAsBytes())!;
             expect((decoded.width, decoded.height), (45, 37));
+            if (width == null && height == null) {
+              expect(paths, hasLength(1));
+              expect(
+                await File(paths.single).readAsString(),
+                adaptiveLineShader(AdaptiveLines.medium),
+              );
+            }
             calls.add((files: paths, hash: hash, w: width, h: height));
             await File(outputPath).writeAsBytes(
               _image(
@@ -333,42 +201,42 @@ void main() {
     );
     final restored = await renderer.render(
       UpscalingPreviewRequest(
-        engine: UpscalingEngine.hybrid,
+        engine: UpscalingEngine.off,
         sourceImageBytes: input,
+        adaptiveLines: AdaptiveLines.medium,
         nativeSize: true,
       ),
     );
     expect(restored.unavailableReason, isNull);
     expect((restored.width, restored.height), (45, 37));
-    expect(bundle.reads, [hybridRestoreAsset]);
-    expect(calls.single.files.map(p.basename), [
-      p.basename(hybridRestoreAsset),
-    ]);
-    expect(calls.single.hash, hybridRestoreShaderSha256);
     expect((calls.single.w, calls.single.h), (null, null));
     final scaled = await renderer.render(
       UpscalingPreviewRequest(
         engine: UpscalingEngine.anime4k,
         sourceImageBytes: input,
         anime4kShaderDirectory: installed,
-        installedAnime4kPipeline: const Anime4kPipeline(
+        installedAnime4kPipeline: Anime4kPipeline(
           value: 'fixture-installed',
           files: names,
           missing: [],
           pipelineHash: 'fixture-digest',
+          sourcePaths: paths,
         ),
       ),
     );
     expect(scaled.unavailableReason, isNull);
     expect((scaled.width, scaled.height), (90, 74));
-    expect(calls.last.files, [
-      for (final name in names) p.join(installed, name),
-    ]);
+    // A cached derivative keeps the original filename for presentation. The
+    // Apple preview must send its actual path, not recreate it from that name.
+    expect(calls.last.files, paths);
     expect(calls.last.hash, 'fixture-digest');
     expect((calls.last.w, calls.last.h), (90, 74));
     expect(calls, hasLength(2));
     expect(bundledLookups, 0);
-    expect(scratch.listSync(), isEmpty);
+    expect(
+      scratch.listSync().map((entry) => p.basename(entry.path)),
+      ['aw_adaptive_lines'],
+    );
   });
 
   test('matches the original extent and rejects black, wrong-sized and fake output', () async {
@@ -376,7 +244,9 @@ void main() {
     final shaderDirectory = await makeAnime4kShaders('bundled');
     final input = _image(640, 360);
     final control = previewLanczos3(
-      previewLanczos3(img.decodePng(input)!, 256, 144), 512, 288,
+      previewLanczos3(img.decodePng(input)!, 256, 144),
+      512,
+      288,
     );
     final outputs = <Uint8List>[
       img.encodePng(control), // Same decoded pixels, different PNG encoding.
@@ -581,30 +451,55 @@ void main() {
   );
 
   // On Mesa, MESA_SHADER_CACHE_DISABLE=true also exercises cold compilation.
-  // The highest NVL tier can finish its first draw after the polling deadline;
-  // the preview must still complete the already-proven held-frame readback.
   final realMpv = Platform.environment['ANIMEWITCHER_TEST_PREVIEW_MPV'];
-  test('real EGL readback: standalone, classic and both Hybrid layouts admit a real adaptive pass', () async {
-    final asset = await rootBundle.load('assets/images/anime4k_sample.jpg');
-    final bytes = asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes);
-    final archive = await rootBundle.load('assets/anime4k-preview/Anime4K_v4.0.zip');
-    final pack = await Anime4kDownloader.installVerifiedArchive(
-      archive.buffer.asUint8List(archive.offsetInBytes,archive.lengthInBytes),
-      target:Directory(p.join(root.path,'shader-pack')),
-    );
-    final renderer = DefaultUpscalingPreviewRenderer(
-      tempRoot: scratch, hybridAssets: HybridShaderAssets(cache: () async => models),
-      mpvLibrary: () => realMpv!, bundledAnime4kDirectory: () async => pack.directory,
-    );
-    for (final (engine,native) in [(UpscalingEngine.off,true),(UpscalingEngine.anime4k,false),
-      (UpscalingEngine.hybrid,true),(UpscalingEngine.hybrid,false)]) {
-      final result = await renderer.render(UpscalingPreviewRequest(
-        engine:engine, sourceImageBytes:bytes, nativeSize:native, anime4kMode:Anime4kMode.a,
-        anime4kQuality:Anime4kQuality.s, adaptiveLines:AdaptiveLines.veryStrong));
-      expect(result.unavailableReason, isNull, reason:'$engine native=$native');
-      expect(result.originalPng,isNot(equals(result.enhancedPng)));
-    }
-  }, skip: realMpv == null || !Platform.isLinux, timeout: const Timeout(Duration(minutes:2)));
+  test(
+    'real EGL readback: standalone and Anime4K admit a real adaptive pass',
+    () async {
+      final asset = await rootBundle.load('assets/images/anime4k_sample.jpg');
+      final bytes = asset.buffer.asUint8List(
+        asset.offsetInBytes,
+        asset.lengthInBytes,
+      );
+      final archive = await rootBundle.load(
+        'assets/anime4k-preview/Anime4K_v4.0.zip',
+      );
+      final pack = await Anime4kDownloader.installVerifiedArchive(
+        archive.buffer.asUint8List(
+          archive.offsetInBytes,
+          archive.lengthInBytes,
+        ),
+        target: Directory(p.join(root.path, 'shader-pack')),
+      );
+      final renderer = DefaultUpscalingPreviewRenderer(
+        tempRoot: scratch,
+        mpvLibrary: () => realMpv!,
+        bundledAnime4kDirectory: () async => pack.directory,
+      );
+      for (final (engine, native) in [
+        (UpscalingEngine.off, true),
+        (UpscalingEngine.anime4k, false),
+      ]) {
+        final result = await renderer.render(
+          UpscalingPreviewRequest(
+            engine: engine,
+            sourceImageBytes: bytes,
+            nativeSize: native,
+            anime4kMode: Anime4kMode.a,
+            anime4kQuality: Anime4kQuality.s,
+            adaptiveLines: AdaptiveLines.veryStrong,
+          ),
+        );
+        expect(
+          result.unavailableReason,
+          isNull,
+          reason: '$engine native=$native',
+        );
+        expect(result.originalPng, isNot(equals(result.enhancedPng)));
+      }
+    },
+    skip: realMpv == null || !Platform.isLinux,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   test('private Y4M preview round trips BT.601 full-range color without a guessed matrix', () async {
     const colors = [
@@ -626,7 +521,6 @@ void main() {
     Uint8List? measured;
     final renderer = DefaultUpscalingPreviewRenderer(
       tempRoot: scratch,
-      hybridAssets: HybridShaderAssets(cache: () async => models),
       mpvLibrary: () => realMpv!,
       mpvRenderer:
           ({
@@ -650,7 +544,8 @@ void main() {
     );
     await renderer.render(
       UpscalingPreviewRequest(
-        engine: UpscalingEngine.hybrid,
+        engine: UpscalingEngine.off,
+        adaptiveLines: AdaptiveLines.light,
         nativeSize: true,
         sourceImageBytes: img.encodePng(source),
       ),
@@ -673,7 +568,7 @@ void main() {
     }
   }, skip: realMpv == null || !Platform.isLinux);
   test(
-    'real EGL readback: Anime4K, 1× Restore, and all five Hybrid 2× tiers',
+    'real EGL readback: Anime4K preserves the bundled preview orientation',
     () async {
       final asset = await rootBundle.load('assets/images/anime4k_sample.jpg');
       final input = asset.buffer.asUint8List(
@@ -690,35 +585,20 @@ void main() {
       final renderer = DefaultUpscalingPreviewRenderer(
         tempRoot: scratch,
         mpvLibrary: () => realMpv!,
-        hybridAssets: HybridShaderAssets(cache: () async => models),
         bundledAnime4kDirectory: () async => anime.directory,
       );
-      final cases = [
-        (UpscalingEngine.anime4k, false, CunnyPreset.hybridDefault),
-        (UpscalingEngine.hybrid, true, CunnyPreset.hybridDefault),
-        for (final preset in CunnyPreset.values)
-          (UpscalingEngine.hybrid, false, preset),
-      ];
-      final hashes = <int>{};
-      for (final (engine, native, preset) in cases) {
+      for (final quality in [Anime4kQuality.s, Anime4kQuality.m]) {
         final result = await renderer.render(
           UpscalingPreviewRequest(
-            engine: engine,
+            engine: UpscalingEngine.anime4k,
             sourceImageBytes: input,
             anime4kMode: Anime4kMode.a,
-            anime4kQuality: Anime4kQuality.s,
-            cunnyPreset: preset,
-            nativeSize: native,
+            anime4kQuality: quality,
           ),
         );
-        expect(
-          result.unavailableReason,
-          isNull,
-          reason: '$engine preset=$preset native=$native',
-        );
-        final side = native ? 256 : 512;
+        expect(result.unavailableReason, isNull, reason: 'quality=$quality');
+        const side = 512;
         expect((result.width, result.height), (side, side));
-        expect(hashes.add(Object.hashAll(result.enhancedPng!)), isTrue);
         final original = img.decodePng(result.originalPng!)!;
         final source = img.copyResize(
           img.decodeJpg(input)!,
@@ -745,7 +625,7 @@ void main() {
           expect(
             distance(preview, false),
             lessThan(distance(preview, true) / 2),
-            reason: '$engine native=$native: sample top row must remain top',
+            reason: 'quality=$quality: sample top row must remain top',
           );
         }
 
@@ -767,17 +647,4 @@ Uint8List _image(int width, int height, {int offset = 0}) {
     );
   }
   return img.encodePng(image, level: 2);
-}
-
-// Record production asset reads without replacing the shader bytes.
-final class _AssetProbe extends CachingAssetBundle {
-  final reads = <String>[];
-  bool denyNvl = false;
-
-  @override
-  Future<ByteData> load(String key) async {
-    reads.add(key);
-    if (denyNvl && key.contains('/nvl/')) throw StateError('missing NVL');
-    return rootBundle.load(key);
-  }
 }

@@ -40,9 +40,9 @@ import '../player_pip.dart';
 import '../player_chrome_actions.dart';
 import '../player_gesture_handler.dart';
 import 'player_metadata_scrim.dart';
+import '../../data/adaptive_line_source.dart';
 import '../../data/anime4k.dart';
-import '../../../settings/presentation/widgets/upscaling_dialog.dart';
-import '../../data/upscaling_preferences.dart';
+import 'anime4k_player_sheet.dart';
 
 class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
   final Player player;
@@ -171,23 +171,17 @@ class AnimeWitcherPlayerControlsState
     String? caption,
     VoidCallback onBack,
     bool isTv,
-    String? upscalingTooltip,
     PlayerTopBar child,
   })? _topBar;
 
-  PlayerTopBar _topBarFor(
-    String title,
-    String? caption, {
-    String? upscalingTooltip,
-  }) {
+  PlayerTopBar _topBarFor(String title, String? caption) {
     final onBack = widget.onBackPointer ?? _popFromTopBar;
     final previous = _topBar;
     if (previous != null &&
         previous.title == title &&
         previous.caption == caption &&
         previous.onBack == onBack &&
-        previous.isTv == _isTv &&
-        previous.upscalingTooltip == upscalingTooltip) {
+        previous.isTv == _isTv) {
       return previous.child;
     }
     final child = PlayerTopBar(
@@ -196,22 +190,12 @@ class AnimeWitcherPlayerControlsState
       onBack: onBack,
       isTv: _isTv,
       backFocusNode: _backFocusNode,
-      trailing: upscalingTooltip == null
-          ? null
-          : PlayerIconButton(
-              key: const ValueKey<String>('playerUpscalingButton'),
-              icon: LucideIcons200.sparkles,
-              tooltip: upscalingTooltip,
-              onPressed: _showUpscalingSettings,
-              isTv: true,
-            ),
     );
     _topBar = (
       title: title,
       caption: caption,
       onBack: onBack,
       isTv: _isTv,
-      upscalingTooltip: upscalingTooltip,
       child: child,
     );
     return child;
@@ -250,9 +234,9 @@ class AnimeWitcherPlayerControlsState
 
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
-  bool _upscalingDialogOpen = false;
-  Future<void>? _inlineUpscalingWrite;
-  int _inlineUpscalingVersion = 0;
+  bool _anime4kSheetOpen = false;
+  Future<void>? _anime4kModeWrite;
+  int _anime4kModeVersion = 0;
 
   static const List<BoxFit> _resizeModes = <BoxFit>[
     BoxFit.contain,
@@ -936,9 +920,8 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _startHideTimer() {
-    // Hidden chrome and an active episode panel/modal do not own an idle
-    // deadline. On TV, hiding here would also pull focus out of the modal.
-    if (!_isVisible || _panelOpen || _upscalingDialogOpen) {
+    // Hidden chrome and an active episode panel do not own an idle deadline.
+    if (!_isVisible || _panelOpen || _anime4kSheetOpen) {
       _hideDeadline.cancel();
       return;
     }
@@ -1188,40 +1171,26 @@ class AnimeWitcherPlayerControlsState
     final playerSettings = ref.watch(
       playerSettingsProvider.select((snapshot) {
         final settings = snapshot.asData?.value ?? const PlayerSettings();
-        final inlineEngine = settings.lastUpscalingEngine;
         return (
-          upscalingEngine: settings.upscalingEngine,
-          inlineEngine: inlineEngine,
+          anime4kEnabled: settings.anime4kEnabled,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
-          cunnyPreset: inlineEngine == UpscalingEngine.hybrid
-              ? settings.cunnyNvlPreset
-              : null,
+          adaptiveLines: settings.adaptiveLines,
           showResize: settings.showResize,
           showPlaybackSpeed: settings.showPlaybackSpeed,
         );
       }),
     );
-    final showUpscaling =
-        playerSettings.showAnime4kButton && _nativeUpscalingPreferences;
+    final showEnhancement =
+        playerSettings.showAnime4kButton && _anime4kSupported();
     return PlayerSettingsPanel(
-      upscalingLabel: playerSettings.upscalingEngine.label(l10n),
-      onOpenUpscaling: showUpscaling ? _showUpscalingSettings : null,
-      showAnime4k:
-          showUpscaling &&
-          playerSettings.inlineEngine == UpscalingEngine.anime4k &&
-          _anime4kSupported(),
-      cunnyPreset: showUpscaling ? playerSettings.cunnyPreset : null,
-      cunnyEnabled: playerSettings.upscalingEngine == UpscalingEngine.hybrid,
-      onCunnyPreset: (preset) =>
-          _selectInlineUpscaling(UpscalingEngine.hybrid, preset: preset),
-      anime4kMode: playerSettings.upscalingEngine == UpscalingEngine.anime4k
+      showAnime4k: showEnhancement,
+      anime4kMode: playerSettings.anime4kEnabled
           ? playerSettings.anime4kMode
           : Anime4kMode.off,
-      onAnime4kMode: (mode) => _selectInlineUpscaling(
-        UpscalingEngine.anime4k,
-        anime4kMode: mode == Anime4kMode.off ? null : mode,
-      ),
+      onAnime4kMode: _selectAnime4kMode,
+      adaptiveLines: showEnhancement ? playerSettings.adaptiveLines : null,
+      onAdaptiveLines: _selectAdaptiveLines,
       showResize: playerSettings.showResize,
       resizeIndex: _resizeMode,
       resizeLabels: [l10n.fit, l10n.zoom, l10n.stretch],
@@ -1237,52 +1206,70 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
-  Future<void> _selectInlineUpscaling(
-    UpscalingEngine engine, {
-    Anime4kMode? anime4kMode,
-    CunnyPreset? preset,
-  }) async {
-    if (_upscalingDialogOpen) return;
-    final version = ++_inlineUpscalingVersion;
-    final previous = _inlineUpscalingWrite;
-    bool current() => mounted && version == _inlineUpscalingVersion;
+  Future<void> _selectAnime4kMode(Anime4kMode mode) async {
+    final version = ++_anime4kModeVersion;
+    final previous = _anime4kModeWrite;
+    bool current() => mounted && version == _anime4kModeVersion;
 
     Future<void> save() async {
       if (previous != null) await previous;
       if (!current()) return;
+      final settings = ref.read(playerSettingsProvider).asData?.value;
+      if (settings == null) return;
+      final notifier = ref.read(playerSettingsProvider.notifier);
       try {
-        final settings = ref.read(playerSettingsProvider).asData?.value;
-        if (settings == null) return;
-        final notifier = ref.read(playerSettingsProvider.notifier);
-        if (anime4kMode == null && preset == null) {
-          if (settings.upscalingEngine == engine) {
-            await notifier.setUpscalingEngine(UpscalingEngine.off);
-          }
+        if (mode == Anime4kMode.off) {
+          if (settings.anime4kEnabled) await notifier.setAnime4kEnabled(false);
           return;
         }
-        if (anime4kMode != null && anime4kMode != settings.anime4kMode) {
-          await notifier.setAnime4kMode(anime4kMode);
-        }
-        if (preset != null && preset != settings.cunnyNvlPreset) {
-          await notifier.setCunnyNvlPreset(preset);
-        }
-        // A later tap may have selected Off or another tier while storage
-        // was saving. Never start the obsolete pipeline in that case.
-        if (current() && settings.upscalingEngine != engine) {
-          await notifier.setUpscalingEngine(engine);
+        if (settings.anime4kMode != mode) await notifier.setAnime4kMode(mode);
+        if (current() && !settings.anime4kEnabled) {
+          await notifier.setAnime4kEnabled(true);
         }
       } catch (_) {
-        if (!current()) return;
-        final strings = AppLocalizations.of(context)!;
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(SnackBar(content: Text(strings.upscalingSaveFailed)));
+        if (current()) _showEnhancementSaveError();
       }
     }
 
-    final pending = _inlineUpscalingWrite = save();
+    final pending = _anime4kModeWrite = save();
     await pending;
-    if (identical(_inlineUpscalingWrite, pending)) _inlineUpscalingWrite = null;
+    if (identical(_anime4kModeWrite, pending)) _anime4kModeWrite = null;
+  }
+
+  Future<void> _selectAdaptiveLines(AdaptiveLines value) async {
+    try {
+      await ref.read(playerSettingsProvider.notifier).setAdaptiveLines(value);
+    } catch (_) {
+      if (mounted) _showEnhancementSaveError();
+    }
+  }
+
+  void _showEnhancementSaveError() {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(appText(
+        context,
+        english: 'Could not save your selection.',
+        arabic: 'تعذّر حفظ اختيارك.',
+      ))),
+    );
+  }
+
+  Future<void> _showAnime4kSheet(Anime4kMode mode, AdaptiveLines lines) async {
+    if (_anime4kSheetOpen) return;
+    _anime4kSheetOpen = true;
+    _cancelHideTimer();
+    try {
+      await Anime4kPlayerSheet.show(
+        context: context,
+        currentMode: mode,
+        onModeSelected: _selectAnime4kMode,
+        lineStrength: lines,
+        onLineStrengthSelected: _selectAdaptiveLines,
+      );
+    } finally {
+      _anime4kSheetOpen = false;
+      if (mounted) _startHideTimer();
+    }
   }
 
   /// A desktop button with its keyboard key under it.
@@ -1463,35 +1450,13 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
-  Future<void> _showUpscalingSettings() async {
-    if (_upscalingDialogOpen) return;
-    _upscalingDialogOpen = true;
-    _cancelHideTimer();
-    try {
-      if (_inlineUpscalingWrite case final pending?) await pending;
-      if (!mounted) return;
-      await showUpscalingSettings(
-        context,
-        playbackStatus: ref
-            .read(playerControllerProvider.notifier)
-            .cunnyPlaybackStatus,
-        onAnime4kShadersReplaced: () =>
-            ref.read(playerControllerProvider.notifier).applyAnime4kShaders(),
-      );
-    } finally {
-      _upscalingDialogOpen = false;
-      if (mounted) _startHideTimer();
-    }
-  }
-
-  // Preferences can be changed even on an unsupported/adaptive video.
-  // Only the runtime can decide whether this renderer actually upsamples.
-  bool get _nativeUpscalingPreferences =>
-      Platform.isMacOS || Platform.isWindows || Platform.isLinux ||
-      Platform.isAndroid || Platform.isIOS;
-
   bool _anime4kSupported() => anime4kAvailableOn(
-    isNativePlatform: _nativeUpscalingPreferences,
+    isNativePlatform:
+        Platform.isMacOS ||
+        Platform.isWindows ||
+        Platform.isLinux ||
+        Platform.isAndroid ||
+        Platform.isIOS,
     usingAdaptiveBackend: ref.watch(
       playerControllerProvider.select((s) => s.useExoPlayer),
     ),
@@ -2120,7 +2085,11 @@ class AnimeWitcherPlayerControlsState
           showEpisodes: settings.showEpisodes,
           showResize: settings.showResize,
           showFullscreen: settings.showFullscreen,
+          anime4kEnabled: settings.anime4kEnabled,
           showAnime4kButton: settings.showAnime4kButton,
+          anime4kMode: settings.anime4kMode,
+          anime4kQuality: settings.anime4kQuality,
+          adaptiveLines: settings.adaptiveLines,
         );
       }),
     );
@@ -2154,7 +2123,7 @@ class AnimeWitcherPlayerControlsState
     // gets just a speaker+slider volume control here â its seek trio is
     // centered separately below (mouse-only interaction, so desktop only).
     final leading = <Widget>[
-      if (isDesktop)
+      if (isDesktop && !_isTv)
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2248,7 +2217,7 @@ class AnimeWitcherPlayerControlsState
     // Desktop-only: the seek trio centered under the video, independent of
     // the volume control's width on the left and the action icons on the
     // right (see PlayerBottomBar's `center`).
-    final center = !isDesktop
+    final center = !isDesktop || _isTv
         ? null
         : Row(
             mainAxisSize: MainAxisSize.min,
@@ -2314,23 +2283,22 @@ class AnimeWitcherPlayerControlsState
       hasEpisodePicker: hasEpisodePicker,
       showResize: playerSettings.showResize,
       isDesktop: isDesktop && playerSettings.showFullscreen,
-      // Off is a selectable engine. Do not hide its picker with the effect.
+      // The button follows the feature, not the mode. Choosing "off"
+      // from its own list must not retire the control that chose it.
       anime4kOn: playerSettings.showAnime4kButton,
-      anime4kSupported: _nativeUpscalingPreferences,
+      anime4kSupported: anime4kAvailableOn(
+        isNativePlatform: isDesktop || Platform.isAndroid || Platform.isIOS,
+        usingAdaptiveBackend: ref.watch(
+          playerControllerProvider.select((s) => s.useExoPlayer),
+        ),
+      ),
     );
-    // The title already flexes around the TV's Back button: reserve space
-    // there instead of adding to the fixed-width transport row (which also
-    // serves compact remote layouts). Touch/desktop use the picture panel.
-    final tvUpscalingTooltip =
-        _isTv && chromeActions.contains(PlayerChromeAction.anime4k)
-        ? l10n.videoUpscaling
-        : null;
 
     // The compact row below serves touch and desktop. Build this full
     // right-side action list only when the TV row actually needs it.
     late final actions = <Widget>[
       for (final action in chromeActions)
-        ?switch (action) {
+        switch (action) {
           PlayerChromeAction.playbackSpeed => PlayerIconButton(
             icon: LucideIcons200.gauge,
             tooltip:
@@ -2366,7 +2334,20 @@ class AnimeWitcherPlayerControlsState
             onPressed: openEpisodesPanel,
             isTv: _isTv,
           ),
-          PlayerChromeAction.anime4k => null, // Already in the TV header.
+          PlayerChromeAction.anime4k => PlayerIconButton(
+            key: const ValueKey<String>('playerAnime4kButton'),
+            icon: LucideIcons200.sparkles,
+            tooltip:
+                'Anime4K · ${playerSettings.anime4kEnabled ? playerSettings.anime4kMode.label : l10n.off} '
+                '(${playerSettings.anime4kQuality.suffix})',
+            onPressed: () => _showAnime4kSheet(
+              playerSettings.anime4kEnabled
+                  ? playerSettings.anime4kMode
+                  : Anime4kMode.off,
+              playerSettings.adaptiveLines,
+            ),
+            isTv: _isTv,
+          ),
           PlayerChromeAction.resize => PlayerIconButton(
             // A divided rectangle, which is what an aspect ratio is. The
             // overlapping squares this replaces read as two of something at
@@ -2406,13 +2387,7 @@ class AnimeWitcherPlayerControlsState
             duration: _animDuration,
             child: Column(
               children: [
-                _absorbGestures(
-                  _topBarFor(
-                    title,
-                    episodeLabel,
-                    upscalingTooltip: tvUpscalingTooltip,
-                  ),
-                ),
+                _absorbGestures(_topBarFor(title, episodeLabel)),
                 // Center zone stays empty: the touch play/pause is rendered as
                 // a screen-centered overlay in the root Stack (build()) so it
                 // lines up with the OSD / seek animations, instead of being

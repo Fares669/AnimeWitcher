@@ -10,13 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
 
-const _directory = 'assets/cunny/licenses/';
-const _names = [
-  'NOTICE.txt',
-  'Anime4K-Restore-MIT.txt',
-  'COPYING.LESSER',
-  'COPYING',
-];
+const _notice = 'assets/anime4k-preview/Anime4K-LICENSE.txt';
 
 class _ObservedBundle extends CachingAssetBundle {
   final reads = <String>[];
@@ -27,7 +21,7 @@ class _ObservedBundle extends CachingAssetBundle {
 
   @override
   Future<String> loadString(String key, {bool cache = true}) {
-    if (key.startsWith(_directory)) {
+    if (key == _notice) {
       reads.add(key);
       if (rejectNotices) return Future.error(StateError('asset unavailable'));
     }
@@ -37,18 +31,14 @@ class _ObservedBundle extends CachingAssetBundle {
 
 void main() {
   testWidgets(
-    'About opens all four bundled notices on demand and handles unreadable assets',
+    'About opens the Anime4K MIT notice on demand and handles unreadable assets',
     (tester) async {
       final bundle = _ObservedBundle();
-      final paths = [for (final name in _names) '$_directory$name'];
       final expected = await tester.runAsync(
-        () async =>
-            (await Future.wait(paths.map(rootBundle.loadString))).join('\n\n'),
+        () => rootBundle.loadString(_notice),
       );
-      expect(expected, contains('LGPL-3.0-or-later'));
       expect(expected, contains('Copyright (c) 2019-2021 bloc97'));
-      expect(expected, contains('GNU LESSER GENERAL PUBLIC LICENSE'));
-      expect(expected, contains('GNU GENERAL PUBLIC LICENSE'));
+      expect(expected, isNot(contains('GNU LESSER GENERAL PUBLIC LICENSE')));
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
@@ -95,7 +85,7 @@ void main() {
       await tester.tap(tile);
       await tester.pumpAndSettle();
       expect(dialog, findsOneWidget);
-      expect(bundle.reads, orderedEquals(paths));
+      expect(bundle.reads, orderedEquals([_notice]));
       final text = find.descendant(
         of: dialog,
         matching: find.byType(SelectableText),

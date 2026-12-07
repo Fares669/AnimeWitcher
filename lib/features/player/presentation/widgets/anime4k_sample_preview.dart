@@ -20,15 +20,12 @@ typedef _Selection = ({
   Anime4kQuality quality,
   String directory,
   int shaderRevision,
-  CunnyPreset preset,
   bool nativeSize,
   AdaptiveLines lines,
 });
 
-/// The original Anime4K sample and swipe divider, shared by both engines.
-/// All controls belong to the enclosing settings panel. This widget only
-/// renders its current selection; it never creates or updates a playback
-/// controller and is not mounted until the preview is opened.
+/// Original Anime4K sample and swipe divider. It renders a single still
+/// using the selected shader configuration without creating a live player.
 class Anime4kSamplePreview extends StatefulWidget {
   const Anime4kSamplePreview({
     super.key,
@@ -37,8 +34,6 @@ class Anime4kSamplePreview extends StatefulWidget {
     required this.quality,
     required this.shaderDirectory,
     this.shaderRevision = 0,
-    this.nvlPreset = CunnyPreset.hybridDefault,
-    this.nativeSize = false,
     this.adaptiveLines = AdaptiveLines.off,
     required this.titleColor,
     required this.bodyColor,
@@ -51,8 +46,6 @@ class Anime4kSamplePreview extends StatefulWidget {
   final Anime4kQuality quality;
   final String shaderDirectory;
   final int shaderRevision;
-  final CunnyPreset nvlPreset;
-  final bool nativeSize;
   final AdaptiveLines adaptiveLines;
   final Color titleColor;
   final Color bodyColor;
@@ -63,17 +56,13 @@ class Anime4kSamplePreview extends StatefulWidget {
 
   _Selection get _selection {
     final anime = engine == UpscalingEngine.anime4k;
-    final hybrid = engine == UpscalingEngine.hybrid;
     return (
       engine: engine,
       mode: anime ? mode : Anime4kMode.off,
       quality: anime ? quality : Anime4kQuality.s,
       directory: anime ? shaderDirectory.trim() : '',
       shaderRevision: anime ? shaderRevision : 0,
-      // Every native-size Hybrid preset runs exactly the same Restore S.
-      preset: hybrid && !nativeSize ? nvlPreset : CunnyPreset.hybridDefault,
-      nativeSize: (hybrid && nativeSize) ||
-          (engine == UpscalingEngine.off && adaptiveLines != AdaptiveLines.off),
+      nativeSize: engine == UpscalingEngine.off,
       lines: adaptiveLines,
     );
   }
@@ -232,7 +221,6 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
           anime4kQuality: s.quality,
           anime4kShaderDirectory: anime ? s.directory : null,
           installedAnime4kPipeline: installed,
-          cunnyPreset: s.preset,
           nativeSize: s.nativeSize,
           adaptiveLines: s.lines,
         ),
@@ -317,7 +305,6 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
     final originalOnly = _state == _SampleState.original;
     final hasDivider = enhanced || originalOnly;
     final original = appText(context, english: 'Original', arabic: 'الأصل');
-    final hybrid = widget.engine == UpscalingEngine.hybrid;
     final caption = switch (_state) {
       _SampleState.loading => appText(
         context,
@@ -348,20 +335,13 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
                 english: 'Could not render the shaders. Showing the original.',
                 arabic: 'تعذّر تطبيق الشيدرات على العينة. المعروض هو الأصل.',
               ),
-      _SampleState.enhanced when hybrid && widget.nativeSize => appText(
-        context,
-        english: 'Drag the divider. At native size only line restoration runs.',
-        arabic: 'اسحب الفاصل. عند الدقة الأصلية تعمل استعادة الخطوط فقط.',
-      ),
       _SampleState.enhanced => appText(
         context,
         english: 'Drag the divider to see the effect on the lines.',
         arabic: 'اسحب الفاصل لترى أثر المعالجة على الخطوط.',
       ),
     };
-    final label = hybrid
-        ? (widget.nativeSize ? 'Restore S' : 'Hybrid')
-        : widget.engine == UpscalingEngine.off
+    final label = widget.engine == UpscalingEngine.off
         ? appText(context, english: 'Line darkening', arabic: 'تدكين الخطوط')
         : 'Anime4K · ${widget.mode.label}';
     final fill =

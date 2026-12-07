@@ -12,6 +12,9 @@ struct LanczosAxisTable {
     let source, target, taps: Int
     let starts: [Int32]
     let weights: [Float]
+    // Both immediately flanking samples fit in Lanczos' widened positive
+    // lobe at 2:1 minification and above, for every subpixel phase.
+    var suppressesPlateauAliasing: Bool { source >= 2 * target }
 
     init(source: Int, target: Int) throws {
         guard (1...32768).contains(source), (1...32768).contains(target) else {
@@ -47,7 +50,8 @@ struct LanczosAxisTable {
 /// One immutable axis shared by every pixel in a column or row.
 struct VideoResizeAxis {
     let starts, weights: MTLBuffer
-    let params: SIMD4<UInt32>  // vertical, taps, source length, opaque export
+    let params: SIMD4<UInt32>  // vertical, taps, source length, flags
+    let suppressesPlateauAliasing: Bool
     let outputWidth, outputHeight: Int
 
     init(_ device: MTLDevice, vertical: Bool, source: Int, width: Int, height: Int) throws {
@@ -60,12 +64,15 @@ struct VideoResizeAxis {
         }
         starts = try upload(table.starts); weights = try upload(table.weights)
         params = SIMD4(vertical ? 1 : 0, UInt32(table.taps), UInt32(source), 0)
+        suppressesPlateauAliasing = table.suppressesPlateauAliasing
         outputWidth = width; outputHeight = height
     }
-    func bind(_ enc: MTLComputeCommandEncoder, opaque: Bool) {
+    func bind(_ enc: MTLComputeCommandEncoder, opaque: Bool, allowPlateauGuard: Bool = false) {
         enc.setBuffer(starts, offset: 0, index: 3)
         enc.setBuffer(weights, offset: 0, index: 4)
-        var p = params; p.w = opaque ? 1 : 0
+        var p = params
+        if opaque { p.w |= 1 }
+        if allowPlateauGuard && suppressesPlateauAliasing { p.w |= 2 }
         enc.setBytes(&p, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 5)
     }
 }
@@ -99,11 +106,10 @@ final class VideoResizePlan {
 
 /// Identity uses an integer-coordinate copy (possibly packing BGRA/alpha),
 /// never a geometric filter. Changed axes use FP32 accumulation and 0.7
-/// soft anti-ringing against the two central taps, as in mpv's separable path.
+/// soft anti-ringing. The usual central-tap clamp stays unchanged except
+/// for a local plateau guard when reducing an axis by at least 2:1.
 final class VideoMetalResizer {
     let copy, axis: MTLComputePipelineState
-    // Also used by the virtual CuNNy2 pixel-shuffle lattice: the same
-    // weights, normalization, ring guard, center mapping and border rules.
     static let math = """
     inline uint2 awTap(uint2 p, int i, uint4 cfg) {
         uint at = uint(clamp(i, 0, int(cfg.z) - 1));
@@ -111,6 +117,32 @@ final class VideoMetalResizer {
     }
     inline float4 awRing(float4 sum, float4 a, float4 b) {
         return mix(sum, clamp(sum, min(a,b), max(a,b)), 0.7f);
+    }
+    struct AWRingTaps { float4 left, a, b, right; };
+    inline bool awPlateauGuard(uint4 cfg) { return (cfg.w & 2u) != 0; }
+    inline bool awOpaque(uint4 cfg) { return (cfg.w & 1u) != 0; }
+    inline void awCaptureRingTap(thread AWRingTaps &edge, uint j, uint middle,
+                                 float4 v, bool protect) {
+        if (j + 1 == middle) edge.a = v;
+        if (j == middle) edge.b = v;
+        if (protect) {
+            if (j + 2 == middle) edge.left = v;
+            if (j == middle + 1) edge.right = v;
+        }
+    }
+    inline float4 awRing(float4 sum, AWRingTaps edge, bool protect) {
+        float4 lo = min(edge.a, edge.b), hi = max(edge.a, edge.b);
+        if (protect) {
+            // A central pair on the crest/trough of a narrow stripe can
+            // incorrectly clamp away the antialiased mean. Require BOTH
+            // neighboring samples to support widening. The soft margin
+            // keeps monotone edges and weak/nonflat features on the old
+            // clamp without an abrupt change at the threshold.
+            float3 margin = max(4.0f * (hi.rgb - lo.rgb), float3(32.0f / 255.0f));
+            lo.rgb -= max(lo.rgb - max(edge.left.rgb, edge.right.rgb) - margin, float3(0.f));
+            hi.rgb += max(min(edge.left.rgb, edge.right.rgb) - hi.rgb - margin, float3(0.f));
+        }
+        return mix(sum, clamp(sum, lo, hi), 0.7f);
     }
     """
     static let source = """
@@ -131,15 +163,16 @@ final class VideoMetalResizer {
         if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;
         uint u = cfg.x != 0 ? g.y : g.x, n = cfg.y;
         int first = starts[u];
-        float4 sum = 0.f, a = 0.f, b = 0.f;
+        float4 sum = 0.f;
+        AWRingTaps edge{};
+        const bool protect = awPlateauGuard(cfg);
         for (uint j = 0; j < n; ++j) {
             float4 v = src.read(awTap(g, first + int(j), cfg));
             sum += v * weights[u * n + j];
-            if (j + 1 == n / 2) a = v;
-            if (j == n / 2) b = v;
+            awCaptureRingTap(edge, j, n / 2, v, protect);
         }
-        float4 v = awRing(sum, a, b);
-        if (cfg.w != 0) v.a = 1.f;
+        float4 v = awRing(sum, edge, protect);
+        if (awOpaque(cfg)) v.a = 1.f;
         dst.write(v, g);
     }
     """
@@ -161,7 +194,7 @@ final class VideoMetalResizer {
         let p = step == nil ? copy : axis
         enc.label = step == nil ? "Video pack (no resize)" : "Separable Lanczos3"
         enc.setComputePipelineState(p); enc.setTexture(src, index:0); enc.setTexture(dst, index:1)
-        if let step { step.bind(enc, opaque: opaque) }
+        if let step { step.bind(enc, opaque: opaque, allowPlateauGuard: true) }
         else { var o: UInt32 = opaque ? 1 : 0; enc.setBytes(&o, length:4, index:0) }
         Self.dispatch(enc, p, dst.width, dst.height); enc.endEncoding()
     }

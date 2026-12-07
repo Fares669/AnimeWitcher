@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 
-import '../../data/upscaling_preferences.dart';
+import '../../data/adaptive_line_source.dart';
 import '../playback_settings_speed_labels.dart';
 import '../upscaling_labels.dart';
 
@@ -30,25 +29,15 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.speed,
     required this.maxSpeed,
     required this.onSpeed,
-    this.cunnyPreset,
-    this.cunnyEnabled = true,
-    this.onCunnyPreset,
-    this.upscalingLabel,
-    this.onOpenUpscaling,
+    this.adaptiveLines,
+    this.onAdaptiveLines,
     this.qualityLabel,
     this.loadQualityChoices,
   });
 
-  /// Null hides this row; selecting null from a visible row disables
-  /// Hybrid without overwriting its saved preset.
-  final CunnyPreset? cunnyPreset;
-
-  /// Off is highlighted without dropping the remembered preset or its chips.
-  final bool cunnyEnabled;
-  final ValueChanged<CunnyPreset?>? onCunnyPreset;
-
-  final String? upscalingLabel;
-  final VoidCallback? onOpenUpscaling;
+  /// Independent line enhancement can still be selected with Anime4K Off.
+  final AdaptiveLines? adaptiveLines;
+  final ValueChanged<AdaptiveLines>? onAdaptiveLines;
 
   final bool showAnime4k;
   final Anime4kMode anime4kMode;
@@ -208,8 +197,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     if (widget.showAnime4k ||
         widget.showResize ||
         widget.qualityLabel != null ||
-        widget.onOpenUpscaling != null ||
-        widget.cunnyPreset != null)
+        widget.adaptiveLines != null)
       _Tab.picture,
     if (widget.showSpeed) _Tab.speed,
   ];
@@ -285,12 +273,6 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     ),
                     ...switch (_tab) {
                       _Tab.picture => [
-                        if (widget.onOpenUpscaling != null)
-                          _ValueRow(
-                            label: AppLocalizations.of(context)!.videoUpscaling,
-                            value: widget.upscalingLabel ?? '',
-                            onTap: widget.onOpenUpscaling!,
-                          ),
                         if (widget.showAnime4k) ...[
                           _RowLabel('Anime4K'),
                           _Chips<Anime4kMode>(
@@ -313,25 +295,16 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                           ),
                           const SizedBox(height: 12),
                         ],
-                        if (widget.cunnyPreset case final preset?) ...[
-                          _RowLabel(AppLocalizations.of(context)!.cunnyPreset),
-                          _Chips<CunnyPreset?>(
-                            values: const [...CunnyPreset.values, null],
-                            selected: widget.cunnyEnabled ? preset : null,
-                            label: (option) =>
-                                option?.label(AppLocalizations.of(context)!) ??
-                                AppLocalizations.of(context)!.off,
+                        if (widget.adaptiveLines case final level?) ...[
+                          _RowLabel(adaptiveLineTitle(context)),
+                          _Chips<AdaptiveLines>(
+                            values: AdaptiveLines.values,
+                            selected: level,
+                            label: (option) => option.label(context),
                             accent: accent,
                             exposeSelection: true,
-                            onSelected: (option) {
-                              // A tap on an already-highlighted Off can also
-                              // cancel an in-progress request to re-enable.
-                              if (option == null ||
-                                  option !=
-                                      (widget.cunnyEnabled ? preset : null)) {
-                                widget.onCunnyPreset?.call(option);
-                              }
-                            },
+                            onSelected: (option) =>
+                                widget.onAdaptiveLines?.call(option),
                           ),
                           const SizedBox(height: 12),
                         ],
@@ -773,12 +746,13 @@ class _Chips<T> extends StatelessWidget {
     return Wrap(
       spacing: 6,
       runSpacing: 6,
-      children: [for (final value in values) _chip(value)],
+      children: [for (final value in values) _chip(context, value)],
     );
   }
 
-  Widget _chip(T value) {
+  Widget _chip(BuildContext context, T value) {
     final active = value == selected;
+    final labelFont = Theme.of(context).textTheme.labelLarge;
     final chip = InkWell(
       onTap: () => onSelected(value),
       borderRadius: BorderRadius.circular(99),
@@ -793,6 +767,8 @@ class _Chips<T> extends StatelessWidget {
           label(value),
           style: TextStyle(
             color: active ? Colors.black : Colors.white,
+            fontFamily: labelFont?.fontFamily,
+            fontFamilyFallback: labelFont?.fontFamilyFallback,
             fontSize: 12,
             fontWeight: FontWeight.w700,
           ),

@@ -89,9 +89,17 @@ struct Anime4KMetalTelemetryAccumulator {
         frameTimesMs.reserveCapacity(windowCapacity)
     }
 
-    mutating func recordCompletedFrame(milliseconds: Double) {
+    /// The rolling times describe the current render configuration only.
+    /// Keep the storage and the runtime-lifetime event counters.
+    mutating func resetTimingWindow() {
+        frameTimesMs.removeAll(keepingCapacity: true)
+        oldestSample = 0
+    }
+
+    mutating func recordCompletedFrame(milliseconds: Double, includeInTimingWindow: Bool = true) {
         guard milliseconds.isFinite, milliseconds >= 0 else { return }
         processedFrames += 1
+        guard includeInTimingWindow else { return }
         if frameTimesMs.count < windowCapacity {
             frameTimesMs.append(milliseconds)
         } else {
