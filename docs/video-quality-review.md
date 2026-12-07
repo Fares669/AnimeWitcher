@@ -19,3 +19,7 @@ Base: `6de51af95ca7e86635d9621267b040f13b5ea350` on `feature/cunny-upscaling`. T
 - Leave line darkening Off by default. If desired, start at Light and compare actual hair, lashes and dark gradients in motion; do not treat darker output or higher edge magnitude as recovery of missing detail.
 - On Apple, mpv still performs decode and source RGB conversion; eligible opaque SDR enters Native Metal. The carrier is BGRA8, not native P010. An optional HDR/10-bit fallback is not proof of 10-bit display or correct EDR. External OS display/compositor paths remain subject to their own filters.
 - See [the physical device gate](video-quality-device-gate.md) before asserting iPhone quality, performance, end-to-end HDR, or parity with the production VyseTV app. Apple CI can validate SDK compilation and offscreen GPU where available, not phone playback.
+
+[Full matched metrics, timing and temporal comparison](video_quality/README.md).
+
+The commit tagged for preview opts into the repository's existing unsigned Build Preview job; it builds the exact push SHA and does not publish a release or change the store build.
