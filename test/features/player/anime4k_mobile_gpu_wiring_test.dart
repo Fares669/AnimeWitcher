@@ -42,17 +42,17 @@ void main() {
     // focused on the behavioral invariant: when the mpv route is selected,
     // the resolved pipeline is assigned, submitted to mpv, and only then is
     // gpu-dumb-mode inspected to verify that mpv accepted real GPU shaders.
-    final resolve = source.indexOf(
-      "final glslValue = route.enableMpvShaders ? pipeline.value : '';",
-    );
+    final resolve = source.indexOf('final glslValue =');
+    expect(resolve, greaterThanOrEqualTo(0));
     final apply = source.indexOf(
       "setProperty('glsl-shaders', glslValue)",
       resolve,
     );
-    final dumbMode = source.indexOf("getProperty('gpu-dumb-mode')", apply);
-    expect(resolve, greaterThanOrEqualTo(0));
     expect(apply, greaterThan(resolve));
-    expect(dumbMode, greaterThan(apply));
+    final readback = source.indexOf("getProperty('glsl-shaders')", apply);
+    expect(readback, greaterThan(apply));
+    final dumbMode = source.indexOf("getProperty('gpu-dumb-mode')", readback);
+    expect(dumbMode, greaterThan(readback));
   });
 
   test(

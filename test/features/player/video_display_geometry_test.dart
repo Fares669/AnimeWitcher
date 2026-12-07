@@ -14,6 +14,8 @@ void main() {
       return result == null ? null : (result.width, result.height);
     }
 
+    expect(fit(854, 480, 1179, 2556), (1179, 663));
+    expect(fit(1280, 720, 2048, 2732), (2048, 1152));
     expect(fit(1280, 720, 2556, 1179), (2096, 1179));
     expect(fit(1280, 720, 2556, 1179, cover: true), (2556, 1438));
     expect(fit(1920, 1080, 1179, 2556), (1179, 663));
