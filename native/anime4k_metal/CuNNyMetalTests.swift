@@ -19,6 +19,7 @@ private struct ColorFixture: Decodable {
     }
     let tests: [Case]
     var hybridRestore: Bool? = nil
+    var adaptiveLines: Int? = nil
 }
 private func makeInput(_ f: ColorFixture) throws -> CVPixelBuffer {
     let attrs: [String:Any] = [kCVPixelBufferMetalCompatibilityKey as String:true,
@@ -47,7 +48,7 @@ private func checkColor(_ f: ColorFixture, dir: URL, program: CuNNyMetalProgram)
         if nativeDS { precondition(f.model.hasSuffix("-DS") && t.rgb != f.inputRGB) }
         let config = CuNNyMetalConfiguration(modelPath:url.path,sourceWidth:f.width,sourceHeight:f.height,
             outputWidth:t.outputWidth,outputHeight:t.outputHeight,colorMatrix:t.colorMatrix,videoRange:t.videoRange,
-            nativeResolutionDS:nativeDS,dsSharpness:t.dsSharpness,hybridRestore:f.hybridRestore)
+            nativeResolutionDS:nativeDS,dsSharpness:t.dsSharpness,hybridRestore:f.hybridRestore, adaptiveLines:f.adaptiveLines)
         let r = try CuNNyMetalRuntime(program:program,weights:weights,configuration:config)
         for _ in 0..<4 {
             let semaphore = DispatchSemaphore(value:0)
@@ -153,6 +154,25 @@ private final class RedrawCount {
             try checkColor(f,dir:dir,program:p)
         }
         print("PASS all Hybrid grades repeated, odd geometry, limited/601, full/709, fractional, alpha, HDR bypass")
+        // Fused two-halo restore kernels must agree with the independently
+        // executed GLSL pre-pass + Restore S + NVL, not just another Metal plan.
+        struct AdaptiveFixture: Decodable {
+            let width,height: Int
+            let inputRGB: Data
+            struct Reference: Decodable { let level: Int; let expectedRGB: Data }
+            let tests: [Reference]
+        }
+        let adaptive = try JSONDecoder().decode(AdaptiveFixture.self, from:Data(contentsOf:
+            URL(fileURLWithPath:CommandLine.arguments[5])))
+        precondition(adaptive.tests.map(\.level) == Array(0...4))
+        for test in adaptive.tests {
+            let c = ColorFixture.Case(outputWidth:2*adaptive.width, outputHeight:2*adaptive.height,
+                colorMatrix:"bt.709",videoRange:"full",rgb:Array(test.expectedRGB),alpha:nil,dsSharpness:nil)
+            try checkColor(ColorFixture(model:"CuNNy2-fast-NVL",width:adaptive.width,height:adaptive.height,
+                inputRGB:Array(adaptive.inputRGB),inputAlpha:nil,tests:[c],hybridRestore:true,adaptiveLines:test.level),
+                dir:dir,program:p)
+        }
+        print("PASS fused adaptive levels 0...4 vs independent mpv GLSL; edges, fine details, HDR guard, reuse")
         let c = try fixture(2), ds = try fixture(3)
         try checkColor(c,dir:dir,program:p); try checkColor(ds,dir:dir,program:p)
         print("PASS native DS, fractional and 2x color/alpha fixtures with optional sharpening; repeated submissions; HDR bypass (\(device.name))")
@@ -164,7 +184,7 @@ private final class RedrawCount {
             "sourceWidth":7,"sourceHeight":5,"outputWidth":14,"outputHeight":10,"colorMatrix":"bt.709","videoRange":"full"
         ]
         let json = String(decoding:try JSONSerialization.data(withJSONObject:cfg),as:UTF8.self)
-        func nvlConfig(_ name: String, native: Bool = false, sharpness: String? = nil, hybrid: Bool = false) throws -> String {
+        func nvlConfig(_ name: String, native: Bool = false, sharpness: String? = nil, hybrid: Bool = false, lines: Int? = nil) throws -> String {
             var value = cfg
             value["modelPath"] = dir.appendingPathComponent(name + ".cny").path
             if native {
@@ -173,10 +193,12 @@ private final class RedrawCount {
             }
             value["dsSharpness"] = sharpness
             if hybrid { value["hybridRestore"] = true }
+            value["adaptiveLines"] = lines
             return String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self)
         }
         let nvl2x = try nvlModels.map { try nvlConfig($0) }
         let hybrid2x = try nvlModels.map { try nvlConfig($0, hybrid:true) }
+        let darkHybrid = try (1...4).map { try nvlConfig(nvlModels[0], hybrid:true, lines:$0) }
         let invalidHybrid = try nvlConfig(ds.model, hybrid:true)
         let nvl1x = try nvlModels.map { try nvlConfig($0, native:true) }
         let nvlSharp = try nvlModels.map { try nvlConfig($0, sharpness:"medium") }
@@ -210,6 +232,14 @@ private final class RedrawCount {
                 precondition(animewitcherCuNNyConfigure(key,hybrid2x[i]) == 1 && redraws.count == before + 1)
                 precondition(surface.active!.estimatedImageBytes == bytes + 8 * 7 * 5)
                 precondition(animewitcherCuNNyConfigure(key,hybrid2x[i]) == 1 && redraws.count == before + 1)
+            }
+            precondition(animewitcherCuNNyConfigure(key,hybrid2x[0]) == 1)
+            let baseBytes = surface.active!.estimatedImageBytes
+            for config in darkHybrid {
+                let before = redraws.count
+                precondition(animewitcherCuNNyConfigure(key,config) == 1 && redraws.count == before+1)
+                precondition(animewitcherCuNNyConfigure(key,config) == 1 && redraws.count == before+1)
+                precondition(surface.active!.estimatedImageBytes == baseBytes)
             }
             precondition(animewitcherCuNNyConfigure(key,invalidHybrid) == 0 && animewitcherCuNNyStatus(key) == 0)
             print("PASS switching NVL → Hybrid, single paused redraw, DS + Hybrid rejected, one source-sized extra texture")

@@ -204,7 +204,7 @@ final class DefaultUpscalingPreviewRenderer
       }
       final line = apple && hybrid && !request.nativeSize
           ? null
-          : await adaptiveLinePath(request.adaptiveLines);
+          : await adaptiveLinePath(request.adaptiveLines, cacheRoot: _tempRoot);
       if (cancelled()) return _cancelled;
       var shaders = '';
       if (!apple && (chain != null || standalone)) {

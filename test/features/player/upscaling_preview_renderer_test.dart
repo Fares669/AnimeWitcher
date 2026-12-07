@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/data/hybrid_mpv_shader.dart';
@@ -41,6 +42,44 @@ void main() {
     }
     return directory.path;
   }
+
+  test('upscaler Off + a line level previews only one 1× shader; no network assets', () async {
+    final bundle = _AssetProbe();
+    final source = _image(45, 37);
+    for (final apple in [false, true]) {
+      var calls = 0;
+      final r = DefaultUpscalingPreviewRenderer(
+        useAppleMetal: apple,
+        tempRoot: scratch,
+        mpvLibrary: () => 'fake-mpv',
+        bundledAnime4kDirectory: () async => throw StateError('loaded upstream CNN for standalone'),
+        hybridAssets: HybridShaderAssets(bundle: bundle, cache: () async => models),
+        anime4kMetalRenderer: (input, output, paths, hash, width, height) async {
+          calls++;
+          expect(paths.length, 1);
+          expect(await File(paths.single).readAsString(), adaptiveLineShader(AdaptiveLines.medium));
+          expect((width,height), (null,null));
+          await File(output).writeAsBytes(_image(45,37,offset:7));
+          return true;
+        },
+        mpvRenderer: ({required libraryPath, required inputPath, required shaderChain,
+          required width, required height, required requiredPasses}) async {
+          calls++;
+          expect(requiredPasses, {adaptiveLinePassName});
+          expect(await File(shaderChain).readAsString(), adaptiveLineShader(AdaptiveLines.medium));
+          expect((width,height), (45,37));
+          return _image(width,height,offset:7);
+        },
+      );
+      final result = await r.render(UpscalingPreviewRequest(
+        engine: UpscalingEngine.off, sourceImageBytes: source, adaptiveLines: AdaptiveLines.medium,
+      ));
+      expect(result.unavailableReason, isNull);
+      expect((result.width,result.height), (45,37));
+      expect(bundle.reads, isEmpty);
+      expect(calls, 1);
+    }
+  }, skip: !Platform.isLinux);
 
   test(
     'invalid input or unsupported driver never starts a preview job',

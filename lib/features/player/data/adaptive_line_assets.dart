@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -11,9 +12,12 @@ import 'verified_video_asset.dart';
 
 /// Separate from downloaded user shader folders; never edits upstream weights.
 /// Content-addressed path also makes level/revision a native pipeline key.
-Future<String?> adaptiveLinePath(AdaptiveLines level) async {
+Future<String?> adaptiveLinePath(
+  AdaptiveLines level, {
+  Directory? cacheRoot,
+}) async {
   if (level == AdaptiveLines.off) return null;
-  final cache = (await getTemporaryDirectory()).path;
+  final cache = (cacheRoot ?? await getTemporaryDirectory()).path;
   return Isolate.run(() {
     final bytes = utf8.encode(adaptiveLineShader(level));
     final hash = sha256.convert(bytes).toString();

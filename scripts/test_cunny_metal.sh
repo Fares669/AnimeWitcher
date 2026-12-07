@@ -42,7 +42,7 @@ xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry
 xcrun -sdk macosx swiftc "$p/Anime4KMetalShader.swift" "$p/Anime4KMetalTelemetry.swift" \
   "$p/Anime4KMetalLanczos.swift" "$p/Anime4KMetalRuntime.swift" "$p/Anime4KMediaKitBridge.swift" \
   "$p/Anime4KMediaKitBridgeTests.swift" -o "$tmp/anime4k-bridge"
-if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json" "$p/CuNNyMetalHybridFixture.json"; then
+if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/CuNNyMetalDSColorFixture.json" "$p/CuNNyMetalHybridFixture.json" "$p/CuNNyMetalAdaptiveHybridFixture.json"; then
   # Match the Flutter materializer: each NVL model sits beside the shipped
   # NVL-only witness, not the larger archived DS/SOFT parity fixture.
   mkdir "$tmp/packaged-nvl"
