@@ -122,7 +122,9 @@ void main() {
       expect(controller, contains('_applyResolvedMpvFallback('));
       expect(controller, contains('platform: platform,'));
       expect(controller, contains('settings: settings,'));
-      expect(controller, contains("setProperty('glsl-shaders', pipeline.value)"));
+      expect(controller, contains('final mpvValue = await pipeline.valueForMpv()'));
+      expect(controller, contains("setProperty('glsl-shaders', mpvValue)"));
+      expect(controller, contains("getProperty('glsl-shaders')"));
       expect(controller, contains("getProperty('current-vo')"));
       expect(controller, contains("getProperty('gpu-dumb-mode')"));
       expect(colorPolicy, contains('return Anime4kColorSignal.unknown'));

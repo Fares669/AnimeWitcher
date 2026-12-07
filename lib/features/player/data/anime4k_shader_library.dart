@@ -61,6 +61,17 @@ class Anime4kPipeline {
     Future<String> Function(String) materialize = materializeAnime4kAutoPre,
   }) async {
     if (mpvPathOverrides.isEmpty) return value;
+    return anime4kGlslShadersValue(
+      await pathsForMpv(materialize: materialize), onWindows: Platform.isWindows,
+    );
+  }
+
+  /// Paths prior to mpv platform-specific escaping; never split a serialized
+  /// list containing drive letters, escaped separators or user filenames.
+  Future<List<String>> pathsForMpv({
+    Future<String> Function(String) materialize = materializeAnime4kAutoPre,
+  }) async {
+    if (mpvPathOverrides.isEmpty) return sourcePaths;
     final paths = <String>[];
     for (final path in sourcePaths) {
       final asset = mpvPathOverrides[path];
@@ -75,7 +86,7 @@ class Anime4kPipeline {
         }
       }
     }
-    return anime4kGlslShadersValue(paths, onWindows: Platform.isWindows);
+    return List.unmodifiable(paths);
   }
 
   bool get isEmpty => value.isEmpty;
