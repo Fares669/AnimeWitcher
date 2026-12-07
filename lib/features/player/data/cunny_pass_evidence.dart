@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'adaptive_line_source.dart' show adaptiveLinePassName;
+
 import 'cunny_model_profiles.dart';
 import 'hybrid_shader_source.dart';
 import 'upscaling_preferences.dart';
@@ -11,13 +13,16 @@ import 'upscaling_preferences.dart';
 Set<String> hybridRequiredPasses(
   CunnyPreset preset, {
   required bool nativeSize,
+  bool withAdaptiveLines = false,
 }) => {
+  if (withAdaptiveLines) adaptiveLinePassName,
   for (final tag in hybridRestorePasses) nativeSize ? '$tag-Only' : tag,
   if (!nativeSize) ...cunny2UpstreamPasses(preset),
 };
 
 bool _positive(Object? value) => value is num && value.isFinite && value > 0;
 final _stagePattern = RegExp(
+  '${RegExp.escape(adaptiveLinePassName)}(?![a-zA-Z0-9-])|'
   r'CuNNy-(?:veryfast|faster|fast|4x12|4x16)-NVL : (?:in|conv[1-4]|out-shuffle) \(\d+x\d+\)|AWHybrid-RestoreS-[1-4](?:-Only)?(?![a-zA-Z0-9-])',
 );
 

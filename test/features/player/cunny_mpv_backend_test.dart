@@ -366,6 +366,27 @@ void main() {
     }
   });
 
+  test('optional line proof is exact, positively timed and BEFORE Restore/NVL', () {
+    for (final native in [true,false]) {
+      final all = hybridRequiredPasses(preset, nativeSize: native, withAdaptiveLines: true).toList();
+      final line = all.first;
+      expect(line,'AW-Adaptive-Lines-v1');
+      final chain = all.sublist(1);
+      bool accepts(Iterable<String> order) {
+        final trace = CunnyTraceEvidence(all.toSet());
+        for (final label in order) {
+          trace.record(prefix:'libmpv_render',level:70,
+            line:"pass 'user shader: $label (rgb)': last 10us avg 10us peak 10us");
+        }
+        return trace.accepted;
+      }
+      expect(accepts(all),isTrue);
+      expect(accepts(chain),isFalse);
+      expect(accepts([...chain,line]),isFalse);
+      expect(accepts(['${line}0',...chain]),isFalse);
+    }
+  });
+
   test('legacy mpv compilation failure still lists passes but cannot pass admission', () {
     final labels = hybridRequiredPasses(preset, nativeSize: false);
     final witness = CunnyTraceEvidence(labels);

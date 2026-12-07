@@ -584,6 +584,28 @@ void main() {
   // The highest NVL tier can finish its first draw after the polling deadline;
   // the preview must still complete the already-proven held-frame readback.
   final realMpv = Platform.environment['ANIMEWITCHER_TEST_PREVIEW_MPV'];
+  test('real EGL readback: standalone, classic and both Hybrid layouts admit a real adaptive pass', () async {
+    final asset = await rootBundle.load('assets/images/anime4k_sample.jpg');
+    final bytes = asset.buffer.asUint8List(asset.offsetInBytes, asset.lengthInBytes);
+    final archive = await rootBundle.load('assets/anime4k-preview/Anime4K_v4.0.zip');
+    final pack = await Anime4kDownloader.installVerifiedArchive(
+      archive.buffer.asUint8List(archive.offsetInBytes,archive.lengthInBytes),
+      target:Directory(p.join(root.path,'shader-pack')),
+    );
+    final renderer = DefaultUpscalingPreviewRenderer(
+      tempRoot: scratch, hybridAssets: HybridShaderAssets(cache: () async => models),
+      mpvLibrary: () => realMpv!, bundledAnime4kDirectory: () async => pack.directory,
+    );
+    for (final (engine,native) in [(UpscalingEngine.off,true),(UpscalingEngine.anime4k,false),
+      (UpscalingEngine.hybrid,true),(UpscalingEngine.hybrid,false)]) {
+      final result = await renderer.render(UpscalingPreviewRequest(
+        engine:engine, sourceImageBytes:bytes, nativeSize:native, anime4kMode:Anime4kMode.a,
+        anime4kQuality:Anime4kQuality.s, adaptiveLines:AdaptiveLines.veryStrong));
+      expect(result.unavailableReason, isNull, reason:'$engine native=$native');
+      expect(result.originalPng,isNot(equals(result.enhancedPng)));
+    }
+  }, skip: realMpv == null || !Platform.isLinux, timeout: const Timeout(Duration(minutes:2)));
+
   test('private Y4M preview round trips BT.601 full-range color without a guessed matrix', () async {
     const colors = [
       [212, 41, 28],

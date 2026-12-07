@@ -217,7 +217,7 @@ final class DefaultUpscalingPreviewRenderer
               );
       }
       String? nativeRestore;
-      Set<String> requiredPasses = standalone ? {adaptiveLinePassName} : const {};
+      Set<String> requiredPasses = line != null ? {adaptiveLinePassName} : const {};
       if (hybrid && apple && request.nativeSize) {
         // At source resolution the exact model is Restore S alone. Do not
         // materialize NVL weights or run a 2× network just to downsample.
@@ -237,11 +237,9 @@ final class DefaultUpscalingPreviewRenderer
         ], onWindows: Platform.isWindows);
         requiredPasses = hybridRequiredPasses(
           request.cunnyPreset,
-          nativeSize: request.nativeSize,
+          nativeSize: request.nativeSize, withAdaptiveLines: line != null,
         );
         if (requiredPasses.isEmpty) return _failed;
-        if (line != null)
-          requiredPasses = {...requiredPasses, adaptiveLinePassName};
       }
       if (cancelled()) return _cancelled;
       if (!apple && shaders.isEmpty) return _failed;

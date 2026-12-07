@@ -103,10 +103,9 @@ class CunnyMpvBackend {
       if (path.isEmpty || !isCurrent()) return false;
       final linePath = await adaptiveLinePath(adaptiveLines);
       if (!isCurrent()) return false;
-      final requiredPasses = {
-        ...hybridRequiredPasses(preset, nativeSize: nativeSize),
-        if (linePath != null) adaptiveLinePassName,
-      };
+      final requiredPasses = hybridRequiredPasses(
+        preset, nativeSize: nativeSize, withAdaptiveLines: linePath != null,
+      );
       if (nativePlatform != null && vo == 'libmpv') {
         trace = await CunnyMpvTrace.start(
           nativePlatform,
