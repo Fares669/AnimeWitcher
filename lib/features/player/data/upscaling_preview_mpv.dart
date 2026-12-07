@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:image/image.dart' as img;
+import 'package:media_kit/lanczos_scaling.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as gen;
 
 import 'cunny_pass_evidence.dart';
@@ -450,12 +451,7 @@ final class _Mpv {
         // header cannot express its matrix; don't let mpv guess it from
         // dimensions. This format filter tags the samples, not a conversion.
         'vf': 'format=colormatrix=bt.601:colorlevels=full',
-        'scale': 'bilinear',
-        'dscale': 'bilinear',
-        'cscale': 'bilinear',
-        'sigmoid-upscaling': 'no',
-        'linear-upscaling': 'no',
-        'linear-downscaling': 'no',
+        ...mpvLanczos3Options,
         'keep-open': 'yes',
         'framedrop': 'no',
         'osc': 'no',
@@ -473,6 +469,20 @@ final class _Mpv {
         }
       }
       if (client.mpv_initialize(handle) < 0) return null;
+      for (final e in mpvLanczos3Options.entries) {
+        final value = client.mpv_get_property_string(handle, string(e.key));
+        if (value == nullptr) return null;
+        try {
+          if (!mpvScalingOptionMatches(
+            e.value,
+            value.cast<Utf8>().toDartString(),
+          )) {
+            return null;
+          }
+        } finally {
+          client.mpv_free(value.cast());
+        }
+      }
       trace = client.mpv_create_weak_client(handle, nullptr);
       if (trace == nullptr ||
           client.mpv_request_log_messages(trace, string('trace')) < 0) {

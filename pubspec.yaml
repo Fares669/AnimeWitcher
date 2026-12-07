@@ -108,6 +108,7 @@ flutter:
   uses-material-design: true
   generate: true
   assets:
+    - assets/video_scalers/
     - assets/images/anime4k_sample.jpg
     - assets/anime4k-preview/Anime4K_v4.0.zip
     - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl

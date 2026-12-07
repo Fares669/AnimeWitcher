@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'anime4k.dart';
+import 'anime4k_lanczos_assets.dart';
 import 'anime4k_shader_manifest.dart';
 
 part 'anime4k_shader_library.g.dart';
@@ -23,13 +24,17 @@ class Anime4kPipeline {
     required this.files,
     required this.missing,
     this.pipelineHash = '',
+    this.mpvPathOverrides = const {},
+    this.sourcePaths = const [],
   });
 
   const Anime4kPipeline.none()
     : value = '',
       files = const <String>[],
       missing = const <String>[],
-      pipelineHash = '';
+      pipelineHash = '',
+      sourcePaths = const [],
+      mpvPathOverrides = const {};
 
   /// The `glsl-shaders` string, empty when nothing should run.
   final String value;
@@ -46,6 +51,32 @@ class Anime4kPipeline {
   /// Future Metal pipeline compilation uses this as its cache key. It is empty
   /// whenever no pipeline is active.
   final String pipelineHash;
+
+  /// Native Metal accepts the exact upstream file/hash. Only the mpv arm
+  /// needs the GLSL implementation of the two recognized geometric passes.
+  final List<String> sourcePaths;
+  final Map<String, String> mpvPathOverrides;
+
+  Future<String> valueForMpv({
+    Future<String> Function(String) materialize = materializeAnime4kAutoPre,
+  }) async {
+    if (mpvPathOverrides.isEmpty) return value;
+    final paths = <String>[];
+    for (final path in sourcePaths) {
+      final asset = mpvPathOverrides[path];
+      if (asset == null) {
+        paths.add(path);
+      } else {
+        try {
+          paths.add(await materialize(asset));
+        } catch (_) {
+          // Optional optimization unavailable. Let mpv's configured Lanczos
+          // scaler own the final conversion; never load the bilinear helper.
+        }
+      }
+    }
+    return anime4kGlslShadersValue(paths, onWindows: Platform.isWindows);
+  }
 
   bool get isEmpty => value.isEmpty;
 }
@@ -100,6 +131,13 @@ class Anime4kShaderLibrary {
       files: chain.files,
       missing: chain.missing,
       pipelineHash: chain.hash,
+      sourcePaths: paths,
+      mpvPathOverrides: {
+        for (final e in manifest.entries)
+          if (chain.files.contains(e.name))
+            if (autoPreLanczosAsset(e.name, e.sha256) case final asset?)
+              p.join(directory.trim(), e.name): asset,
+      },
     );
   }
 }

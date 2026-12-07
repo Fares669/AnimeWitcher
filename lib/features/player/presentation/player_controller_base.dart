@@ -3315,7 +3315,8 @@ class PlayerController extends Notifier<PlayerState> {
         }
       }
 
-      final glslValue = route.enableMpvShaders ? pipeline.value : '';
+      final glslValue = route.enableMpvShaders ? await pipeline.valueForMpv() : '';
+      if (!ownsRenderer()) return;
       await platform.setProperty('glsl-shaders', glslValue);
       _anime4kApplied = glslValue.isEmpty
           ? ''

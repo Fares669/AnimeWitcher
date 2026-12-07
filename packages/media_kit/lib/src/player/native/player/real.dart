@@ -16,6 +16,7 @@ import 'package:synchronized/synchronized.dart';
 import 'package:uri_parser/uri_parser.dart';
 
 import 'package:media_kit/ffi/ffi.dart';
+import 'package:media_kit/lanczos_scaling.dart';
 
 import 'package:media_kit/src/models/audio_device.dart';
 import 'package:media_kit/src/models/audio_params.dart';
@@ -2411,10 +2412,9 @@ class NativePlayer extends PlatformPlayer {
       // keep-open = yes
       // audio-display = no
       // network-timeout = 5
-      // scale=bilinear
-      // dscale=bilinear
+      // scale, dscale, cscale = Lanczos3 (geometric & chroma resampling only)
       // dither=no
-      // correct-downscaling=no
+      // correct-downscaling=yes
       // linear-downscaling=no
       // sigmoid-upscaling=no
       // hdr-compute-peak=no
@@ -2433,18 +2433,12 @@ class NativePlayer extends PlatformPlayer {
         'keep-open': 'yes',
         'audio-display': 'no',
         'network-timeout': '5',
-        // https://github.com/mpv-player/mpv/commit/703f1588803eaa428e09c0e5547b26c0fff476a7
-        // https://github.com/mpv-android/mpv-android/commit/9e5c3d8a630290fc41edb8b03aeafa3bc4c45955
-        'scale': 'bilinear',
-        'dscale': 'bilinear',
+        ...mpvLanczos3Options,
         'dither': 'no',
         'cache': 'yes',
         'cache-on-disk': 'yes',
         'hr-seek': 'yes',
         'hr-seek-framedrop': 'no',
-        'correct-downscaling': 'no',
-        'linear-downscaling': 'no',
-        'sigmoid-upscaling': 'no',
         'hdr-compute-peak': 'no',
         if (AndroidHelper.isPhysicalDevice || AndroidHelper.APILevel > 25)
           'ao': 'opensles'
@@ -2485,6 +2479,25 @@ class NativePlayer extends PlatformPlayer {
 
       await Future.wait(properties.entries
           .map((entry) => _setPropertyString(entry.key, entry.value)));
+
+      // Check the actual option state once. An accepted property is NOT proof
+      // that an external AVPlayer/MediaCodec/compositor executed the kernel.
+      // Do not disable basic playback on a limited graphics driver.
+      if (!_auditedScalerOptions) {
+        _auditedScalerOptions = true;
+        for (final option in mpvLanczos3Options.entries) {
+          String? value;
+          try {
+            value = await getProperty(option.key, waitForInitialization: false);
+          } catch (_) {
+            // Some stripped/distribution builds do not expose every option.
+          }
+          if (value == null || !mpvScalingOptionMatches(option.value, value)) {
+            print('media_kit: unsupported scaler option ${option.key} '
+                '(expected ${option.value}, got "${value ?? 'unavailable'}")');
+          }
+        }
+      }
 
       if (configuration.muted) {
         await _setPropertyDouble('volume', 0);
@@ -2753,6 +2766,8 @@ class NativePlayer extends PlatformPlayer {
   /// Whether the [NativePlayer] is initialized for unit-testing.
   @visibleForTesting
   static bool test = false;
+
+  static bool _auditedScalerOptions = false;
 }
 
 // --------------------------------------------------

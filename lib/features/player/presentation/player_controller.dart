@@ -355,7 +355,9 @@ class PlayerController extends base.PlayerController
       return;
     }
 
-    await nativePlatform.setProperty('glsl-shaders', pipeline.value);
+    final mpvValue = await pipeline.valueForMpv();
+    if (!current()) return;
+    await nativePlatform.setProperty('glsl-shaders', mpvValue);
     final applied = (await nativePlatform.getProperty('glsl-shaders')).trim();
     if (pipeline.value.isNotEmpty && applied.isEmpty) return;
 
