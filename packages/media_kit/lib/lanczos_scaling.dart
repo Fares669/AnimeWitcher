@@ -19,6 +19,14 @@ const mpvLanczos3Options = <String, String>{
   'sigmoid-upscaling': 'no',
 };
 
+/// mpv_render_sw uses zimg when available, otherwise libswscale. Some GPU-
+/// only libmpv builds omit zimg options. Never fail GPU playback for these.
+const mpvSoftwareLanczosOptions = <String, String>{
+  'sws-scaler': 'lanczos',
+  'zimg-scaler': 'lanczos',
+  'zimg-scaler-chroma': 'lanczos',
+};
+
 /// mpv stringifies floating-point options differently between versions.
 bool mpvScalingOptionMatches(String expected, String actual) =>
     expected == actual ||

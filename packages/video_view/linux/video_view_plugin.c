@@ -571,6 +571,8 @@ static void video_view_lanczos3(mpv_handle* mpv) {
 		{"scale-radius","3"}, {"dscale-radius","3"}, {"cscale-radius","3"},
 		{"scale-antiring","0.7"}, {"dscale-antiring","0.7"}, {"cscale-antiring","0.7"},
 		{"correct-downscaling","yes"},
+		{"sws-scaler","lanczos"}, {"zimg-scaler","lanczos"}, {"zimg-scaler-chroma","lanczos"},
+		{"linear-upscaling","no"}, {"linear-downscaling","no"}, {"sigmoid-upscaling","no"},
 	};
 	for (gsize i = 0; i < G_N_ELEMENTS(opt); i++)
 		if (mpv_set_property_string(mpv, opt[i][0], opt[i][1]) < 0)

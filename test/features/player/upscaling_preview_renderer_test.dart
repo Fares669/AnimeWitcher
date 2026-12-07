@@ -7,6 +7,7 @@ import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/data/hybrid_mpv_shader.dart';
+import 'package:animewitcher/features/player/data/preview_lanczos.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_mpv.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
@@ -335,16 +336,8 @@ void main() {
     var attempt = 0;
     final shaderDirectory = await makeAnime4kShaders('bundled');
     final input = _image(640, 360);
-    final control = img.copyResize(
-      img.copyResize(
-        img.decodePng(input)!,
-        width: 256,
-        height: 144,
-        interpolation: img.Interpolation.average,
-      ),
-      width: 512,
-      height: 288,
-      interpolation: img.Interpolation.linear,
+    final control = previewLanczos3(
+      previewLanczos3(img.decodePng(input)!, 256, 144), 512, 288,
     );
     final outputs = <Uint8List>[
       img.encodePng(control), // Same decoded pixels, different PNG encoding.

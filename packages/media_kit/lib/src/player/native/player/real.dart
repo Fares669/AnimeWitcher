@@ -2434,6 +2434,7 @@ class NativePlayer extends PlatformPlayer {
         'audio-display': 'no',
         'network-timeout': '5',
         ...mpvLanczos3Options,
+        ...mpvSoftwareLanczosOptions,
         'dither': 'no',
         'cache': 'yes',
         'cache-on-disk': 'yes',
@@ -2485,7 +2486,7 @@ class NativePlayer extends PlatformPlayer {
       // Do not disable basic playback on a limited graphics driver.
       if (!_auditedScalerOptions) {
         _auditedScalerOptions = true;
-        for (final option in mpvLanczos3Options.entries) {
+        for (final option in {...mpvLanczos3Options, ...mpvSoftwareLanczosOptions}.entries) {
           String? value;
           try {
             value = await getProperty(option.key, waitForInitialization: false);
