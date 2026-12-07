@@ -44,13 +44,15 @@ static int drain(mpv_handle *log) {
             return 0;
         }
         // Real renderer trace labels/timers (not shader file comments).
-        if (!strncmp(m->text, "pass 'user shader: ", 19)) fputs(m->text, stdout);
+        if (!strncmp(m->text, "pass 'user shader: ", 19) ||
+            (getenv("AW_PROBE_ALL_PASSES") && !strncmp(m->text, "pass '", 6)))
+            fputs(m->text, stdout);
     }
 }
 static int nonflat(const unsigned char *p, size_t n) {
     unsigned char seen[256] = {0};
     int count = 0;
-    for (size_t i = 0; i < n; i += 29) if (!seen[p[i]]) {
+    for (size_t i = 0; i < n; i += n < 4096 ? 1 : 29) if (!seen[p[i]]) {
         seen[p[i]] = 1;
         if (++count == 16) return 1;
     }
@@ -84,6 +86,19 @@ int main(int argc, char **argv) {
     };
     for (size_t i = 0; i < sizeof(options)/sizeof(options[0]); ++i)
         CHECK(mpv_set_option_string(p, options[i][0], options[i][1]) >= 0);
+    // Bench-only overrides, before VO construction. Never change app options.
+    const char *overrides[][2] = {
+        {"AW_PROBE_SCALE","scale"},{"AW_PROBE_DSCALE","dscale"},{"AW_PROBE_CSCALE","cscale"},
+        {"AW_PROBE_LINEAR_UP","linear-upscaling"},{"AW_PROBE_LINEAR_DOWN","linear-downscaling"},
+        {"AW_PROBE_SIGMOID","sigmoid-upscaling"},{"AW_PROBE_CORRECT_DOWN","correct-downscaling"},
+        {"AW_PROBE_RING","scale-antiring"},{"AW_PROBE_RING","dscale-antiring"},
+        {"AW_PROBE_RING","cscale-antiring"},{"AW_PROBE_RADIUS","scale-radius"},
+        {"AW_PROBE_RADIUS","dscale-radius"},{"AW_PROBE_RADIUS","cscale-radius"}
+    };
+    for (size_t i=0; i<sizeof(overrides)/sizeof(overrides[0]); ++i) {
+        const char *v=getenv(overrides[i][0]);
+        if(v) CHECK(mpv_set_option_string(p,overrides[i][1],v)>=0);
+    }
     CHECK(mpv_initialize(p) >= 0);
     mpv_opengl_init_params gl = {.get_proc_address = gl_proc};
     mpv_render_param init[] = {{MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
@@ -112,11 +127,13 @@ int main(int argc, char **argv) {
     const size_t bytes = (size_t)w*h*3;
     unsigned char *prev = capture ? malloc(bytes) : NULL, *curr = capture ? malloc(bytes) : NULL;
     CHECK(!capture || (prev && curr));
-    int stable=0, captured=0, frames=0, warmup=5, wanted=17;
+    int stable=0, captured=0, frames=0, warmup=5;
+    int short_capture=capture && getenv("AW_PROBE_SHORT_CAPTURE");
+    int wanted=17;
     int64_t vo_start=-1, vd_start=-1;
     double start=0, cpu_start=0, last=0, end=0;
     double deadline = ms(CLOCK_MONOTONIC) + 90000;
-    while (frames < wanted && ms(CLOCK_MONOTONIC) < deadline) {
+    while (frames < wanted && !(short_capture && stable) && ms(CLOCK_MONOTONIC) < deadline) {
         CHECK(drain(log));
         if (!(mpv_render_context_update(r) & MPV_RENDER_UPDATE_FRAME)) { usleep(500); continue; }
         mpv_render_frame_info info = {0};
@@ -159,7 +176,12 @@ int main(int argc, char **argv) {
         }
     }
     const double cpu_end=ms(CLOCK_PROCESS_CPUTIME_ID);
-    CHECK(frames==wanted && drain(log));
+    CHECK((frames==wanted || (short_capture && stable)) && drain(log));
+    for (size_t i=0; i<sizeof(overrides)/sizeof(overrides[0]); ++i) {
+        if(!getenv(overrides[i][0])) continue;
+        char *v=mpv_get_property_string(p,overrides[i][1]); CHECK(v);
+        printf("option,%s,%s\n",overrides[i][1],v); mpv_free(v);
+    }
     if(capture) {
         CHECK(stable);
         FILE *f=fopen(argv[6],"wb"); CHECK(f);
@@ -171,6 +193,19 @@ int main(int argc, char **argv) {
                end-start,cpu_end-cpu_start,usage.ru_maxrss,
                vo_start < 0 ? -1 : number(p,"frame-drop-count")-vo_start,
                vd_start < 0 ? -1 : number(p,"decoder-frame-drop-count")-vd_start);
+    }
+    // Optional real-frame witness AFTER timing/RSS sampling so a fast blank
+    // render cannot look like an optimization. Do not rank rejected runs.
+    if (!capture && getenv("AW_PROBE_TIME_WITNESS")) {
+        unsigned char *witness=malloc(bytes); CHECK(witness);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo); glReadBuffer(GL_COLOR_ATTACHMENT0);
+        glPixelStorei(GL_PACK_ALIGNMENT,1);
+        glReadPixels(0,0,w,h,GL_RGB,GL_UNSIGNED_BYTE,witness);
+        CHECK(glGetError()==GL_NO_ERROR);
+        FILE *f=fopen(getenv("AW_PROBE_TIME_WITNESS"),"wb"); CHECK(f);
+        fprintf(f,"P6\n%d %d\n255\n",w,h);
+        CHECK(fwrite(witness,1,bytes,f)==bytes && !fclose(f));
+        free(witness);
     }
     printf("decoded,%" PRId64 ",%" PRId64 "\n",number(p,"video-params/w"),number(p,"video-params/h"));
     free(prev); free(curr); mpv_destroy(log); mpv_render_context_free(r); mpv_terminate_destroy(p);
