@@ -12,6 +12,7 @@ import '../../data/anime4k_preview_cache.dart';
 import '../../data/anime4k_shader_library.dart';
 import '../../data/upscaling_preferences.dart';
 import '../../data/upscaling_preview_renderer.dart';
+import 'lanczos_preview_image.dart';
 
 typedef _Selection = ({
   UpscalingEngine engine,
@@ -367,15 +368,21 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
         widget.fillColor ??
         Theme.of(context).colorScheme.surfaceContainerHighest;
 
-    Widget sourceImage() => Image.asset(
+    Widget sourceImage({bool alreadyDrawn = false}) => Image.asset(
       Anime4kSamplePreview.assetPath,
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.none,
+      frameBuilder: alreadyDrawn
+          ? (_, child, _, _) => Opacity(opacity: 0, child: child)
+          : lanczosPreviewFrame,
       excludeFromSemantics: true,
     );
     Widget memoryImage(MemoryImage image, {Key? key}) => Image(
       key: key,
       image: image,
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.none,
+      frameBuilder: lanczosPreviewFrame,
       excludeFromSemantics: true,
     );
 
@@ -429,7 +436,7 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
                                       DefaultAssetBundle.of(context),
                                       rootBundle,
                                     )
-                                ? sourceImage()
+                                ? sourceImage(alreadyDrawn: true)
                                 : memoryImage(
                                     processed,
                                     key: enhanced
