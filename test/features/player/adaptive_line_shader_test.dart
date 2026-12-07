@@ -42,13 +42,13 @@ void main() {
       File('native/anime4k_metal/Anime4KMetalAdaptiveLinesFixture.json')
           .readAsStringSync(),
     );
-    final original = base64Decode(fixture['inputRGB']);
+    final original = base64Decode(fixture['inputRGB'] as String);
     final levels = <int>[];
     for (final level in AdaptiveLines.values.skip(1)) {
       final name = 'Adaptive-${level.index}.glsl';
       expect(fixture['inlineShaders'][name], adaptiveLineShader(level));
       final result = base64Decode(
-        fixture['cases'][level.index - 1]['expectedRGB'],
+        fixture['cases'][level.index - 1]['expectedRGB'] as String,
       );
       for (final (x, y) in [
         (4, 4),
