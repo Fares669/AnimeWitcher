@@ -7,7 +7,7 @@ import 'package:media_kit/lanczos_scaling.dart';
 
 void main() {
   test(
-    'all three geometric scalers and AA options are shared and verifiable',
+    'reference luma and chroma Lanczos options are verifiable',
     () {
       for (final k in ['scale', 'dscale', 'cscale']) {
         expect(mpvLanczos3Options[k], 'lanczos');
@@ -21,6 +21,18 @@ void main() {
       expect(mpvSoftwareLanczosOptions.values.toSet(), {'lanczos'});
     },
   );
+
+  test('only live iOS chroma bypasses the broken mpv 0.36 plane pass', () {
+    final otherPlayback = mpvPlaybackScalingOptions(legacyIosChroma: false);
+    final iosPlayback = mpvPlaybackScalingOptions(legacyIosChroma: true);
+    expect(otherPlayback, {...mpvLanczos3Options, ...mpvSoftwareLanczosOptions});
+    expect(iosPlayback, {...otherPlayback, 'cscale': 'bilinear'});
+    expect(iosPlayback['scale'], 'lanczos');
+    expect(iosPlayback['dscale'], 'lanczos');
+    expect(iosPlayback['zimg-scaler-chroma'], 'lanczos');
+    // Software-decoded previews do not use the affected VideoToolbox mapper.
+    expect(mpvLanczos3Options['cscale'], 'lanczos');
+  });
 
   test('identity bypass, constants, anti-aliasing and edge bounds', () {
     final flat = img.Image(width: 31, height: 7, numChannels: 3);

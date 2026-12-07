@@ -1,5 +1,5 @@
-/// Geometric scaling only; does not change texture filtering in learned layers.
-/// Used by both live mpv and its isolated offscreen preview context.
+/// Image and chroma resampling; never changes filtering in learned layers.
+/// Used unmodified for offscreen previews (software decode, no VideoToolbox).
 const mpvLanczos3Options = <String, String>{
   'scale': 'lanczos',
   'dscale': 'lanczos',
@@ -26,6 +26,20 @@ const mpvSoftwareLanczosOptions = <String, String>{
   'zimg-scaler': 'lanczos',
   'zimg-scaler-chroma': 'lanczos',
 };
+
+/// Scaling policy for live playback, set once before attaching the video output.
+/// The pinned iOS mpv 0.36.0 hardware mapper exposes NV12's Cb/Cr as GL
+/// LUMINANCE_ALPHA: the raw sample is (Cb, Cb, Cb, Cr). Its non-bilinear
+/// cscale pass reads the raw texture and discards alpha, reconstructing Cr
+/// from Cb even with no shaders. The built-in bilinear chroma path instead
+/// reads the correct .ra channels. Remove this exception only after testing
+/// an updated mapper with independent Cb and Cr on an actual iOS device.
+/// Luma/image geometry and software-renderer scaling still use Lanczos.
+Map<String, String> mpvPlaybackScalingOptions({required bool legacyIosChroma}) {
+  final options = {...mpvLanczos3Options, ...mpvSoftwareLanczosOptions};
+  if (legacyIosChroma) options['cscale'] = 'bilinear';
+  return options;
+}
 
 /// mpv stringifies floating-point options differently between versions.
 bool mpvScalingOptionMatches(String expected, String actual) =>

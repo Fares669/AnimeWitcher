@@ -2412,7 +2412,7 @@ class NativePlayer extends PlatformPlayer {
       // keep-open = yes
       // audio-display = no
       // network-timeout = 5
-      // scale, dscale, cscale = Lanczos3 (geometric & chroma resampling only)
+      // scale, dscale = Lanczos3; see mpvPlaybackScalingOptions for chroma.
       // dither=no
       // correct-downscaling=yes
       // linear-downscaling=no
@@ -2427,14 +2427,16 @@ class NativePlayer extends PlatformPlayer {
       //
       // ao = null
       //
+      final scalingOptions = mpvPlaybackScalingOptions(
+        legacyIosChroma: Platform.isIOS,
+      );
       final properties = <String, String>{
         'idle': 'yes',
         'pause': 'yes',
         'keep-open': 'yes',
         'audio-display': 'no',
         'network-timeout': '5',
-        ...mpvLanczos3Options,
-        ...mpvSoftwareLanczosOptions,
+        ...scalingOptions,
         'dither': 'no',
         'cache': 'yes',
         'cache-on-disk': 'yes',
@@ -2486,7 +2488,7 @@ class NativePlayer extends PlatformPlayer {
       // Do not disable basic playback on a limited graphics driver.
       if (!_auditedScalerOptions) {
         _auditedScalerOptions = true;
-        for (final option in {...mpvLanczos3Options, ...mpvSoftwareLanczosOptions}.entries) {
+        for (final option in scalingOptions.entries) {
           String? value;
           try {
             value = await getProperty(option.key, waitForInitialization: false);
