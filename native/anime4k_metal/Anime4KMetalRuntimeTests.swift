@@ -6,6 +6,7 @@ import Metal
 struct Anime4KMetalRuntimeTests {
     static func main() throws {
         try testSlotLedgerAcrossReconfiguration()
+        try testColorCarrierContract()
 
         guard let device = MTLCreateSystemDefaultDevice() else {
             preconditionFailure("Apple CI must expose a Metal device")
@@ -482,6 +483,40 @@ struct Anime4KMetalRuntimeTests {
             result.append(contentsOf: UnsafeBufferPointer(start: row, count: rowBytes))
         }
         return result
+    }
+
+    /// Unlike display acceptance, these checks need no Apple display profile:
+    /// they verify the bytes' interpretation, ownership and per-frame admission.
+    private static func testColorCarrierContract() throws {
+        let input = try makePixelBuffer(width: 8, height: 8)
+        let output = try makePixelBuffer(width: 16, height: 16)
+        precondition(Anime4KVideoColor.accepts(input))
+        for tr in [kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+                   kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+                   "unknown-transfer" as CFString] {
+            CVBufferSetAttachment(input, kCVImageBufferTransferFunctionKey, tr, .shouldPropagate)
+            precondition(!Anime4KVideoColor.accepts(input), "never run an SDR CNN on a tagged HDR/unknown image")
+        }
+        CVBufferSetAttachment(input, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldNotPropagate)
+        CVBufferSetAttachment(input, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(input, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        // Simulate recycling a destination after a gamma-profiled source.
+        CVBufferSetAttachment(output, kCVImageBufferGammaLevelKey, NSNumber(value: 2.2), .shouldPropagate)
+        precondition(Anime4KVideoColor.accepts(input))
+        Anime4KVideoColor.copyAppearance(from: input, to: output)
+        var mode = CVAttachmentMode.shouldPropagate
+        let copied = CVBufferGetAttachment(output, kCVImageBufferTransferFunctionKey, &mode)
+        precondition(copied != nil && CFEqual(copied!.takeUnretainedValue(), kCVImageBufferTransferFunction_ITU_R_709_2))
+        precondition(mode == .shouldNotPropagate)
+        precondition(CVBufferGetAttachment(output, kCVImageBufferGammaLevelKey, nil) == nil)
+        precondition(CVBufferGetAttachment(output, kCVImageBufferYCbCrMatrixKey, nil) == nil)
+        precondition(CVBufferGetAttachment(input, kCVImageBufferYCbCrMatrixKey, nil) != nil)
+        // Untagged source after a tagged one: no stale metadata survives.
+        CVBufferRemoveAllAttachments(input)
+        Anime4KVideoColor.copyAppearance(from: input, to: output)
+        for key in Anime4KVideoColor.outputKeys {
+            precondition(CVBufferGetAttachment(output, key, nil) == nil)
+        }
     }
 
     private static func makePixelBuffer(

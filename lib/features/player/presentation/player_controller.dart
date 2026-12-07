@@ -260,7 +260,16 @@ class PlayerController extends base.PlayerController
           )) {
             return;
           }
-          if (colorSignal != Anime4kColorSignal.sdr) {
+          // mpv's video-params are the decoder's parameters, not BGRA8
+          // inherited from the presentation texture. A P010 SDR source also
+          // requires the pre-render GLSL path, not just PQ/HLG sources.
+          final decoded = player.state.videoParams;
+          if (colorSignal != Anime4kColorSignal.sdr ||
+              !anime4kCanRestoreOnBgra8(
+                pixelFormat: decoded.pixelformat,
+                hwPixelFormat: decoded.hwPixelformat,
+                alpha: decoded.alpha,
+              )) {
             await _applyResolvedMpvFallback(
               platform: platform,
               settings: settings,

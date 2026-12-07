@@ -122,10 +122,14 @@ enum Anime4KMetalRuntimeError: Error, LocalizedError {
     case encoderUnavailable(String)
     case invalidWhen(String)
 
+    case unsupportedColorSurface
+
     var errorDescription: String? {
         switch self {
         case .workingSetLimit:
             return "Anime4K live working set exceeds its admission budget"
+        case .unsupportedColorSurface:
+            return "Anime4K Metal requires a supported SDR BGRA8 presentation surface"
         case .invalidDimensions:
             return "Anime4K Metal runtime received invalid dimensions"
         case .commandQueueUnavailable:
@@ -157,6 +161,49 @@ enum Anime4KMetalRuntimeError: Error, LocalizedError {
         case .invalidWhen(let expression):
             return "Anime4K Metal WHEN expression is invalid: \(expression)"
         }
+    }
+}
+
+/// The FBO has *already* gone through mpv's range, matrix and chroma
+/// conversion. These are coded R′G′B′ values in a non-sRGB-unorm texture:
+/// do not range-expand, decode a transfer, or apply YCbCr coefficients again.
+enum Anime4KVideoColor {
+    // RGB interpretation only. Pixel aspect, clean aperture, chroma siting
+    // and YCbCr conversion metadata do not describe the newly sized RGB image.
+    static let outputKeys: [CFString] = [
+        kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunctionKey,
+        kCVImageBufferGammaLevelKey, kCVImageBufferICCProfileKey, kCVImageBufferCGColorSpaceKey,
+    ]
+
+    static func accepts(_ image: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA else { return false }
+        // The GL-backed carrier often has no transfer attachment. Such buffers
+        // are admitted by the independent source SDR metadata gate. A contrary
+        // per-frame tag always wins, even on a track switch.
+        guard let transfer = CVBufferGetAttachment(image, kCVImageBufferTransferFunctionKey, nil)?
+            .takeUnretainedValue() else { return true }
+        return CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_709_2)
+            || CFEqual(transfer, kCVImageBufferTransferFunction_sRGB)
+            || CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_2020)
+            || CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_240M_1995)
+            || CFEqual(transfer, kCVImageBufferTransferFunction_UseGamma)
+    }
+
+    static func copyAppearance(from input: CVPixelBuffer, to output: CVPixelBuffer) {
+        guard input !== output else { return }
+        // All distinct destinations are owned by the renderer for this frame.
+        // Limiting removal to RGB appearance tags leaves unrelated
+        // caller-owned metadata untouched. Never retain stale pooled tags.
+        for key in outputKeys {
+            var mode = CVAttachmentMode.shouldPropagate
+            if let value = CVBufferGetAttachment(input, key, &mode) {
+                CVBufferSetAttachment(output, key, value.takeUnretainedValue(), mode)
+            } else {
+                CVBufferRemoveAttachment(output, key)
+            }
+        }
+        // No changes to the caller's presentation geometry. For pooled
+        // surfaces (created without geometry tags), geometry stays absent.
     }
 }
 
@@ -438,6 +485,11 @@ final class Anime4KMetalRuntime {
         }
 
         do {
+            guard Anime4KVideoColor.accepts(inputBuffer),
+                  (destinationPixelBuffer.map { CVPixelBufferGetPixelFormatType($0) } ?? kCVPixelFormatType_32BGRA)
+                      == kCVPixelFormatType_32BGRA else {
+                throw Anime4KMetalRuntimeError.unsupportedColorSurface
+            }
             let inputWidth = CVPixelBufferGetWidth(inputBuffer)
             let inputHeight = CVPixelBufferGetHeight(inputBuffer)
             let outputWidth = snapshot.configuration.outputWidth
@@ -532,6 +584,7 @@ final class Anime4KMetalRuntime {
             try resize(final, into: destinationTexture, workspace: workspace, stage: -1,
                        opaque: opaqueOutput, commandBuffer: commandBuffer)
 
+            Anime4KVideoColor.copyAppearance(from: inputBuffer, to: outputBuffer)
             let submittedAt = ProcessInfo.processInfo.systemUptime
 
             // The completion intentionally retains `self`, the source/output
@@ -783,7 +836,7 @@ final class Anime4KMetalRuntime {
     private func resize(_ input: MTLTexture, into output: MTLTexture, workspace: SlotWorkspace,
                         stage: Int, opaque: Bool, commandBuffer: MTLCommandBuffer) throws {
         if input.width == output.width && input.height == output.height {
-            // Different texture/format or preview alpha normalization; exact texel read.
+            // Different texture/format or opaque video/preview publication; exact texel read.
             try resizer.encodeAxis(nil, src: input, dst: output, opaque: opaque, cb: commandBuffer)
             return
         }

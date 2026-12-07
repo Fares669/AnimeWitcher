@@ -113,8 +113,9 @@ final class Anime4KMediaKitBridge {
             // Retaining three independent CNN workspaces cannot improve that
             // path. Leave memory for the decoder, Flutter and other apps.
             let budget = min(ProcessInfo.processInfo.physicalMemory / 8, 768 * 1024 * 1024)
+            // CNN lane four is not opacity. Source admission excludes video with alpha.
             runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1,
-                                             liveWorkingSetLimit: budget)
+                                             opaqueOutput: true, liveWorkingSetLimit: budget)
         }
         do {
             try runtime.configure(configuration)

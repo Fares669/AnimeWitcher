@@ -338,7 +338,15 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     final lease = _cunny = _CunnyLease(platform, view, src, key);
     bool accepted = false;
     try {
-      if (_isApplePlatform) {
+      // High-depth SDR must not be reduced to the BGRA8 carrier before
+      // restoration. Use the same model's GL hook prior to presentation
+      // where supported, otherwise leave the underlying player untouched.
+      if (_isApplePlatform &&
+          anime4kCanRestoreOnBgra8(
+            pixelFormat: params.pixelformat,
+            hwPixelFormat: params.hwPixelformat,
+            alpha: params.alpha,
+          )) {
         final matrix = params.colormatrix;
         final range = switch (params.colorlevels) {
           'tv' || 'limited' => 'limited',
