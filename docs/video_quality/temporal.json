@@ -1,0 +1,180 @@
+[
+  {
+    "group": "near-static",
+    "gt_movement_8bit": [
+      0.010079912841320038,
+      0.4639183580875397
+    ],
+    "intervals": [
+      {
+        "interval": [
+          15,
+          16
+        ],
+        "mode": "Off",
+        "temporal_error_8bit": 0.024982357397675514
+      },
+      {
+        "interval": [
+          15,
+          16
+        ],
+        "mode": "stock",
+        "temporal_error_8bit": 0.04184462130069733
+      },
+      {
+        "interval": [
+          15,
+          16
+        ],
+        "mode": "Vyse-M",
+        "temporal_error_8bit": 0.027738889679312706
+      },
+      {
+        "interval": [
+          15,
+          16
+        ],
+        "mode": "final",
+        "temporal_error_8bit": 0.032174598425626755
+      },
+      {
+        "interval": [
+          15,
+          16
+        ],
+        "mode": "dark2",
+        "temporal_error_8bit": 0.032316096127033234
+      },
+      {
+        "interval": [
+          16,
+          17
+        ],
+        "mode": "Off",
+        "temporal_error_8bit": 0.21228505671024323
+      },
+      {
+        "interval": [
+          16,
+          17
+        ],
+        "mode": "stock",
+        "temporal_error_8bit": 0.21489217877388
+      },
+      {
+        "interval": [
+          16,
+          17
+        ],
+        "mode": "Vyse-M",
+        "temporal_error_8bit": 0.18869441747665405
+      },
+      {
+        "interval": [
+          16,
+          17
+        ],
+        "mode": "final",
+        "temporal_error_8bit": 0.21166037023067474
+      },
+      {
+        "interval": [
+          16,
+          17
+        ],
+        "mode": "dark2",
+        "temporal_error_8bit": 0.22250708937644958
+      }
+    ]
+  },
+  {
+    "group": "fast",
+    "gt_movement_8bit": [
+      30.28487205505371,
+      21.000717163085938
+    ],
+    "intervals": [
+      {
+        "interval": [
+          34,
+          35
+        ],
+        "mode": "Off",
+        "temporal_error_8bit": 2.8396098613739014
+      },
+      {
+        "interval": [
+          34,
+          35
+        ],
+        "mode": "stock",
+        "temporal_error_8bit": 2.8333191871643066
+      },
+      {
+        "interval": [
+          34,
+          35
+        ],
+        "mode": "Vyse-M",
+        "temporal_error_8bit": 2.561622142791748
+      },
+      {
+        "interval": [
+          34,
+          35
+        ],
+        "mode": "final",
+        "temporal_error_8bit": 2.9427988529205322
+      },
+      {
+        "interval": [
+          34,
+          35
+        ],
+        "mode": "dark2",
+        "temporal_error_8bit": 2.952404260635376
+      },
+      {
+        "interval": [
+          35,
+          36
+        ],
+        "mode": "Off",
+        "temporal_error_8bit": 2.8370683193206787
+      },
+      {
+        "interval": [
+          35,
+          36
+        ],
+        "mode": "stock",
+        "temporal_error_8bit": 2.8281610012054443
+      },
+      {
+        "interval": [
+          35,
+          36
+        ],
+        "mode": "Vyse-M",
+        "temporal_error_8bit": 2.5657501220703125
+      },
+      {
+        "interval": [
+          35,
+          36
+        ],
+        "mode": "final",
+        "temporal_error_8bit": 2.9408938884735107
+      },
+      {
+        "interval": [
+          35,
+          36
+        ],
+        "mode": "dark2",
+        "temporal_error_8bit": 2.9515633583068848
+      }
+    ]
+  }
+]
