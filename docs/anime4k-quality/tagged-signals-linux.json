@@ -1,0 +1,235 @@
+{
+  "source": "256x64 deterministic neutral + color bars; 4:2:0, YUV range/matrix explicit",
+  "renderer": "FFmpeg/libplacebo Vulkan; not an app capture, device display or HDR tone mapper",
+  "sdr": [
+    {
+      "matrix": "smpte170m",
+      "range": "limited",
+      "flat_rgb_abs_error_to_analytic_max": 1,
+      "flat_rgb_abs_error_to_analytic_mean": 0.0417,
+      "restoreS_minus_off_max_abs_flat_rgb": 1,
+      "restoreS_minus_off_mean_flat_rgb": -0.0833
+    },
+    {
+      "matrix": "smpte170m",
+      "range": "full",
+      "flat_rgb_abs_error_to_analytic_max": 1,
+      "flat_rgb_abs_error_to_analytic_mean": 0.0417,
+      "restoreS_minus_off_max_abs_flat_rgb": 1,
+      "restoreS_minus_off_mean_flat_rgb": -0.0417
+    },
+    {
+      "matrix": "bt709",
+      "range": "limited",
+      "flat_rgb_abs_error_to_analytic_max": 1,
+      "flat_rgb_abs_error_to_analytic_mean": 0.0417,
+      "restoreS_minus_off_max_abs_flat_rgb": 1,
+      "restoreS_minus_off_mean_flat_rgb": -0.125
+    },
+    {
+      "matrix": "bt709",
+      "range": "full",
+      "flat_rgb_abs_error_to_analytic_max": 0,
+      "flat_rgb_abs_error_to_analytic_mean": 0.0,
+      "restoreS_minus_off_max_abs_flat_rgb": 1,
+      "restoreS_minus_off_mean_flat_rgb": -0.0417
+    },
+    {
+      "matrix": "bt2020nc",
+      "range": "limited",
+      "flat_rgb_abs_error_to_analytic_max": 1,
+      "flat_rgb_abs_error_to_analytic_mean": 0.0208,
+      "restoreS_minus_off_max_abs_flat_rgb": 1,
+      "restoreS_minus_off_mean_flat_rgb": -0.125
+    },
+    {
+      "matrix": "bt2020nc",
+      "range": "full",
+      "flat_rgb_abs_error_to_analytic_max": 1,
+      "flat_rgb_abs_error_to_analytic_mean": 0.0208,
+      "restoreS_minus_off_max_abs_flat_rgb": 1,
+      "restoreS_minus_off_mean_flat_rgb": -0.0833
+    }
+  ],
+  "high_depth": [
+    {
+      "input_transfer": "bt2020-10",
+      "range": "limited",
+      "flat_y10_max_abs_error": 0,
+      "neutral_y10_in": [
+        64,
+        65,
+        66,
+        67,
+        68,
+        932,
+        933,
+        934,
+        935,
+        936
+      ],
+      "neutral_y10_out": [
+        64,
+        65,
+        66,
+        67,
+        68,
+        932,
+        933,
+        934,
+        935,
+        936
+      ]
+    },
+    {
+      "input_transfer": "bt2020-10",
+      "range": "full",
+      "flat_y10_max_abs_error": 0,
+      "neutral_y10_in": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1019,
+        1020,
+        1021,
+        1022,
+        1023
+      ],
+      "neutral_y10_out": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1019,
+        1020,
+        1021,
+        1022,
+        1023
+      ]
+    },
+    {
+      "input_transfer": "smpte2084",
+      "range": "limited",
+      "flat_y10_max_abs_error": 0,
+      "neutral_y10_in": [
+        64,
+        65,
+        66,
+        67,
+        68,
+        932,
+        933,
+        934,
+        935,
+        936
+      ],
+      "neutral_y10_out": [
+        64,
+        65,
+        66,
+        67,
+        68,
+        932,
+        933,
+        934,
+        935,
+        936
+      ]
+    },
+    {
+      "input_transfer": "smpte2084",
+      "range": "full",
+      "flat_y10_max_abs_error": 0,
+      "neutral_y10_in": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1019,
+        1020,
+        1021,
+        1022,
+        1023
+      ],
+      "neutral_y10_out": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1019,
+        1020,
+        1021,
+        1022,
+        1023
+      ]
+    },
+    {
+      "input_transfer": "arib-std-b67",
+      "range": "limited",
+      "flat_y10_max_abs_error": 0,
+      "neutral_y10_in": [
+        64,
+        65,
+        66,
+        67,
+        68,
+        932,
+        933,
+        934,
+        935,
+        936
+      ],
+      "neutral_y10_out": [
+        64,
+        65,
+        66,
+        67,
+        68,
+        932,
+        933,
+        934,
+        935,
+        936
+      ]
+    },
+    {
+      "input_transfer": "arib-std-b67",
+      "range": "full",
+      "flat_y10_max_abs_error": 0,
+      "neutral_y10_in": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1019,
+        1020,
+        1021,
+        1022,
+        1023
+      ],
+      "neutral_y10_out": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1019,
+        1020,
+        1021,
+        1022,
+        1023
+      ]
+    }
+  ],
+  "siting_control_left_vs_center_rgb8": {
+    "whole_max_abs": 31,
+    "changed_channels": 8000,
+    "flat_center_max_abs": 0
+  }
+}
