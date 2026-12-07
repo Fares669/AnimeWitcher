@@ -6,6 +6,8 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
 import 'anime4k_metal_bridge.dart';
+import 'adaptive_line_assets.dart';
+import 'adaptive_line_source.dart';
 import 'anime4k_metal_ffi.dart';
 import 'anime4k_performance.dart';
 import 'hybrid_mpv_shader.dart' show hybridRestoreShaderSha256;
@@ -24,16 +26,21 @@ typedef _RestoreRequest = ({
   int height,
   int outputWidth,
   int outputHeight,
+  String? linePath,
+  AdaptiveLines lines,
 });
 
 /// Older plugins accept unknown JSON fields. Never identify their plain NVL
 /// result as Hybrid, even if they report success from the CuNNy configure ABI.
-bool cunnyMetalHybridSupported(DynamicLibrary library) {
+bool cunnyMetalHybridSupported(
+  DynamicLibrary library, {
+  bool withAdaptiveLines = false,
+}) {
   try {
     return library.lookupFunction<Int32 Function(), int Function()>(
           'animewitcher_cunny_metal_hybrid_version',
         )() >=
-        1;
+        (withAdaptiveLines ? 2 : 1);
   } catch (_) {
     return false;
   }
@@ -74,6 +81,7 @@ class HybridRestoreMetalBridge implements UpscalingMetalOwner {
   Future<bool> configure({
     required int handle,
     required String shader,
+    AdaptiveLines adaptiveLines = AdaptiveLines.off,
     required int width,
     required int height,
     required int outputWidth,
@@ -89,6 +97,8 @@ class HybridRestoreMetalBridge implements UpscalingMetalOwner {
     return compute(_configureHybridRestore, (
       handle: handle,
       shader: shader,
+      linePath: await adaptiveLinePath(adaptiveLines),
+      lines: adaptiveLines,
       width: width,
       height: height,
       outputWidth: outputWidth,
@@ -113,10 +123,16 @@ bool _configureHybridRestore(_RestoreRequest request) {
   );
   return Anime4kMetalBridge(bindings: bindings).configure(
         handle: request.handle,
-        shaderPaths: [request.shader],
+        shaderPaths: [
+          if (request.linePath case final path?) path,
+          request.shader,
+        ],
         // resolveHybridRestoreShader pins these exact upstream bytes; no other
         // stages, weights, output scale or shader directory affect this identity.
-        pipelineHash: hybridRestoreShaderSha256,
+        pipelineHash: adaptivePipelineIdentity(
+          hybridRestoreShaderSha256,
+          request.lines,
+        ),
         source: dimensions,
         output: Anime4kProcessingDimensions(
           width: request.outputWidth,
@@ -169,6 +185,7 @@ class CunnyMetalBridge implements UpscalingMetalOwner {
   Future<bool> configure({
     required int handle,
     required String modelPath,
+    AdaptiveLines adaptiveLines = AdaptiveLines.off,
     required int sourceWidth,
     required int sourceHeight,
     required int outputWidth,
@@ -177,6 +194,12 @@ class CunnyMetalBridge implements UpscalingMetalOwner {
     required String range,
   }) async {
     if (handle <= 0 || modelPath.isEmpty) return false;
+    if (adaptiveLines != AdaptiveLines.off &&
+        !cunnyMetalHybridSupported(
+          DynamicLibrary.process(),
+          withAdaptiveLines: true,
+        ))
+      return false;
     final json = jsonEncode(<String, Object>{
       'modelPath': modelPath,
       'sourceWidth': sourceWidth,
@@ -186,6 +209,8 @@ class CunnyMetalBridge implements UpscalingMetalOwner {
       'colorMatrix': matrix,
       'videoRange': range,
       'hybridRestore': true,
+      if (adaptiveLines != AdaptiveLines.off)
+        'adaptiveLines': adaptiveLines.index,
     });
     try {
       return await compute(_configureCunnyMetal, (handle: handle, json: json));

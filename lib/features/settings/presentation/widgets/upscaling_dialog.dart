@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../l10n/generated/app_localizations.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../player/data/anime4k.dart';
+import '../../../player/data/adaptive_line_source.dart';
 import '../../../player/data/upscaling_preferences.dart';
 import '../../../player/data/upscaling_runtime.dart';
 import '../../../player/presentation/upscaling_labels.dart';
@@ -173,7 +175,7 @@ class _UpscalingSettingsDialogState
                     ),
                   ),
                 ),
-              if (!enabled)
+              if (!enabled && current.adaptiveLines == AdaptiveLines.off)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
                   child: Text(
@@ -182,10 +184,12 @@ class _UpscalingSettingsDialogState
                       color: colors.onSurfaceVariant,
                     ),
                   ),
-                )
-              else ...[
+                ),
+              if (enabled || current.adaptiveLines != AdaptiveLines.off) ...[
                 const SizedBox(height: 14),
                 _previewCard(context, current),
+              ],
+              if (enabled) ...[
                 const SizedBox(height: 18),
                 if (current.upscalingEngine == UpscalingEngine.anime4k)
                   Anime4kConfiguration(
@@ -196,6 +200,60 @@ class _UpscalingSettingsDialogState
                 else
                   _hybridConfiguration(context, current),
               ],
+              const SizedBox(height: 14),
+              _SectionTitle(
+                appText(
+                  context,
+                  english: 'Adaptive line darkening',
+                  arabic: 'تدكين الخطوط التكيفي',
+                ),
+              ),
+              Text(
+                appText(
+                  context,
+                  english:
+                      'Emphasize faint lines in SDR, even with upscaling off.',
+                  arabic: 'يُبرز الخطوط الباهتة في فيديو SDR حتى عند إيقاف رفع الدقة.',
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final level in AdaptiveLines.values)
+                    ChoiceChip(
+                      key: ValueKey('adaptive-lines-${level.name}'),
+                      label: Text(
+                        appText(
+                          context,
+                          english: const [
+                            'Off',
+                            'Light',
+                            'Medium',
+                            'Strong',
+                            'Very strong',
+                          ][level.index],
+                          arabic: const [
+                            'بدون',
+                            'خفيف',
+                            'متوسط',
+                            'قوي',
+                            'قوي جداً',
+                          ][level.index],
+                        ),
+                      ),
+                      selected: current.adaptiveLines == level,
+                      onSelected: _saving
+                          ? null
+                          : (selected) {
+                              if (selected && current.adaptiveLines != level)
+                                _save((n) => n.setAdaptiveLines(level));
+                            },
+                    ),
+                ],
+              ),
             ],
           );
 
@@ -244,7 +302,7 @@ class _UpscalingSettingsDialogState
     final strings = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final isAnime4k = settings.upscalingEngine == UpscalingEngine.anime4k;
+    final isHybrid = settings.upscalingEngine == UpscalingEngine.hybrid;
     Widget buildSample(CunnyPlaybackStatus? status) => Anime4kSamplePreview(
       engine: settings.upscalingEngine,
       mode: settings.anime4kMode,
@@ -252,7 +310,10 @@ class _UpscalingSettingsDialogState
       shaderDirectory: settings.anime4kShaderDirectory,
       shaderRevision: _anime4kShaderRevision,
       nvlPreset: settings.cunnyNvlPreset,
-      nativeSize: !isAnime4k && status == CunnyPlaybackStatus.activeNativeSize,
+      adaptiveLines: settings.adaptiveLines,
+      nativeSize:
+          settings.upscalingEngine == UpscalingEngine.off ||
+          (isHybrid && status == CunnyPlaybackStatus.activeNativeSize),
       titleColor: colors.onSurface,
       bodyColor: colors.onSurfaceVariant,
       fillColor: colors.surfaceContainerHigh,
@@ -321,7 +382,7 @@ class _UpscalingSettingsDialogState
             Padding(
               padding: const EdgeInsetsDirectional.fromSTEB(10, 0, 10, 10),
               child: switch (widget.playbackStatus) {
-                final status? when !isAnime4k =>
+                final status? when isHybrid =>
                   ValueListenableBuilder<CunnyPlaybackStatus>(
                     valueListenable: status,
                     builder: (_, state, _) => buildSample(state),

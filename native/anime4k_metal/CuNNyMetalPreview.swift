@@ -14,9 +14,10 @@ private struct CuNNyMetalPreviewRequest: Decodable {
     let nativeResolutionDS: Bool
     let dsSharpness: CuNNyDsSharpness
     let hybridRestore: Bool?
+    let adaptiveLines: Int?
 
     private enum CodingKeys: String, CodingKey {
-        case inputPath, outputPath, modelPath, nativeResolutionDS, dsSharpness, hybridRestore
+        case inputPath, outputPath, modelPath, nativeResolutionDS, dsSharpness, hybridRestore, adaptiveLines
     }
 
     init(from decoder: Decoder) throws {
@@ -26,6 +27,7 @@ private struct CuNNyMetalPreviewRequest: Decodable {
         modelPath = try fields.decode(String.self, forKey: .modelPath)
         let hybrid = try fields.decodeIfPresent(Bool.self, forKey: .hybridRestore)
         hybridRestore = hybrid
+        adaptiveLines = try fields.decodeIfPresent(Int.self, forKey: .adaptiveLines)
         // The shipping Hybrid request carries only the paths and hybridRestore.
         // Absent DS-only options mean neutral for Hybrid, not for older callers.
         // Decode any supplied value strictly (including null / unknown modes).
@@ -136,7 +138,7 @@ private enum CuNNyMetalPreview {
         let config = CuNNyMetalConfiguration(modelPath: modelURL.path, sourceWidth: w, sourceHeight: h,
             outputWidth: w * scale, outputHeight: h * scale, colorMatrix: "bt.709", videoRange: "full",
             nativeResolutionDS: request.nativeResolutionDS, dsSharpness: request.dsSharpness,
-            hybridRestore: request.hybridRestore)
+            hybridRestore: request.hybridRestore, adaptiveLines: request.adaptiveLines)
         guard config.eligible else { throw CuNNyError.unsupported }
         try checkFile(modelURL, bytes: 8...524288)
         let weights = try CuNNyWeights(Data(contentsOf: modelURL))

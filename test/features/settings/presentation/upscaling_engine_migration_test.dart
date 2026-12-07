@@ -1,4 +1,5 @@
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,29 @@ class _Storage extends MemoryStorageService {
 }
 
 void main() {
+  test('line strength survives toggles/reopen independently of the upscaler', () async {
+    final store = _Storage();
+    store.settings[AdaptiveLines.storageKey] = 'obsolete';
+    ProviderContainer open() => ProviderContainer(
+      overrides: [storageServiceProvider.overrideWithValue(store)],
+    );
+    final c = open();
+    expect((await c.read(playerSettingsProvider.future)).adaptiveLines, AdaptiveLines.off);
+    final settings = c.read(playerSettingsProvider.notifier);
+    for (final l in AdaptiveLines.values) {
+      await settings.setAdaptiveLines(l);
+      expect(store.settings[AdaptiveLines.storageKey], l.name);
+    }
+    await settings.setUpscalingEngine(UpscalingEngine.hybrid);
+    await settings.setUpscalingEngine(UpscalingEngine.off);
+    c.dispose();
+    final restarted = open();
+    addTearDown(restarted.dispose);
+    final value = await restarted.read(playerSettingsProvider.future);
+    expect(value.upscalingEngine, UpscalingEngine.off);
+    expect(value.adaptiveLines, AdaptiveLines.veryStrong);
+  });
+
   test(
     'the retired DS engine stays off regardless of the older Anime4K flag',
     () async {

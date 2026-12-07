@@ -22,6 +22,7 @@ xcrun -sdk macosx swiftc "${sources[@]}" "$p/CuNNyMetalTests.swift" -o "$tmp/tes
 "$tmp/test" --emit-msl "$tmp/cunny.metal"
 "$tmp/lanczos" --emit-msl "$tmp/lanczos.metal"
 for sdk in macosx iphoneos; do
+  xcrun -sdk "$sdk" metal -DAW_ENABLE_LINES=1 -c "$tmp/cunny.metal" -o "$tmp/$sdk-adaptive.air"
   xcrun -sdk "$sdk" metal -c "$tmp/cunny.metal" -o "$tmp/$sdk.air"
   xcrun -sdk "$sdk" metal -c "$tmp/lanczos.metal" -o "$tmp/$sdk-resize.air"
 done
@@ -52,6 +53,7 @@ if "$tmp/test" "$root/assets/cunny/metal" "$p/CuNNyMetalColorFixture.json" "$p/C
   "$tmp/anime4k-runtime"
   "$tmp/anime4k-bridge"
   "$tmp/anime4k-parity" "$tmp/anime4k-shaders" "$p/Anime4KMetalParityFixture.json"
+  "$tmp/anime4k-parity" "$tmp/anime4k-shaders" "$p/Anime4KMetalAdaptiveLinesFixture.json"
   # Identical synthetic frame sequence, scale and NVL weights, isolated
   # processes, both orders. NOT an iPhone, video decode or battery benchmark.
   python3 - "$tmp/synthetic.bgra" <<'PYBENCH'

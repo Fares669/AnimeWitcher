@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 
 import 'cunny_metal_ffi.dart';
+import 'adaptive_line_source.dart';
 import 'cunny_model_assets.dart';
 import 'upscaling_preferences.dart';
 
@@ -37,6 +38,7 @@ Future<bool> renderCunnyMetalPreview({
   required String inputPath,
   required String outputPath,
   required CunnyPreset preset,
+  AdaptiveLines adaptiveLines = AdaptiveLines.off,
 }) async {
   if ((!Platform.isIOS && !Platform.isMacOS) ||
       inputPath.isEmpty ||
@@ -46,7 +48,10 @@ Future<bool> renderCunnyMetalPreview({
   try {
     // A previous plugin version accepts unknown JSON keys. Reject it before
     // opening model assets; otherwise standalone NVL could be mislabeled.
-    if (!cunnyMetalHybridSupported(DynamicLibrary.process())) {
+    if (!cunnyMetalHybridSupported(
+      DynamicLibrary.process(),
+      withAdaptiveLines: adaptiveLines != AdaptiveLines.off,
+    )) {
       return false;
     }
     final path = await resolveCunnyMetalModel(preset);
@@ -56,6 +61,8 @@ Future<bool> renderCunnyMetalPreview({
       'outputPath': outputPath,
       'modelPath': path,
       'hybridRestore': true,
+      if (adaptiveLines != AdaptiveLines.off)
+        'adaptiveLines': adaptiveLines.index,
     });
     return await compute(_renderPreview, json);
   } catch (_) {

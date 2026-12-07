@@ -10,6 +10,7 @@ final class CuNNyMetalProgram {
     let cache: CVMetalTextureCache
     private let pipelineLock = NSLock()
     private var cachedHybrid: CuNNyMetalHybrid?
+    private var cachedHybridAdaptive: CuNNyMetalHybrid?
     private var sharpPipeline: MTLComputePipelineState?
     private var cachedRGB: (input: MTLComputePipelineState, output: MTLComputePipelineState)?
 
@@ -37,8 +38,14 @@ final class CuNNyMetalProgram {
         return p
     }
 
-    func hybridFrontEnd() throws -> CuNNyMetalHybrid {
+    func hybridFrontEnd(adaptive: Bool = false) throws -> CuNNyMetalHybrid {
         pipelineLock.lock(); defer { pipelineLock.unlock() }
+        if adaptive {
+            if let h = cachedHybridAdaptive { return h }
+            let h = try CuNNyMetalHybrid(device, adaptive: true)
+            cachedHybridAdaptive = h
+            return h
+        }
         if let h = cachedHybrid { return h }
         let h = try CuNNyMetalHybrid(device)
         cachedHybrid = h
@@ -114,10 +121,12 @@ final class CuNNyMetalRuntime {
     private let inputPipeline, finalPipeline: MTLComputePipelineState
     private let sharpen: SIMD2<Float>?
     private let fractional: (scaler: VideoMetalResizer, reconstruction: MTLComputePipelineState, plan: VideoResizePlan)?
+    private let lineStrength: Float
 
     init(program: CuNNyMetalProgram, weights: CuNNyWeights, configuration c: CuNNyMetalConfiguration) throws {
         guard c.eligible, let color = c.color else { throw CuNNyError.unsupported }
         self.color = color
+        lineStrength = Float(c.adaptiveLines ?? 0) * 0.25
         isRGB = weights.isRGB
         sharpen = c.sharpness.parameters
         if weights.isRGB {
@@ -163,7 +172,7 @@ final class CuNNyMetalRuntime {
             fractional = (pair.scaler, pair.reconstruction, try VideoResizePlan(d, width*2, height*2, outputW, outputH))
         } else { fractional = nil }
         if wantsHybrid {
-            hybrid = try program.hybridFrontEnd()
+            hybrid = try program.hybridFrontEnd(adaptive: (c.adaptiveLines ?? 0) > 0)
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: c.sourceWidth,
                                                                height: c.sourceHeight, mipmapped: false)
             desc.usage = [.shaderRead, .shaderWrite]; desc.storageMode = .private
@@ -238,7 +247,7 @@ final class CuNNyMetalRuntime {
             let neuralInput: MTLTexture
             if let hybrid, let restored {
                 cb.label = "Anime4K Restore CNN S + CuNNy2 NVL SDR"
-                try hybrid.encode(source: src, temporary: scratch, output: restored, into: cb)
+                try hybrid.encode(source: src, temporary: scratch, output: restored, strength: lineStrength, into: cb)
                 neuralInput = restored
             } else {
                 cb.label = "CuNNy SDR"

@@ -12,6 +12,8 @@ import 'package:media_kit/src/player/native/core/native_library.dart';
 import 'package:path/path.dart' as p;
 
 import 'anime4k.dart';
+import 'adaptive_line_assets.dart';
+import 'adaptive_line_source.dart';
 import 'anime4k_metal_ffi.dart';
 import 'anime4k_preview_assets.dart';
 import 'anime4k_shader_library.dart';
@@ -36,6 +38,7 @@ final class UpscalingPreviewRequest {
     this.anime4kQuality = Anime4kQuality.m,
     this.cunnyPreset = CunnyPreset.hybridDefault,
     this.nativeSize = false,
+    this.adaptiveLines = AdaptiveLines.off,
   });
 
   final UpscalingEngine engine;
@@ -49,6 +52,7 @@ final class UpscalingPreviewRequest {
   final Anime4kQuality anime4kQuality;
   final CunnyPreset cunnyPreset;
   final bool nativeSize;
+  final AdaptiveLines adaptiveLines;
 }
 
 enum UpscalingPreviewUnavailable {
@@ -159,10 +163,12 @@ final class DefaultUpscalingPreviewRenderer
     try {
       if (cancelled()) return _cancelled;
       final hybrid = request.engine == UpscalingEngine.hybrid;
-      if (request.engine == UpscalingEngine.off ||
+      final standalone = request.engine == UpscalingEngine.off &&
+          request.adaptiveLines != AdaptiveLines.off;
+      if ((request.engine == UpscalingEngine.off && !standalone) ||
           (request.engine == UpscalingEngine.anime4k &&
               request.anime4kMode == Anime4kMode.off) ||
-          (request.nativeSize && !hybrid)) {
+          (request.nativeSize && !hybrid && !standalone)) {
         return const UpscalingPreviewResult.unavailable(
           UpscalingPreviewUnavailable.invalidInput,
         );
@@ -179,7 +185,7 @@ final class DefaultUpscalingPreviewRenderer
       }
       final prepared = await _prepare(
         request.sourceImageBytes,
-        scale: request.nativeSize ? 1 : 2,
+        scale: request.nativeSize || standalone ? 1 : 2,
         apple: apple,
       );
       if (cancelled()) return _cancelled;
@@ -196,11 +202,22 @@ final class DefaultUpscalingPreviewRenderer
           UpscalingPreviewUnavailable.shadersMissing,
         );
       }
-      var shaders = !apple && chain != null
-          ? await chain.pipeline.valueForMpv()
-          : '';
+      final line = apple && hybrid && !request.nativeSize
+          ? null
+          : await adaptiveLinePath(request.adaptiveLines);
+      if (cancelled()) return _cancelled;
+      var shaders = '';
+      if (!apple && (chain != null || standalone)) {
+        shaders = line == null
+            ? await chain!.pipeline.valueForMpv()
+            : anime4kGlslShadersValue(
+                insertAdaptiveLine(await chain?.pipeline.pathsForMpv() ?? const [],
+                    chain?.pipeline.files ?? const [], line),
+                onWindows: Platform.isWindows,
+              );
+      }
       String? nativeRestore;
-      Set<String> requiredPasses = const {};
+      Set<String> requiredPasses = standalone ? {adaptiveLinePassName} : const {};
       if (hybrid && apple && request.nativeSize) {
         // At source resolution the exact model is Restore S alone. Do not
         // materialize NVL weights or run a 2× network just to downsample.
@@ -215,6 +232,7 @@ final class DefaultUpscalingPreviewRenderer
           colorRange: 'full',
         );
         shaders = anime4kGlslShadersValue([
+          if (line != null) line,
           shader,
         ], onWindows: Platform.isWindows);
         requiredPasses = hybridRequiredPasses(
@@ -222,6 +240,8 @@ final class DefaultUpscalingPreviewRenderer
           nativeSize: request.nativeSize,
         );
         if (requiredPasses.isEmpty) return _failed;
+        if (line != null)
+          requiredPasses = {...requiredPasses, adaptiveLinePassName};
       }
       if (cancelled()) return _cancelled;
       if (!apple && shaders.isEmpty) return _failed;
@@ -235,26 +255,27 @@ final class DefaultUpscalingPreviewRenderer
       final Uint8List? filtered;
       if (apple) {
         final output = File(p.join(scratch.path, 'result.png'));
-        final rendered = chain != null || nativeRestore != null
+        final rendered = standalone || chain != null || nativeRestore != null
             ? await _anime4kMetalRenderer(
                 input.path,
                 output.path,
                 chain == null
-                    ? [nativeRestore!]
-                    : [
-                        for (final file in chain.pipeline.files)
-                          p.join(chain.directory, file),
-                      ],
-                chain?.pipeline.pipelineHash ?? hybridRestoreShaderSha256,
+                  ? [if (line != null) line, if (nativeRestore != null) nativeRestore]
+                  : classicLinePaths(chain.directory, chain.pipeline.files, line),
+                adaptivePipelineIdentity(
+                  chain?.pipeline.pipelineHash ?? (standalone ? 'source' : hybridRestoreShaderSha256),
+                  request.adaptiveLines,
+                ),
                 // Native ABI: omitted dimensions mean 1×; explicitly supplied
                 // dimensions must be exactly 2×, never the source size.
-                request.nativeSize ? null : prepared.width,
-                request.nativeSize ? null : prepared.height,
+                request.nativeSize || standalone ? null : prepared.width,
+                request.nativeSize || standalone ? null : prepared.height,
               )
             : await renderCunnyMetalPreview(
                 inputPath: input.path,
                 outputPath: output.path,
                 preset: request.cunnyPreset,
+                adaptiveLines: request.adaptiveLines,
               );
         if (cancelled()) return _cancelled;
         if (!rendered ||

@@ -56,6 +56,9 @@ import 'playback_resume.dart';
 import 'player_platform_service.dart';
 import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
+import '../data/anime4k_color_signal.dart';
+import '../data/adaptive_line_source.dart';
+import '../data/adaptive_line_assets.dart';
 import '../data/anime4k_shader_library.dart';
 import '../data/anime4k_performance.dart';
 import '../data/hls_master_rewriter.dart';
@@ -3218,21 +3221,32 @@ class PlayerController extends Notifier<PlayerState> {
           );
       if (!ownsRenderer()) return;
 
+      final chosenLines = settings?.adaptiveLines ?? AdaptiveLines.off;
+      String? linePath;
+      if (chosenLines != AdaptiveLines.off) {
+        final signal = await probeAnime4kColorSignal((name) async {
+          try { return await platform.getProperty(name); } catch (_) { return null; }
+        });
+        if (!ownsRenderer()) return;
+        // Never reinterpret PQ/HLG or unknown luma as a normalized SDR intensity.
+        if (signal == Anime4kColorSignal.sdr) linePath = await adaptiveLinePath(chosenLines);
+        if (!ownsRenderer()) return;
+      }
+
+      final hasEffect = !pipeline.isEmpty || linePath != null;
       final isApple = Platform.isIOS || Platform.isMacOS;
       var metalState = Anime4kNativeMetalState.unavailable;
       Anime4kMetalBridge? metalBridge;
       int? metalHandle;
-      if (isApple && anime4kEnabled && !pipeline.isEmpty) {
+      if (isApple && hasEffect) {
         metalBridge = _appleAnime4kMetalBridge();
         if (metalBridge != null) {
           metalHandle = await platform.handle;
           final dimensions = classicMetalGeometry;
           if (!ownsRenderer()) return;
-          if (dimensions != null && shaderDirectory.isNotEmpty &&
+          if (dimensions != null && (shaderDirectory.isNotEmpty || linePath != null) &&
               anime4kHasHardwareSurface(metalHandle)) {
-            final shaderPaths = pipeline.files
-                .map((name) => p.join(shaderDirectory, name))
-                .toList(growable: false);
+            final shaderPaths = insertAdaptiveLine(pipeline.sourcePaths, pipeline.files, linePath);
             // A GLSL fallback from the preceding source may still own mpv's
             // pre-FBO stage. Clear it before Metal is allowed to see frames.
             if ((await platform.getProperty('glsl-shaders')).trim().isNotEmpty) {
@@ -3247,7 +3261,7 @@ class PlayerController extends Notifier<PlayerState> {
             metalState = await compute(configureClassicMetalWorker, (
               handle: metalHandle,
               shaderPaths: shaderPaths,
-              pipelineHash: pipeline.pipelineHash,
+              pipelineHash: adaptivePipelineIdentity(pipeline.pipelineHash, linePath == null ? AdaptiveLines.off : chosenLines),
               source: dimensions.source,
               output: dimensions.output,
             ));
@@ -3263,8 +3277,8 @@ class PlayerController extends Notifier<PlayerState> {
 
       final route = resolveAnime4kBackendRoute(
         isApplePlatform: isApple,
-        anime4kEnabled: anime4kEnabled,
-        hasResolvedPipeline: !pipeline.isEmpty,
+        anime4kEnabled: anime4kEnabled || linePath != null,
+        hasResolvedPipeline: hasEffect,
         metalState: metalState,
       );
 
@@ -3300,7 +3314,7 @@ class PlayerController extends Notifier<PlayerState> {
       _anime4kProcessingDimensions = null;
 
       String currentVo = '';
-      if (route.enableMpvShaders && !pipeline.isEmpty) {
+      if (route.enableMpvShaders && hasEffect) {
         currentVo = (await platform.getProperty('current-vo')).trim();
         if (!ownsRenderer()) return;
         if (!anime4kGpuRendererSupportsShaders(currentVo)) {
@@ -3315,7 +3329,14 @@ class PlayerController extends Notifier<PlayerState> {
         }
       }
 
-      final glslValue = route.enableMpvShaders ? await pipeline.valueForMpv() : '';
+      final glslValue = !route.enableMpvShaders
+          ? ''
+          : linePath == null
+               ? await pipeline.valueForMpv()
+               : anime4kGlslShadersValue(
+                   insertAdaptiveLine(await pipeline.pathsForMpv(), pipeline.files, linePath),
+                   onWindows: Platform.isWindows,
+                 );
       if (!ownsRenderer()) return;
       await platform.setProperty('glsl-shaders', glslValue);
       _anime4kApplied = glslValue.isEmpty
@@ -3328,7 +3349,7 @@ class PlayerController extends Notifier<PlayerState> {
         return;
       }
 
-      if (route.enableMpvShaders && !pipeline.isEmpty) {
+      if (route.enableMpvShaders && hasEffect) {
         final gpuDumbMode = (await platform.getProperty('gpu-dumb-mode'))
             .trim()
             .toLowerCase();

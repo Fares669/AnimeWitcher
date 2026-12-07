@@ -153,7 +153,7 @@ public func animewitcherCuNNyStatus(_ key: UInt64) -> Int32 {
 // Older plugins ignore unknown JSON fields. Dart consults this capability
 // before dispatching Hybrid so a stale binary cannot show plain CuNNy2.
 @_cdecl("animewitcher_cunny_metal_hybrid_version")
-public func animewitcherCuNNyHybridVersion() -> Int32 { 1 }
+public func animewitcherCuNNyHybridVersion() -> Int32 { 2 }
 
 // The classic Anime4K configure call can precompile absent any player surface.
 // Source-size Hybrid still requires the actual media_kit hardware texture; this

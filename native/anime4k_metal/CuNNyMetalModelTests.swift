@@ -75,6 +75,13 @@ import Foundation
         precondition(!native(1920,1080,1920,1080,"bt.709","limited",ds,nil))
         precondition(!native(1920,1080,1920,1080,"bt.709","limited",ds,false))
         precondition(!native(1920,1080,1920,1080,"bt.709","limited","CuNNy-faster-SOFT.cny",true))
+        for level in -1...5 {
+            var c = CuNNyMetalConfiguration(modelPath:"CuNNy2-fast-NVL.cny",sourceWidth:13,sourceHeight:11,
+                outputWidth:26,outputHeight:22,colorMatrix:"bt.709",videoRange:"full",hybridRestore:true,adaptiveLines:level)
+            precondition(c.eligible == (0...4).contains(level))
+            c.hybridRestore = false
+            precondition(c.eligible == (level == 0))
+        }
         for nvl in nvlShapes.keys {
             precondition(!native(1920,1080,1920,1080,"bt.709","limited",nvl,true))
             precondition(!native(1920,1080,1920,1080,"bt.709","limited",nvl,false))

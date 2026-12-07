@@ -30,6 +30,7 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     // Optional on the wire, so older DS clients retain exactly their prior path.
     // A native-sized Hybrid is routed to the original Restore-only engine.
     var hybridRestore: Bool? = nil
+    var adaptiveLines: Int? = nil
     var sharpness: CuNNyDsSharpness { dsSharpness ?? .original }
 
     var color: SIMD4<Float>? {
@@ -45,7 +46,8 @@ struct CuNNyMetalConfiguration: Decodable, Equatable {
     }
 
     var eligible: Bool {
-        guard color != nil, [sourceWidth, sourceHeight, outputWidth, outputHeight]
+        guard (0...4).contains(adaptiveLines ?? 0), (adaptiveLines ?? 0) == 0 || hybridRestore == true,
+              color != nil, [sourceWidth, sourceHeight, outputWidth, outputHeight]
             .allSatisfy({ (1...8192).contains($0) }) else { return false }
         let isDS = modelPath.hasSuffix("-DS.cny")
         if hybridRestore == true {

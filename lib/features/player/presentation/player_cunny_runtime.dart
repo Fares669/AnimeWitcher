@@ -13,6 +13,30 @@ mixin _OptionalCunnyRendering on base.PlayerController {
   StreamSubscription<VideoParams>? _paramsSubscription;
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<bool>? _completedSubscription;
+  StreamSubscription<VideoParams>? _adaptiveTransferSubscription;
+  // Unlike Hybrid there is no classic observer on every platform. Source
+  // transfer can change at an adaptive-stream splice; no polling or frame work.
+  void _watchAdaptiveTransfer(bool enabled) {
+    if (!enabled) {
+      unawaited(_adaptiveTransferSubscription?.cancel());
+      _adaptiveTransferSubscription = null;
+      return;
+    }
+    if (_adaptiveTransferSubscription != null) return;
+    final owner = player;
+    (String?, String?, String?) signal(VideoParams p) =>
+        (p.gamma, p.colormatrix, p.primaries);
+    var previous = signal(owner.state.videoParams);
+    _adaptiveTransferSubscription = owner.stream.videoParams.listen((params) {
+      final next = signal(params);
+      if (previous == next) return;
+      previous = next;
+      if (_mediaOpen && !isDisposed && identical(owner, player)) {
+        unawaited(applyAnime4kShaders());
+      }
+    });
+  }
+
   Timer? _viewportDebounce;
   CunnyViewport? _lastViewport;
   _CunnyLease? _cunny;
@@ -125,6 +149,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
   @override
   Future<void>? beforeUpscalingSourceChange() {
     _mediaOpen = false;
+    _watchAdaptiveTransfer(false);
     ++_anime4kApplySerial;
     _stopCunnyObservations();
     disableActiveAnime4kMetal();
@@ -155,6 +180,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
   @override
   void releaseOptionalUpscaling() {
     _mediaOpen = false;
+    _watchAdaptiveTransfer(false);
     ++_anime4kApplySerial;
     _effects.invalidate();
     _stopCunnyObservations();
@@ -184,7 +210,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     }
   }
 
-  Future<void> _applyHybrid(CunnyPreset preset, bool Function() live) async {
+  Future<void> _applyHybrid(CunnyPreset preset, AdaptiveLines lines, bool Function() live) async {
     final platform = player.platform;
     if (platform is! NativePlayer || currentState.useExoPlayer) {
       await _releaseCunny();
@@ -247,7 +273,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
     final activeStatus = nativeSize
         ? CunnyPlaybackStatus.activeNativeSize
         : CunnyPlaybackStatus.active;
-    final key = (params: params, target: presented, preset: activePreset);
+    final key = (params: params, target: presented, preset: activePreset, lines: lines);
     final previous = _cunny;
     if (!_hidden &&
         !owner.state.completed &&
@@ -267,7 +293,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
         view == previous.surface &&
         previous.key.params == params &&
         previous.key.target == presented &&
-        previous.key.preset != activePreset) {
+        (previous.key.preset != activePreset || previous.key.lines != lines)) {
       // A quality change at the same size only changes the shader slot. In
       // particular, don't rebind Android's SurfaceProducer twice (its plugin
       // restores playback position on a WID change) just to select a model.
@@ -283,6 +309,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
               getProperty: platform.getProperty,
               setProperty: platform.setProperty,
               preset: preset,
+              adaptiveLines: lines,
               nativeSize: nativeSize,
               colorMatrix: params.colormatrix,
               colorRange: params.colorlevels,
@@ -386,6 +413,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           accepted = await restore.configure(
             handle: handle,
             shader: shader,
+            adaptiveLines: lines,
             width: src.width,
             height: src.height,
             outputWidth: presented.width,
@@ -400,6 +428,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           accepted = await metal.configure(
             handle: handle,
             modelPath: model,
+            adaptiveLines: lines,
             sourceWidth: src.width,
             sourceHeight: src.height,
             outputWidth: presented.width,
@@ -456,6 +485,7 @@ mixin _OptionalCunnyRendering on base.PlayerController {
           getProperty: platform.getProperty,
           setProperty: platform.setProperty,
           preset: preset,
+              adaptiveLines: lines,
           nativeSize: nativeSize,
           colorMatrix: params.colormatrix,
           colorRange: params.colorlevels,
@@ -479,7 +509,7 @@ class _CunnyLease {
   final NativePlayer platform;
   final CunnySurface surface;
   final CunnySize source;
-  ({VideoParams params, CunnySize? target, CunnyPreset? preset}) key;
+  ({VideoParams params, CunnySize? target, CunnyPreset? preset, AdaptiveLines lines}) key;
   bool active = false;
   bool retired = false;
   bool resized = false;

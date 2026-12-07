@@ -5,6 +5,8 @@ import 'package:media_kit/media_kit.dart';
 
 import 'anime4k.dart' show anime4kGlslShadersValue;
 import 'cunny_mpv_trace.dart';
+import 'adaptive_line_assets.dart';
+import 'adaptive_line_source.dart';
 import 'cunny_pass_evidence.dart';
 import 'hybrid_mpv_shader.dart';
 import 'upscaling_preferences.dart';
@@ -73,6 +75,7 @@ class CunnyMpvBackend {
     String? colorMatrix,
     String? colorRange,
     bool nativeSize = false,
+    AdaptiveLines adaptiveLines = AdaptiveLines.off,
   }) async {
     CunnyMpvTrace? trace;
     var wrote = false;
@@ -98,10 +101,12 @@ class CunnyMpvBackend {
         colorRange: colorRange,
       );
       if (path.isEmpty || !isCurrent()) return false;
-      final requiredPasses = hybridRequiredPasses(
-        preset,
-        nativeSize: nativeSize,
-      );
+      final linePath = await adaptiveLinePath(adaptiveLines);
+      if (!isCurrent()) return false;
+      final requiredPasses = {
+        ...hybridRequiredPasses(preset, nativeSize: nativeSize),
+        if (linePath != null) adaptiveLinePassName,
+      };
       if (nativePlatform != null && vo == 'libmpv') {
         trace = await CunnyMpvTrace.start(
           nativePlatform,
@@ -111,13 +116,16 @@ class CunnyMpvBackend {
         if (trace == null || !isCurrent()) return false;
       }
       final value = anime4kGlslShadersValue([
+        if (linePath != null) linePath,
         path,
       ], onWindows: Platform.isWindows);
       wrote = true;
       await setProperty('glsl-shaders', value);
       if (!isCurrent()) return false;
       final echoed = await getProperty('glsl-shaders');
-      if (!isCurrent() || (echoed != value && echoed != path)) return false;
+      if (!isCurrent() ||
+          (echoed != value && (linePath != null || echoed != path)))
+        return false;
       bool? traceResult;
       final localTrace = trace;
       if (localTrace != null) {

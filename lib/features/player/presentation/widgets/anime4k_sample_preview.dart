@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/utils/localized_text.dart';
 import '../../data/anime4k.dart';
+import '../../data/adaptive_line_source.dart';
 import '../../data/anime4k_preview_cache.dart';
 import '../../data/anime4k_shader_library.dart';
 import '../../data/upscaling_preferences.dart';
@@ -20,6 +21,7 @@ typedef _Selection = ({
   int shaderRevision,
   CunnyPreset preset,
   bool nativeSize,
+  AdaptiveLines lines,
 });
 
 /// The original Anime4K sample and swipe divider, shared by both engines.
@@ -36,6 +38,7 @@ class Anime4kSamplePreview extends StatefulWidget {
     this.shaderRevision = 0,
     this.nvlPreset = CunnyPreset.hybridDefault,
     this.nativeSize = false,
+    this.adaptiveLines = AdaptiveLines.off,
     required this.titleColor,
     required this.bodyColor,
     this.fillColor,
@@ -49,6 +52,7 @@ class Anime4kSamplePreview extends StatefulWidget {
   final int shaderRevision;
   final CunnyPreset nvlPreset;
   final bool nativeSize;
+  final AdaptiveLines adaptiveLines;
   final Color titleColor;
   final Color bodyColor;
   final Color? fillColor;
@@ -67,7 +71,9 @@ class Anime4kSamplePreview extends StatefulWidget {
       shaderRevision: anime ? shaderRevision : 0,
       // Every native-size Hybrid preset runs exactly the same Restore S.
       preset: hybrid && !nativeSize ? nvlPreset : CunnyPreset.hybridDefault,
-      nativeSize: hybrid && nativeSize,
+      nativeSize: (hybrid && nativeSize) ||
+          (engine == UpscalingEngine.off && adaptiveLines != AdaptiveLines.off),
+      lines: adaptiveLines,
     );
   }
 
@@ -182,7 +188,7 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
         if (stale()) return;
       }
 
-      if (s.engine == UpscalingEngine.off ||
+      if ((s.engine == UpscalingEngine.off && s.lines == AdaptiveLines.off) ||
           (anime && (installed?.isEmpty ?? true))) {
         // Missing files do not silently substitute a different bundled model.
         // Keep the installed-shader inspector's zero-I/O, shared-image path.
@@ -227,6 +233,7 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
           installedAnime4kPipeline: installed,
           cunnyPreset: s.preset,
           nativeSize: s.nativeSize,
+          adaptiveLines: s.lines,
         ),
         isCancelled: stale,
       );
@@ -353,6 +360,8 @@ class _Anime4kSamplePreviewState extends State<Anime4kSamplePreview> {
     };
     final label = hybrid
         ? (widget.nativeSize ? 'Restore S' : 'Hybrid')
+        : widget.engine == UpscalingEngine.off
+        ? appText(context, english: 'Line darkening', arabic: 'تدكين الخطوط')
         : 'Anime4K · ${widget.mode.label}';
     final fill =
         widget.fillColor ??

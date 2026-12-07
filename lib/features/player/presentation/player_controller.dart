@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
+import '../data/adaptive_line_source.dart';
 import '../data/cunny_metal_ffi.dart';
 import '../data/cunny_mpv_backend.dart';
 import '../data/hybrid_mpv_shader.dart' show resolveHybridRestoreShader;
@@ -57,6 +58,7 @@ class PlayerController extends base.PlayerController
     if (identical(previous, next)) return false;
     if (previous == null || next == null) return previous != next;
     return previous.upscalingEngine != next.upscalingEngine ||
+        previous.adaptiveLines != next.adaptiveLines ||
         (next.upscalingEngine == UpscalingEngine.hybrid &&
             previous.cunnyNvlPreset != next.cunnyNvlPreset) ||
         previous.anime4kEnabled != next.anime4kEnabled ||
@@ -186,14 +188,20 @@ class PlayerController extends base.PlayerController
       try {
         final settings = await _readAnime4kSettingsReady();
         if (!live()) return;
+        _watchAdaptiveTransfer(
+          settings != null && settings.adaptiveLines != AdaptiveLines.off &&
+              !_isApplePlatform && settings.upscalingEngine != UpscalingEngine.hybrid &&
+              !currentState.useExoPlayer && player.platform is NativePlayer,
+        );
         if (settings != null &&
             settings.upscalingEngine == UpscalingEngine.hybrid) {
-          await _applyHybrid(settings.cunnyNvlPreset, live);
+          await _applyHybrid(settings.cunnyNvlPreset, settings.adaptiveLines, live);
           return;
         }
         if (_isApplePlatform && !currentState.useExoPlayer &&
-            settings?.anime4kEnabled == true &&
-            settings?.anime4kMode != Anime4kMode.off) {
+            settings != null &&
+            ((settings.anime4kEnabled && settings.anime4kMode != Anime4kMode.off) ||
+                settings.adaptiveLines != AdaptiveLines.off)) {
           _observeEnhancementGeometry(player);
         } else {
           _stopCunnyObservations();
@@ -227,8 +235,8 @@ class PlayerController extends base.PlayerController
 
         final platform = player.platform;
         if (settings != null &&
-            settings.anime4kEnabled &&
-            settings.anime4kMode != Anime4kMode.off &&
+            ((settings.anime4kEnabled && settings.anime4kMode != Anime4kMode.off) ||
+                settings.adaptiveLines != AdaptiveLines.off) &&
             platform is NativePlayer) {
           final playbackReady = await _waitForAnime4kPlaybackReadiness(
             platform,
