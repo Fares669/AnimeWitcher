@@ -196,8 +196,15 @@ enum Anime4KVideoColor {
         // caller-owned metadata untouched. Never retain stale pooled tags.
         for key in outputKeys {
             var mode = CVAttachmentMode.shouldPropagate
-            if let value = CVBufferGetAttachment(input, key, &mode) {
-                CVBufferSetAttachment(output, key, value.takeUnretainedValue(), mode)
+            if let value = CVBufferGetAttachment(input, key, &mode)?.takeUnretainedValue() {
+                var oldMode = CVAttachmentMode.shouldPropagate
+                if let old = CVBufferGetAttachment(output, key, &oldMode)?.takeUnretainedValue() {
+                    if oldMode == mode && CFEqual(old, value) { continue }
+                    // Core Video can keep separate values for the same key
+                    // in the two propagation dictionaries. Clear the old mode.
+                    if oldMode != mode { CVBufferRemoveAttachment(output, key) }
+                }
+                CVBufferSetAttachment(output, key, value, mode)
             } else {
                 CVBufferRemoveAttachment(output, key)
             }

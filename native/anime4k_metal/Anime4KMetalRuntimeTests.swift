@@ -526,11 +526,15 @@ struct Anime4KMetalRuntimeTests {
             CVBufferSetAttachment(input, kCVImageBufferTransferFunctionKey, tr, .shouldPropagate)
             precondition(!Anime4KVideoColor.accepts(input), "never run an SDR CNN on a tagged HDR/unknown image")
         }
+        // The next source image would arrive with its own attachments. Reuse
+        // this fixture only after clearing the previous propagation dictionary.
+        CVBufferRemoveAttachment(input, kCVImageBufferTransferFunctionKey)
         CVBufferSetAttachment(input, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldNotPropagate)
         CVBufferSetAttachment(input, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
         CVBufferSetAttachment(input, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
         // Simulate recycling a destination after a gamma-profiled source.
         CVBufferSetAttachment(output, kCVImageBufferGammaLevelKey, NSNumber(value: 2.2), .shouldPropagate)
+        CVBufferSetAttachment(output, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
         precondition(Anime4KVideoColor.accepts(input))
         Anime4KVideoColor.copyAppearance(from: input, to: output)
         var mode = CVAttachmentMode.shouldPropagate
