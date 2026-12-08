@@ -29,6 +29,8 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../../core/services/notification_service.dart';
 import '../../library/presentation/history_provider.dart';
+import '../../library/presentation/download_playback_catalog.dart';
+import '../../library/presentation/downloads_provider.dart';
 
 part 'playback_launcher.g.dart';
 
@@ -203,8 +205,8 @@ class PlaybackLauncher {
 
   /// Opens Continue Watching directly on Home. A completed download is looked
   /// up by the canonical episode tracking URL first, so it bypasses the server
-  /// picker and use saved episode context offline. Online entries still use
-  /// normal source selection; the player fills its catalog in the background.
+  /// picker and fills the offline episode list from the Downloads catalogue.
+  /// Online entries still use normal source selection.
   Future<void> playFromContinueWatching(
     BuildContext context,
     HistoryItem history,
@@ -240,6 +242,7 @@ class PlaybackLauncher {
         baseItem: item,
         episode: hintEpisode,
         launch: launch,
+        includeDownloadedEpisodes: true,
       );
       return;
     }
@@ -259,7 +262,8 @@ class PlaybackLauncher {
     if (provider is! AnimeWitcherNativeProvider) {
       final episodes = await launch.wait(() => provider.getEpisodes(item.url));
       if (!context.mounted || !launch.isCurrent) return;
-      final episode = matchResumeEpisode(
+      final episode =
+          matchResumeEpisode(
             episodes,
             resumeEpisodeNumber: history.episode,
             resumeSeason: history.season,
@@ -277,6 +281,7 @@ class PlaybackLauncher {
         baseItem: item,
         episode: episode,
         launch: launch,
+        includeDownloadedEpisodes: true,
       );
       return;
     }
@@ -323,7 +328,25 @@ class PlaybackLauncher {
       episode: resolvedEpisode,
       preselectedSource: selected,
       launch: launch,
+      includeDownloadedEpisodes: true,
     );
+  }
+
+  Future<List<DownloadItem>> _resumeDownloadCatalogue() async {
+    try {
+      // The first Downloads snapshot is populated from durable local records,
+      // not from network recovery. A broken or stalled catalogue should not
+      // block a video whose local file is already known to be playable.
+      return await _ref
+          .read(downloadsProvider.future)
+          .timeout(
+            const Duration(seconds: 2),
+            onTimeout: () => const <DownloadItem>[],
+          );
+    } catch (_) {
+      debugPrint('Unable to load the offline episode catalogue.');
+      return const <DownloadItem>[];
+    }
   }
 
   /// Reuses the same source discovery + picker shown before initial playback.
@@ -513,6 +536,7 @@ class PlaybackLauncher {
     Episode? episode,
     StreamResult? preselectedSource,
     required _PlaybackLaunch launch,
+    bool includeDownloadedEpisodes = false,
   }) async {
     final item = detailedItem ?? baseItem;
     final isWitanimeItem = item.provider == WitanimeProvider.id;
@@ -543,23 +567,57 @@ class PlaybackLauncher {
       downloadedPath: downloadedPath,
     );
 
+    final isLocal = AppUtils.isLocalFile(localOrEpisodeUrl);
+    var catalogueItem = item;
+    var currentEpisode = resolvedEpisode;
+    if (isLocal && includeDownloadedEpisodes) {
+      final downloads = await _resumeDownloadCatalogue();
+      if (!context.mounted || !launch.isCurrent) return;
+
+      final selected = savedDownloadForResume(
+        item,
+        canonicalProgressUrl,
+        downloads,
+      );
+      final downloadedItem = selected?.item ?? item;
+      final selectedEpisode = selected?.episode;
+      // Use the richest exact match without changing the saved progress key.
+      currentEpisode =
+          selectedEpisode != null &&
+              selectedEpisode.url.trim() == canonicalProgressUrl
+          ? selectedEpisode
+          : downloadedItem.episodes?.firstWhereOrNull(
+                  (episode) => episode.url.trim() == canonicalProgressUrl,
+                ) ??
+                item.episodes?.firstWhereOrNull(
+                  (episode) => episode.url.trim() == canonicalProgressUrl,
+                ) ??
+                resolvedEpisode;
+      catalogueItem = savedDownloadPlaybackItem(
+        downloadedItem,
+        downloads,
+        current: currentEpisode,
+      );
+    }
+
     // A provider or artwork request must never gate an already saved video.
-    final savedEpisodes = <Episode>[...?item.episodes];
-    if (resolvedEpisode != null &&
-        !savedEpisodes.any((value) => value.url == resolvedEpisode.url)) {
-      savedEpisodes.add(resolvedEpisode);
+    final savedEpisodes = <Episode>[...?catalogueItem.episodes];
+    final episodeToAdd = currentEpisode;
+    if (episodeToAdd != null &&
+        !savedEpisodes.any((value) => value.url == episodeToAdd.url)) {
+      savedEpisodes.add(episodeToAdd);
     }
     final playerItem = savedEpisodes.isEmpty
-        ? item
-        : item.copyWith(episodes: savedEpisodes);
+        ? catalogueItem
+        : catalogueItem.copyWith(episodes: savedEpisodes);
     final playerEpisode = _canonicalEpisode(
       playerItem,
-      resolvedEpisode,
+      currentEpisode,
       canonicalProgressUrl,
     );
 
     // Downloaded files are already playable and do not need a source list.
-    if (AppUtils.isLocalFile(localOrEpisodeUrl)) {
+    if (isLocal) {
       _recordEpisodeOpened(playerItem, playerEpisode);
       if (!context.mounted || !launch.isCurrent) return;
       if (preferredPlayer != null) {
