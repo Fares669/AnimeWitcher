@@ -3,6 +3,38 @@ name: Anime4K integration checks
 on:
   push:
     branches: [feature/cunny-upscaling]
+  # Keep the integration gate active after the feature branch is retired.
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/anime4k-checks.yml'
+      - 'analysis_options.yaml'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'l10n.yaml'
+      - 'lib/l10n/**'
+      - 'lib/core/storage/settings_repository.dart'
+      - 'lib/core/storage/storage_service.dart'
+      - 'lib/features/player/**'
+      - 'lib/features/settings/**'
+      - 'assets/anime4k-preview/**'
+      - 'assets/images/anime4k_sample.jpg'
+      - 'shaders/preview_lanczos.frag'
+      - 'native/anime4k_metal/**'
+      - 'ios/**'
+      - 'macos/**'
+      - 'packages/media_kit*/**'
+      - 'third_party/mpv/**'
+      - 'scripts/*anime4k*'
+      - 'scripts/*media_kit*'
+      - 'scripts/fixtures/**'
+      - 'scripts/test_frame_publication_patches.rb'
+      - 'scripts/test_source_grid_patches.rb'
+      - 'scripts/windows_mpv.py'
+      - 'test/features/player/**'
+      - 'test/features/settings/presentation/**'
+      - 'test/support/media_kit_native_open_check.dart.template'
+      - 'tool/video_quality_bench/**'
 
 permissions:
   contents: read
@@ -33,12 +65,14 @@ jobs:
           flutter gen-l10n
           dart run build_runner build
       - name: Verify Anime4K sample and benchmark guards
+        shell: bash
         run: |
           python3 -m venv "$RUNNER_TEMP/anime4k-python"
-          "$RUNNER_TEMP/anime4k-python/bin/pip" install numpy Pillow
+          "$RUNNER_TEMP/anime4k-python/bin/pip" install numpy Pillow scipy
           OPENBLAS_NUM_THREADS=1 "$RUNNER_TEMP/anime4k-python/bin/python" -m unittest discover -s tool/video_quality_bench -p 'test_*.py' -v
           unzip -p assets/anime4k-preview/Anime4K_v4.0.zip Anime4K_Restore_CNN_S.glsl | cmp - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl
       - name: Analyze
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
         run: flutter analyze --no-fatal-warnings --no-fatal-infos
       - name: Test players and settings
         if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
