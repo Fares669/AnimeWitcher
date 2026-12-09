@@ -1,6 +1,19 @@
 import 'dart:io';
 
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
+import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
+import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:background_downloader/background_downloader.dart'
+    show DownloadTask, TaskStatus;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'download_v2_test_support.dart';
 
 void main() {
   group('V2 production cutover', () {
@@ -86,14 +99,80 @@ void main() {
       expect(launcher, isNot(contains('final variantKey = <String>[')));
     });
 
-    test('progress projection is keyed by logical identity instead of URL', () {
-      final progress = _read(
-        'lib/features/library/presentation/download_progress_v2_provider.dart',
-      );
+    test(
+      'progress keeps logical variants distinct as tracking URLs change',
+      () async {
+        const sharedUrl = 'https://example.invalid/episode';
+        const renewedUrl = 'https://example.invalid/episode-renewed';
+        final lowId = logicalDownloadIdFor(
+          animeId: 'show',
+          episodeKey: '1',
+          variantKey: 'default|480p',
+        );
+        final highId = logicalDownloadIdFor(
+          animeId: 'show',
+          episodeKey: '1',
+          variantKey: 'default|1080p',
+        );
 
-      expect(progress, contains('final key = logicalId;'));
-      expect(progress, isNot(contains('final key = item.trackingUrl.trim();')));
-    });
+        DownloadItem row(
+          DownloadLogicalId logicalId,
+          String trackingUrl,
+          double progress,
+        ) => DownloadItem(
+          task: DownloadTask(
+            taskId: taskIdForGeneration(logicalId, 1),
+            url: trackingUrl,
+            filename: '${logicalId.value}.mp4',
+          ),
+          status: TaskStatus.running,
+          progress: progress,
+          item: MultimediaItem(title: 'Show', url: 'show://1', posterUrl: ''),
+          logicalId: logicalId.value,
+          trackingUrl: trackingUrl,
+          timestamp: 1,
+        );
+
+        final high = row(highId, sharedUrl, .7);
+        final downloads = _ProgressDownloads([row(lowId, sharedUrl, .2), high]);
+        final resolver = StaticSourceResolverV2();
+        final manager = DownloadManagerV2(
+          store: InMemoryLogicalDownloadStoreV2(),
+          gateway: _NoProgressTransport(),
+          sourceResolver: resolver,
+        );
+        final container = ProviderContainer(
+          overrides: [
+            downloadsProvider.overrideWith(() => downloads),
+            downloadManagerV2Provider.overrideWithValue(manager),
+          ],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await manager.dispose();
+        });
+
+        await container.read(downloadsProvider.future);
+        final initial = container.read(downloadProgressProvider);
+        expect(initial.keys, unorderedEquals([lowId.value, highId.value]));
+        expect(initial[lowId.value]!.taskId, taskIdForGeneration(lowId, 1));
+        expect(initial[lowId.value]!.progress, .2);
+        expect(initial[highId.value]!.taskId, taskIdForGeneration(highId, 1));
+        expect(initial[highId.value]!.progress, .7);
+
+        // URL compatibility aliases may follow their unambiguous owner, but
+        // callers using the logical IDs must keep reading the same variants.
+        downloads.publish([row(lowId, renewedUrl, .4), high]);
+        final updated = container.read(downloadProgressProvider);
+        expect(updated[lowId.value]!.taskId, initial[lowId.value]!.taskId);
+        expect(updated[lowId.value]!.progress, .4);
+        expect(updated[highId.value]!.taskId, initial[highId.value]!.taskId);
+        expect(updated[highId.value]!.progress, .7);
+        expect(updated[renewedUrl], same(updated[lowId.value]));
+        expect(updated[sharedUrl], same(updated[highId.value]));
+        expect(resolver.calls, 0);
+      },
+    );
 
     test('production manager receives the explicit integrity verifier provider', () {
       final provider = _read(
@@ -260,3 +339,17 @@ void main() {
 }
 
 String _read(String path) => File(path).readAsStringSync();
+
+final class _ProgressDownloads extends DownloadsNotifier {
+  _ProgressDownloads(this.initial);
+
+  final List<DownloadItem> initial;
+
+  @override
+  Future<List<DownloadItem>> build() async => initial;
+
+  void publish(List<DownloadItem> rows) => state = AsyncData(rows);
+}
+
+final class _NoProgressTransport extends Fake
+    implements BackgroundDownloaderGateway {}

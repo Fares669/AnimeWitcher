@@ -51,6 +51,9 @@ final class _AuditedFile implements File {
   Future<int> length() => file.length();
 
   @override
+  Future<FileStat> stat() => file.stat();
+
+  @override
   Future<File> writeAsBytes(
     List<int> bytes, {
     FileMode mode = FileMode.write,
