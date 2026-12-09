@@ -1,8 +1,9 @@
 final class _ViewportSample {
-  _ViewportSample(this.fraction, this.seenRound);
+  _ViewportSample(this.fraction, this.seenRound, this.currentFraction);
 
   double fraction;
   int seenRound;
+  double Function()? currentFraction;
 }
 
 /// Keeps viewport samples for one reader session without scheduling callbacks.
@@ -13,14 +14,23 @@ final class MangaReaderVisiblePages {
   bool get isEmpty => _samples.isEmpty;
   double fractionOf(int pageIndex) => _samples[pageIndex]?.fraction ?? 0;
 
-  void record(int pageIndex, double fraction) {
+  void record(
+    int pageIndex,
+    double fraction, {
+    double Function()? currentFraction,
+  }) {
     final present = _samples[pageIndex];
     if (present == null) {
-      _samples[pageIndex] = _ViewportSample(fraction, _round + 1);
+      _samples[pageIndex] = _ViewportSample(
+        fraction,
+        _round + 1,
+        currentFraction,
+      );
     } else {
       present
         ..fraction = fraction
-        ..seenRound = _round + 1;
+        ..seenRound = _round + 1
+        ..currentFraction = currentFraction;
     }
   }
 
@@ -41,8 +51,13 @@ final class MangaReaderVisiblePages {
     _samples.removeWhere((index, sample) {
       if (sample.seenRound < _round - 1) return true;
       if (sample.fraction > fraction) {
-        page = index;
-        fraction = sample.fraction;
+        // Geometry can invalidate or reduce an old sample, but it cannot
+        // make more than the originally reported portion visible.
+        final live = sample.currentFraction?.call() ?? sample.fraction;
+        if (live > fraction) {
+          page = index;
+          fraction = live < sample.fraction ? live : sample.fraction;
+        }
       }
       return false;
     });

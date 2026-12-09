@@ -415,6 +415,34 @@ void main() {
     expect(advanced, 2);
   });
 
+  testWidgets('webtoon reports visibility before another frame is needed', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    final reported = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MangaWebtoonReader(
+          pages: _pages,
+          initialPage: 0,
+          controller: controller,
+          onPageChanged: reported.add,
+          pageBuilder: (_, page) =>
+              SizedBox(height: 700, child: Text('page-${page.index}')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reported, isEmpty);
+
+    controller.jumpTo(720);
+    // VisibilityDetector reports at the end of this paint. No second paint,
+    // drag, or image decode should be needed to publish the resting page.
+    await tester.pump();
+    expect(reported, [1]);
+  });
+
   testWidgets('webtoon reports the page on screen for tall pages', (
     tester,
   ) async {

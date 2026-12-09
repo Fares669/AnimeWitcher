@@ -1,5 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/rendering.dart'
+    show
+        MatrixUtils,
+        RenderAbstractViewport,
+        RenderBox,
+        RenderObject,
+        ScrollCacheExtent;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -254,7 +262,12 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     super.dispose();
   }
 
-  void _visibilityChanged(int pageIndex, int? secondPage, VisibilityInfo info) {
+  void _visibilityChanged(
+    BuildContext rowContext,
+    int pageIndex,
+    int? secondPage,
+    VisibilityInfo info,
+  ) {
     if (!mounted) return;
     if (widget.pageBuilder == null) {
       final visible = info.visibleFraction > 0;
@@ -269,10 +282,17 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       update(pageIndex);
       if (secondPage != null) update(secondPage);
     }
-    _visiblePages.record(pageIndex, info.visibleFraction);
+    _visiblePages.record(
+      pageIndex,
+      info.visibleFraction,
+      currentFraction: () => _rowViewportFraction(rowContext),
+    );
     if (_visibilityUpdateScheduled) return;
     _visibilityUpdateScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // VisibilityDetector delivers a batch together, often after the last
+    // frame of a scroll. Coalesce that batch without waiting for a frame
+    // that may not be scheduled until the reader moves again.
+    scheduleMicrotask(() {
       _visibilityUpdateScheduled = false;
       if (!mounted || _visiblePages.isEmpty) return;
       final bestIndex = _visiblePages.advanceRoundAndPick();
@@ -281,6 +301,35 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       _tileWindow.move(bestIndex, _tileWindow.radius);
       widget.onPageChanged(bestIndex);
     });
+  }
+
+  double _rowViewportFraction(BuildContext context) {
+    if (!context.mounted) return 0;
+    final row = context.findRenderObject();
+    if (row is! RenderBox || !row.attached || !row.hasSize) return 0;
+    final viewport = RenderAbstractViewport.maybeOf(row);
+    if (viewport is! RenderBox) return 0;
+    final viewportBox = viewport as RenderBox;
+    if (!viewportBox.hasSize) return 0;
+
+    // Lazy slivers keep decoded rows alive after scrolling away. A row can
+    // still have a mounted context and an old visibility sample while it
+    // is no longer painted, and the detector need not emit a zero for it.
+    RenderObject current = row;
+    while (!identical(current, viewport)) {
+      final parent = current.parent;
+      if (parent == null || !parent.paintsChild(current)) return 0;
+      current = parent;
+    }
+    final bounds = MatrixUtils.transformRect(
+      row.getTransformTo(viewport),
+      row.paintBounds,
+    );
+    if (bounds.isEmpty || !bounds.isFinite) return 0;
+    final visible = bounds.intersect(Offset.zero & viewportBox.size);
+    return visible.isEmpty
+        ? 0
+        : (visible.width * visible.height) / (bounds.width * bounds.height);
   }
 
   Widget _pageContent(BuildContext context, int index) {
@@ -342,13 +391,22 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         child: child,
       );
     }
+    BuildContext? rowContext;
     return KeepAlive(
       keepAlive: true,
       child: VisibilityDetector(
         key: ValueKey<String>(key),
-        onVisibilityChanged: (info) =>
-            _visibilityChanged(primaryIndex, secondPage, info),
-        child: child,
+        onVisibilityChanged: (info) {
+          final context = rowContext;
+          if (context == null) return;
+          _visibilityChanged(context, primaryIndex, secondPage, info);
+        },
+        child: Builder(
+          builder: (context) {
+            rowContext = context;
+            return child;
+          },
+        ),
       ),
     );
   }
