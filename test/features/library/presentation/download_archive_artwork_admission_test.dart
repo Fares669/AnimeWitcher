@@ -121,70 +121,63 @@ Future<void> _waitUntil(bool Function() check, String description) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const candidate = bool.fromEnvironment('ARCHIVE_ADMISSION_CANDIDATE');
-  if (candidate) {
-    test(
-      'disposed archive projection never starts its queued artwork',
-      () async {
-        final root = await Directory.systemTemp.createTemp(
-          'aw-archive-dispose-',
-        );
-        final original = PathProviderPlatform.instance;
-        final paths = _HeldSupport(root.path);
-        final store = InMemoryLogicalDownloadStoreV2();
-        final gateway = _LocalOnlyGateway();
-        final manager = DownloadManagerV2(
-          store: store,
-          gateway: gateway,
-          sourceResolver: StaticSourceResolverV2(),
-        );
-        final metadata = _Metadata();
-        final container = ProviderContainer(
-          overrides: [
-            downloadManagerV2Provider.overrideWithValue(manager),
-            logicalDownloadStoreV2Provider.overrideWithValue(store),
-            storageServiceProvider.overrideWithValue(metadata),
-          ],
-        );
-        var disposed = false;
-        try {
-          for (var n = 0; n < 6; n++) {
-            final record = _record(root, n + 100);
-            await File(record.destinationPath).writeAsBytes([1, 2, 3]);
-            await store.put(record);
-            metadata.rows[record.logicalId.value] = {
-              'logicalId': record.logicalId.value,
-              'timestamp': n,
-              'item': MultimediaItem(
-                title: 'Closed archive $n',
-                url: record.mediaId,
-                posterUrl: '',
-              ).toJson(),
-            };
-          }
-          PathProviderPlatform.instance = paths;
-          container.listen(downloadsProvider, (_, __) {});
-          final rows = await container.read(downloadsProvider.future);
-          expect(rows.length, 6);
-          expect(gateway.startup.isCompleted, isFalse);
-          await _waitUntil(() => paths.total == 1, 'first held artwork path');
-          container.dispose();
-          disposed = true;
-          paths.release();
-          // Let the already-issued path lookup and real isolate complete.
-          await Future<void>.delayed(const Duration(milliseconds: 150));
-          expect(paths.total, 1);
-        } finally {
-          paths.release();
-          if (!disposed) container.dispose();
-          await manager.dispose();
-          gateway.close();
-          PathProviderPlatform.instance = original;
-          await root.delete(recursive: true);
-        }
-      },
+  test('disposed archive projection never starts its queued artwork', () async {
+    final root = await Directory.systemTemp.createTemp('aw-archive-dispose-');
+    final original = PathProviderPlatform.instance;
+    final paths = _HeldSupport(root.path);
+    final store = InMemoryLogicalDownloadStoreV2();
+    final gateway = _LocalOnlyGateway();
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: StaticSourceResolverV2(),
     );
-  }
+    final metadata = _Metadata();
+    final container = ProviderContainer(
+      overrides: [
+        downloadManagerV2Provider.overrideWithValue(manager),
+        logicalDownloadStoreV2Provider.overrideWithValue(store),
+        storageServiceProvider.overrideWithValue(metadata),
+      ],
+    );
+    var disposed = false;
+    try {
+      for (var n = 0; n < 6; n++) {
+        final record = _record(root, n + 100);
+        await File(record.destinationPath).writeAsBytes([1, 2, 3]);
+        await store.put(record);
+        metadata.rows[record.logicalId.value] = {
+          'logicalId': record.logicalId.value,
+          'timestamp': n,
+          'item': MultimediaItem(
+            title: 'Closed archive $n',
+            url: record.mediaId,
+            posterUrl: '',
+          ).toJson(),
+        };
+      }
+      PathProviderPlatform.instance = paths;
+      container.listen(downloadsProvider, (_, __) {});
+      final rows = await container.read(downloadsProvider.future);
+      expect(rows.length, 6);
+      expect(gateway.startup.isCompleted, isFalse);
+      await _waitUntil(() => paths.total == 1, 'first held artwork path');
+      container.dispose();
+      disposed = true;
+      paths.release();
+      // Let the already-issued path lookup and real isolate complete.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(paths.total, 1);
+    } finally {
+      paths.release();
+      if (!disposed) container.dispose();
+      await manager.dispose();
+      gateway.close();
+      PathProviderPlatform.instance = original;
+      await root.delete(recursive: true);
+    }
+  });
+
   test('real archived projection bounds background artwork admissions', () async {
     final root = await Directory.systemTemp.createTemp('aw-archive-admission-');
     final original = PathProviderPlatform.instance;
@@ -252,7 +245,7 @@ void main() {
       expect(rows.first.artworkMetadataVerified, isFalse);
       expect(gateway.startup.isCompleted, isFalse);
       final admitted = paths.heavyAdmissions;
-      expect(admitted, candidate ? 1 : archived * 2);
+      expect(admitted, 1);
       expect(paths.total, admitted);
       expect(!paths.blocked.isCompleted, isTrue);
 

@@ -7,7 +7,6 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _protected = bool.fromEnvironment('AW_STALE_RETRY_PROTECTED');
 const _bytesPerBody = 72 * 1024;
 const _prefix = 16 * 1024;
 const _barrier = Duration(seconds: 5);
@@ -323,12 +322,6 @@ void main() {
         trigger.requestOptions.extra[kStaleConnectionRetriedExtra],
         isTrue,
       );
-      if (!_protected) {
-        await Future.wait([
-          origin.accepted['/buffered']!.remotelyClosed.future,
-          origin.accepted['/streamed']!.remotelyClosed.future,
-        ]).timeout(_barrier);
-      }
       _complete(recoveredTrigger);
       _complete(releaseHealthy);
       final [
@@ -362,22 +355,11 @@ void main() {
         'offered=$bodyOffered errors=${healthyResults.map((it) => it.error?.runtimeType.toString() ?? "-").toList()} '
         'ports=${origin.clientPorts.values.expand((ports) => ports).toSet().length}',
       );
-      if (_protected) {
-        expect(earlyBodyCloses, 0);
-        expect(healthyStarts, [1, 1, 1]);
-        expect(healthyResults.map((it) => it.error), everyElement(isNull));
-        expect(bodyHashes, [normalHash, normalHash, normalHash]);
-        expect(bodyOffered, everyElement(_bytesPerBody));
-      } else {
-        expect(earlyBodyCloses, 2);
-        expect(
-          streamedResult.bytes.length,
-          inInclusiveRange(_prefix, _bytesPerBody - 1),
-        );
-        expect(streamedResult.error, isNotNull);
-        expect(healthyStarts[1], 1); // a stream isn't replayed mid-body
-        expect(healthyStarts[0] > 1 || bufferedResult.error != null, isTrue);
-      }
+      expect(earlyBodyCloses, 0);
+      expect(healthyStarts, [1, 1, 1]);
+      expect(healthyResults.map((it) => it.error), everyElement(isNull));
+      expect(bodyHashes, [normalHash, normalHash, normalHash]);
+      expect(bodyOffered, everyElement(_bytesPerBody));
       expect(origin.unexpected, isEmpty);
     } finally {
       _complete(recoveredTrigger);
@@ -470,11 +452,6 @@ void main() {
         expect(recoveredB.data, [41]);
         expect(recoveredB.requestOptions, same(lateOptions));
         expect(lateOptions!.extra[kStaleConnectionRetriedExtra], isTrue);
-        if (!_protected) {
-          await origin.accepted['retry-a']!.remotelyClosed.future.timeout(
-            _barrier,
-          );
-        }
         _complete(releaseRetryA);
         final recoveredA = await a.timeout(_barrier);
         expect(origin.calls, {'/a': 2, '/b': 2});
@@ -485,15 +462,10 @@ void main() {
           'retryClosed=${firstRetryDropped ? 1 : 0} delivered=${recoveredA.bytes.length} '
           'ports=${origin.clientPorts.values.expand((ports) => ports).toSet().length}',
         );
-        if (_protected) {
-          expect(firstRetryDropped, isFalse);
-          expect(recoveredA.error, isNull);
-          expect(sha256.convert(recoveredA.bytes), sha256.convert(_body));
-        } else {
-          expect(firstRetryDropped, isTrue);
-          expect(recoveredA.error, isA<DioException>());
-        }
-        expect(sweeps.sweeps, _protected ? 1 : 0);
+        expect(firstRetryDropped, isFalse);
+        expect(recoveredA.error, isNull);
+        expect(sha256.convert(recoveredA.bytes), sha256.convert(_body));
+        expect(sweeps.sweeps, 1);
         print('STALE_SHARED_GUARD overlapSweeps=${sweeps.sweeps}');
         expect(origin.unexpected, isEmpty);
       } finally {
@@ -568,8 +540,8 @@ void main() {
         expect(healthy.calls.values, everyElement(1));
         expect(healthy.unexpected, isEmpty);
         expect(broken.unexpected, isEmpty);
-        expect(sweeps.sweeps, _protected ? 3 : 0);
-        expect(sweeps.idleSockets, _protected ? greaterThanOrEqualTo(4) : 0);
+        expect(sweeps.sweeps, 3);
+        expect(sweeps.idleSockets, greaterThanOrEqualTo(4));
         print(
           'STALE_SHARED_GUARD idleWarm=2 independentRetire=3 quietReuse=4 '
           'repeats=3 sweeps=${sweeps.sweeps} idleTimers=${sweeps.idleSockets}',
@@ -759,7 +731,7 @@ void main() {
           );
           expect(origin.calls['/never'], 2);
           expect(origin.unexpected, isEmpty);
-          expect(sweeps.sweeps, _protected ? 3 : 0);
+          expect(sweeps.sweeps, 3);
           print(
             'STALE_SHARED_GUARD bytesPost=2 upload=1 oneShotBody=1 '
             'cancel=1 failure=2 sweeps=${sweeps.sweeps}',
