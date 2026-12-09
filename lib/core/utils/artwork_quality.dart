@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import '../network/poster_cache.dart';
+import '../network/poster_decode_queue.dart';
+
 /// Whether artwork uses its high-quality source and display budget.
 ///
 /// Image widgets are leaves spread across every feature, so the switch lives in
@@ -10,9 +13,35 @@ import 'package:flutter/widgets.dart';
 /// bootstrap seeds it from storage and the settings notifier keeps it in sync.
 final ValueNotifier<bool> highQualityArtwork = ValueNotifier<bool>(true);
 
+bool _androidLowRam = false;
+
+/// The startup device profile, not a Flutter platform-name heuristic.
+bool get artworkUsesLowRamAndroid => _androidLowRam;
+
+/// Android reports this memory class through the existing device profile.
+void configureArtworkMemoryClass({required bool lowRamAndroid}) {
+  if (_androidLowRam == lowRamAndroid) return;
+  _androidLowRam = lowRamAndroid;
+  PosterDecodeQueue.configureSharedMemoryClass(lowRamAndroid: lowRamAndroid);
+  configurePosterWarmMemoryClass(lowRamAndroid: lowRamAndroid);
+  _sizeArtworkCache(highQualityArtwork.value);
+}
+
 /// Publishes the switch and sizes the image cache for it.
 void applyArtworkQuality(bool highQuality) {
   highQualityArtwork.value = highQuality;
+  _sizeArtworkCache(highQuality);
+}
+
+void _sizeArtworkCache(bool highQuality) {
+  if (_androidLowRam) {
+    // Limit only idle decoded retention on low-memory Android. Keep the
+    // selected artwork quality, live images and standard budget unchanged.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = highQuality ? 240 : 200
+      ..maximumSizeBytes = (highQuality ? 96 : 50) * 1024 * 1024;
+    return;
+  }
   // Full-size artwork needs room to stay cached; a small budget would only
   // evict and re-decode the same posters while scrolling. Standard artwork is
   // small enough for the lighter budget the app used before.
@@ -56,13 +85,18 @@ class ArtworkDecode extends StatelessWidget {
       valueListenable: highQualityArtwork,
       builder: (context, highQuality, _) => builder(
         context,
-        artworkDisplayDecodeWidth(
-          paintedWidth: paintedWidth,
-          devicePixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1,
-          highQuality: highQuality,
-          sizeHighQualityToDisplay: sizeHighQualityToDisplay,
-          bucketStandardDecode: bucketStandardDecode,
-        ),
+        // Full-source artwork has no decode width on any monitor.
+        // Avoid subscribing these cards to DPI changes through MediaQuery.
+        highQuality && !sizeHighQualityToDisplay
+            ? null
+            : artworkDisplayDecodeWidth(
+                paintedWidth: paintedWidth,
+                devicePixelRatio:
+                    MediaQuery.maybeDevicePixelRatioOf(context) ?? 1,
+                highQuality: highQuality,
+                sizeHighQualityToDisplay: sizeHighQualityToDisplay,
+                bucketStandardDecode: bucketStandardDecode,
+              ),
       ),
     );
   }

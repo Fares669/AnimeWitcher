@@ -6,7 +6,7 @@ import 'dart:collection';
 final class PosterWarmQueue {
   PosterWarmQueue({required this.fetch, required this.isBlocked});
 
-  static const _maxWorkers = 3;
+  static const _normalWorkers = 3;
   static const _maxPending = 72;
   // Warming is only an optimization, not the disk cache. Remember recent
   // attempts without pinning every URL ever visited by the process.
@@ -18,15 +18,30 @@ final class PosterWarmQueue {
   final Set<String> _admitted = <String>{};
   final Set<String> _recent = <String>{};
   int _active = 0;
+  int _workerLimit = _normalWorkers;
+
+  void configureMemoryClass({required bool lowRamAndroid}) {
+    _workerLimit = lowRamAndroid ? 1 : _normalWorkers;
+    _startWaitingWorkers();
+  }
+
+  void _startWaitingWorkers() {
+    while (_active < _workerLimit && _pending.isNotEmpty) {
+      _active++;
+      unawaited(_work());
+    }
+  }
 
   void enqueue(Iterable<String> urls, {int limit = 24}) {
     var accepted = 0;
     for (final raw in urls) {
       if (accepted >= limit || _pending.length >= _maxPending) break;
       final url = raw.trim();
+      // An active or queued URL will not be admitted again. Its host is
+      // still checked before the original speculative fetch is dispatched.
       if (!url.startsWith('http') ||
-          isBlocked(url) ||
-          _admitted.contains(url)) {
+          _admitted.contains(url) ||
+          isBlocked(url)) {
         continue;
       }
       // Keep hot rows recent; no cache or network work is needed for them.
@@ -35,11 +50,19 @@ final class PosterWarmQueue {
         continue;
       }
       _admitted.add(url);
-      _pending.addLast(url);
       accepted++;
-      if (_active < _maxWorkers) {
-        _active++;
+      if (_active >= _workerLimit) {
+        _pending.addLast(url);
+        continue;
+      }
+      _active++;
+      if (_pending.isNotEmpty) {
+        _pending.addLast(url);
         unawaited(_work());
+      } else {
+        // An idle worker takes the URL directly instead of adding it just
+        // to remove it again in the same synchronous turn.
+        unawaited(_work(immediate: url));
       }
     }
   }
@@ -51,13 +74,17 @@ final class PosterWarmQueue {
     }
   }
 
-  Future<void> _work() async {
+  Future<void> _work({String? immediate}) async {
     try {
-      while (_pending.isNotEmpty) {
-        final url = _pending.removeFirst();
-        // A host can be marked unreachable after admission. Allow this URL to
-        // be warmed on a later call if it was never actually attempted.
-        if (isBlocked(url)) {
+      // If the budget shrank during a fetch, let excess workers retire
+      // rather than holding their places and starting another transfer.
+      while (_active <= _workerLimit &&
+          (immediate != null || _pending.isNotEmpty)) {
+        final checkedThisTurn = immediate != null;
+        final url = immediate ?? _pending.removeFirst();
+        immediate = null;
+        // Queued URLs still need a fresh check when reachability can change.
+        if (!checkedThisTurn && isBlocked(url)) {
           _admitted.remove(url);
           continue;
         }
@@ -72,6 +99,7 @@ final class PosterWarmQueue {
       }
     } finally {
       _active--;
+      _startWaitingWorkers();
     }
   }
 }

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -7,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/episode_label.dart';
+import '../playback_chrome_deadline.dart';
 import 'hotstar_player_style.dart';
 
 /// Netflix-style left-anchored metadata scrim overlay.
@@ -18,9 +18,8 @@ import 'hotstar_player_style.dart';
 /// **Visibility logic (the "when"):**
 /// [scheduleMetadataVisibility] is called on every play/pause state change and
 /// every auto-hide cycle. When paused → `postDelayed(8 s)` then a 4-guard
-/// fade-in. When not paused → fade-out immediately. A monotonic
-/// [_visibilityToken] guards against stale timers (resume within 8 s, dialog
-/// opened, etc.).
+/// fade-in. When not paused → fade-out immediately. One trailing deadline
+/// is cancelled when playback resumes or a dialog opens.
 ///
 /// **Animations:**
 /// - *Fade*: alpha 0→1 over 500 ms (decelerate) on show; alpha→0 over 300 ms
@@ -81,19 +80,21 @@ class PlayerMetadataScrim extends StatefulWidget {
 
 class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     with TickerProviderStateMixin {
-  /// Monotonically increasing token to guard against stale postDelayed
-  /// callbacks. Incremented on every pause/resume/autoHide/uiReset so that
-  /// a timer scheduled 8 s ago bails if the world has changed.
-  int _visibilityToken = 0;
-
   /// Whether the scrim content is logically visible (controls the animation
   /// target; actual visibility waits for the fade to finish).
   bool _isVisible = false;
 
   late final AnimationController _fadeController;
   late final AnimationController _slideController;
+  late final Listenable _panelMotion = Listenable.merge([
+    _fadeController,
+    _slideController,
+  ]);
 
-  Timer? _scheduleTimer;
+  late final _showDeadline = PlaybackChromeDeadline(
+    _showIfStillEligible,
+    const Duration(seconds: 8),
+  );
 
   ({
     MultimediaItem item,
@@ -123,7 +124,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
 
     // Schedule initial visibility check.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scheduleMetadataVisibility();
+      if (mounted) _scheduleMetadataVisibility();
     });
   }
 
@@ -149,22 +150,30 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
         if (_isVisible) {
           _hideScrim();
         }
-        _slideController.animateTo(
-          1.0,
-          curve: Curves.easeOut,
-        ); // slide down (off)
+        _moveForChrome(1.0); // slide down (off)
       } else {
         // Controls just became hidden:
         // Reschedule the pause timer (will show scrim after 8s).
         _scheduleMetadataVisibility();
-        _slideController.animateTo(0.0, curve: Curves.easeOut); // slide up (on)
+        _moveForChrome(0.0); // slide up (on)
       }
     }
   }
 
+  void _moveForChrome(double target) {
+    // While playing, a settled hidden panel cannot paint this slide or
+    // enter partway through it. Keep the final geometry without a ticker.
+    // A visible fade or an eligible pause still follows the original path.
+    if (!widget.isPaused && !_isVisible && !_fadeController.isAnimating) {
+      _slideController.value = target;
+      return;
+    }
+    _slideController.animateTo(target, curve: Curves.easeOut);
+  }
+
   @override
   void dispose() {
-    _scheduleTimer?.cancel();
+    _showDeadline.cancel();
     _fadeController.removeStatusListener(_onFadeStatus);
     _fadeController.dispose();
     _slideController.dispose();
@@ -186,35 +195,27 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   /// The core scheduling routine. Called on every play/pause transition,
   /// autoHide, and uiReset.
   void _scheduleMetadataVisibility() {
-    _scheduleTimer?.cancel();
-    _visibilityToken++;
-
     if (!widget.isPaused || widget.isDialogOpen) {
       // Not paused OR dialog is open → hide immediately.
+      _showDeadline.cancel();
       _hideScrim();
       return;
     }
 
-    // If already visible, no need to schedule a timer to show it.
-    if (_isVisible) return;
+    if (_isVisible) {
+      _showDeadline.cancel();
+      return;
+    }
 
-    // Paused and hidden → schedule the 8-second delayed show.
-    final token = _visibilityToken;
-    _scheduleTimer = Timer(const Duration(seconds: 8), () {
-      if (!mounted) return;
+    // Repeated paused updates shift the same trailing eight-second deadline.
+    _showDeadline.restart();
+  }
 
-      // 4-guard check:
-      // 1. Token must match (no state change since scheduling).
-      if (_visibilityToken != token) return;
-      // 2. Must not already be visible.
-      if (_isVisible) return;
-      // 3. Must still be paused.
-      if (!widget.isPaused) return;
-      // 4. No dialog must be open.
-      if (widget.isDialogOpen) return;
-
-      _showScrim();
-    });
+  void _showIfStillEligible() {
+    if (!mounted || _isVisible || !widget.isPaused || widget.isDialogOpen) {
+      return;
+    }
+    _showScrim();
   }
 
   /// Public method so the parent can force a reschedule (e.g. on autoHide).
@@ -270,7 +271,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
       bottom: 0,
       width: panelWidth,
       child: AnimatedBuilder(
-        animation: Listenable.merge([_fadeController, _slideController]),
+        animation: _panelMotion,
         builder: (context, child) {
           return Opacity(
             opacity: _fadeController.value,

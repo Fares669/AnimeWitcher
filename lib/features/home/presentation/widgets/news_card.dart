@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show SynchronousFuture, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:octo_image/octo_image.dart';
 
@@ -18,13 +19,19 @@ class NewsCard extends StatelessWidget {
     required this.item,
     this.compact = true,
     this.expandToFill = false,
+    this.galleryCoverSize,
     this.onOpen,
     this.onAnimeTap,
   });
 
+  static const _compactWidth = 200.0;
+  static const _compactImageHeight = 100.0;
+  static const fullImageHeight = 210.0;
+
   final NewsItem item;
   final bool compact;
   final bool expandToFill;
+  final (int, int)? galleryCoverSize;
   final VoidCallback? onOpen;
   final VoidCallback? onAnimeTap;
 
@@ -33,14 +40,14 @@ class NewsCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final compact = this.compact;
     final expandToFill = this.expandToFill;
-    final width = compact ? 200.0 : double.infinity;
-    final imageHeight = compact ? 100.0 : 210.0;
+    final width = compact ? _compactWidth : double.infinity;
+    final imageHeight = compact ? _compactImageHeight : fullImageHeight;
 
     final image = Stack(
       fit: StackFit.expand,
       children: [
         _buildImage(context),
-        Positioned.fill(
+        const Positioned.fill(
           child: IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -49,9 +56,9 @@ class NewsCard extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   colors: [
                     Colors.transparent,
-                    Colors.black.withValues(alpha: 0.88),
+                    Color.from(alpha: 0.88, red: 0, green: 0, blue: 0),
                   ],
-                  stops: const [0.42, 1],
+                  stops: [0.42, 1],
                 ),
               ),
             ),
@@ -167,9 +174,28 @@ class NewsCard extends StatelessWidget {
     final url = item.imageUrl.trim();
     if (url.isEmpty) return _imageFallback(colors);
 
-    return ArtworkDecode(
-      paintedWidth: compact ? 200 : MediaQuery.sizeOf(context).width,
-      builder: (context, decodeWidth) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: highQualityArtwork,
+      builder: (context, highQuality, _) {
+        final sizeCompactCover =
+            !kIsWeb &&
+            compact &&
+            highQuality &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            artworkUsesLowRamAndroid;
+        // Only display-sized artwork needs to listen to the device scale.
+        final dpr = highQuality && !sizeCompactCover
+            ? 1.0
+            : MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+        final decodeWidth = highQuality
+            ? null
+            : artworkDisplayDecodeWidth(
+                paintedWidth: compact
+                    ? _compactWidth
+                    : MediaQuery.sizeOf(context).width,
+                devicePixelRatio: dpr,
+                highQuality: false,
+              );
         Widget original() => CachedNetworkImage(
           imageUrl: url,
           fit: BoxFit.cover,
@@ -183,13 +209,47 @@ class NewsCard extends StatelessWidget {
           errorWidget: (context, url, error) => _imageFallback(colors),
         );
 
-        // Only the standard-quality two-column grid used the entire
-        // viewport as the width of each tile. Keep full-quality, the compact
-        // rail, one-column layouts and the web loader on the existing path.
+        Widget cover(int width, int height, {int? maxWidth}) => OctoImage(
+          image: _NewsCover(
+            CachedNetworkImageProvider(url),
+            width,
+            height,
+            maxWidth,
+          ),
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+          filterQuality: FilterQuality.medium,
+          fadeInDuration: const Duration(milliseconds: 120),
+          fadeOutDuration: Duration.zero,
+          placeholderBuilder: (_) => _imageFallback(colors),
+          errorBuilder: (_, _, _) => _imageFallback(colors),
+        );
+
+        // On low-memory Android, decode compact previews for their display
+        // slot with some headroom. The cover height still governs very wide
+        // artwork; cutting only its width could leave it under-resolved.
+        if (sizeCompactCover && dpr.isFinite && dpr > 0) {
+          final scale = dpr * 1.25;
+          return cover(
+            (_compactWidth * scale / 32).ceil() * 32,
+            (_compactImageHeight * scale / 32).ceil() * 32,
+          );
+        }
+
+        // The full gallery can supply a single conservative target for both
+        // orientations on low-memory phones. The same cover decoder clamps
+        // to the source, so small and extreme-aspect art is never upscaled.
+        if (galleryCoverSize case (final w, final h)
+            when !compact && highQuality) {
+          return cover(w, h);
+        }
+
+        // The standard-quality two-column grid uses the actual tile
+        // constraints instead of decoding for the entire viewport.
         if (kIsWeb || compact || !expandToFill || decodeWidth == null) {
           return original();
         }
-        final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
         return LayoutBuilder(
           builder: (context, slot) {
             final width = slot.maxWidth * dpr;
@@ -201,21 +261,10 @@ class NewsCard extends StatelessWidget {
                 width >= decodeWidth) {
               return original();
             }
-            return OctoImage(
-              image: _NewsGridCover(
-                CachedNetworkImageProvider(url),
-                (width / 32).ceil() * 32,
-                (height / 32).ceil() * 32,
-                decodeWidth,
-              ),
-              fit: BoxFit.cover,
-              width: double.infinity,
-              height: double.infinity,
-              filterQuality: FilterQuality.medium,
-              fadeInDuration: const Duration(milliseconds: 120),
-              fadeOutDuration: Duration.zero,
-              placeholderBuilder: (_) => _imageFallback(colors),
-              errorBuilder: (_, _, _) => _imageFallback(colors),
+            return cover(
+              (width / 32).ceil() * 32,
+              (height / 32).ceil() * 32,
+              maxWidth: decodeWidth,
             );
           },
         );
@@ -282,26 +331,23 @@ String _newsTimeAgo(BuildContext context, DateTime? date) {
   return ('منذ ' + (value == 1 ? 'يوم' : value.toString() + ' يوم'));
 }
 
-/// Decode enough for a cover crop while never exceeding the previous
-/// standard-quality budget. The original encoded file/cache is unchanged.
+/// Decode enough for a cover crop, with the existing budget cap when one is
+/// supplied. The original encoded file/cache is unchanged.
 @immutable
-class _NewsGridCover extends ImageProvider<_NewsGridCover> {
-  const _NewsGridCover(this.source, this.width, this.height, this.maxWidth);
+class _NewsCover extends ImageProvider<_NewsCover> {
+  const _NewsCover(this.source, this.width, this.height, this.maxWidth);
 
   final CachedNetworkImageProvider source;
   final int width;
   final int height;
-  final int maxWidth;
+  final int? maxWidth;
 
   @override
-  Future<_NewsGridCover> obtainKey(ImageConfiguration configuration) =>
+  Future<_NewsCover> obtainKey(ImageConfiguration configuration) =>
       SynchronousFuture(this);
 
   @override
-  ImageStreamCompleter loadImage(
-    _NewsGridCover key,
-    ImageDecoderCallback decode,
-  ) {
+  ImageStreamCompleter loadImage(_NewsCover key, ImageDecoderCallback decode) {
     final stream = key.source.loadImage(
       key.source,
       (buffer, {getTargetSize}) => decode(
@@ -317,7 +363,7 @@ class _NewsGridCover extends ImageProvider<_NewsGridCover> {
 
   @override
   bool operator ==(Object other) =>
-      other is _NewsGridCover &&
+      other is _NewsCover &&
       other.source == source &&
       other.width == width &&
       other.height == height &&

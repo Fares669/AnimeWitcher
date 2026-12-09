@@ -46,6 +46,8 @@ final class DownloadPersistenceWorker {
 
   static final _workers = <String, DownloadPersistenceWorker>{};
 
+  static const maxChildCheckpointCleanupBatch = 32;
+
   static Future<DownloadPersistenceWorker> application() async {
     final support = await getApplicationSupportDirectory();
     final documents = await getApplicationDocumentsDirectory();
@@ -184,6 +186,15 @@ void _downloadPersistenceMain(List<Object?> configuration) {
   });
 }
 
+List<LogicalDownloadRecordV2> _decodeLogicalRecords(Box<dynamic> box) {
+  final records = <LogicalDownloadRecordV2>[];
+  for (final raw in box.values) {
+    final record = LogicalDownloadRecordV2.fromJson(raw);
+    if (record != null) records.add(record);
+  }
+  return records;
+}
+
 Future<dynamic> _dispatch(
   String directory,
   String? documents,
@@ -212,12 +223,40 @@ Future<dynamic> _dispatch(
         // Decode the fresh snapshot on the isolate that owns the box. Only
         // the typed records cross the port: the box keys and raw Hive maps
         // are not needed on the caller's isolate.
+        return _decodeLogicalRecords(box);
+      case 'hive.batchTitleVideos':
+        // Avoid allocating/copying unrelated inventory on the launcher
+        // isolate. Small boxes keep the original read path. Even for a large
+        // box, decode every row in the same order so malformed unrelated
+        // metadata fails exactly like the unfiltered read.
+        if (box.length < 32) {
+          return (records: _decodeLogicalRecords(box), titleFiltered: false);
+        }
+        final title = (args[1] as String).trim();
         final records = <LogicalDownloadRecordV2>[];
         for (final raw in box.values) {
           final record = LogicalDownloadRecordV2.fromJson(raw);
-          if (record != null) records.add(record);
+          // The decoder already trims the persisted media ID.
+          if (record != null &&
+              record.mediaKind == DownloadMediaKind.videoEpisode &&
+              record.mediaId == title) {
+            records.add(record);
+          }
         }
-        return records;
+        return (records: records, titleFiltered: true);
+      case 'hive.admissionRecords':
+        // Preserve the full logical decoder (including legacy fields and
+        // errors), but keep rows that cannot enter the queue on this isolate.
+        final waiting = <LogicalDownloadRecordV2>[];
+        for (final raw in box.values) {
+          final record = LogicalDownloadRecordV2.fromJson(raw);
+          if (record != null &&
+              record.intent == DownloadUserIntent.active &&
+              record.awaitingAdmission) {
+            waiting.add(record);
+          }
+        }
+        return waiting;
       case 'hive.put':
         return box.put(args[1], args[2]);
       case 'hive.delete':
@@ -293,18 +332,90 @@ Future<dynamic> _dispatch(
         return _readJson(_localFile(directory, collection, args[1] as String));
       case 'local.all':
         final folder = _localDirectory(directory, collection);
-        if (!folder.existsSync()) return <Map<String, dynamic>>[];
-        return [
-          for (final file
-              in folder.listSync(followLinks: false).whereType<File>())
-            if (!p.basename(file.path).startsWith('.aw-persistence-'))
-              if (_readJson(file) case final Map<String, dynamic> value) value,
+        return _localJsonRows(folder);
+      case 'local.mangaChildCandidates':
+        if (collection != LocalStorePersistentStorage.taskRecordsPath) {
+          throw StateError('Manga lookup requires task records');
+        }
+        final prefix = '${args[1] as String}_p';
+        // Validate every TaskRecord as in allRecords(), but send only rows
+        // relevant to the caller. Don't filter by group here: ownership
+        // cleanup also examines duplicate IDs stored under legacy filenames.
+        return <TaskRecord>[
+          for (final json in _localJsonRows(_localDirectory(directory, collection)))
+            if (TaskRecord.fromJson(json) case final record
+                when record.taskId.startsWith(prefix))
+              record,
         ];
-      case 'local.durableChildren':
+      case 'local.matchesNativePauseCheckpoint':
+        if (collection != LocalStorePersistentStorage.resumeDataPath) {
+          throw StateError('Pause checkpoint match requires resume data');
+        }
+        final filename = args[1] as String;
+        final taskId = args[2] as String;
+        final metadata = args[3] as String;
+        final resumeJson = _readJson(_localFile(directory, collection, filename));
+        final resume = resumeJson == null ? null : ResumeData.fromJson(resumeJson);
+        final pausedJson = _readJson(_localFile(
+          directory,
+          LocalStorePersistentStorage.pausedTasksPath,
+          filename,
+        ));
+        final paused = pausedJson == null ? null : Task.createFromJson(pausedJson);
+        return resume?.task.taskId == taskId &&
+            paused?.taskId == taskId &&
+            resume?.task.metaData == metadata &&
+            paused?.metaData == metadata;
+      case 'local.hasDecodedCheckpoint':
+        final decode = switch (collection) {
+          LocalStorePersistentStorage.resumeDataPath => ResumeData.fromJson,
+          LocalStorePersistentStorage.pausedTasksPath => Task.createFromJson,
+          _ => throw StateError('Checkpoint presence requires pause/resume data'),
+        };
+        final json = _readJson(_localFile(directory, collection, args[1] as String));
+        if (json == null) return false;
+        // A malformed checkpoint must still fail like individual retrieval.
+        decode(json);
+        return true;
+      case 'local.countResumeData':
+        if (collection != LocalStorePersistentStorage.resumeDataPath) {
+          throw StateError('Resume data count requires the resume collection');
+        }
+        var count = 0;
+        for (final id in (args[1] as List).cast<String>()) {
+          final json = _readJson(_localFile(directory, collection, id));
+          if (json == null) continue;
+          // Match individual retrieval: malformed JSON is skipped but an
+          // unreadable ResumeData shape must not become a successful count.
+          ResumeData.fromJson(json);
+          count++;
+        }
+        return count;
+      case 'local.durableChildTaskIds':
         if (collection != LocalStorePersistentStorage.taskRecordsPath) {
           throw StateError('Durable lookup requires task records');
         }
-        return durableRecords.read(directory, args[1] as String);
+        final parent = args[1] as String;
+        return durableChildTaskIdsForParentV2(
+          durableRecords.read(directory, parent).map(TaskRecord.fromJson),
+          parent,
+        );
+      case 'local.hasDurableChildRecord':
+        if (collection != LocalStorePersistentStorage.taskRecordsPath) {
+          throw StateError('Durable lookup requires task records');
+        }
+        final parent = args[1] as String;
+        final rows = durableRecords.read(directory, parent);
+        var found = false;
+        for (final row in rows) {
+          // The list API decoded every row before its caller asked .any().
+          // Even after a match, surface a malformed later task as before.
+          final record = TaskRecord.fromJson(row);
+          if (!found && isDurableChildRecordForParentV2(record, parent)) {
+            found = true;
+          }
+        }
+        return found;
       case 'local.put':
         final id = args[1] as String;
         _atomicWrite(
@@ -313,6 +424,31 @@ Future<dynamic> _dispatch(
         );
         if (collection == LocalStorePersistentStorage.taskRecordsPath) {
           durableRecords.stored(id, args[2]);
+        }
+        return null;
+      case 'local.removeChildCheckpoints':
+        if (collection != LocalStorePersistentStorage.resumeDataPath &&
+            collection != LocalStorePersistentStorage.pausedTasksPath) {
+          throw StateError('Child cleanup requires a checkpoint collection');
+        }
+        final ids = (args[1] as List).cast<String>();
+        if (ids.length > DownloadPersistenceWorker.maxChildCheckpointCleanupBatch) {
+          throw ArgumentError('Too many child checkpoints');
+        }
+        Object? firstError;
+        StackTrace? firstStack;
+        for (final id in ids) {
+          try {
+            _removeLocalRow(directory, collection, id);
+          } catch (error, stack) {
+            // Like Future.wait over individual removals, every accepted
+            // deletion runs even when another child path cannot be removed.
+            firstError ??= error;
+            firstStack ??= stack;
+          }
+        }
+        if (firstError != null) {
+          Error.throwWithStackTrace(firstError, firstStack!);
         }
         return null;
       case 'local.remove':
@@ -325,8 +461,7 @@ Future<dynamic> _dispatch(
           final folder = _localDirectory(directory, collection);
           if (folder.existsSync()) folder.deleteSync(recursive: true);
         } else {
-          final file = _localFile(directory, collection, id);
-          if (file.existsSync()) file.deleteSync();
+          _removeLocalRow(directory, collection, id);
           if (isTaskRecord) durableRecords.removed(id);
         }
         return null;
@@ -428,6 +563,9 @@ final class _DurableRecordFiles {
 }
 
 Future<Box<dynamic>> _openHiveBox(String name) async {
+  // The serialized worker owns every open/close, so an already-open box
+  // needs no coalesced open futures. Keep the paired cold path for Hive errors.
+  if (Hive.isBoxOpen(name)) return Hive.box<dynamic>(name);
   final opening = Hive.openBox<dynamic>(name);
   // Hive 2 also errors an internal coalescing future on a failed open. Observe
   // that future through a second coalesced call so it cannot kill the worker;
@@ -505,13 +643,28 @@ File _localFile(String root, String collection, String id) {
   return file;
 }
 
+void _removeLocalRow(String directory, String collection, String id) {
+  final file = _localFile(directory, collection, id);
+  if (file.existsSync()) file.deleteSync();
+}
+
+List<Map<String, dynamic>> _localJsonRows(Directory folder) {
+  if (!folder.existsSync()) return <Map<String, dynamic>>[];
+  return [
+    for (final file in folder.listSync(followLinks: false).whereType<File>())
+      if (!p.basename(file.path).startsWith('.aw-persistence-'))
+        if (_readJson(file) case final Map<String, dynamic> value) value,
+  ];
+}
+
 Map<String, dynamic>? _readJson(File file) {
   if (!file.existsSync()) return null;
   // Localstore created empty files even for missing reads and ignored malformed
   // JSON rows. Keep that legacy read behavior; filesystem/write errors surface.
   try {
     final value = jsonDecode(file.readAsStringSync());
-    return value is Map ? Map<String, dynamic>.from(value) : null;
+    // jsonDecode owns a fresh String-keyed map for each JSON object.
+    return value is Map<String, dynamic> ? value : null;
   } on FormatException {
     return null;
   }

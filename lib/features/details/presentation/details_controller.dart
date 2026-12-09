@@ -6,8 +6,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:collection/collection.dart';
 import 'package:background_downloader/background_downloader.dart';
 
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/utils/episode_label.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_config.dart';
 import '../../../core/storage/library_category.dart';
@@ -23,9 +22,12 @@ import '../../library/presentation/downloads_provider.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/episode_sort_provider.dart';
 import '../../../core/services/anizip_service.dart';
+import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import 'downloaded_file_provider.dart';
+import 'details_episode_artwork.dart';
 import 'details_item_merge.dart';
+import 'details_play_order.dart';
 import '../../../core/network/next_airing_timeout.dart';
 import '../../../core/utils/app_utils.dart';
 
@@ -40,13 +42,36 @@ Set<String> activeVideoDownloadUrlsForItem(
   MultimediaItem details,
 ) {
   final urls = <String>{};
+  final seriesUrl = details.url.trim();
+  final owner = details.provider;
+  String? ownerScope;
+  Map<String?, bool>? otherProviders;
   for (final download in downloads) {
+    // Drop terminal or other-title rows before resolving provider aliases.
+    // Extension provider scopes compute a digest on each comparison.
     if (download.mediaKind != DownloadMediaKind.videoEpisode ||
-        !sameDownloadProvider(download.item, details) ||
-        download.item.url.trim() != details.url.trim() ||
         download.status == TaskStatus.complete ||
-        download.status == TaskStatus.canceled) {
+        download.status == TaskStatus.canceled ||
+        download.item.url.trim() != seriesUrl) {
       continue;
+    }
+    final provider = download.item.provider;
+    if (provider != owner) {
+      // Keep exact IDs on the allocation-free fast path. Resolve the common
+      // aliases and foreign IDs only once per snapshot, without retaining its
+      // rows or allowing a malformed catalog to grow an unbounded cache.
+      if (otherProviders == null) {
+        ownerScope = downloadProviderScopeV2(owner);
+        otherProviders = <String?, bool>{};
+      }
+      var matches = otherProviders[provider];
+      if (matches == null) {
+        matches = downloadProviderScopeV2(provider) == ownerScope;
+        if (otherProviders.length < 4) {
+          otherProviders[provider] = matches;
+        }
+      }
+      if (!matches) continue;
     }
     final trackingUrl = download.trackingUrl.trim();
     if (trackingUrl.isNotEmpty) urls.add(trackingUrl);
@@ -56,14 +81,8 @@ Set<String> activeVideoDownloadUrlsForItem(
   return urls;
 }
 
-String episodeSelectionKey(Episode episode) {
-  return [
-    episode.season,
-    episode.episode,
-    episode.dubStatus.name,
-    episode.url,
-  ].join('|');
-}
+String episodeSelectionKey(Episode episode) =>
+    '${episode.season}|${episode.episode}|${episode.dubStatus.name}|${episode.url}';
 
 class DetailsState {
   final AsyncValue<MultimediaItem?> details;
@@ -177,21 +196,40 @@ class DetailsController extends _$DetailsController {
   int _loadGeneration = 0;
   int _catalogFilterGeneration = 0;
   bool? _hidesEcchiAtLoad;
+  ({Map<int, List<Episode>> catalog, Set<String> keys})? _completeSelection;
+  List<Episode>? _lastPlaybackInput;
+  List<Episode>? _canonicalPlaybackRows;
+  ({String url, Episode? episode})? _linkedPlayback;
 
   @override
   DetailsState build(String itemUrl) {
+    List<DownloadItem>? lastDownloads;
+    (String?, String)? lastDownloadScope;
+    Set<String>? lastActiveDownloadUrls;
     ref.listen(downloadsProvider, (prev, next) {
       final details = state.details.asData?.value;
-      if (details == null) return;
+      if (details == null) {
+        lastDownloads = null;
+        lastDownloadScope = null;
+        lastActiveDownloadUrls = null;
+        return;
+      }
 
-      final previousSet = activeVideoDownloadUrlsForItem(
-        prev?.value ?? const <DownloadItem>[],
-        details,
-      );
-      final currentSet = activeVideoDownloadUrlsForItem(
-        next.value ?? const <DownloadItem>[],
-        details,
-      );
+      final scope = (details.provider, details.url);
+      final before = prev?.value ?? const <DownloadItem>[];
+      final after = next.value ?? const <DownloadItem>[];
+      // Downloads publishes a fresh snapshot whenever rows change. The
+      // previous value was already projected on the last notification.
+      final previousSet =
+          identical(lastDownloads, before) && lastDownloadScope == scope
+          ? lastActiveDownloadUrls!
+          : activeVideoDownloadUrlsForItem(before, details);
+      final currentSet = identical(before, after)
+          ? previousSet
+          : activeVideoDownloadUrlsForItem(after, details);
+      lastDownloads = after;
+      lastDownloadScope = scope;
+      lastActiveDownloadUrls = currentSet;
       final finishingUrls = previousSet.difference(currentSet);
 
       if (finishingUrls.isNotEmpty) {
@@ -224,27 +262,11 @@ class DetailsController extends _$DetailsController {
       unawaited(_reloadFilteredCatalogLists());
     });
 
-    ref.listen(watchHistoryProvider, (prev, next) {
-      final details = state.details.asData?.value;
-      if (details != null) {
-        _processEpisodes(
-          state.episodes.asData?.value ?? details.episodes,
-          details,
-          isInitial: false,
-        );
-      }
-    });
-
-    ref.listen(episodeWatchRevisionProvider, (prev, next) {
-      final details = state.details.asData?.value;
-      if (details != null) {
-        _processEpisodes(
-          state.episodes.asData?.value ?? details.episodes,
-          details,
-          isInitial: false,
-        );
-      }
-    });
+    ref.listen(watchHistoryProvider, (_, _) => _refreshPlaybackTarget());
+    ref.listen(
+      episodeWatchRevisionProvider,
+      (_, _) => _refreshPlaybackTarget(),
+    );
 
     final savedAscending = ref.read(episodeSortAscendingProvider);
 
@@ -265,6 +287,7 @@ class DetailsController extends _$DetailsController {
   }
 
   void toggleEpisodeSelection(Episode episode) {
+    _completeSelection = null;
     final next = Set<String>.from(state.selectedEpisodeKeys);
     final key = episodeSelectionKey(episode);
 
@@ -276,19 +299,37 @@ class DetailsController extends _$DetailsController {
   }
 
   void selectAllEpisodes() {
-    final allEpisodeKeys = state.seasonMap.values
+    final catalog = state.seasonMap;
+    final allEpisodeKeys = catalog.values
         .expand((episodes) => episodes)
         .map(episodeSelectionKey)
         .toSet();
 
-    if (allEpisodeKeys.isEmpty) {
-      return;
-    }
+    if (allEpisodeKeys.isEmpty) return;
 
+    _completeSelection = (catalog: catalog, keys: allEpisodeKeys);
     state = state.copyWith(selectedEpisodeKeys: allEpisodeKeys);
   }
 
+  /// Materialize the user's chosen rows in the catalog's original order.
+  List<Episode> selectedEpisodes() {
+    final catalog = state.seasonMap;
+    final keys = state.selectedEpisodeKeys;
+    if (keys.isEmpty) return const <Episode>[];
+    final rows = catalog.values.expand((episodes) => episodes);
+    final complete = _completeSelection;
+    if (complete != null &&
+        identical(complete.catalog, catalog) &&
+        identical(complete.keys, keys)) {
+      return rows.toList(growable: false);
+    }
+    return rows
+        .where((episode) => keys.contains(episodeSelectionKey(episode)))
+        .toList(growable: false);
+  }
+
   void clearEpisodeSelection() {
+    _completeSelection = null;
     if (state.selectedEpisodeKeys.isEmpty) {
       return;
     }
@@ -301,14 +342,9 @@ class DetailsController extends _$DetailsController {
       return;
     }
 
-    final selectedKeys = Set<String>.from(state.selectedEpisodeKeys);
+    final selection = selectedEpisodes();
 
-    final selectedEpisodes = state.seasonMap.values
-        .expand((episodes) => episodes)
-        .where((episode) => selectedKeys.contains(episodeSelectionKey(episode)))
-        .toList(growable: false);
-
-    if (selectedEpisodes.isEmpty) {
+    if (selection.isEmpty) {
       clearEpisodeSelection();
       return;
     }
@@ -316,15 +352,10 @@ class DetailsController extends _$DetailsController {
     final contextItem = state.item;
     final watchRepo = ref.read(episodeWatchRepositoryProvider);
     if (contextItem == null) {
-      await watchRepo.setManyWatched(mainUrl, selectedEpisodes, watched);
+      await watchRepo.setManyWatched(mainUrl, selection, watched);
       await ref.read(continueWatchingProvider.notifier).remove(mainUrl);
     } else {
-      await setEpisodesWatchedFor(
-        watchRepo,
-        contextItem,
-        selectedEpisodes,
-        watched,
-      );
+      await setEpisodesWatchedFor(watchRepo, contextItem, selection, watched);
       await ref
           .read(continueWatchingProvider.notifier)
           .removeForItem(contextItem);
@@ -334,14 +365,10 @@ class DetailsController extends _$DetailsController {
       return;
     }
 
-    state = state.copyWith(selectedEpisodeKeys: const <String>{});
+    clearEpisodeSelection();
 
-    final currentDetails = state.details.asData?.value;
-    if (currentDetails != null) {
-      final currentEpisodes =
-          state.episodes.asData?.value ?? currentDetails.episodes;
-      _processEpisodes(currentEpisodes, currentDetails, isInitial: false);
-    }
+    // The local batch changed watch flags, not the episode catalog.
+    _refreshPlaybackTarget();
   }
 
   void setDubStatus(DubStatus status) {
@@ -958,17 +985,6 @@ class DetailsController extends _$DetailsController {
     }
   }
 
-  Episode _mergeEpisodeMetadata(Episode source, Episode metadata) {
-    final metadataPoster = metadata.posterUrl?.trim();
-    // AnimeWitcher owns every episode field. Optional background enrichment
-    // is allowed to replace artwork only (currently from AniZip).
-    return source.copyWith(
-      posterUrl: metadataPoster != null && metadataPoster.isNotEmpty
-          ? metadataPoster
-          : source.posterUrl,
-    );
-  }
-
   Future<void> _enrichEpisodesWithAniZip(
     MultimediaItem contextItem,
     int generation,
@@ -996,13 +1012,17 @@ class DetailsController extends _$DetailsController {
       final currentItem = state.item;
       if (currentItem == null || currentItem.url != contextItem.url) return;
 
-      final merged = currentItem.copyWith(episodes: enriched);
-      state = state.copyWith(
-        details: state.details.hasValue ? AsyncData(merged) : null,
-        episodes: AsyncData(enriched),
-        item: merged,
-      );
-      _processEpisodes(enriched, merged, isInitial: false);
+      // AniZip returns the input list when artwork and season are unchanged.
+      // Keep late no-ops from rebuilding Details or replacing newer artwork.
+      if (!identical(enriched, currentEpisodes)) {
+        final merged = currentItem.copyWith(episodes: enriched);
+        state = state.copyWith(
+          details: state.details.hasValue ? AsyncData(merged) : null,
+          episodes: AsyncData(enriched),
+          item: merged,
+        );
+        _processEpisodes(enriched, merged, isInitial: false);
+      }
 
       unawaited(
         reconcileEpisodeWatchFor(
@@ -1044,26 +1064,8 @@ class DetailsController extends _$DetailsController {
           const <Episode>[];
       if (currentEpisodes.isEmpty) return;
 
-      // Match artwork by AnimeWitcher's canonical episode URL only. AniZip is
-      // never trusted for episode identity or any non-image field.
-      final byUrl = <String, Episode>{};
-      for (final item in metadata) {
-        if (item.url.isNotEmpty) byUrl[item.url] = item;
-      }
-
-      var changed = false;
-      final enriched = currentEpisodes
-          .map((episode) {
-            final match = byUrl[episode.url];
-            if (match == null) return episode;
-            final merged = _mergeEpisodeMetadata(episode, match);
-            if (merged.posterUrl != episode.posterUrl) {
-              changed = true;
-            }
-            return merged;
-          })
-          .toList(growable: false);
-      if (!changed || !ref.mounted) return;
+      final enriched = mergeDetailsEpisodeArtwork(currentEpisodes, metadata);
+      if (enriched == null || !ref.mounted) return;
 
       final canPreserveSelectedSeason = enriched.any(
         (episode) => episode.season == state.selectedSeason,
@@ -1097,8 +1099,26 @@ class DetailsController extends _$DetailsController {
     await loadEpisodesOnDemand();
     if (!ref.mounted) return;
     final episodes = state.episodes.value;
-    final target = episodes?.firstWhereOrNull((episode) => episode.url == url);
-    if (target != null) state = state.copyWith(targetEpisode: target);
+    if (episodes == null) return;
+    final target = _linkedEpisodeFor(episodes, url);
+    if (target != null && !identical(target, state.targetEpisode)) {
+      state = state.copyWith(targetEpisode: target);
+    }
+  }
+
+  Episode? _linkedEpisodeFor(List<Episode> rows, String url) {
+    // When playback is looking at the same strictly ordered published
+    // snapshot, both paths mean "the first row with this exact URL".
+    final canReuse = identical(rows, _canonicalPlaybackRows);
+    final previous = _linkedPlayback;
+    if (canReuse && previous != null && previous.url == url) {
+      return previous.episode;
+    }
+    final target = rows.firstWhereOrNull((episode) => episode.url == url);
+    if (canReuse && _linkedEpisodeUrl == url) {
+      _linkedPlayback = (url: url, episode: target);
+    }
+    return target;
   }
 
   Future<void> loadEpisodesOnDemand({bool forceReload = false}) async {
@@ -1137,12 +1157,65 @@ class DetailsController extends _$DetailsController {
     return loadEpisodesOnDemand(forceReload: true);
   }
 
+  Episode _choosePlaybackTarget(
+    List<Episode> orderedEpisodes,
+    MultimediaItem item,
+  ) {
+    final repository = ref.read(episodeWatchRepositoryProvider);
+    var linkedUrl = _linkedEpisodeUrl;
+    if (linkedUrl != null &&
+        identical(orderedEpisodes, _canonicalPlaybackRows)) {
+      final found = _linkedEpisodeFor(orderedEpisodes, linkedUrl);
+      if (found != null) return found;
+      // The deep link is absent from this stable snapshot, but the normal
+      // watched-state choice must still be recalculated on each revision.
+      linkedUrl = null;
+    }
+    return detailsPlaybackTarget(
+      orderedEpisodes,
+      linkedUrl: linkedUrl,
+      isWatched: (episode) => episodeIsWatchedFor(repository, item, episode),
+    );
+  }
+
+  void _refreshPlaybackTarget() {
+    final details = state.details.asData?.value;
+    if (details == null) return;
+    final episodes = state.episodes.asData?.value ?? details.episodes;
+    final normalized = state.seasonMap[1];
+    if (state.isMovie ||
+        details.contentType == MultimediaContentType.movie ||
+        details.contentType == MultimediaContentType.livestream ||
+        normalized == null ||
+        normalized.isEmpty ||
+        !identical(episodes, _lastPlaybackInput)) {
+      _processEpisodes(episodes, details);
+      return;
+    }
+
+    // A watch/history tick doesn't replace the catalog. Keep the published
+    // normalized rows and recompute only the history-dependent next target.
+    final target = _choosePlaybackTarget(
+      identical(normalized, _canonicalPlaybackRows)
+          ? normalized
+          : detailsPlaybackOrder(normalized),
+      details,
+    );
+    if (!identical(target, state.targetEpisode) || state.selectedSeason != 1) {
+      state = state.copyWith(targetEpisode: target, selectedSeason: 1);
+    }
+  }
+
   List<Episode>? _processEpisodes(
     List<Episode>? episodes,
     MultimediaItem contextItem, {
     bool isInitial = false,
   }) {
+    _completeSelection = null;
+    _linkedPlayback = null;
     if (episodes == null || episodes.isEmpty) {
+      _lastPlaybackInput = null;
+      _canonicalPlaybackRows = null;
       state = state.copyWith(
         isMovie:
             contextItem.contentType == MultimediaContentType.movie ||
@@ -1163,6 +1236,8 @@ class DetailsController extends _$DetailsController {
     // layouts for a fraction of a second while loading.
 
     if (isMovie) {
+      _lastPlaybackInput = null;
+      _canonicalPlaybackRows = null;
       state = state.copyWith(
         isMovie: true,
         seasonMap: {1: episodes},
@@ -1177,65 +1252,34 @@ class DetailsController extends _$DetailsController {
     // those numbers are not compatible with the episode catalog we receive.
     // Normalize at the controller boundary so display, playback, downloads,
     // watch history, and selection all use the same Season 1 identity.
-    var normalizedEpisodesChanged = false;
     final normalizedEpisodes = episodes
         .map((episode) {
           if (episode.season == 1) return episode;
-          normalizedEpisodesChanged = true;
           return episode.copyWith(season: 1);
         })
         .toList(growable: false);
 
+    // Publish the detached normalized snapshot to both readers. Retaining
+    // the raw input after a canonical load would keep a second list of the
+    // same episode references alive for the lifetime of Details.
     final Map<int, List<Episode>> seasonMap = {1: normalizedEpisodes};
-    Episode? targetEpisode;
+    final result = normalizedEpisodes;
+    // Some enrichment paths publish their input before processing; the
+    // regular load publishes the returned snapshot instead.
+    final orderedEpisodes = detailsPlaybackOrder(normalizedEpisodes);
+    _lastPlaybackInput = identical(episodes, state.episodes.asData?.value)
+        ? episodes
+        : result;
+    // The strictly ordered fast path returns the published rows themselves.
+    // Avoid revalidating their order without retaining another sorted list.
+    _canonicalPlaybackRows = identical(orderedEpisodes, normalizedEpisodes)
+        ? normalizedEpisodes
+        : null;
+    final targetEpisode = _choosePlaybackTarget(orderedEpisodes, contextItem);
 
-    final episodeWatchRepo = ref.read(episodeWatchRepositoryProvider);
-
-    // Choose the play target from a canonical ascending copy, independently
-    // from the user's visible sort order or the last history position.
-    final orderedEpisodes = List<Episode>.from(normalizedEpisodes)
-      ..sort((left, right) {
-        final seasonCompare = left.season.compareTo(right.season);
-        if (seasonCompare != 0) return seasonCompare;
-
-        final episodeCompare = left.episode.compareTo(right.episode);
-        if (episodeCompare != 0) return episodeCompare;
-
-        return episodeSelectionKey(left).compareTo(episodeSelectionKey(right));
-      });
-
-    // Prefer the smallest unwatched episode. If everything is watched, keep
-    // the play button on the highest watched episode instead of jumping back.
-    targetEpisode = orderedEpisodes.firstWhereOrNull(
-      (episode) => episode.url == _linkedEpisodeUrl,
-    );
-    targetEpisode ??= orderedEpisodes.firstWhereOrNull(
-      (episode) => !episodeIsWatchedFor(episodeWatchRepo, contextItem, episode),
-    );
-    targetEpisode ??= orderedEpisodes.lastWhereOrNull(
-      (episode) => episodeIsWatchedFor(episodeWatchRepo, contextItem, episode),
-    );
-    targetEpisode ??= orderedEpisodes.first;
-
-    DubStatus selectedDubStatus = state.selectedDubStatus;
-    if (isInitial) {
-      final isStandaloneCatalog = isStandaloneEpisodeCatalog([
-        for (final episode in normalizedEpisodes)
-          (serverName: episode.serverName, name: episode.name),
-      ]);
-      final hasSub = normalizedEpisodes.any(
-        (e) => e.dubStatus == DubStatus.subbed,
-      );
-      final hasDub = normalizedEpisodes.any(
-        (e) => e.dubStatus == DubStatus.dubbed,
-      );
-      // Keep مترجم/مدبلج movie-style catalogs unfiltered so both rows show.
-      if (hasSub && hasDub && !isStandaloneCatalog) {
-        selectedDubStatus = DubStatus.subbed;
-      } else {
-        selectedDubStatus = DubStatus.none;
-      }
-    }
+    final selectedDubStatus = isInitial
+        ? detailsInitialDubStatus(normalizedEpisodes)
+        : state.selectedDubStatus;
 
     state = state.copyWith(
       isMovie: false,
@@ -1244,7 +1288,7 @@ class DetailsController extends _$DetailsController {
       targetEpisode: targetEpisode,
       selectedDubStatus: selectedDubStatus,
     );
-    return normalizedEpisodesChanged ? normalizedEpisodes : episodes;
+    return result;
   }
 
   Future<bool> _canPlayDownloadedWithoutCatalog({

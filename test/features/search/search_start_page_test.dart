@@ -26,6 +26,45 @@ SearchStartPage _page({
 );
 
 void main() {
+  testWidgets('recent search chips share equivalent decoration instances', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final recents = [for (var index = 0; index < 12; index++) 'Title $index'];
+    String? ran;
+    await tester.pumpWidget(
+      _app(_page(recents: recents, onRecent: (value) => ran = value)),
+    );
+    final chips = tester.widgetList<InputChip>(find.byType(InputChip)).toList();
+    expect(chips, hasLength(12));
+    final backgrounds = Set<Color?>.identity()
+      ..addAll(chips.map((c) => c.backgroundColor));
+    final shapes = Set<OutlinedBorder?>.identity()
+      ..addAll(chips.map((c) => c.shape));
+    debugPrint(
+      'NAV0728 recent_chips=12 background_configs=${backgrounds.length} shape_configs=${shapes.length}',
+    );
+
+    final context = tester.element(find.byType(SearchStartPage));
+    final color = Theme.of(context).colorScheme.surfaceContainerHighest
+        .withValues(alpha: 0.6);
+    for (final (index, chip) in chips.indexed) {
+      expect((chip.label as Text).data, recents[index]);
+      expect(chip.backgroundColor, color);
+      expect(
+        chip.shape,
+        const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(99)),
+        ),
+      );
+    }
+    await tester.tap(find.text(recents.first).hitTestable());
+    expect(ran, recents.first);
+    expect(backgrounds, hasLength(1));
+    expect(shapes, hasLength(1));
+  });
+
   testWidgets('a recent search runs again when tapped', (tester) async {
     String? ran;
     await tester.pumpWidget(

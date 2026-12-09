@@ -1,6 +1,8 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../utils/artwork_host_fallback.dart';
+import 'poster_retry_evictions.dart';
 import 'poster_warm_queue.dart';
 
 /// Where posters are kept on disk.
@@ -25,7 +27,19 @@ final _posterWarmQueue = PosterWarmQueue(
   isBlocked: (url) => malArtworkUnreachable.value && isMalArtworkUrl(url),
 );
 
+/// Constrains speculative reads only; direct image loads own their requests.
+void configurePosterWarmMemoryClass({required bool lowRamAndroid}) =>
+    _posterWarmQueue.configureMemoryClass(lowRamAndroid: lowRamAndroid);
+
 /// Warms posters across rows without filling the shared download queue.
 /// Recent URLs are not attempted again; cards handle retries.
 void warmPosters(Iterable<String> urls, {int limit = 24}) =>
     _posterWarmQueue.enqueue(urls, limit: limit);
+
+final _posterRetryEvictions = PosterRetryEvictions(
+  (url) =>
+      CachedNetworkImage.evictFromCache(url, cacheManager: posterCacheManager),
+);
+
+/// Shares work only while a retry's eviction is active.
+Future<bool> evictPosterForRetry(String url) => _posterRetryEvictions.run(url);

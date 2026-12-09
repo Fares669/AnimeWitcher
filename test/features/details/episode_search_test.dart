@@ -30,6 +30,17 @@ void main() {
       expect(_matches(21, '١٢'), isFalse);
     });
 
+    test('matches decimal prefixes without accepting leading zeros', () {
+      expect(_matches(0, '0'), isTrue);
+      expect(_matches(0, '00'), isFalse);
+      expect(_matches(10, '01'), isFalse);
+      expect(_matches(100, '0100'), isFalse);
+      expect(_matches(1000, '0'), isFalse);
+      expect(_matches(-10, '1'), isFalse);
+      expect(_matches(100, '۱۰۰'), isTrue);
+      expect(_matches(100, '100000000000000000000000'), isFalse);
+    });
+
     test('falls back to the title for anything that is not a number', () {
       expect(_matches(3, 'الأبراج', name: 'سحرة الأبراج'), isTrue);
       expect(_matches(3, 'Zodiac', name: 'zodiac magic'), isTrue);

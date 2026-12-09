@@ -1,28 +1,48 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_anime_news.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/news_card.dart';
 import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/features/news/presentation/open_news.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:visibility_detector/visibility_detector.dart';
+
+import '../../../support/memory_storage_service.dart';
 
 const _open = ValueKey('open-actual-news');
+const _compactBoundary = ValueKey('compact-news-pixels');
 const _coverageColor = Color(0xff244e9f);
 const _otherColor = Color(0xffd77538);
 const _artSize = Size(1920, 1080);
@@ -50,15 +70,98 @@ class _NewsSource extends Fake implements AnimeWitcherProvider {
   final calls = <(int, int)>[];
   List<NewsItem> refresh = [];
   @override
+  String get packageName => 'compact.fixture';
+
+  @override
+  String get name => 'Compact News fixture';
+
+  @override
+  String get mainUrl => 'https://fixture.invalid';
+
+  @override
+  Set<ProviderType> get supportedTypes => const {ProviderType.anime};
+
+  @override
   Future<ProviderNewsPage> getNewsPage({int offset = 0, int limit = 20}) async {
     calls.add((offset, limit));
     return ProviderNewsPage(items: refresh, nextOffset: 20, hasMore: false);
   }
 }
 
-Future<Uint8List> _png(Size size, Color color) async {
+class _PreviewAccount extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+class _PreviewHistory extends ContinueWatchingNotifier {
+  @override
+  List<HistoryItem> build() => const [];
+}
+
+class _PreviewCatalog extends AnimeWitcherNativeProvider {
+  _PreviewCatalog(this.items, Dio dio, StorageService storage)
+    : super(dio, SettingsRepository(storage));
+
+  final List<NewsItem> items;
+  final requests = <(String, int)>[];
+
+  @override
+  Future<ProviderNewsPage> getAnimeNewsPage(
+    String animeId, {
+    int offset = 0,
+  }) async {
+    requests.add((animeId, offset));
+    return ProviderNewsPage(items: items, nextOffset: 10, hasMore: false);
+  }
+}
+
+class _CountedNewsCard extends NewsCard {
+  const _CountedNewsCard({required super.item, required this.onBuild})
+    : super(compact: false);
+
+  final VoidCallback onBuild;
+
+  @override
+  Widget build(BuildContext context) {
+    onBuild();
+    return super.build(context);
+  }
+}
+
+Future<Uint8List> _png(Size size, Color color, {bool patterned = false}) async {
   final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawColor(color, BlendMode.src);
+  final canvas = ui.Canvas(recorder)..drawColor(color, BlendMode.src);
+  if (patterned) {
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          Offset.zero,
+          Offset(size.width, size.height),
+          const [Color(0xff168ee1), Color(0xffe1bb7c), Color(0xff381815)],
+          const [0.0, 0.5, 1.0],
+        ),
+    );
+    // A high-contrast subject and headline-like strokes stress sampling at
+    // ordinary cover edges, unlike the existing single-color parity crops.
+    canvas.drawOval(
+      Rect.fromLTWH(100, 160, size.width * 0.55, size.height * 0.7),
+      Paint()..color = const Color(0xff17534c),
+    );
+    for (var i = 0; i < 5; i++) {
+      canvas.drawRRect(
+        RRect.fromLTRBR(
+          1109,
+          320.0 + 77 * i,
+          1701.0 - i * 64,
+          345.0 + 77 * i,
+          const Radius.circular(5),
+        ),
+        Paint()..color = const Color(0xffeee9a6),
+      );
+    }
+  }
   final picture = recorder.endRecording();
   final image = picture.toImageSync(size.width.toInt(), size.height.toInt());
   picture.dispose();
@@ -131,6 +234,7 @@ void main() {
     originalCache = CachedNetworkImageProvider.defaultCacheManager;
     final coverage = await _png(_artSize, _coverageColor);
     final wide = await _png(_wideArtSize, _otherColor);
+    final featured = await _png(_artSize, _coverageColor, patterned: true);
     localCache = CacheManager(
       Config(
         'aw_news_fixture',
@@ -140,7 +244,11 @@ void main() {
             final path = request.url.path;
             requests.update(path, (value) => value + 1, ifAbsent: () => 1);
             return http.Response.bytes(
-              path.contains('ultrawide') ? wide : coverage,
+              path.contains('ultrawide')
+                  ? wide
+                  : path.contains('compact')
+                  ? featured
+                  : coverage,
               200,
               headers: const {
                 HttpHeaders.cacheControlHeader: 'max-age=3600',
@@ -163,6 +271,12 @@ void main() {
         await localCache.getSingleFile('https://fixture.invalid$path');
       }
     }
+    await localCache.getSingleFile(
+      'https://fixture.invalid/news-compact-coverage.png',
+    );
+    await localCache.getSingleFile(
+      'https://fixture.invalid/news-compact-ultrawide.png',
+    );
   });
   tearDownAll(() async {
     CachedNetworkImageProvider.defaultCacheManager = originalCache;
@@ -172,6 +286,130 @@ void main() {
     } finally {
       PathProviderPlatform.instance = originalPaths;
     }
+  });
+
+  testWidgets('regenerated news cards share one static image scrim', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0036_BASELINE');
+    final revision = ValueNotifier<int>(0);
+    addTearDown(revision.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<int>(
+            valueListenable: revision,
+            builder: (_, number, _) => SingleChildScrollView(
+              child: Wrap(
+                children: [
+                  for (var i = 0; i < 24; i++)
+                    NewsCard(
+                      item: NewsItem(
+                        id: '$i',
+                        title: 'News $i-$number',
+                        imageUrl: '',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final scrims = find.byWidgetPredicate((widget) {
+      if (widget is! DecoratedBox || widget.decoration is! BoxDecoration) {
+        return false;
+      }
+      final gradient = (widget.decoration as BoxDecoration).gradient;
+      return gradient is LinearGradient && gradient.stops?.first == 0.42;
+    });
+    final distinct = Set<DecoratedBox>.identity();
+    for (var i = 0; i < 4; i++) {
+      if (i > 0) {
+        revision.value = i;
+        await tester.pump();
+      }
+      final current = tester.widgetList<DecoratedBox>(scrims).toList();
+      expect(current, hasLength(24));
+      distinct.addAll(current);
+      expect(
+        (current.first.decoration as BoxDecoration).gradient,
+        LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.black.withValues(alpha: 0.88)],
+          stops: const [0.42, 1],
+        ),
+      );
+    }
+    expect(distinct, hasLength(baseline ? 96 : 1));
+    expect(find.text('News 0-3'), findsOneWidget);
+  });
+
+  testWidgets('viewport changes refresh standard news artwork, not the card', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0039_BASELINE');
+    final oldQuality = highQualityArtwork.value;
+    highQualityArtwork.value = true;
+    addTearDown(() => highQualityArtwork.value = oldQuality);
+    final viewport = ValueNotifier<MediaQueryData>(
+      const MediaQueryData(size: Size(844, 390), devicePixelRatio: 1),
+    );
+    addTearDown(viewport.dispose);
+    var cardBuilds = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<MediaQueryData>(
+            valueListenable: viewport,
+            builder: (_, data, child) => MediaQuery(data: data, child: child!),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: 250,
+                child: _CountedNewsCard(
+                  onBuild: () => cardBuilds++,
+                  item: const NewsItem(
+                    id: 'viewport',
+                    title: 'News viewport',
+                    imageUrl:
+                        'https://fixture.invalid/news-844.0-true-coverage.png',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    int? decodeWidth() => tester
+        .widget<CachedNetworkImage>(find.byType(CachedNetworkImage))
+        .memCacheWidth;
+    expect(cardBuilds, 1);
+    expect(decodeWidth(), isNull);
+    for (final width in [880.0, 960.0, 1000.0]) {
+      viewport.value = viewport.value.copyWith(size: Size(width, 390));
+      await tester.pump();
+      expect(decodeWidth(), isNull);
+    }
+    expect(cardBuilds, baseline ? 4 : 1);
+    highQualityArtwork.value = false;
+    await tester.pump();
+    expect(decodeWidth(), 1000);
+    viewport.value = viewport.value.copyWith(
+      size: const Size(900, 390),
+      devicePixelRatio: 1.5,
+    );
+    await tester.pump();
+    expect(cardBuilds, baseline ? 5 : 1);
+    expect(decodeWidth(), 1350);
+    expect(find.text('News viewport'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    imageCache
+      ..clear()
+      ..clearLiveImages();
   });
 
   for (final view in [
@@ -297,5 +535,244 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
+  }
+
+  for (final details in [false, true]) {
+    testWidgets(
+      'real compact News covers retain physical detail (details=$details)',
+      (tester) async {
+        const measuringStock = bool.fromEnvironment('AW_COMPACT_NEWS_STOCK');
+        final oldQuality = highQualityArtwork.value;
+        final oldRam = artworkUsesLowRamAndroid;
+        final oldPlatform = debugDefaultTargetPlatformOverride;
+        final oldVisibility =
+            VisibilityDetectorController.instance.updateInterval;
+        final oldMax = imageCache.maximumSize;
+        final oldMaxBytes = imageCache.maximumSizeBytes;
+        addTearDown(() {
+          highQualityArtwork.value = oldQuality;
+          configureArtworkMemoryClass(lowRamAndroid: oldRam);
+          debugDefaultTargetPlatformOverride = oldPlatform;
+          VisibilityDetectorController.instance.updateInterval = oldVisibility;
+          imageCache
+            ..maximumSize = oldMax
+            ..maximumSizeBytes = oldMaxBytes
+            ..clear()
+            ..clearLiveImages();
+          tester.view.reset();
+        });
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        VisibilityDetectorController.instance.updateInterval = Duration.zero;
+        tester.view.physicalSize = const Size(780, 1688);
+        tester.view.devicePixelRatio = 2;
+        highQualityArtwork.value = true;
+        configureArtworkMemoryClass(lowRamAndroid: true);
+        imageCache
+          ..clear()
+          ..clearLiveImages();
+
+        const articles = [
+          NewsItem(
+            id: 'cover',
+            title: 'خبر الغلاف',
+            imageUrl: 'https://fixture.invalid/news-compact-coverage.png',
+          ),
+          NewsItem(
+            id: 'wide',
+            title: 'خبر عريض',
+            imageUrl: 'https://fixture.invalid/news-compact-ultrawide.png',
+          ),
+        ];
+        final storage = MemoryStorageService();
+        final dio = Dio();
+        addTearDown(() => dio.close(force: true));
+        final catalog = _PreviewCatalog(articles, dio, storage);
+        final homeSource = _NewsSource();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageServiceProvider.overrideWithValue(storage),
+              activeProviderProvider.overrideWithValue(homeSource),
+              extensionManagerProvider.overrideWithValue([homeSource]),
+              animeWitcherAccountControllerProvider.overrideWith(
+                _PreviewAccount.new,
+              ),
+              continueWatchingProvider.overrideWith(_PreviewHistory.new),
+              mangaHasOwnTabProvider.overrideWithValue(false),
+              deviceProfileProvider.overrideWith(
+                (_) async => const DeviceProfile(),
+              ),
+              homeDataProvider.overrideWith(() => _FixtureHome(articles)),
+              itemSourceProvider(animeWitcherNativeProviderId)
+                  .overrideWithValue(catalog),
+            ],
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RepaintBoundary(
+                key: _compactBoundary,
+                child: details
+                    ? Scaffold(
+                        body: SingleChildScrollView(
+                          child: DetailsAnimeNews(
+                            item: MultimediaItem(
+                              title: 'العنوان',
+                              url: 'https://animewitcher.com/watch/compact-id',
+                              provider: 'Local',
+                              posterUrl: '',
+                              contentType: MultimediaContentType.anime,
+                            ),
+                          ),
+                        ),
+                      )
+                    : const HomeScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final cover = find.widgetWithText(NewsCard, 'خبر الغلاف');
+        final ultra = find.widgetWithText(NewsCard, 'خبر عريض');
+        Finder rawOf(Finder card) =>
+            find.descendant(of: card, matching: find.byType(RawImage));
+        ui.Image? imageOf(Finder card) => tester
+            .widgetList<RawImage>(rawOf(card))
+            .map((raw) => raw.image)
+            .whereType<ui.Image>()
+            .firstOrNull;
+        await _settleArt(
+          tester,
+          () => imageOf(cover) != null && imageOf(ultra) != null,
+        );
+        expect(
+          find.byType(details ? DetailsAnimeNews : HomeScreen),
+          findsOneWidget,
+        );
+        expect(catalog.requests, details ? [('compact-id', 0)] : isEmpty);
+        expect(homeSource.calls, isEmpty);
+        expect(Directionality.of(tester.element(cover)), TextDirection.rtl);
+        expect(
+          tester.getRect(cover).center.dx,
+          greaterThan(tester.getRect(ultra).center.dx),
+        );
+        final box = tester.getRect(rawOf(cover).first);
+        expect(box.size, const Size(200, 100));
+        expect(tester.widget<RawImage>(rawOf(cover).first).fit, BoxFit.cover);
+
+        final normal = imageOf(cover)!;
+        final wide = imageOf(ultra)!;
+        expect((
+          normal.width,
+          normal.height,
+        ), measuringStock ? (1920, 1080) : (512, 288));
+        expect((wide.width, wide.height), (1920, 240));
+        final decodedPixels =
+            normal.width * normal.height + wide.width * wide.height;
+        print(
+          'NEWS_COMPACT_DECODE details=$details ratio=2 '
+          'first=${normal.width}x${normal.height} '
+          'ultrawide=${wide.width}x${wide.height} rgbaBytes=${decodedPixels * 4}',
+        );
+
+        final path = Platform.environment['AW_COMPACT_NEWS_RASTERS'];
+        if (path != null) {
+          // Snapshot only the actual, fully visible cover region rendered by
+          // the first card. Keep the full baseline vs candidate comparison
+          // outside the fixture so the test has no file dependencies.
+          final boundary = tester.renderObject<RenderRepaintBoundary>(
+            find.byKey(_compactBoundary),
+          );
+          final local = boundary.globalToLocal(box.topLeft);
+          await tester.runAsync(() async {
+            final image = await boundary.toImage(pixelRatio: 2);
+            try {
+              final bytes = (await image.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              ))!;
+              final width = (box.width * 2).round();
+              final height = (box.height * 2).round();
+              final startX = (local.dx * 2).round();
+              final startY = (local.dy * 2).round();
+              final stride = image.width * 4;
+              final data = Uint8List(width * height * 4);
+              for (var row = 0; row < height; row++) {
+                final index = stride * (startY + row) + startX * 4;
+                data.setRange(
+                  row * width * 4,
+                  (row + 1) * width * 4,
+                  bytes.buffer.asUint8List(
+                    bytes.offsetInBytes + index,
+                    width * 4,
+                  ),
+                );
+              }
+              File('$path/compact-${details ? 'details' : 'home'}.rgba')
+                  .writeAsBytesSync(data);
+            } finally {
+              image.dispose();
+            }
+          });
+        }
+
+        // Standard quality still follows the previous width-only policy.
+        highQualityArtwork.value = false;
+        await _settleArt(
+          tester,
+          () => imageOf(cover)?.width == 400 && imageOf(ultra)?.width == 400,
+        );
+        expect(imageOf(ultra)?.width, 400);
+        highQualityArtwork.value = true;
+        await _settleArt(
+          tester,
+          () =>
+              imageOf(cover)?.width == (measuringStock ? 1920 : 512) &&
+              imageOf(ultra)?.width == 1920,
+        );
+        if (details) {
+          tester.view.physicalSize = const Size(1266, 585);
+          tester.view.devicePixelRatio = 1.5;
+          await tester.pump();
+          await _settleArt(
+            tester,
+            () =>
+                imageOf(cover)?.width == (measuringStock ? 1920 : 384) &&
+                imageOf(ultra)?.width == (measuringStock ? 1920 : 1536),
+          );
+          final rotated = imageOf(cover)!;
+          final rotatedWide = imageOf(ultra)!;
+          expect(rotated.height, measuringStock ? 1080 : 216);
+          expect(
+            rotatedWide.height,
+            greaterThanOrEqualTo(
+              math.min(
+                240,
+                (tester.getSize(rawOf(ultra).first).height * 1.5).ceil(),
+              ),
+            ),
+          );
+          expect(tester.getSize(rawOf(cover).first), const Size(200, 100));
+          print(
+            'NEWS_COMPACT_ROTATE width=${rotated.width}x${rotated.height} '
+            'ultrawide=${rotatedWide.width}x${rotatedWide.height}',
+          );
+        }
+
+        // A regular-memory handset still sees the original High definition.
+        configureArtworkMemoryClass(lowRamAndroid: false);
+        highQualityArtwork.value = false;
+        await tester.pump();
+        highQualityArtwork.value = true;
+        await _settleArt(
+          tester,
+          () => imageOf(cover)?.width == 1920 && imageOf(ultra)?.width == 1920,
+        );
+        expect(imageOf(ultra)?.width, 1920);
+        expect(requests['/news-compact-coverage.png'], 1);
+        expect(requests['/news-compact-ultrawide.png'], 1);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 }

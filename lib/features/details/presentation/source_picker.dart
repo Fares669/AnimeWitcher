@@ -67,6 +67,63 @@ class _SourcePickerSheet extends StatefulWidget {
 class _SourcePickerSheetState extends State<_SourcePickerSheet> {
   StreamSourceLanguage? _language;
   StreamSourceAudioType? _audioType;
+  List<StreamResult>? _parsedSources;
+  var _parsedLength = 0;
+  var _sourceAudio = Map<StreamResult, StreamSourceAudioMetadata>.identity();
+
+  bool _reuseSourceRows = false;
+  ({List<StreamResult> sources, List<_SourcePickerRow> rows})? _newestRows;
+  ({List<StreamResult> sources, List<_SourcePickerRow> rows})? _olderRows;
+
+  static bool _sameRawSequence(
+    List<StreamResult> previous,
+    List<StreamResult> current,
+  ) {
+    if (previous.length != current.length) return false;
+    for (var i = 0; i < current.length; i++) {
+      if (!identical(previous[i], current[i])) return false;
+    }
+    return true;
+  }
+
+  List<_SourcePickerRow> _rowsFor(List<StreamResult> sources) {
+    final newest = _newestRows;
+    if (newest != null && _sameRawSequence(newest.sources, sources)) {
+      return newest.rows;
+    }
+    final older = _olderRows;
+    if (older != null && _sameRawSequence(older.sources, sources)) {
+      _newestRows = older;
+      _olderRows = newest;
+      return older.rows;
+    }
+    final rows = _buildSourcePickerRows(sources);
+    // The filter already owns this short, ordered input list. Do not retain
+    // extra copies or any more than two small result groups.
+    if (sources.length > 1 && rows.length <= 48) {
+      _olderRows = newest;
+      _newestRows = (sources: sources, rows: rows);
+    }
+    return rows;
+  }
+
+  void _prepareAudio(List<StreamResult> sources) {
+    if (identical(_parsedSources, sources) &&
+        _parsedLength == sources.length &&
+        sources.every(_sourceAudio.containsKey)) {
+      return;
+    }
+    final audio = Map<StreamResult, StreamSourceAudioMetadata>.identity();
+    for (final source in sources) {
+      audio.putIfAbsent(
+        source,
+        () => _sourceAudio[source] ?? streamSourceAudioMetadata(source),
+      );
+    }
+    _sourceAudio = audio;
+    _parsedSources = sources;
+    _parsedLength = sources.length;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -131,27 +188,43 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
     if (sources.isEmpty) {
       return const _SourcePickerMessage('لم يتم العثور على مصادر تشغيل.');
     }
-    final languages = availableStreamSourceLanguages(sources);
+    _prepareAudio(sources);
+    // Keep an old sliver builder bound to its own parsed snapshot.
+    final sourceAudio = _sourceAudio;
+    final presentLanguages = {
+      for (final source in sources) sourceAudio[source]!.language,
+    };
+    final languages = [
+      for (final candidate in StreamSourceLanguage.values)
+        if (presentLanguages.contains(candidate)) candidate,
+    ];
     final language = languages.contains(_language)
         ? _language!
         : languages.first;
-    final languageSources = filterStreamSourcesByAudio(
-      sources,
-      language: language,
-    );
-    final audioTypes = availableStreamSourceAudioTypes(languageSources);
+    final languageSources = [
+      for (final source in sources)
+        if (sourceAudio[source]!.language == language) source,
+    ];
+    final presentTypes = {
+      for (final source in languageSources) sourceAudio[source]!.audioType,
+    };
+    final audioTypes = [
+      for (final candidate in StreamSourceAudioType.values)
+        if (presentTypes.contains(candidate)) candidate,
+    ];
     final audioType = audioTypes.contains(_audioType)
         ? _audioType
         : audioTypes.isEmpty
         ? null
         : audioTypes.first;
-    final rows = _buildSourcePickerRows(
-      filterStreamSourcesByAudio(
-        languageSources,
-        language: language,
-        audioType: audioType,
-      ),
-    );
+    final selectedSources = [
+      for (final source in languageSources)
+        if (audioType == null || sourceAudio[source]!.audioType == audioType)
+          source,
+    ];
+    final rows = _reuseSourceRows
+        ? _rowsFor(selectedSources)
+        : _buildSourcePickerRows(selectedSources);
     return Column(
       children: [
         if (languages.length > 1 ||
@@ -170,6 +243,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       label: Text(option.label),
                       selected: option == language,
                       onSelected: (_) => setState(() {
+                        _reuseSourceRows = true;
                         _language = option;
                         _audioType = null;
                       }),
@@ -194,7 +268,10 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       visualDensity: VisualDensity.compact,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 2),
                       selected: audioType == option,
-                      onSelected: (_) => setState(() => _audioType = option),
+                      onSelected: (_) => setState(() {
+                        _reuseSourceRows = true;
+                        _audioType = option;
+                      }),
                     ),
                 ],
               ),
@@ -222,7 +299,7 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
                       : Icons.play_circle_outline,
                 ),
                 title: Text(
-                  streamSourceDisplayName(source),
+                  sourceAudio[source]!.serverName,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 onTap: () => Navigator.of(context).pop(source),
@@ -390,26 +467,17 @@ List<StreamSourceQualityGroup> groupStreamSourcesByQuality(
   List<StreamResult> sources,
 ) {
   final entries = <_SourcePickerEntry>[
-    for (var i = 0; i < sources.length; i++)
-      _SourcePickerEntry(
-        source: sources[i],
-        originalIndex: i,
-        qualityScore: _qualityScore(sources[i].quality),
-        qualityLabel: _qualityLabel(sources[i].quality),
-      ),
+    for (var i = 0; i < sources.length; i++) _SourcePickerEntry(sources[i], i),
   ];
 
   entries.sort((a, b) {
     final qualityCompare = b.qualityScore.compareTo(a.qualityScore);
     if (qualityCompare != 0) return qualityCompare;
 
-    final serverCompare = _serverPriority(a.source.source)
-        .compareTo(_serverPriority(b.source.source));
+    final serverCompare = a.serverPriority.compareTo(b.serverPriority);
     if (serverCompare != 0) return serverCompare;
 
-    final nameCompare = a.source.source.toLowerCase().compareTo(
-      b.source.source.toLowerCase(),
-    );
+    final nameCompare = a.serverName.compareTo(b.serverName);
     if (nameCompare != 0) return nameCompare;
 
     return a.originalIndex.compareTo(b.originalIndex);
@@ -440,8 +508,10 @@ class StreamSourceQualityGroup {
   final List<StreamResult> sources;
 }
 
+final _serverPriorityNoise = RegExp(r'[^A-Z0-9]');
+
 int _serverPriority(String source) {
-  final normalized = source.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  final normalized = source.toUpperCase().replaceAll(_serverPriorityNoise, '');
   if (normalized.startsWith('PD') || normalized.contains('PIXELDRAIN')) {
     return 0;
   }
@@ -474,8 +544,8 @@ int _qualityScore(String? quality) {
   return -1;
 }
 
-String _qualityLabel(String? quality) {
-  final score = _qualityScore(quality);
+String _qualityLabel(String? quality, [int? qualityScore]) {
+  final score = qualityScore ?? _qualityScore(quality);
   if (score > 0) return '${score}p';
 
   final raw = quality?.trim();
@@ -484,17 +554,19 @@ String _qualityLabel(String? quality) {
 }
 
 class _SourcePickerEntry {
+  _SourcePickerEntry(this.source, this.originalIndex);
+
   final StreamResult source;
   final int originalIndex;
-  final int qualityScore;
-  final String qualityLabel;
 
-  const _SourcePickerEntry({
-    required this.source,
-    required this.originalIndex,
-    required this.qualityScore,
-    required this.qualityLabel,
-  });
+  // Sorting may never compare this entry within its quality. Defer the
+  // server keys to the first relevant comparison, then reuse them.
+  late final String? _rawQuality = source.quality;
+  late final int qualityScore = _qualityScore(_rawQuality);
+  late final String qualityLabel = _qualityLabel(_rawQuality, qualityScore);
+  late final String _rawServer = source.source;
+  late final int serverPriority = _serverPriority(_rawServer);
+  late final String serverName = _rawServer.toLowerCase();
 }
 
 class _SourcePickerRow {

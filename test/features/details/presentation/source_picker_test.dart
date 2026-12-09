@@ -28,7 +28,226 @@ Future<void> _writeShot(WidgetTester tester, String filename) async {
       .writeAsBytesSync(bytes!.buffer.asUint8List());
 }
 
+final class _CountedSource extends StreamResult {
+  _CountedSource(String url, String name, String quality, this.onRead)
+    : super(url: url, source: name, quality: quality);
+
+  final VoidCallback onRead;
+
+  @override
+  String get source {
+    onRead();
+    return super.source;
+  }
+}
+
 void main() {
+  test(
+    'quality sorter reuses normalized server keys without changing ties',
+    () {
+      var serverReads = 0;
+      StreamResult source(String id, String server, String quality) =>
+          _CountedSource(id, server, quality, () => serverReads++);
+      final sources = <StreamResult>[
+        source('unknown-first', 'Custom server', '1080p'),
+        source('mf', 'M–F English dub', 'FHD'),
+        source('pd-a', 'PD (عربي مترجم)', '1080'),
+        source('st', 'streamtape', '1080p'),
+        source('pd-b', 'pd (عربي مترجم)', 'FHD'),
+        source('uhd', 'An independent server', 'UHD'),
+        source('sf', 'S F', '1080p'),
+        source('pixel', 'Pixel-drain', 'FullHD'),
+        source('low', 'PD', '720'),
+        source('custom-quality', 'Another server', 'Original'),
+        for (var n = 23; n >= 0; n--)
+          source('unknown-$n', 'ZZ${n.toString().padLeft(2, '0')}', '1080'),
+      ];
+      final grouped = groupStreamSourcesByQuality(sources);
+      expect(grouped.map((group) => group.qualityLabel), [
+        '2160p',
+        '1080p',
+        '720p',
+        'Original',
+      ]);
+      final expected1080 = [
+        sources[2],
+        sources[4],
+        sources[7],
+        sources[1],
+        sources[3],
+        sources[6],
+        sources.first,
+        ...sources.sublist(10).reversed,
+      ];
+      final actual1080 = grouped[1].sources;
+      expect(actual1080, hasLength(expected1080.length));
+      for (var i = 0; i < actual1080.length; i++) {
+        expect(actual1080[i], same(expected1080[i]));
+      }
+      expect(grouped[0].sources.single, same(sources[5]));
+      expect(grouped[2].sources.single, same(sources[8]));
+      expect(grouped[3].sources.single, same(sources[9]));
+      print('DETAILS0223 quality sort source label reads=$serverReads');
+      const stock = bool.fromEnvironment('AW_CYCLE0223_STOCK');
+      expect(serverReads, stock ? greaterThan(150) : actual1080.length);
+    },
+  );
+
+  testWidgets(
+    'source sheet reuses alternating rows but detects raw reordering',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(520, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      StreamResult source(String id, String server) =>
+          StreamResult(url: id, source: server, quality: '1080p');
+      final first = source('first', 'PD Archive (عربي مترجم)');
+      final second = source('second', 'PD Archive (عربي مترجم)');
+      final sources = <StreamResult>[
+        first,
+        second,
+        for (var i = 1; i <= 10; i++)
+          source('sub-$i', 'ZZ${i + 10} (عربي مترجم)'),
+        for (var i = 1; i <= 12; i++)
+          source('dub-$i', 'MF${i + 10} (عربي مدبلج)'),
+      ];
+      StreamResult? chosen;
+      final original = debugPrint;
+      var groups = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0240_BUILD_SOURCE_ROWS') groups++;
+      };
+      addTearDown(() => debugPrint = original);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async => chosen = await showStreamSourcePicker(
+                  context,
+                  sources,
+                  forDownload: true,
+                ),
+                child: const Text('Open alternating source options'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open alternating source options'));
+      await tester.pumpAndSettle();
+      expect(find.text('PD Archive'), findsNWidgets(2));
+
+      Future<void> tapMode(String name) async {
+        await tester.tap(find.byKey(ValueKey('source-picker-mode-$name')));
+        await tester.pumpAndSettle();
+      }
+
+      await tapMode('dubbed');
+      expect(find.text('MF11'), findsOneWidget);
+      await tapMode('subtitles');
+      expect(find.text('PD Archive'), findsNWidgets(2));
+      groups = 0;
+      for (var n = 0; n < 8; n++) {
+        final subtitle = n.isOdd;
+        await tapMode(subtitle ? 'subtitles' : 'dubbed');
+        expect(
+          find.text('PD Archive'),
+          subtitle ? findsNWidgets(2) : findsNothing,
+        );
+        expect(find.text('MF11'), subtitle ? findsNothing : findsOneWidget);
+      }
+      final before = groups;
+      if (const bool.fromEnvironment('AW_CYCLE0240_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0240_STOCK');
+        original('DETAILS0240 eight warmed audio option groupings=$before');
+        expect(before, stock ? 8 : 0);
+      }
+      await tapMode('dubbed');
+      sources[0] = second;
+      sources[1] = first;
+      await tapMode('subtitles');
+      await tester.tap(find.text('PD Archive').first);
+      await tester.pumpAndSettle();
+      expect(chosen, same(second));
+    },
+  );
+
+  testWidgets('source sheet parses audio labels once across option changes', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(520, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final sources = [
+      for (final (prefix, label) in [
+        ('AS', 'عربي مترجم'),
+        ('AD', 'عربي مدبلج'),
+        ('ES', 'English sub'),
+        ('ED', 'English dub'),
+      ])
+        for (var i = 0; i < 12; i++)
+          StreamResult(
+            url: '$prefix-$i',
+            source: '$prefix${i.toString().padLeft(2, '0')} ($label)',
+            quality: '1080',
+          ),
+    ];
+    StreamResult? chosen;
+    final print = debugPrint;
+    var parses = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0222_PARSE_SOURCE_AUDIO') parses++;
+    };
+    addTearDown(() => debugPrint = print);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => chosen = await showStreamSourcePicker(
+                context,
+                sources,
+                forDownload: true,
+              ),
+              child: const Text('Open variant picker'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open variant picker'));
+    await tester.pumpAndSettle();
+    expect(find.text('AS00'), findsOneWidget);
+    final cold = parses;
+    parses = 0;
+    Future<void> tap(String option) async {
+      await tester.tap(find.byKey(ValueKey('source-picker-$option')));
+      await tester.pumpAndSettle();
+    }
+
+    for (var i = 0; i < 2; i++) {
+      await tap('language-english');
+      expect(find.text('ES00'), findsOneWidget);
+      await tap('mode-dubbed');
+      expect(find.text('ED00'), findsOneWidget);
+      await tap('language-arabic');
+      expect(find.text('AS00'), findsOneWidget);
+      await tap('mode-dubbed');
+      expect(find.text('AD00'), findsOneWidget);
+      expect(find.textContaining('عربي مدبلج'), findsNothing);
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0222_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0222_STOCK');
+      expect(cold, stock ? greaterThan(48) : 48);
+      expect(parses, stock ? greaterThan(480) : 0);
+      print(
+        'DETAILS0222 source audio parses cold=$cold, eight option toggles=$parses',
+      );
+    }
+    await tester.tap(find.text('AD00'));
+    await tester.pumpAndSettle();
+    expect(chosen, same(sources[12]));
+  });
+
   test('Server variants map to available languages and audio modes only', () {
     const sources = <StreamResult>[
       StreamResult(url: 'ar-sub', source: 'PD (عربي مترجم)', quality: '1080'),

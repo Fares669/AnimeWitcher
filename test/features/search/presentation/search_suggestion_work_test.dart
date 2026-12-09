@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -203,6 +204,7 @@ class _Source extends AnimeWitcherNativeProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) async {
     requests.add(('characters', query, page, 0));
     return ProviderCharacterPage(items: [], page: page, hasMore: false);
@@ -213,9 +215,16 @@ class _Extensions extends ExtensionManager {
   _Extensions(this.source);
 
   final AnimeWitcherProvider source;
+  int snapshots = 0;
 
   @override
   List<AnimeWitcherProvider> build() => [source];
+
+  @override
+  List<AnimeWitcherProvider> getAllProviders() {
+    snapshots++;
+    return super.getAllProviders();
+  }
 }
 
 class _OfflineArtwork extends ArtworkFallbackService {
@@ -260,6 +269,94 @@ Future<String> _previewDigest(
 }
 
 void main() {
+  testWidgets('anime-only suggestions do not schedule other domain callbacks', (
+    tester,
+  ) async {
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final source = _Source(dio, MemoryStorageService());
+    final container = ProviderContainer(
+      overrides: [activeProviderProvider.overrideWithValue(source)],
+    );
+    addTearDown(container.dispose);
+    container.listen(searchSuggestionControllerProvider, (_, _) {});
+    final controller = container.read(
+      searchSuggestionControllerProvider.notifier,
+    );
+    final samples = <int>[];
+    for (final query in [_first, _second, _short]) {
+      var microtasks = 0;
+      runZoned(
+        () => controller.onQueryChanged(query),
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, callback) {
+            microtasks++;
+            parent.scheduleMicrotask(zone, callback);
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 360));
+      await tester.pump();
+      final result = container.read(searchSuggestionControllerProvider);
+      expect(result.query, query);
+      expect(result.isLoading, isFalse);
+      expect(result.items, isNotEmpty);
+      expect(result.animation, isEmpty);
+      expect(result.manga, isEmpty);
+      expect(result.characters, isEmpty);
+      samples.add(microtasks);
+    }
+    expect(source.requests.map((request) => request.$1), [
+      'typed-anime',
+      'typed-anime',
+      'typed-anime',
+    ]);
+    debugPrint(
+      'NAV0785 anime_only_requests=${source.requests.length} microtasks=${samples.join(",")}',
+    );
+  });
+
+  testWidgets('anime-only suggestions do not copy other catalog providers', (
+    tester,
+  ) async {
+    final storage = MemoryStorageService();
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final source = _Source(dio, storage);
+    final extensions = _Extensions(source);
+    final container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(source),
+        extensionManagerProvider.overrideWith(() => extensions),
+      ],
+    );
+    addTearDown(container.dispose);
+    // The real search field holds a live watch while its debounce resolves.
+    container.listen(searchSuggestionControllerProvider, (_, _) {});
+    final controller = container.read(
+      searchSuggestionControllerProvider.notifier,
+    );
+    for (final query in [_first, _second, _short]) {
+      controller.onQueryChanged(query);
+      await tester.pump(const Duration(milliseconds: 360));
+      await tester.pump();
+      expect(
+        container.read(searchSuggestionControllerProvider).items,
+        isNotEmpty,
+      );
+    }
+    debugPrint(
+      'NAV0679 typed_anime_requests=${source.requests.length} '
+      'catalog_snapshots=${extensions.snapshots}',
+    );
+    expect(source.requests.map((request) => request.$1), [
+      'typed-anime',
+      'typed-anime',
+      'typed-anime',
+    ]);
+    expect(extensions.snapshots, 0);
+  });
+
   testWidgets(
     'Arabic Search renders the same ranked suggestions with bounded work',
     (tester) async {

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 
 import 'anime4k_metal_bridge.dart';
+import 'anime4k_performance.dart';
 
 typedef _ConfigureNative = Int32 Function(Uint64, Pointer<Utf8>);
 typedef _ConfigureDart = int Function(int, Pointer<Utf8>);
@@ -20,14 +21,49 @@ typedef _ProcessPreviewDart = int Function(
 );
 typedef _StatusNative = Int32 Function(Uint64);
 typedef _StatusDart = int Function(int);
-typedef _TelemetryNative = Int32 Function(
-  Uint64,
-  Pointer<Uint8>,
-  Int32,
-);
+typedef _TelemetryNative = Int32 Function(Uint64, Pointer<Uint8>, Int32);
 typedef _TelemetryDart = int Function(int, Pointer<Uint8>, int);
 typedef _DisableNative = Void Function(Uint64);
 typedef _DisableDart = void Function(int);
+
+/// The registry is attached by TextureHW only; a simulator/software
+/// TextureSW must not silently claim to run a Metal post-processor.
+bool anime4kHasHardwareSurface(int handle) {
+  if (handle <= 0 || !(Platform.isIOS || Platform.isMacOS)) return false;
+  try {
+    return DynamicLibrary.process().lookupFunction<_StatusNative, _StatusDart>(
+          'animewitcher_anime4k_metal_surface',
+        )(handle) ==
+        1;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Top-level entry point for compute: send only values, never FFI handles
+/// that retain Dart object references, GPU objects, or the player controller.
+Anime4kNativeMetalState configureClassicMetalWorker(
+  ({
+    int handle,
+    List<String> shaderPaths,
+    String pipelineHash,
+    Anime4kProcessingDimensions source,
+    Anime4kProcessingDimensions output,
+  })
+  request,
+) {
+  final bindings = Anime4kMetalFfiBindings.tryCreate();
+  if (bindings == null || !anime4kHasHardwareSurface(request.handle)) {
+    return Anime4kNativeMetalState.unavailable;
+  }
+  return Anime4kMetalBridge(bindings: bindings).configure(
+    handle: request.handle,
+    shaderPaths: request.shaderPaths,
+    pipelineHash: request.pipelineHash,
+    source: request.source,
+    output: request.output,
+  );
+}
 
 /// FFI implementation for the symbols exported by the patched Apple
 /// media_kit module. Creation is fail-safe so non-Apple platforms and builds
@@ -104,13 +140,18 @@ class Anime4kMetalFfiBindings implements Anime4kMetalNativeBindings {
     required List<String> shaderPaths,
     required String pipelineHash,
     String precision = 'mixedFP16',
+    int? outputWidth,
+    int? outputHeight,
   }) {
     final processPreview = _processPreview;
     if (processPreview == null ||
         inputPath.isEmpty ||
         outputPath.isEmpty ||
         shaderPaths.isEmpty ||
-        pipelineHash.isEmpty) {
+        pipelineHash.isEmpty ||
+        (outputWidth == null) != (outputHeight == null) ||
+        (outputWidth != null && (outputWidth <= 0 || outputWidth > 512)) ||
+        (outputHeight != null && (outputHeight <= 0 || outputHeight > 512))) {
       return false;
     }
 
@@ -118,6 +159,8 @@ class Anime4kMetalFfiBindings implements Anime4kMetalNativeBindings {
       'shaderPaths': shaderPaths,
       'pipelineHash': pipelineHash,
       'precision': precision,
+      'outputWidth': ?outputWidth,
+      'outputHeight': ?outputHeight,
     });
     final nativeInputPath = inputPath.toNativeUtf8();
     final nativeOutputPath = outputPath.toNativeUtf8();

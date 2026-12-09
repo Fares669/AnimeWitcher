@@ -14,6 +14,7 @@ import 'package:animewitcher/features/notifications/presentation/animewitcher_no
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -103,6 +104,7 @@ class _Service extends AnimeWitcherAccountService {
   @override
   Future<AnimeWitcherNotificationPage> loadNotifications({
     FirestoreDocument? cursor,
+    CancelToken? cancelToken,
   }) async {
     calls.add((owner.uid, cursor?.id));
     if (cursor == null && delayInitial != null) {
@@ -200,6 +202,105 @@ Future<String> _rgba(
 const _stock = bool.fromEnvironment('AW_C27_NOTIFICATIONS_STOCK');
 
 void main() {
+  testWidgets(
+    'Arabic inbox requests only the final owner published before a frame',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 850);
+      addTearDown(tester.view.reset);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.runAsync(
+        () => TestFonts.loadFamily('Readex Pro', [
+          'assets/fonts/readex_pro/ReadexPro-Regular.ttf',
+          'assets/fonts/readex_pro/ReadexPro-Bold.ttf',
+        ]),
+      );
+      final memory = MemoryStorageService();
+      final secure = _Secure(memory);
+      final account = _Controller();
+      final service = _Service(memory, secure);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(memory),
+            secureTokenStorageProvider.overrideWithValue(secure),
+            animeWitcherAccountControllerProvider.overrideWith(() => account),
+            animeWitcherAccountServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: ThemeData.dark().copyWith(
+              textTheme: ThemeData.dark().textTheme.apply(
+                fontFamily: 'Readex Pro',
+              ),
+            ),
+            home: const MoreScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(_signedIn.userName!));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(_bell));
+      await tester.pumpAndSettle();
+      final inbox = find.byType(AnimeWitcherNotificationsScreen);
+      Finder inside(Finder item) => find.descendant(of: inbox, matching: item);
+      expect(inbox, findsOneWidget);
+      expect(inside(find.textContaining(_name(0))), findsOneWidget);
+      expect(service.calls, [(_signedIn.uid, null)]);
+      final stale = Completer<AnimeWitcherNotificationPage>();
+      service.delayInitial = stale;
+      await tester.tap(inside(find.byTooltip('تحديث')));
+      await tester.pump();
+      expect(service.calls.last, (_signedIn.uid, null));
+      final prior = service.calls.length;
+      for (var index = 0; index < 3; index++) {
+        final transient = _signedIn.copyWith(
+          documentId: 'transient-document-$index',
+          uid: 'transient-owner-$index',
+        );
+        service.owner = transient;
+        account.publish(AnimeWitcherAccountSnapshot(profile: transient));
+      }
+      service.owner = _replacement;
+      account.publish(const AnimeWitcherAccountSnapshot(profile: _replacement));
+      await tester.pumpAndSettle();
+      final requests = service.calls.skip(prior).toList();
+      const stock = bool.fromEnvironment('NAV0786_0787_STOCK');
+      expect(requests, List.filled(stock ? 4 : 1, (_replacement.uid, null)));
+      expect(inside(find.textContaining(_newName)), findsOneWidget);
+      expect(inside(find.textContaining(_name(0))), findsNothing);
+      stale.complete(
+        AnimeWitcherNotificationPage(
+          items: [_row(666, _staleName)],
+          cursor: null,
+          hasMore: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(inside(find.textContaining(_staleName)), findsNothing);
+      expect(inside(find.textContaining(_newName)), findsOneWidget);
+      expect(service.seen, [
+        (_signedIn.uid, _signedIn.documentId),
+        (_replacement.uid, _replacement.documentId),
+      ]);
+      debugPrint(
+        'NAV0787 owner_publications=4 final_owner_requests=${requests.length}',
+      );
+      // A replacement in a subsequent real frame must still fetch normally.
+      service.owner = _signedIn;
+      account.publish(const AnimeWitcherAccountSnapshot(profile: _signedIn));
+      await tester.pumpAndSettle();
+      expect(service.calls.length, prior + requests.length + 1);
+      expect(service.calls.last, (_signedIn.uid, null));
+      expect(inside(find.textContaining(_name(0))), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('Arabic More opens a stable paged notification inbox', (
     tester,
   ) async {
@@ -320,6 +421,23 @@ void main() {
     }
     expect(rowText(_name(109)), findsOneWidget);
     expect(rowText(_wrongName), findsNothing);
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final lastCard = find.ancestor(
+      of: rowText(_name(109)),
+      matching: find.byType(Card),
+    );
+    final inboxList = inside(find.byType(ListView));
+    final finishedRows = tester
+        .widget<ListView>(inboxList)
+        .childrenDelegate
+        .estimatedChildCount;
+    final bottomGap =
+        tester.getRect(inboxList).bottom - tester.getRect(lastCard).bottom;
+    debugPrint(
+      'NAV0733 completed_items=110 delegate_rows=$finishedRows trailing_gap=${bottomGap.toStringAsFixed(2)}',
+    );
+    expect(bottomGap, closeTo(56, 1));
     frames.add(await _rgba(tester));
     scroll.jumpTo(0);
     await tester.pumpAndSettle();
@@ -412,5 +530,6 @@ void main() {
     expect(tester.takeException(), isNull);
     debugPrint('C27_NOTIFY_REBUILDS $inboxRebuilds $cardReplacements');
     debugPrint('C27_NOTIFY_RGBA ${frames.join(',')}');
+    expect(finishedRows, 110);
   });
 }

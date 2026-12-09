@@ -219,12 +219,58 @@ class MultimediaItem {
     this.catalogType,
     this.publishedAt,
     this.isDubbed = false,
-  }) : episodes = episodes != null
-           ? (List<Episode>.from(episodes)..sort((a, b) {
-               if (a.season != b.season) return a.season.compareTo(b.season);
-               return a.episode.compareTo(b.episode);
-             }))
-           : null;
+  }) : episodes = episodes == null
+           ? null
+           : _copyEpisodesInCatalogOrder(episodes);
+
+  static List<Episode> _copyEpisodesInCatalogOrder(List<Episode> episodes) {
+    final copy = List<Episode>.of(episodes);
+    if (copy.length < 2) return copy;
+    var low = 0;
+    var high = copy.length - 1;
+    var lowerSeason = copy[low].season;
+    var lowerNumber = copy[low].episode;
+    var upperSeason = copy[high].season;
+    var upperNumber = copy[high].episode;
+    var ordered = true;
+    bool strictlyBefore(int aSeason, int aNumber, int bSeason, int bNumber) =>
+        aSeason < bSeason || (aSeason == bSeason && aNumber < bNumber);
+
+    // Check from both ends: mixed batches often append a season or variant.
+    // Avoid scanning most of the list before taking the exact sort fallback.
+    while (low + 1 < high && ordered) {
+      final next = copy[++low];
+      final season = next.season;
+      final number = next.episode;
+      ordered = strictlyBefore(lowerSeason, lowerNumber, season, number);
+      if (!ordered) break;
+      lowerSeason = season;
+      lowerNumber = number;
+      if (low + 1 == high) break;
+
+      final previous = copy[--high];
+      final previousSeason = previous.season;
+      final previousNumber = previous.episode;
+      ordered = strictlyBefore(
+        previousSeason,
+        previousNumber,
+        upperSeason,
+        upperNumber,
+      );
+      upperSeason = previousSeason;
+      upperNumber = previousNumber;
+    }
+    if (!ordered ||
+        !strictlyBefore(lowerSeason, lowerNumber, upperSeason, upperNumber)) {
+      // Equal numbers can include dub variants. Use the original sort
+      // for ties/out-of-order inputs, preserving its exact tie behavior.
+      copy.sort((a, b) {
+        if (a.season != b.season) return a.season.compareTo(b.season);
+        return a.episode.compareTo(b.episode);
+      });
+    }
+    return copy;
+  }
 
   static List<MultimediaItem>? _parseItemList(dynamic raw) {
     if (raw is! List) return null;

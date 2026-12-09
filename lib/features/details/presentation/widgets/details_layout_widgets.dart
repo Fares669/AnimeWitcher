@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -10,6 +11,8 @@ import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
+
+import '../../../library/presentation/history_provider.dart';
 
 import '../details_controller.dart';
 
@@ -28,10 +31,55 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
+// A selection changes the individual cards, not the list projection.
+// The current item is identity-sensitive because MultimediaItem equality
+// omits some playback and artwork details.
+class _EpisodeListInputs {
+  const _EpisodeListInputs({
+    this.episodes = const <Episode>[],
+    this.ascending = true,
+    this.isMovie = false,
+    this.dubStatus = DubStatus.none,
+    this.details,
+  });
+
+  factory _EpisodeListInputs.from(DetailsState state) => _EpisodeListInputs(
+    episodes: state.seasonMap[state.selectedSeason] ?? const <Episode>[],
+    ascending: state.isAscending,
+    isMovie: state.isMovie,
+    dubStatus: state.selectedDubStatus,
+    details: state.item ?? state.details.asData?.value,
+  );
+
+  final List<Episode> episodes;
+  final bool ascending;
+  final bool isMovie;
+  final DubStatus dubStatus;
+  final MultimediaItem? details;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _EpisodeListInputs &&
+      identical(episodes, other.episodes) &&
+      ascending == other.ascending &&
+      isMovie == other.isMovie &&
+      dubStatus == other.dubStatus &&
+      identical(details, other.details);
+
+  @override
+  int get hashCode => Object.hash(
+    identityHashCode(episodes),
+    ascending,
+    isMovie,
+    dubStatus,
+    identityHashCode(details),
+  );
+}
+
 class _EpisodePresentation {
   _EpisodePresentation({
     required List<Episode> episodes,
-    required bool ascending,
+    required this.ascending,
     required bool isMovie,
     required this.selectedDubStatus,
   }) {
@@ -42,30 +90,106 @@ class _EpisodePresentation {
             (episode) => (serverName: episode.serverName, name: episode.name),
           ),
         );
-    showLanguageToggle =
-        !isMovie &&
-        !standalone &&
-        episodes.any((episode) => episode.dubStatus == DubStatus.dubbed) &&
-        episodes.any((episode) => episode.dubStatus == DubStatus.subbed);
-    final filter =
-        !isMovie && !standalone && selectedDubStatus != DubStatus.none;
-    ordered = episodesInDisplayOrder(
-      filter
-          ? episodes.where((episode) => episode.dubStatus == selectedDubStatus)
-          : episodes,
-      ascending: ascending,
-    );
+    if (isMovie || standalone) {
+      showLanguageToggle = false;
+      ordered = episodesInDisplayOrder(episodes, ascending: ascending);
+      return;
+    }
+
+    var hasDubbed = false;
+    var hasSubbed = false;
+    final matching = selectedDubStatus == DubStatus.none ? null : <Episode>[];
+    var index = 0;
+    while (index < episodes.length && !(hasDubbed && hasSubbed)) {
+      final episode = episodes[index++];
+      final status = episode.dubStatus;
+      hasDubbed |= status == DubStatus.dubbed;
+      hasSubbed |= status == DubStatus.subbed;
+      if (matching != null && status == selectedDubStatus)
+        matching.add(episode);
+    }
+    showLanguageToggle = hasDubbed && hasSubbed;
+    if (matching == null) {
+      ordered = episodesInDisplayOrder(episodes, ascending: ascending);
+    } else {
+      for (; index < episodes.length; index++) {
+        final episode = episodes[index];
+        if (episode.dubStatus == selectedDubStatus) matching.add(episode);
+      }
+      // The exact filtered display list is already owned by this projection.
+      // Reverse it in place instead of materializing another set of rows.
+      if (!ascending) {
+        for (
+          var left = 0, right = matching.length - 1;
+          left < right;
+          left++, right--
+        ) {
+          final first = matching[left];
+          matching[left] = matching[right];
+          matching[right] = first;
+        }
+      }
+      ordered = matching;
+    }
   }
 
+  final bool ascending;
   final DubStatus selectedDubStatus;
   late final bool showLanguageToggle;
   late final List<Episode> ordered;
   late final List<List<Episode>> ranges = episodeRangesApply(ordered.length)
-      ? episodeRanges(ordered)
+      ? episodeRanges(ordered, borrowUnchangedRows: true)
       : const <List<Episode>>[];
+
+  ({List<Episode> source, EpisodeSearchQuery query, List<Episode> rows})?
+  _matchedSearch;
+
+  List<Episode> rowsMatchingSearch(
+    List<Episode> source,
+    EpisodeSearchQuery? search,
+  ) {
+    if (search == null || search.isEmpty) {
+      _matchedSearch = null;
+      return source;
+    }
+    final previous = _matchedSearch;
+    var candidates = source;
+    if (previous != null && identical(previous.source, source)) {
+      if (search.hasSameNeedle(previous.query)) return previous.rows;
+      if (search.refines(previous.query)) candidates = previous.rows;
+    }
+    final rows = candidates
+        .where((episode) => search.matches(episode.episode, episode.name))
+        .toList(growable: false);
+    _matchedSearch = (source: source, query: search, rows: rows);
+    return rows;
+  }
 
   int? _projectedRangeIndex;
   List<Episode>? _projectedRange;
+  bool? _distinctBrowseUrls;
+
+  List<Episode>? _alignedRange(int index) {
+    if (_distinctBrowseUrls == false) return null;
+    final block = ranges[index];
+    final start = ascending
+        ? index * episodeRangeSize
+        : ordered.length - index * episodeRangeSize - block.length;
+    for (var offset = 0; offset < block.length; offset++) {
+      final local = ascending ? offset : block.length - offset - 1;
+      if (!identical(ordered[start + offset], block[local])) return null;
+    }
+    // A real alias elsewhere in the catalog is part of the range under the
+    // old URL-based rule. Prove uniqueness once, retaining only this bool.
+    final distinct = _distinctBrowseUrls ??= _proveDistinctBrowseUrls();
+    if (!distinct) return null;
+    return ascending ? block : block.reversed.toList(growable: false);
+  }
+
+  bool _proveDistinctBrowseUrls() {
+    final urls = <String>{};
+    return ordered.every((episode) => urls.add(episode.url));
+  }
 
   // Range membership uses the static list and display order only. Searching
   // and live watch/download filters can reuse it without revisiting the
@@ -77,10 +201,9 @@ class _EpisodePresentation {
       return ordered;
     }
     if (index != _projectedRangeIndex) {
-      _projectedRange = episodeRowsInRange(
-        ordered,
-        ranges[index],
-      ).toList(growable: false);
+      _projectedRange =
+          _alignedRange(index) ??
+          episodeRowsInRange(ordered, ranges[index]).toList(growable: false);
       _projectedRangeIndex = index;
     }
     return _projectedRange!;
@@ -102,7 +225,7 @@ bool _sameEpisodeRows(List<Episode> first, List<Episode> second) {
 /// rather than mutating them, and new row objects invalidate the memo.
 _EpisodePresentation _useEpisodePresentation(
   List<Episode> episodes,
-  DetailsState details,
+  _EpisodeListInputs details,
 ) {
   final memo =
       useRef<
@@ -112,11 +235,7 @@ _EpisodePresentation _useEpisodePresentation(
           _EpisodePresentation projection,
         })?
       >(null);
-  final options = (
-    details.isAscending,
-    details.isMovie,
-    details.selectedDubStatus,
-  );
+  final options = (details.ascending, details.isMovie, details.dubStatus);
   final previous = memo.value;
   if (previous != null &&
       previous.options == options &&
@@ -132,9 +251,9 @@ _EpisodePresentation _useEpisodePresentation(
   }
   final projection = _EpisodePresentation(
     episodes: episodes,
-    ascending: details.isAscending,
+    ascending: details.ascending,
     isMovie: details.isMovie,
-    selectedDubStatus: details.selectedDubStatus,
+    selectedDubStatus: details.dubStatus,
   );
   memo.value = (source: episodes, options: options, projection: projection);
   return projection;
@@ -144,9 +263,13 @@ List<Episode> _browseDetailsEpisodes(
   WidgetRef ref, {
   required MultimediaItem parentItem,
   required _EpisodePresentation presentation,
+  EpisodeSearchQuery? search,
 }) {
   final filter = episodeListFilter.value;
-  final candidates = presentation.rowsInBrowseRange(episodeRangeIndex.value);
+  final candidates = presentation.rowsMatchingSearch(
+    presentation.rowsInBrowseRange(episodeRangeIndex.value),
+    search,
+  );
   if (filter == EpisodeListFilter.all) return candidates;
   EpisodeWatchRepository? watchRepository;
   EpisodeDownloadMembership? completed;
@@ -154,8 +277,14 @@ List<Episode> _browseDetailsEpisodes(
     ref.watch(episodeWatchRevisionProvider);
     watchRepository = ref.watch(episodeWatchRepositoryProvider);
   } else if (filter == EpisodeListFilter.downloaded) {
+    final scope = ref.watch(
+      episodeDownloadScopeProvider((
+        provider: parentItem.provider,
+        url: parentItem.url,
+      )),
+    );
     completed = ref.watch(
-      episodeDownloadsForDetailsProvider(episodeDownloadScope(parentItem))
+      episodeDownloadsForDetailsProvider(scope)
           .select((index) => index.completedEpisodes),
     );
   }
@@ -185,6 +314,8 @@ String detailsPlayActionLabel(
   required String itemUrl,
 }) {
   final l10n = AppLocalizations.of(context)!;
+  // The target may be unchanged when its saved playback position changes.
+  ref.watch(watchHistoryProvider);
   final historyRepo = ref.watch(historyRepositoryProvider);
   final targetEpisode = ref.watch(
     detailsControllerProvider(itemUrl).select((s) => s.targetEpisode),
@@ -196,23 +327,43 @@ String detailsPlayActionLabel(
     detailsControllerProvider(itemUrl).select((s) => s.seasonMap),
   );
 
-  final position = targetEpisode != null
-      ? historyPositionForItem(
-          historyRepo,
-          item,
-          episodeUrl: targetEpisode.url,
-          season: targetEpisode.season,
-          episode: targetEpisode.episode,
-        )
-      : historyPositionForItem(historyRepo, item);
+  return _detailsPlayLabel(
+    l10n,
+    position: _detailsPlayPosition(historyRepo, item, targetEpisode),
+    targetEpisode: targetEpisode,
+    isMovie: isMovie,
+    isSingleSeason: seasonMap.length <= 1,
+  );
+}
 
+int _detailsPlayPosition(
+  HistoryRepository historyRepo,
+  MultimediaItem item,
+  Episode? targetEpisode,
+) => targetEpisode == null
+    ? historyPositionForItem(historyRepo, item)
+    : historyPositionForItem(
+        historyRepo,
+        item,
+        episodeUrl: targetEpisode.url,
+        season: targetEpisode.season,
+        episode: targetEpisode.episode,
+      );
+
+String _detailsPlayLabel(
+  AppLocalizations l10n, {
+  required int position,
+  required Episode? targetEpisode,
+  required bool isMovie,
+  required bool isSingleSeason,
+}) {
   final label = position > 5000 ? l10n.resume : l10n.play;
   if (targetEpisode == null || isMovie) return label;
   if (targetEpisode.serverName.trim().isNotEmpty) {
     return '$label ${targetEpisode.serverName}';
   }
 
-  return seasonMap.keys.length <= 1
+  return isSingleSeason
       ? l10n.playEpisodeOnly(label, targetEpisode.episode)
       : l10n.playEpisode(label, targetEpisode.season, targetEpisode.episode);
 }
@@ -280,6 +431,7 @@ class DetailsActionButtons extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(watchHistoryProvider);
     final historyRepo = ref.watch(historyRepositoryProvider);
     final targetEpisode = ref.watch(
       detailsControllerProvider(itemUrl).select((s) => s.targetEpisode),
@@ -306,30 +458,13 @@ class DetailsActionButtons extends HookConsumerWidget {
       horizontal: LayoutConstants.spacingMd,
     );
 
-    final pos = targetEpisode != null
-        ? historyPositionForItem(
-            historyRepo,
-            item,
-            episodeUrl: targetEpisode.url,
-            season: targetEpisode.season,
-            episode: targetEpisode.episode,
-          )
-        : historyPositionForItem(historyRepo, item);
-    final dur = targetEpisode != null
-        ? historyDurationForItem(
-            historyRepo,
-            item,
-            episodeUrl: targetEpisode.url,
-            season: targetEpisode.season,
-            episode: targetEpisode.episode,
-          )
-        : historyDurationForItem(historyRepo, item);
-
-    final playLabel = detailsPlayActionLabel(
-      context,
-      ref,
-      item: item,
-      itemUrl: itemUrl,
+    final pos = _detailsPlayPosition(historyRepo, item, targetEpisode);
+    final playLabel = _detailsPlayLabel(
+      AppLocalizations.of(context)!,
+      position: pos,
+      targetEpisode: targetEpisode,
+      isMovie: isMovie,
+      isSingleSeason: isSingleSeason,
     );
 
     final playBtn = CustomButton(
@@ -392,7 +527,18 @@ class DetailsActionButtons extends HookConsumerWidget {
     final isLivestream = item.contentType == MultimediaContentType.livestream;
 
     Widget progressWidget = const SizedBox.shrink();
-    if (pos > 0 && dur > 0 && !isLivestream) {
+    final dur = pos <= 0 || isLivestream
+        ? 0
+        : targetEpisode == null
+        ? historyDurationForItem(historyRepo, item)
+        : historyDurationForItem(
+            historyRepo,
+            item,
+            episodeUrl: targetEpisode.url,
+            season: targetEpisode.season,
+            episode: targetEpisode.episode,
+          );
+    if (dur > 0) {
       final progress = (pos / dur).clamp(0.0, 1.0);
       progressWidget = Padding(
         padding: const EdgeInsets.only(bottom: 16.0, left: 8.0, right: 8.0),
@@ -530,13 +676,13 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final detailsState = isMovie
-        ? const DetailsState()
-        : ref.watch(detailsControllerProvider(itemUrl));
-    final episodes =
-        detailsState.seasonMap[detailsState.selectedSeason] ??
-        const <Episode>[];
-    final presentation = _useEpisodePresentation(episodes, detailsState);
+    final inputs = isMovie
+        ? const _EpisodeListInputs()
+        : ref.watch(
+            detailsControllerProvider(itemUrl).select(_EpisodeListInputs.from),
+          );
+    final episodes = inputs.episodes;
+    final presentation = _useEpisodePresentation(episodes, inputs);
     if (isMovie || episodes.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
@@ -551,7 +697,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
             parentItem: parentItem,
             presentation: presentation,
           ),
-          details: detailsState.item ?? detailsState.details.asData?.value,
+          details: inputs.details,
         ),
       ),
     );
@@ -865,14 +1011,17 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final detailsState = isMovie
-        ? const DetailsState()
-        : ref.watch(detailsControllerProvider(itemUrl));
-    final episodes =
-        detailsState.seasonMap[detailsState.selectedSeason] ??
-        const <Episode>[];
-    final presentation = _useEpisodePresentation(episodes, detailsState);
+    final inputs = isMovie
+        ? const _EpisodeListInputs()
+        : ref.watch(
+            detailsControllerProvider(itemUrl).select(_EpisodeListInputs.from),
+          );
+    final episodes = inputs.episodes;
+    final presentation = _useEpisodePresentation(episodes, inputs);
     if (isMovie || episodes.isEmpty) return const SizedBox.shrink();
+    // Typing or updating the filtered rows doesn't change these inputs. The
+    // controls still listen to their own browse, sort and history state.
+    final controls = _episodeControls(presentation, inputs.details);
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         episodeSearchQuery,
@@ -881,78 +1030,72 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
       builder: (_, _) => Consumer(
         builder: (context, ref, _) {
           final query = episodeSearchQuery.value;
-          final browsed = _browseDetailsEpisodes(
+          final displayedEpisodes = _browseDetailsEpisodes(
             ref,
             parentItem: parentItem,
             presentation: presentation,
+            search: EpisodeSearchQuery(query),
           );
-          final search = EpisodeSearchQuery(query);
-          final displayedEpisodes = search.isEmpty
-              ? browsed
-              : browsed
-                    .where(
-                      (episode) =>
-                          search.matches(episode.episode, episode.name),
-                    )
-                    .toList(growable: false);
           return _buildEpisodesSection(
             context,
             displayedEpisodes,
             query,
-            presentation: presentation,
-            details: detailsState.item ?? detailsState.details.asData?.value,
+            controls: controls,
           );
         },
       ),
     );
   }
 
+  List<Widget> _episodeControls(
+    _EpisodePresentation presentation,
+    MultimediaItem? details,
+  ) => [
+    const Padding(
+      padding: EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[EpisodeSearchButton(), EpisodeViewModeToggle()],
+      ),
+    ),
+    Padding(
+      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: EpisodeBrowseBar(
+        episodes: presentation.ordered,
+        ranges: presentation.ranges,
+        leading: DetailsEpisodeFilterBar(
+          itemUrl: itemUrl,
+          visible: presentation.showLanguageToggle,
+          selected: presentation.selectedDubStatus,
+        ),
+        trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
+      ),
+    ),
+    Padding(
+      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: DetailsHeroPlayPill(
+          item: parentItem,
+          details: details,
+          itemUrl: itemUrl,
+        ),
+      ),
+    ),
+  ];
+
   Widget _buildEpisodesSection(
     BuildContext context,
     List<Episode> displayedEpisodes,
     String query, {
-    required _EpisodePresentation presentation,
-    required MultimediaItem? details,
+    required List<Widget> controls,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: const <Widget>[
-              EpisodeSearchButton(),
-              EpisodeViewModeToggle(),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-          child: EpisodeBrowseBar(
-            episodes: presentation.ordered,
-            ranges: presentation.ranges,
-            leading: DetailsEpisodeFilterBar(
-              itemUrl: itemUrl,
-              visible: presentation.showLanguageToggle,
-              selected: presentation.selectedDubStatus,
-            ),
-            trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: DetailsHeroPlayPill(
-              item: parentItem,
-              details: details,
-              itemUrl: itemUrl,
-            ),
-          ),
-        ),
+        ...controls,
         if (displayedEpisodes.isEmpty && query.trim().isEmpty)
           const EpisodeBrowseEmpty()
         else if (displayedEpisodes.isEmpty)
@@ -976,34 +1119,9 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
             valueListenable: episodeViewMode,
             builder: (context, mode, _) {
               if (mode == EpisodeViewMode.rail) {
-                const cardWidth = 300.0;
-                // One row to flick along. Lazy by construction, so the length
-                // of the series costs nothing here.
-                // A rail rather than a bare horizontal list: a mouse cannot
-                // drag one of those, and a wheel over it scrolls the page
-                // behind instead — so the row could be seen and not moved.
-                // This is the same rail the home screen rows use, drag and all.
-                return SizedBox(
-                  height: EpisodeCard.railHeight(context, width: cardWidth),
-                  child: PagedRail(
-                    itemExtent: cardWidth + 16,
-                    itemCount: displayedEpisodes.length,
-                    padding: EdgeInsets.zero,
-                    itemBuilder: (context, index) => Padding(
-                      padding: const EdgeInsets.only(right: 16),
-                      child: SizedBox(
-                        width: cardWidth,
-                        child: EpisodeCard(
-                          key: ValueKey(displayedEpisodes[index].url),
-                          episode: displayedEpisodes[index],
-                          parentItem: parentItem,
-                          vertical: true,
-                          plain: true,
-                          showDescription: false,
-                        ),
-                      ),
-                    ),
-                  ),
+                return _DesktopEpisodeRail(
+                  episodes: displayedEpisodes,
+                  parentItem: parentItem,
                 );
               }
 
@@ -1082,6 +1200,81 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
             },
           ),
       ],
+    );
+  }
+}
+
+
+// The lazy desktop rail has a fixed card width. Keep its one measured height
+// while the list changes; only inherited typography or fonts can change it.
+class _DesktopEpisodeRail extends StatefulWidget {
+  const _DesktopEpisodeRail({
+    required this.episodes,
+    required this.parentItem,
+  });
+
+  final List<Episode> episodes;
+  final MultimediaItem parentItem;
+
+  @override
+  State<_DesktopEpisodeRail> createState() => _DesktopEpisodeRailState();
+}
+
+class _DesktopEpisodeRailState extends State<_DesktopEpisodeRail> {
+  static const _cardWidth = 300.0;
+  double? _height;
+
+  @override
+  void initState() {
+    super.initState();
+    PaintingBinding.instance.systemFonts.addListener(_onFontsChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // railHeight registers Theme and MediaQuery.textScaler dependencies on
+    // this State's context, so neither input needs to be sampled per update.
+    _height = null;
+  }
+
+  void _onFontsChanged() => setState(() => _height = null);
+
+  @override
+  void dispose() {
+    PaintingBinding.instance.systemFonts.removeListener(_onFontsChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final episodes = widget.episodes;
+    final parentItem = widget.parentItem;
+    return SizedBox(
+      height: _height ??= EpisodeCard.railHeight(context, width: _cardWidth),
+      // Keep the existing lazy, draggable row and preserve card keys and scope.
+      child: PagedRail(
+        itemExtent: _cardWidth + 16,
+        itemCount: episodes.length,
+        padding: EdgeInsets.zero,
+        itemBuilder: (context, index) {
+          final episode = episodes[index];
+          return Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: SizedBox(
+              width: _cardWidth,
+              child: EpisodeCard(
+                key: ValueKey(episode.url),
+                episode: episode,
+                parentItem: parentItem,
+                vertical: true,
+                plain: true,
+                showDescription: false,
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

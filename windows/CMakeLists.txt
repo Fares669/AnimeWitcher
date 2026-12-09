@@ -89,7 +89,7 @@ if(PLUGIN_BUNDLED_LIBRARIES)
 endif()
 
 # Windows MPV override:
-# Prefer a custom Shinchiro winbuild libmpv when provided.
+# Prefer the pinned official libmpv in CI (or a local user override).
 # This is installed AFTER plugin bundled libraries so it replaces
 # media_kit's default libmpv-2.dll in the final bundle.
 set(ANIMEWITCHER_WINDOWS_MPV_DLL "$ENV{ANIMEWITCHER_WINDOWS_MPV_DLL}")
@@ -107,6 +107,14 @@ if(EXISTS "${ANIMEWITCHER_WINDOWS_MPV_DLL}")
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime
   )
+  get_filename_component(ANIMEWITCHER_WINDOWS_MPV_DIR "${ANIMEWITCHER_WINDOWS_MPV_DLL}" DIRECTORY)
+  if(EXISTS "${ANIMEWITCHER_WINDOWS_MPV_DIR}/libmpv-LICENSE.LGPL")
+    install(
+      FILES "${ANIMEWITCHER_WINDOWS_MPV_DIR}/libmpv-LICENSE.LGPL"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime
+    )
+  endif()
 else()
   message(STATUS "Custom Windows libmpv not found; using default bundled libmpv-2.dll")
 endif()

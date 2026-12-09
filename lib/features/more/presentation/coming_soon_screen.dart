@@ -2,6 +2,7 @@ import 'more_sidebar_shell.dart';
 
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,12 +11,11 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/extensions/native_provider_resolution.dart';
+import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_page.dart';
-import '../../../shared/widgets/multimedia_card.dart';
-import '../../../core/router/app_router.dart';
+import 'more_catalog_card.dart';
 
 class ComingSoonScreen extends ConsumerStatefulWidget {
   const ComingSoonScreen({super.key});
@@ -30,12 +30,15 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
     keyOf: multimediaItemPageKey,
   );
   bool? _hidesEcchiAtLoad;
+  CancelToken? _activeBrowse;
 
   @override
   void initState() {
     super.initState();
     _controller.addListener(_onScroll);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadNext());
+    // Start the request before the first layout so it cannot paint a false
+    // empty state and then rebuild immediately just to show its shimmer.
+    unawaited(_loadNext());
   }
 
   void _onScroll() {
@@ -61,32 +64,56 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
       }
       return;
     }
-    final future = pager.loadNext(
-      (offset) => provider
-          .getUpcomingPage(offset: offset)
-          .then(
-            (page) => (
-              items: page.items,
-              nextOffset: page.nextOffset,
-              hasMore: page.hasMore,
-            ),
-          ),
-    );
+    bool isCurrent() => mounted && identical(pager, _pager);
+    // Only the native implementation opts into transport cancellation here.
+    final token = provider is AnimeWitcherNativeProvider ? CancelToken() : null;
+    _activeBrowse = token;
+    final future = pager.loadNext((offset) async {
+      final page = await provider.getUpcomingPage(
+        offset: offset,
+        cancelToken: token,
+      );
+      if (!isCurrent()) {
+        // A refresh replaced this cursor. Do not iterate or retain its
+        // response once it can no longer reach the screen.
+        return (
+          items: const <MultimediaItem>[],
+          nextOffset: offset,
+          hasMore: false,
+        );
+      }
+      return (
+        items: page.items,
+        nextOffset: page.nextOffset,
+        hasMore: page.hasMore,
+      );
+    });
     setState(() {});
     await future;
-    if (mounted && identical(pager, _pager)) setState(() {});
+    if (identical(_activeBrowse, token)) _activeBrowse = null;
+    if (isCurrent()) setState(() {});
+  }
+
+  void _cancelBrowse() {
+    final token = _activeBrowse;
+    _activeBrowse = null;
+    token?.cancel('Upcoming browse retired');
   }
 
   Future<void> _refresh() async {
+    _cancelBrowse();
     _hidesEcchiAtLoad = null;
+    final retired = _pager;
     setState(() {
       _pager = OffsetPager<MultimediaItem>(keyOf: multimediaItemPageKey);
+      retired.reset();
     });
     await _loadNext();
   }
 
   @override
   void dispose() {
+    _cancelBrowse();
     _controller
       ..removeListener(_onScroll)
       ..dispose();
@@ -145,11 +172,11 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
         itemsHaveRepaintBoundaries: true,
         itemBuilder: (context, index) {
           final item = _pager.items[index];
-          return MultimediaCard.fromItem(
-            key: ValueKey('coming-${item.url}'),
+          return MoreCatalogCard(
+            key: ValueKey(multimediaItemPageKey(item)),
+            scope: 'coming',
             item: item,
-            heroTag: heroTagWithId('coming', item, index, dashed: true),
-            onTap: () => item.openDetails(context),
+            index: index,
           );
         },
       ),

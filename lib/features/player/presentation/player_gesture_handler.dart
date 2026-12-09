@@ -6,6 +6,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 
 import '../../settings/presentation/player_settings_provider.dart';
+import 'playback_chrome_deadline.dart';
 
 part 'player_gesture_handler.g.dart';
 
@@ -99,23 +100,22 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   void Function(bool isLeft, Offset tapPos, int seekSeconds)?
   onDoubleTapAnimationStart;
 
-  double _boostLevel = 1.0;
-  Timer? _osdTimer;
+  Timer? _toastTimer;
+  PlaybackChromeDeadline? _levelDeadline;
   int _deviceSession = 0;
   int _dragSerial = 0;
   double? _deviceVolume;
   bool _writingLevel = false;
   (PlayerGesture, double)? _pendingLevel;
 
-  bool get supportsVolumeBoost =>
-      getMaxVolumeLevel?.call() != null && getMaxVolumeLevel!() > 1.0;
+  bool get supportsVolumeBoost => (getMaxVolumeLevel?.call() ?? 1.0) > 1.0;
 
   @override
   PlayerGestureState build() {
     ref.onDispose(() {
       _deviceSession++;
       _pendingLevel = null;
-      _osdTimer?.cancel();
+      _cancelOsdTimers();
     });
     return const PlayerGestureState();
   }
@@ -168,8 +168,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     _dragSerial++;
     _writingLevel = false;
     _pendingLevel = null;
-    _osdTimer?.cancel();
-    _osdTimer = null;
+    _cancelOsdTimers();
     // This notifier outlives the player route. Do not retain closures that
     // capture the disposed controls State and its player/backend references.
     getSettings = null;
@@ -208,7 +207,9 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
         state.activeDragMode == PlayerDragMode.vertical) {
       return;
     }
-    state = state.copyWith(osdValue: value.clamp(0.0, 1.0));
+    final clamped = value.clamp(0.0, 1.0);
+    if (clamped == state.osdValue) return;
+    state = state.copyWith(osdValue: clamped);
   }
 
   Future<void> _writeDeviceLevel(PlayerGesture gesture, double value) async {
@@ -258,15 +259,32 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     }
   }
 
+  void _hideOsd() {
+    if (!state.showOSD) return;
+    state = state.copyWith(showOSD: false);
+  }
+
+  void _cancelOsdTimers() {
+    _toastTimer?.cancel();
+    _toastTimer = null;
+    _levelDeadline?.cancel();
+  }
+
   void _triggerOSDTimer() {
-    _osdTimer?.cancel();
-    _osdTimer = Timer(const Duration(seconds: 1), () {
-      state = state.copyWith(showOSD: false);
-    });
+    // Repeated level echoes refresh one trailing deadline. Text toasts still
+    // have a separate two-second lifetime and can replace a pending deadline.
+    _toastTimer?.cancel();
+    _toastTimer = null;
+    (_levelDeadline ??= PlaybackChromeDeadline(
+      _hideOsd,
+      const Duration(seconds: 1),
+    )).restart();
   }
 
   void dismissOSD() {
-    state = state.copyWith(showOSD: false);
+    // The tap already hid the overlay; its old deadline has no work left.
+    _cancelOsdTimers();
+    _hideOsd();
   }
 
   void showToast(String message, IconData icon) {
@@ -278,9 +296,10 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       osdAlignment: Alignment.bottomCenter,
     );
 
-    _osdTimer?.cancel();
-    _osdTimer = Timer(const Duration(seconds: 2), () {
-      state = state.copyWith(showOSD: false);
+    _cancelOsdTimers();
+    _toastTimer = Timer(const Duration(seconds: 2), () {
+      _toastTimer = null;
+      _hideOsd();
     });
   }
 
@@ -345,7 +364,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       swipeSeekForward: null,
     );
 
-    _osdTimer?.cancel();
+    _cancelOsdTimers();
   }
 
   void handleDragUpdate(DragUpdateDetails details) {
@@ -358,7 +377,10 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     final delta = -(details.primaryDelta ?? 0) / 300;
     if (delta == 0) return;
 
-    final newVal = ((state.osdValue ?? 0.0) + delta).clamp(0.0, 1.0);
+    final oldVal = state.osdValue ?? 0.0;
+    final newVal = (oldVal + delta).clamp(0.0, 1.0);
+    // Further overscroll at the limit changes neither the OSD nor the device.
+    if (newVal == oldVal) return;
     final type = state.currentGesture!;
     state = state.copyWith(
       osdValue: newVal,
@@ -425,16 +447,23 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
 
   void handleHorizontalDragUpdate(DragUpdateDetails details) {
     if (state.activeDragMode != PlayerDragMode.horizontal) return;
-    if (state.swipeSeekValue == null) return;
+    final previous = state.swipeSeekValue;
+    if (previous == null) return;
 
     final delta = details.primaryDelta ?? 0;
-    final newMs = (state.swipeSeekValue!.inMilliseconds + (delta * 200))
-        .toInt();
+    final newMs = (previous.inMilliseconds + (delta * 200)).toInt();
     final clamped = newMs.clamp(0, getDuration?.call().inMilliseconds ?? 0);
+    final oldDirection = state.swipeSeekForward;
+    final direction = delta == 0 ? oldDirection : delta > 0;
+    // The target stays clamped while the finger keeps moving past the end.
+    if (previous.inMicroseconds == clamped * 1000 &&
+        oldDirection == direction) {
+      return;
+    }
 
     state = state.copyWith(
       swipeSeekValue: Duration(milliseconds: clamped),
-      swipeSeekForward: delta == 0 ? state.swipeSeekForward : delta > 0,
+      swipeSeekForward: direction,
     );
   }
 
@@ -501,18 +530,23 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   }
 
   void _showVolumeOsd(double value) {
-    _boostLevel = supportsVolumeBoost && value > 1.0 ? value : 1.0;
-    final double effectiveValue = (supportsVolumeBoost && _boostLevel > 1.0)
-        ? _boostLevel
-        : value;
-    final String label = "Volume ${(effectiveValue * 100).toInt()}%";
+    final String label = "Volume ${(value * 100).toInt()}%";
 
-    state = state.copyWith(
-      showOSD: true,
-      osdIcon: _getIconForValue(PlayerGesture.volume, value),
-      osdValue: effectiveValue,
-      osdLabel: label,
-    );
+    final icon = _getIconForValue(PlayerGesture.volume, value);
+    final current = state;
+    if (!current.showOSD ||
+        current.osdValue != value ||
+        current.osdIcon != icon ||
+        current.osdLabel != label) {
+      state = current.copyWith(
+        showOSD: true,
+        osdIcon: icon,
+        osdValue: value,
+        osdLabel: label,
+      );
+    }
+    // A repeated hardware event refreshes the deadline even if it did not
+    // change anything visible.
     _triggerOSDTimer();
   }
 
@@ -526,7 +560,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       if (value <= 0.0) return Icons.volume_off;
       if (value < 0.3) return Icons.volume_mute;
       if (value < 0.7) return Icons.volume_down;
-      if (!supportsVolumeBoost || value <= 1.0) return Icons.volume_up;
+      if (value <= 1.0 || !supportsVolumeBoost) return Icons.volume_up;
       return Icons.campaign;
     }
     return Icons.settings;

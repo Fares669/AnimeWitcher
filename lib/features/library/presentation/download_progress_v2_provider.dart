@@ -13,30 +13,18 @@ final downloadProgressProvider = Provider<Map<String, DownloadProgressData>>((
   final downloads = downloadsAsync.hasValue
       ? downloadsAsync.value ?? const <DownloadItem>[]
       : const <DownloadItem>[];
-  final manager =
-      downloads.any((item) => item.logicalId?.trim().isNotEmpty == true)
-      ? ref.read(downloadManagerV2Provider)
-      : null;
+  // The projection already validates each ID below. Start the manager only
+  // on the first valid row, without a separate pass over legacy downloads.
+  late final manager = ref.read(downloadManagerV2Provider);
   final result = <String, DownloadProgressData>{};
   final trackingOwners = <String, String?>{};
 
   for (final item in downloads) {
     final logicalId = item.logicalId?.trim();
     if (logicalId == null || logicalId.isEmpty) continue;
-    final observed = manager?.snapshotFor(DownloadLogicalId(logicalId));
+    final observed = manager.snapshotFor(DownloadLogicalId(logicalId));
     final snapshot = observed?.taskId == item.id ? observed : null;
-    final progress = (snapshot?.progress ?? item.progress).clamp(0.0, 1.0);
-    final key = logicalId;
-
-    result[key] = DownloadProgressData(
-      taskId: item.id,
-      progress: progress.toDouble(),
-      totalSize: snapshot?.totalBytes ?? item.totalBytes ?? -1,
-      completedPages: item.mediaKind == DownloadMediaKind.mangaChapter
-          ? (snapshot?.completedPages ?? item.completedPages ?? 0) : null,
-      totalPages: snapshot?.totalPages ?? item.totalPages,
-      status: item.status,
-    );
+    result[logicalId] = item.progressViewFor(snapshot);
 
     // Temporary read-only compatibility for callers that have not yet moved
     // from tracking URL to logical identity. Never create an alias when two

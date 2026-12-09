@@ -1,0 +1,719 @@
+{
+  "source_sha256": "e283dbbc3f157d1961def26da73e49d7b364c29932c76ccd56b49c791fcb80f1",
+  "input": "192x128 limited YUV420P BT.709, chroma left",
+  "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "case_notes": "All deltas in limited luma code values. Native1x, 1.5x up, half down. libplacebo enables linear light for downsampling or sigmoid up; not for upscale with sigmoid off just by setting disable_linear=0.",
+  "rows": [
+    {
+      "target": [
+        192,
+        128
+      ],
+      "domain_policy": "encoded",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.3447,
+        "whole_max_abs_Y_delta": 16
+      }
+    },
+    {
+      "target": [
+        192,
+        128
+      ],
+      "domain_policy": "linear",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.3447,
+        "whole_max_abs_Y_delta": 16
+      }
+    },
+    {
+      "target": [
+        192,
+        128
+      ],
+      "domain_policy": "sigmoid",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.3447,
+        "whole_max_abs_Y_delta": 16
+      }
+    },
+    {
+      "target": [
+        288,
+        192
+      ],
+      "domain_policy": "encoded",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.0094,
+        "whole_max_abs_Y_delta": 1
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.356,
+        "whole_max_abs_Y_delta": 16
+      }
+    },
+    {
+      "target": [
+        288,
+        192
+      ],
+      "domain_policy": "linear",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.0094,
+        "whole_max_abs_Y_delta": 1
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.356,
+        "whole_max_abs_Y_delta": 16
+      }
+    },
+    {
+      "target": [
+        288,
+        192
+      ],
+      "domain_policy": "sigmoid",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          -2,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -1.7415,
+        "whole_max_abs_Y_delta": 16
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          -2,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -1.5533,
+        "whole_max_abs_Y_delta": 15
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          -2,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -1.7756,
+        "whole_max_abs_Y_delta": 16
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          -2,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -1.891,
+        "whole_max_abs_Y_delta": 25
+      }
+    },
+    {
+      "target": [
+        96,
+        64
+      ],
+      "domain_policy": "encoded",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0,
+        "whole_max_abs_Y_delta": 0
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.0063,
+        "whole_max_abs_Y_delta": 1
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.3571,
+        "whole_max_abs_Y_delta": 8
+      }
+    },
+    {
+      "target": [
+        96,
+        64
+      ],
+      "domain_policy": "linear",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0243,
+        "whole_max_abs_Y_delta": 1
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.3675,
+        "whole_max_abs_Y_delta": 8
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.014,
+        "whole_max_abs_Y_delta": 1
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.035,
+        "whole_max_abs_Y_delta": 4
+      }
+    },
+    {
+      "target": [
+        96,
+        64
+      ],
+      "domain_policy": "sigmoid",
+      "post_vs_pre_transform_clamp": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.0243,
+        "whole_max_abs_Y_delta": 1
+      },
+      "post_vs_pre_transform_clamp_with_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": 0.3675,
+        "whole_max_abs_Y_delta": 8
+      },
+      "clamp_minus_off": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.014,
+        "whole_max_abs_Y_delta": 1
+      },
+      "clamp_restore_minus_restore": {
+        "bar_Y_delta": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "whole_mean_Y_delta": -0.035,
+        "whole_max_abs_Y_delta": 4
+      }
+    }
+  ]
+}

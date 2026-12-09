@@ -3,16 +3,17 @@ import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/account/account_providers.dart';
-import '../../../../core/account/animewitcher_comment_models.dart'
+import '../../../core/account/account_providers.dart';
+import '../../../core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
-import '../../../../core/extensions/extension_manager.dart';
-import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/storage/storage_service.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/domain/entity/manga.dart';
-import '../../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/extension_manager.dart';
+import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/storage/storage_service.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/domain/entity/manga.dart';
+import '../../../core/extensions/base_provider.dart';
 
+import '../../settings/presentation/general_settings_provider.dart';
 import './home_state.dart';
 
 part 'home_provider.g.dart';
@@ -28,18 +29,16 @@ class HomeData extends _$HomeData {
   (AnimeWitcherNativeProvider, AnimeWitcherProvider?, bool)? _nativeDemand;
 
   AnimeWitcherProvider? _readMangaProvider() {
-    final mangaProviders = ref
-        .read(extensionManagerProvider)
-        .where(
-          (provider) => provider.supportedTypes.contains(ProviderType.manga),
-        );
-    return mangaProviders
-            .where(
-              (provider) =>
-                  provider.packageName == animeWitcherNativeProviderId,
-            )
-            .firstOrNull ??
-        mangaProviders.firstOrNull;
+    // A separate Manga tab has its own load and warm-up. Home never paints
+    // these rows in that layout, so don't fetch or hold its redundant copy.
+    if (ref.read(mangaHasOwnTabProvider)) return null;
+    AnimeWitcherProvider? firstManga;
+    for (final provider in ref.read(extensionManagerProvider)) {
+      if (!provider.supportedTypes.contains(ProviderType.manga)) continue;
+      if (provider.packageName == animeWitcherNativeProviderId) return provider;
+      firstManga ??= provider;
+    }
+    return firstManga;
   }
 
   (AnimeWitcherNativeProvider, AnimeWitcherProvider?, bool)? _demandFor(
@@ -85,6 +84,19 @@ class HomeData extends _$HomeData {
       unawaited(fetch());
     });
 
+    ref.listen<bool>(mangaHasOwnTabProvider, (previous, ownTab) {
+      if (previous == ownTab) return;
+      if (ownTab) {
+        final current = state;
+        if (current is HomeSuccess && current.latestManga.isNotEmpty) {
+          state = HomeSuccess(current.data, news: current.news);
+        }
+      } else if (ref.read(activeProviderProvider) != null) {
+        // Settings can reveal the rail without leaving the loaded Home page.
+        unawaited(fetch(keepCurrent: true));
+      }
+    });
+
     final activeProvider = ref.read(activeProviderProvider);
     if (activeProvider == null) {
       return const HomeNoProvider();
@@ -114,8 +126,7 @@ class HomeData extends _$HomeData {
           if (entry.value is List)
             '${entry.key}': <MultimediaItem>[
               for (final item in entry.value as List)
-                if (item is Map)
-                  MultimediaItem.fromJson(Map<String, dynamic>.from(item)),
+                if (item is Map<String, dynamic>) MultimediaItem.fromJson(item),
             ],
       };
     } catch (_) {
@@ -130,18 +141,19 @@ class HomeData extends _$HomeData {
   ) {
     if (rows.isEmpty) return;
     try {
-      final encoded = jsonEncode(<String, dynamic>{
-        'rows': <String, dynamic>{
-          for (final entry in rows.entries)
-            entry.key: entry.value.map((item) => item.toJson()).toList(),
-        },
-      });
-      unawaited(
-        ref
-            .read(storageServiceProvider)
-            .setString(_snapshotKey(packageName), encoded)
-            .catchError((_) {}),
-      );
+      // The encoder calls each item's toJson while walking its shelf.
+      // Avoid retaining a second catalogue of serialized rows in memory.
+      final encoded = jsonEncode(<String, dynamic>{'rows': rows});
+      final storage = ref.read(storageServiceProvider);
+      final key = _snapshotKey(packageName);
+      try {
+        // Compare the full serialized snapshot, not MultimediaItem equality,
+        // which intentionally excludes some metadata rendered on Home.
+        if (storage.getString(key) == encoded) return;
+      } catch (_) {
+        // An older malformed entry should still be replaced below.
+      }
+      unawaited(storage.setString(key, encoded).catchError((_) {}));
     } catch (_) {}
   }
 
@@ -199,27 +211,30 @@ class HomeData extends _$HomeData {
     // rows are in, and the other two join it when they land. Held back, the
     // page opened only when the slowest of the three answered.
     final news = _orNull(() => activeProvider.getHomeNewsPage(limit: 10));
-    final manga = mangaProvider == null
-        ? Future<MangaLatestChapterPage?>.value(null)
-        : _orNull(() => mangaProvider.getLatestMangaPage(limit: 20));
     MangaLatestChapterPage? mangaPage;
     // Manga may arrive before or after the anime home request.
-    unawaited(
-      manga.then((page) {
-        if (!ref.mounted || page == null || generation != _fetchGeneration) {
-          return;
-        }
-        mangaPage = page;
-        final current = state;
-        if (current is HomeSuccess) {
-          state = HomeSuccess(
-            current.data,
-            news: current.news,
-            latestManga: page.items,
-          );
-        }
-      }),
-    );
+    if (mangaProvider != null) {
+      unawaited(
+        _orNull(() => mangaProvider.getLatestMangaPage(limit: 20)).then((page) {
+          if (!ref.mounted ||
+              page == null ||
+              generation != _fetchGeneration ||
+              ref.read(mangaHasOwnTabProvider)) {
+            return;
+          }
+          mangaPage = page;
+          final current = state;
+          if (current is HomeSuccess &&
+              (current.latestManga.isNotEmpty || page.items.isNotEmpty)) {
+            state = HomeSuccess(
+              current.data,
+              news: current.news,
+              latestManga: page.items,
+            );
+          }
+        }),
+      );
+    }
 
     try {
       final items = await activeProvider.getHome();
@@ -228,10 +243,11 @@ class HomeData extends _$HomeData {
       state = HomeSuccess(
         items,
         news: previous?.news ?? const <NewsItem>[],
-        latestManga:
-            mangaPage?.items ??
-            previous?.latestManga ??
-            const <MangaLatestChapter>[],
+        latestManga: ref.read(mangaHasOwnTabProvider)
+            ? const <MangaLatestChapter>[]
+            : mangaPage?.items ??
+                  previous?.latestManga ??
+                  const <MangaLatestChapter>[],
       );
     } catch (e) {
       if (!ref.mounted || generation != _fetchGeneration) return;
@@ -249,6 +265,9 @@ class HomeData extends _$HomeData {
         }
         final current = state;
         if (current is! HomeSuccess) return;
+        // An optional source with no headlines must not rebuild the whole
+        // Home page. Still publish when an empty page clears old headlines.
+        if (current.news.isEmpty && page.items.isEmpty) return;
         state = HomeSuccess(
           current.data,
           news: page.items,

@@ -172,13 +172,17 @@ class _CountedLibraryRow extends MapBase<String, dynamic> {
 
 class _NativeAccount extends Fake implements AnimeWitcherAccountService {
   String? owner;
+  int ownerReads = 0;
   Map<LibraryCategory, int> remote = {};
   Completer<void>? countGate;
   Completer<void>? pageGate;
   int total = 0;
 
   @override
-  String? get accountUid => owner;
+  String? get accountUid {
+    ownerReads++;
+    return owner;
+  }
 
   @override
   bool get isSignedIn => owner != null;
@@ -216,14 +220,22 @@ class _ActiveCatalog extends ActiveProvider {
 
 class _WitanimeAccount extends Fake implements WitanimeAccountService {
   bool signedIn = true;
+  int authReads = 0;
   @override
-  bool get isSignedIn => signedIn;
+  bool get isSignedIn {
+    authReads++;
+    return signedIn;
+  }
 }
 
 class _Anime3rbAccount extends Fake implements Anime3rbAccountService {
   bool signedIn = true;
+  int authReads = 0;
   @override
-  bool get isSignedIn => signedIn;
+  bool get isSignedIn {
+    authReads++;
+    return signedIn;
+  }
 }
 
 class _WitanimeLibrary extends ChangeNotifier
@@ -232,6 +244,11 @@ class _WitanimeLibrary extends ChangeNotifier
   List<MultimediaItem> itemsForCategory(LibraryCategory category) => [];
   @override
   int countForCategory(LibraryCategory category) => 40 + category.index;
+  @override
+  Map<LibraryCategory, int> badgeCounts() => {
+    for (final category in LibraryCategory.witanimeValues)
+      category: countForCategory(category),
+  };
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -335,6 +352,39 @@ void main() {
   const later = LibraryCategory.continueLater;
   const uninterested = LibraryCategory.notInterested;
 
+  test('Library page metadata snapshots the owner once', () async {
+    final library = container.read(libraryProvider.notifier);
+    nativeAccount.owner = 'native-owner-a';
+    nativeAccount.ownerReads = 0;
+    final pending = library.pageInfo(anime, watching);
+    final nativeReads = nativeAccount.ownerReads;
+    expect(pending.total, isNull);
+    expect(pending.loading, isTrue);
+    expect(pending.hasMore, isTrue);
+    expect(pending.loaded, 0);
+
+    nativeAccount.remote = {watching: 7};
+    await library.refreshServerCounts(anime);
+    nativeAccount.ownerReads = 0;
+    final known = library.pageInfo(anime, watching);
+    final confirmedReads = nativeAccount.ownerReads;
+    expect(known.total, 7);
+
+    nativeAccount.owner = 'native-owner-b';
+    expect(library.pageInfo(anime, watching).total, isNull);
+    nativeAccount.owner = null;
+    nativeAccount.ownerReads = 0;
+    final guest = library.pageInfo(anime, watching);
+    final guestReads = nativeAccount.ownerReads;
+    expect(guest.total, isNull);
+    expect(guest.loading, isFalse);
+    expect(guest.hasMore, isFalse);
+    debugPrint(
+      'NAV0767 pending_owner_reads=$nativeReads confirmed_owner_reads=$confirmedReads guest_owner_reads=$guestReads',
+    );
+    expect((nativeReads, confirmedReads, guestReads), (1, 1, 1));
+  });
+
   testWidgets('phone badges and visible shelf hydration stay bounded', (
     tester,
   ) async {
@@ -391,8 +441,11 @@ void main() {
     debugPrint('library-phone-badge-profile $profiles');
     expect(profiles.map((profile) => profile.scans), everyElement(1));
     expect(profiles.map((profile) => profile.reads), everyElement(0));
-    expect(profiles.map((profile) => profile.boundedReads), everyElement(2));
-    expect(profiles.map((profile) => profile.cards), everyElement(60));
+    debugPrint(
+      'NAV0760 bounded_reads=${profiles.map((p) => p.boundedReads).join(",")} hydrated_cards=${profiles.map((p) => p.cards).join(",")}',
+    );
+    expect(profiles.map((profile) => profile.boundedReads), everyElement(1));
+    expect(profiles.map((profile) => profile.cards), everyElement(30));
     LibraryItemsGrid currentGrid() =>
         tester.widget<LibraryItemsGrid>(find.byType(LibraryItemsGrid));
     expect(currentGrid().items, hasLength(30));
@@ -842,7 +895,9 @@ void main() {
     }); // Both shelves belong to signed-in Witanime, not the Hive box.
     expect(storage.batchedReads, 0);
     expect(storage.boundedReads, 0);
+    witAccount.authReads = 0;
     var view = library.categoryCounts(witanimeAnime: true);
+    final witanimeBatchReads = witAccount.authReads;
     expect(view, _individualCounts(library, witanimeAnime: true));
     expect(view[anime]!.length, 4);
     expect(view[anime]![watching], 41);
@@ -856,11 +911,21 @@ void main() {
             throw StateError('network forbidden'),
       ),
     );
+    arAccount.authReads = 0;
     view = library.categoryCounts(witanimeAnime: false);
+    final anime3rbBatchReads = arAccount.authReads;
     expect(view, _individualCounts(library));
     expect(view[anime]!.length, 6);
     expect(view[anime]![watching], 51);
     expect(view[manga]![watching], 1);
+    debugPrint(
+      'NAV0750 witanime_auth_reads=$witanimeBatchReads anime3rb_auth_reads=$anime3rbBatchReads',
+    );
+    expect((witanimeBatchReads, anime3rbBatchReads), (1, 1));
+    expect(library.categoryCountsFor(anime, [watching, completed]), {
+      watching: 50 + watching.index,
+      completed: 50 + completed.index,
+    });
     storage.resetWork();
     expect(library.itemsForSearchShelves(anime, [watching, completed]), {
       watching: <MultimediaItem>[],

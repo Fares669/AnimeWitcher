@@ -89,7 +89,9 @@ void main() {
     );
     addTearDown(manager.dispose);
 
+    expect(manager.hasMeasuredConnections, isFalse);
     await manager.initialize();
+    expect(manager.hasMeasuredConnections, isTrue);
     manager.observeNativeNetworkSpeed(
       taskId: taskId,
       bytesPerSecond: 5 * 1000 * 1000,
@@ -124,6 +126,21 @@ void main() {
     expect(snapshot?.networkSpeedMBps, 5);
     expect(snapshot?.configuredConnections, 16);
     expect(snapshot?.activeConnections, 8);
+    expect(manager.hasMeasuredConnections, isTrue);
+    expect(manager.activeConnectionsFor(id, expectedTaskId: 'stale'), 0);
+    handle.emit(
+      DownloadTransportSnapshot(
+        taskId: taskId,
+        status: DownloadTransportStatus.running,
+        progress: .5,
+        transferredBytes: 50,
+        totalBytes: 100,
+        activeConnections: 0,
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(manager.activeConnectionsFor(id, expectedTaskId: taskId), 0);
+    expect(manager.hasMeasuredConnections, isFalse);
   });
 
   test('fresh parent metrics win over child speed and stale metrics allow native fallback', () async {
@@ -582,14 +599,14 @@ void main() {
     );
   });
 
-  test('reused active start republishes records for presentation refresh', () async {
+  test('reused active start reads publication rows only when observed', () async {
     final id = logicalDownloadIdFor(
       animeId: 'anime:reuse',
       episodeKey: '12',
       variantKey: 'sub:1080p',
     );
     final taskId = taskIdForGeneration(id, 1);
-    final store = InMemoryLogicalDownloadStoreV2();
+    final store = _RaceStore();
     await store.put(
       _record(
         id: id,
@@ -619,6 +636,25 @@ void main() {
 
     await manager.initialize();
 
+    final request = DownloadStartRequestV2(
+      logicalId: id,
+      mediaId: 'anime:reuse',
+      unitKey: '12',
+      variantKey: 'sub:1080p',
+      destinationPath: 'downloads/reused-active.mp4',
+      sourceDescriptor: const <String, Object?>{
+        'providerId': 'provider.example',
+      },
+      expectedBytes: 100,
+      allowPause: true,
+      retries: 2,
+      parallelChunks: 16,
+    );
+    final beforeUnobservedRead = store.allReads;
+    final snapshot = await manager.start(request);
+    expect(snapshot.taskId, taskId);
+    expect(store.allReads, beforeUnobservedRead);
+
     final emissions = <List<LogicalDownloadRecordV2>>[];
     final subscription = manager.records.listen(emissions.add);
     addTearDown(subscription.cancel);
@@ -629,22 +665,9 @@ void main() {
     expect(emissions, isNotEmpty);
     final baseline = emissions.length;
 
-    await manager.start(
-      DownloadStartRequestV2(
-        logicalId: id,
-        mediaId: 'anime:reuse',
-        unitKey: '12',
-        variantKey: 'sub:1080p',
-        destinationPath: 'downloads/reused-active.mp4',
-        sourceDescriptor: const <String, Object?>{
-          'providerId': 'provider.example',
-        },
-        expectedBytes: 100,
-        allowPause: true,
-        retries: 2,
-        parallelChunks: 16,
-      ),
-    );
+    final beforeObservedRead = store.allReads;
+    await manager.start(request);
+    expect(store.allReads - beforeObservedRead, 1);
 
     for (var i = 0; i < 20 && emissions.length == baseline; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -724,6 +747,7 @@ final class _RaceStore implements LogicalDownloadStoreV2 {
   Completer<void> blockEntered = Completer<void>();
   Completer<void>? _release;
   bool _blockNext = false;
+  int allReads = 0;
 
   void blockNextAll() {
     blockEntered = Completer<void>();
@@ -735,6 +759,7 @@ final class _RaceStore implements LogicalDownloadStoreV2 {
 
   @override
   Future<List<LogicalDownloadRecordV2>> all() async {
+    allReads++;
     if (!_blockNext) return _inner.all();
     _blockNext = false;
     final stale = await _inner.all();

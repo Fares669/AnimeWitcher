@@ -15,6 +15,48 @@ final class _MeasuredArtworkEpisode extends Episode {
   }
 }
 
+final class _MeasuredFallbackItem extends MultimediaItem {
+  _MeasuredFallbackItem()
+    : super(
+        title: 'Card title',
+        url: 'anime://complete-snapshot',
+        posterUrl: ' https://images.example/CardLarge.jpg ',
+        fullPosterUrl: ' https://images.example/CardMax.jpg ',
+        bannerUrl: ' https://images.example/CardBanner.jpg ',
+        description: ' Card description ',
+        logoUrl: ' https://images.example/CardLogo.jpg ',
+      );
+
+  int posterReads = 0;
+  int fullPosterReads = 0;
+  int bannerReads = 0;
+  int descriptionReads = 0;
+
+  @override
+  String get posterUrl {
+    posterReads++;
+    return super.posterUrl;
+  }
+
+  @override
+  String? get fullPosterUrl {
+    fullPosterReads++;
+    return super.fullPosterUrl;
+  }
+
+  @override
+  String? get bannerUrl {
+    bannerReads++;
+    return super.bannerUrl;
+  }
+
+  @override
+  String? get description {
+    descriptionReads++;
+    return super.description;
+  }
+}
+
 void main() {
   group('Details route item merge', () {
     final title = MultimediaItem(
@@ -126,6 +168,51 @@ void main() {
   });
 
   group('mergeDetailsItem', () {
+    test('complete details snapshots do not normalize unused card fields', () {
+      final card = _MeasuredFallbackItem();
+      const documents = 32;
+      for (var i = 0; i < documents; i++) {
+        final incoming = MultimediaItem(
+          title: 'Episode metadata revision $i',
+          url: card.url,
+          posterUrl: ' https://images.example/IncomingPoster.jpg ',
+          fullPosterUrl: ' https://images.example/IncomingMax.jpg ',
+          bannerUrl: ' https://images.example/IncomingBanner.jpg ',
+          description: ' New description $i. ',
+          logoUrl: ' https://images.example/IncomingLogo.jpg ',
+        );
+        final result = mergeDetailsItem(incoming: incoming, fallback: card);
+        expect(result.posterUrl, 'https://images.example/IncomingPoster.jpg');
+        expect(result.fullPosterUrl, 'https://images.example/IncomingMax.jpg');
+        expect(result.bannerUrl, 'https://images.example/IncomingBanner.jpg');
+        expect(result.description, ' New description $i. ');
+        expect(result.logoUrl, 'https://images.example/IncomingLogo.jpg');
+      }
+      final reads = card.posterReads +
+          card.fullPosterReads +
+          card.bannerReads +
+          card.descriptionReads;
+      const stock = bool.fromEnvironment('AW_CYCLE0247_STOCK');
+      print('DETAILS0247 unused opening-card field reads=$reads');
+      expect(reads, stock ? 4 * documents : 0);
+
+      final sparse = MultimediaItem(
+        title: '',
+        url: card.url,
+        posterUrl: ' https://images.example/Equal.jpg ',
+        fullPosterUrl: 'https://images.example/Equal.jpg',
+        bannerUrl: ' N/A ',
+        description: ' ',
+      );
+      final merged = mergeDetailsItem(incoming: sparse, fallback: card);
+      expect(merged.title, 'Card title');
+      expect(merged.posterUrl, 'https://images.example/Equal.jpg');
+      expect(merged.fullPosterUrl, 'https://images.example/CardMax.jpg');
+      expect(merged.bannerUrl, 'https://images.example/CardBanner.jpg');
+      expect(merged.description, ' Card description ');
+      expect(merged.logoUrl, 'https://images.example/CardLogo.jpg');
+    });
+
     test('keeps card artwork when a sparse details response has none', () {
       final card = MultimediaItem(
         title: 'Movie',

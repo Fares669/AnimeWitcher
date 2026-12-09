@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:collection/collection.dart';
+import 'package:crypto/crypto.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
@@ -12,6 +16,7 @@ import 'package:animewitcher/core/services/download_v2/logical_download_store_v2
 import 'package:animewitcher/core/storage/storage_service.dart';
 
 import '../../../core/services/download_v2/download_v2_test_support.dart';
+import '../../../support/manga_image_fixtures.dart';
 import '../../../support/memory_storage_service.dart';
 
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
@@ -25,10 +30,117 @@ final class _EmptyDownloadsNotifier extends DownloadsNotifier {
   Future<List<DownloadItem>> build() async => const <DownloadItem>[];
 }
 
+final class _CountedRows extends ListBase<DownloadItem> {
+  _CountedRows(this._rows);
+
+  final List<DownloadItem> _rows;
+  int visits = 0;
+
+  @override
+  int get length => _rows.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only fixture');
+
+  @override
+  DownloadItem operator [](int index) {
+    visits++;
+    return _rows[index];
+  }
+
+  @override
+  void operator []=(int index, DownloadItem value) =>
+      throw UnsupportedError('read-only fixture');
+}
+
+final class _FixedDownloadsNotifier extends DownloadsNotifier {
+  _FixedDownloadsNotifier(this.rows);
+  final List<DownloadItem> rows;
+
+  @override
+  Future<List<DownloadItem>> build() async => rows;
+
+  void publish(List<DownloadItem> updated) => state = AsyncData(updated);
+}
+
 void main() {
-  for (final scenario in [([0], true), ([1, 2], true), ([0, 1, 2], true), ([0], false)]) {
-    final selection = scenario.$1;
-    final accepted = scenario.$2;
+  test('a narrow live tick reuses all unchanged archive progress values', () async {
+    DownloadItem row(String id, double progress) => DownloadItem(
+      logicalId: id,
+      task: DownloadTask(taskId: id, url: 'https://example.invalid/fixture'),
+      item: MultimediaItem(title: id, url: 'anime://$id', posterUrl: ''),
+      status: progress == 1 ? TaskStatus.complete : TaskStatus.running,
+      timestamp: 1,
+      progress: progress,
+      trackingUrl: 'fixture://$id',
+    );
+    final rows = [
+      for (var index = 0; index < 500; index++) row('archive-$index', 1),
+      row('in-progress', .1),
+    ];
+    final notifier = _FixedDownloadsNotifier(rows);
+    final manager = DownloadManagerV2(
+      store: InMemoryLogicalDownloadStoreV2(), gateway: _ReaddGateway(),
+      sourceResolver: StaticSourceResolverV2(),
+    );
+    final container = ProviderContainer(overrides: [
+      downloadsProvider.overrideWith(() => notifier),
+      downloadManagerV2Provider.overrideWithValue(manager),
+    ]);
+    final listener = container.listen(downloadProgressProvider, (_, _) {});
+    addTearDown(() async {
+      listener.close();
+      container.dispose();
+      await manager.dispose();
+    });
+    await container.read(downloadsProvider.future);
+    final before = container.read(downloadProgressProvider);
+    notifier.publish([...rows.take(500), row('in-progress', .2)]);
+    final after = container.read(downloadProgressProvider);
+    expect(after['in-progress']!.progress, .2);
+    expect(before['in-progress']!.progress, .1);
+    expect(after['fixture://in-progress'], same(after['in-progress']));
+    expect([
+      for (var index = 0; index < 500; index++)
+        identical(before['archive-$index'], after['archive-$index']),
+    ], everyElement(isTrue));
+  });
+
+  test('legacy progress projection visits each row only once', () async {
+    const rowCount = 500;
+    final legacy = DownloadItem(
+      task: DownloadTask(
+        taskId: 'legacy',
+        url: 'https://example.invalid/offline-fixture',
+      ),
+      item: MultimediaItem(title: 'Example', url: '/legacy', posterUrl: ''),
+      status: TaskStatus.complete,
+      progress: 1,
+      timestamp: 1,
+    );
+    final rows = _CountedRows(List.filled(rowCount, legacy));
+    final container = ProviderContainer(
+      overrides: [
+        downloadsProvider.overrideWith(() => _FixedDownloadsNotifier(rows)),
+        downloadManagerV2Provider.overrideWith(
+          (ref) => throw StateError('Legacy progress must not start V2'),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(downloadsProvider.future);
+    rows.visits = 0;
+    expect(container.read(downloadProgressProvider), isEmpty);
+    expect(rows.visits, rowCount);
+  });
+
+  for (final (count, selection, accepted) in [
+    (3, [0], true),
+    (3, [1, 2], true),
+    (3, [0, 1, 2], true),
+    (3, [0], false),
+    (20, List<int>.generate(16, (index) => 19 - index), true),
+  ]) {
     test('deletion hides $selection before native cancellation finishes (accepted: $accepted)', () async {
       final temp = await Directory.systemTemp.createTemp('aw-immediate-delete-');
       final gate = Completer<void>();
@@ -49,7 +161,7 @@ void main() {
         await temp.delete(recursive: true);
       });
       await container.read(downloadsProvider.future);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; i < count; i++) {
         final id = DownloadLogicalId('immediate-$i');
         storage.metadata[id.value] = {'logicalId': id.value, 'timestamp': i + 1,
           'item': MultimediaItem(title: 'Episode $i', url: 'anime://test', posterUrl: '').toJson()};
@@ -57,18 +169,18 @@ void main() {
           unitKey: '$i', variantKey: 'original', destinationPath: '${temp.path}/$i.mp4',
           sourceDescriptor: const {}, allowPause: true, retries: 0, parallelChunks: 1));
       }
-      await _waitForDownloadCount(container, 3);
+      await _waitForDownloadCount(container, count);
       final items = container.read(downloadsProvider).requireValue;
       final removal = container.read(downloadsProvider.notifier)
           .removeDownloads([for (final i in selection) items[i]]);
       final outcome = removal.then<Object>((value) => value, onError: (Object error) => error);
-      expect(container.read(downloadsProvider).requireValue, hasLength(3 - selection.length));
+      expect(container.read(downloadsProvider).requireValue, hasLength(count - selection.length));
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(container.read(downloadsProvider).requireValue, hasLength(3 - selection.length),
+      expect(container.read(downloadsProvider).requireValue, hasLength(count - selection.length),
         reason: 'native progress and record updates must not resurrect pending removals');
       gate.complete();
       expect(await outcome, accepted ? isTrue : isA<StateError>());
-      await _waitForDownloadCount(container, accepted ? 3 - selection.length : 3);
+      await _waitForDownloadCount(container, accepted ? count - selection.length : count);
     });
   }
 
@@ -145,6 +257,187 @@ void main() {
       container.read(downloadsProvider.notifier).removeDownload(legacy),
       throwsStateError,
     );
+  });
+
+  test('identical live snapshots do not republish the downloads list', () async {
+    final temp = await Directory.systemTemp.createTemp('aw-v2-noop-tick-');
+    final store = InMemoryLogicalDownloadStoreV2();
+    final storage = _DownloadMetadataStorage();
+    final gateway = _ReaddGateway();
+    final manager = DownloadManagerV2(store: store, gateway: gateway,
+        sourceResolver: StaticSourceResolverV2(), maxConcurrentDownloads: () => 4);
+    final container = ProviderContainer(overrides: [
+      downloadManagerV2Provider.overrideWithValue(manager),
+      logicalDownloadStoreV2Provider.overrideWithValue(store),
+      storageServiceProvider.overrideWithValue(storage),
+    ]);
+    var publications = 0;
+    final subscription = container.listen(downloadsProvider, (_, next) {
+      if (next.hasValue) publications++;
+    });
+    addTearDown(() async {
+      subscription.close();
+      container.dispose();
+      await manager.dispose();
+      await temp.delete(recursive: true);
+    });
+    await container.read(downloadsProvider.future);
+    final handles = <_ReaddHandle>[];
+    for (var index = 0; index < 2; index++) {
+      final id = logicalDownloadIdFor(animeId: 'anilist:1',
+          episodeKey: '$index', variantKey: 'sub:480p');
+      storage.metadata[id.value] = {
+        'logicalId': id.value, 'timestamp': index + 1,
+        'item': MultimediaItem(title: 'Example $index',
+            url: 'anime://example', posterUrl: '').toJson(),
+      };
+      final started = await manager.start(DownloadStartRequestV2(
+        logicalId: id, mediaId: 'anilist:1', unitKey: '$index',
+        variantKey: 'sub:480p', sourceDescriptor: const {},
+        destinationPath: '${temp.path}/episode-$index.mp4',
+        allowPause: true, retries: 0, parallelChunks: 1,
+      ));
+      handles.add(gateway.handles[started.taskId]!);
+    }
+    await _waitForDownloadCount(container, 2);
+    await Future<void>.delayed(Duration.zero);
+    final previous = container.read(downloadsProvider).requireValue;
+    publications = 0;
+    var transportTicks = 0;
+    final observed = manager.presentationChanges.listen((_) => transportTicks++);
+    addTearDown(observed.cancel);
+    for (var i = 0; i < 20; i++) {
+      handles.first.emitCurrent();
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(transportTicks, 20);
+    expect(publications, 0);
+    expect(identical(previous, container.read(downloadsProvider).requireValue),
+        isTrue);
+
+    handles.first.setProgress(.3);
+    await Future<void>.delayed(Duration.zero);
+    expect(publications, 1);
+    expect(container.read(downloadsProvider).requireValue
+        .firstWhere((item) => item.id == handles.first.taskId).progress, .3);
+  });
+
+  test('live progress does not re-launch verified completed artwork', () async {
+    final folder = await Directory.systemTemp.createTemp('aw-archive-tick-');
+    final originalPaths = PathProviderPlatform.instance;
+    final countedPaths = _ArchiveSupportPaths(folder.path);
+    PathProviderPlatform.instance = countedPaths;
+    final store = InMemoryLogicalDownloadStoreV2();
+    final storage = _DownloadMetadataStorage();
+    final gateway = _ReaddGateway();
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: StaticSourceResolverV2(),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        downloadManagerV2Provider.overrideWithValue(manager),
+        logicalDownloadStoreV2Provider.overrideWithValue(store),
+        storageServiceProvider.overrideWithValue(storage),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await manager.dispose();
+      PathProviderPlatform.instance = originalPaths;
+      await folder.delete(recursive: true);
+    });
+    final archiveId = logicalDownloadIdFor(
+      animeId: 'archive-fixture',
+      episodeKey: '1',
+      variantKey: 'original',
+    );
+    final archive = LogicalDownloadRecordV2(
+      schemaVersion: kLogicalDownloadSchemaVersionV2,
+      logicalId: archiveId,
+      mediaId: 'archive-fixture',
+      unitKey: '1',
+      variantKey: 'original',
+      generation: 1,
+      taskId: taskIdForGeneration(archiveId, 1),
+      intent: DownloadUserIntent.active,
+      destinationPath: '${folder.path}/archive.mp4',
+      sourceDescriptor: const {},
+      updatedAtMillis: 1,
+      completedAtMillis: 1,
+    );
+    await File(archive.destinationPath).writeAsBytes([1, 2, 3]);
+    await store.put(archive);
+    storage.metadata[archiveId.value] = {
+      'logicalId': archiveId.value,
+      'item': MultimediaItem(
+        title: 'Archived episode',
+        url: archive.mediaId,
+        posterUrl: '',
+      ).toJson(),
+    };
+    final imageDirectory = Directory(
+      '${folder.path}/download_artwork_v2/'
+      '${sha256.convert(utf8.encode(archiveId.value))}',
+    );
+    await imageDirectory.create(recursive: true);
+    await File('${imageDirectory.path}/poster.img').writeAsBytes(tinyMangaJpeg);
+    await File('${imageDirectory.path}/episode.img').writeAsBytes(tinyMangaPng);
+    container.listen(downloadsProvider, (_, _) {});
+    final initial = await container.read(downloadsProvider.future);
+    expect(initial.single.status, TaskStatus.complete);
+    expect(initial.single.artworkMetadataVerified, isTrue);
+    // Positive control: the real Downloads projection looks up both retained
+    // images. A broken or disconnected artwork observer must fail this test.
+    await countedPaths.initialProjection.future.timeout(
+      const Duration(seconds: 5),
+    );
+    expect(countedPaths.reads, 2);
+
+    final runningId = logicalDownloadIdFor(
+      animeId: 'live-fixture',
+      episodeKey: '1',
+      variantKey: 'original',
+    );
+    storage.metadata[runningId.value] = {
+      'logicalId': runningId.value,
+      'item': MultimediaItem(
+        title: 'Live episode',
+        url: 'live-fixture',
+        posterUrl: '',
+      ).toJson(),
+    };
+    final running = await manager.start(
+      DownloadStartRequestV2(
+        logicalId: runningId,
+        mediaId: 'live-fixture',
+        unitKey: '1',
+        variantKey: 'original',
+        sourceDescriptor: const {},
+        destinationPath: '${folder.path}/live.mp4',
+        allowPause: true,
+        retries: 0,
+        parallelChunks: 1,
+      ),
+    );
+    await _waitForDownloadCount(container, 2);
+    final handle = gateway.handles[running.taskId]!;
+    for (var tick = 1; tick <= 12; tick++) {
+      final progress = tick / 20;
+      handle.setProgress(progress);
+      await Future<void>.delayed(Duration.zero);
+      final rows = container.read(downloadsProvider).requireValue;
+      expect(
+        rows.firstWhere((row) => row.id == running.taskId).progress,
+        progress,
+      );
+      expect(
+        rows.firstWhere((row) => row.id == archive.taskId).status,
+        TaskStatus.complete,
+      );
+    }
+    expect(countedPaths.reads, 2);
   });
 
   test('a re-downloaded episode is visible without rebuilding the downloads provider', () async {
@@ -439,6 +732,21 @@ Future<void> _waitForDownloadCount(ProviderContainer container, int expected) as
   fail('Expected $expected visible downloads; got ${container.read(downloadsProvider).value?.length}');
 }
 
+final class _ArchiveSupportPaths extends PathProviderPlatform {
+  _ArchiveSupportPaths(this.root);
+
+  final String root;
+  final initialProjection = Completer<void>();
+  int reads = 0;
+
+  @override
+  Future<String?> getApplicationSupportPath() async {
+    reads++;
+    if (reads == 2) initialProjection.complete();
+    return root;
+  }
+}
+
 final class _DownloadMetadataStorage extends MemoryStorageService {
   final Map<String, Map<String, dynamic>> metadata = {};
   bool reuseMetadataMap = false;
@@ -514,6 +822,17 @@ final class _ReaddHandle implements DownloadTransportHandle {
 
   @override
   Stream<DownloadTransportSnapshot> get snapshots => _changes.stream;
+
+  void emitCurrent() => _changes.add(_current);
+
+  void setProgress(double value) {
+    _current = DownloadTransportSnapshot(
+      taskId: taskId,
+      status: DownloadTransportStatus.running,
+      progress: value,
+    );
+    emitCurrent();
+  }
 
   void expireSource() {
     _current = DownloadTransportSnapshot(

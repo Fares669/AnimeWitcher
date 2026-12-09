@@ -318,6 +318,7 @@ class SubsamplingScaleImageView extends StatefulWidget {
   final bool quickScaleEnabled;
   final bool showDebug;
   final bool isVisible;
+  final bool retainDecodedTiles;
 
   // ── Image processing ───────────────────────────────────────────────────────
 
@@ -400,6 +401,7 @@ class SubsamplingScaleImageView extends StatefulWidget {
     this.cropBorders = false,
     this.parentScale = 1.0,
     this.isVisible = true,
+    this.retainDecodedTiles = true,
     this.srcRect,
     this.fit,
     this.minimumScaleType = ScaleType.centerInside,
@@ -439,6 +441,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   bool _isInitialized = false;
   bool _rebuildScheduled = false;
   int _tilesRevision = 0;
+  int _tileRequestsGeneration = 0;
   int _sourceGeneration = 0;
   ui.Rect? _tileSourceRect;
   // Full dimensions in the decoder's cropped coordinate space.
@@ -455,6 +458,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   // ImageProvider loading
   LoadState _loadState = LoadState.loading;
   ImageChunkEvent? _loadingProgress;
+  int? _progressFrame;
+  int _pendingProgressBytes = 0;
+  int? _pendingProgressTotal;
   String? _resolvedFilePath;
   ImageStream? _activeImageStream;
   ImageStreamListener? _activeImageStreamListener;
@@ -472,7 +478,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   ui.Offset? _quickScaleSCenter;
 
   // Animation
-  late AnimationController _animationController;
+  AnimationController? _animationController;
   Animation<double>? _scaleAnimation;
   Animation<ui.Offset>? _translateAnimation;
 
@@ -481,18 +487,30 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   ui.Offset _lastNotifiedCenter = ui.Offset.zero;
   Timer? _resizeTimer;
 
-  late final VoidCallback _releaseDecoderCache;
+  VoidCallback? _releaseDecoderCache;
+  late final void Function(Tile) _dispatchTile = _loadTile;
+  bool _singleGridNeedsLoad = true;
 
-  @override
-  void initState() {
-    super.initState();
-    _releaseDecoderCache = ffiImageDecoder.retainRenderer();
-    _tilingEngine = TilingEngine();
-    _animationController = AnimationController(
+  void _updateDecoderCacheRetention() {
+    // Cold kept rows still need their initial dimensions/base tile. Once
+    // settled, a layout-only row is not a consumer of native decoder state.
+    if (widget.retainDecodedTiles || _loadState == LoadState.loading) {
+      _releaseDecoderCache ??= ffiImageDecoder.retainRenderer();
+    } else {
+      _releaseDecoderCache?.call();
+      _releaseDecoderCache = null;
+    }
+  }
+
+  AnimationController get _animation =>
+      _animationController ??= _createAnimationController();
+
+  AnimationController _createAnimationController() {
+    final animation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
-    _animationController.addListener(() {
+    animation.addListener(() {
       if (_scaleAnimation != null && _translateAnimation != null) {
         setState(() {
           _scale = _scaleAnimation!.value;
@@ -502,11 +520,19 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         _refreshTiles(load: false);
       }
     });
-    _animationController.addStatusListener((status) {
+    animation.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
         _refreshTiles(load: true);
       }
     });
+    return animation;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _updateDecoderCacheRetention();
+    _tilingEngine = TilingEngine();
     widget.controller?._attach(this);
 
     // Starts loading after the first frame
@@ -518,11 +544,12 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   @override
   void dispose() {
     _resizeTimer?.cancel();
+    _clearPendingProgress();
     _cancelImageStream();
     widget.controller?._detach();
-    _animationController.dispose();
+    _animationController?.dispose();
     _tilingEngine.dispose();
-    _releaseDecoderCache();
+    _releaseDecoderCache?.call();
     super.dispose();
   }
 
@@ -564,6 +591,20 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _refreshTiles(load: true);
     }
 
+    if (widget.retainDecodedTiles != oldWidget.retainDecodedTiles) {
+      _updateDecoderCacheRetention();
+    }
+    if (widget.retainDecodedTiles != oldWidget.retainDecodedTiles &&
+        _loadState == LoadState.completed) {
+      if (!widget.retainDecodedTiles) {
+        _releaseDecodedTiles();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.retainDecodedTiles) _refreshTiles(load: true);
+        });
+      }
+    }
+
     final visibilityChanged = widget.isVisible != oldWidget.isVisible;
     if (visibilityChanged) {
       if (!widget.isVisible) {
@@ -571,6 +612,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         for (final grid in _tilingEngine.tileMap.values) {
           for (final tile in grid) {
             if (tile.loading) {
+              // Visibility can return before cancellation is delivered.
+              // Re-arm synchronously when a tile leaves the admitted set.
+              _singleGridNeedsLoad = true;
               ffiImageDecoder.cancel(tile);
               tile.loading = false;
             }
@@ -610,33 +654,77 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         'cacheimage',
       ];
 
-      final dirs = <Directory>[];
-      try {
-        dirs.add(await getApplicationCacheDirectory());
-      } catch (_) {}
-      try {
-        dirs.add(await getTemporaryDirectory());
-      } catch (_) {}
-
-      for (final baseDir in dirs) {
+      File? findIn(Directory baseDir) {
         for (final folder in foldersToCheck) {
           final file = File('${baseDir.path}/$folder/$hash');
-          if (file.existsSync()) {
-            return file;
-          }
+          if (file.existsSync()) return file;
         }
+        return null;
       }
+
+      Directory? primary;
+      try {
+        primary = await getApplicationCacheDirectory();
+      } catch (_) {}
+      if (primary != null) {
+        final file = findIn(primary);
+        if (file != null) return file;
+      }
+
+      Directory? fallback;
+      try {
+        fallback = await getTemporaryDirectory();
+      } catch (_) {}
+      if (fallback != null) return findIn(fallback);
     } catch (_) {}
     return null;
   }
 
+  void _clearPendingProgress() {
+    final frame = _progressFrame;
+    if (frame == null) return;
+    WidgetsBinding.instance.cancelFrameCallbackWithId(frame);
+    _progressFrame = null;
+  }
+
+  /// Progress inputs are observable only when the next frame is built.
+  /// Publish the most recent event before that build, not one state
+  /// assignment (and allocation) for every byte-stream notification.
+  void _queueProgress(int bytes, int? total) {
+    _pendingProgressBytes = bytes;
+    _pendingProgressTotal = total;
+    if (_progressFrame != null) return;
+    final generation = _sourceGeneration;
+    _progressFrame = WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _progressFrame = null;
+      if (!mounted ||
+          generation != _sourceGeneration ||
+          _loadState != LoadState.loading) {
+        return;
+      }
+      setState(() {
+        _loadingProgress = ImageChunkEvent(
+          cumulativeBytesLoaded: _pendingProgressBytes,
+          expectedTotalBytes: _pendingProgressTotal,
+        );
+      });
+    });
+  }
+
   void _invalidateSource() {
+    _singleGridNeedsLoad = true;
+    _clearPendingProgress();
     _sourceGeneration++;
     _sourceWidth = _sourceHeight = 0;
     _resolvedFilePath = null;
     _isInitialized = false;
-    _tilingEngine.dispose();
-    _tilingEngine = TilingEngine();
+    // An empty grid has never issued a tile request. Keep its identity
+    // while the first source metadata resolves; only a populated grid
+    // needs a new identity to invalidate its pending async replies.
+    if (_tilingEngine.tileMap.isNotEmpty) {
+      _tilingEngine.dispose();
+      _tilingEngine = TilingEngine();
+    }
   }
 
   Future<void> _loadFromProvider({bool evictCache = false}) async {
@@ -653,6 +741,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       _loadState = LoadState.loading;
       _loadingProgress = null;
     });
+    _updateDecoderCacheRetention();
 
     if (evictCache) {
       final provider = widget.image;
@@ -677,36 +766,42 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       return;
     }
 
-    // Duck-typing for ExtendedFileImageProvider (or any provider exposing a File)
-    try {
-      final dynamic dynProvider = provider;
-      final dynamic candidateFile = dynProvider.file;
-      if (candidateFile is File) {
-        _resolvedFilePath = candidateFile.path;
-        await _initImage();
-        return;
-      }
-    } catch (_) {}
+    // The package's exact network provider has none of the legacy file,
+    // byte or image-cache-folder getters. Keep duck typing for subclasses
+    // and other provider types that may actually expose those properties.
+    final legacyProvider = provider.runtimeType != CachedNetworkImageProvider;
+    if (legacyProvider) {
+      // Duck-typing for ExtendedFileImageProvider (or any provider exposing a File)
+      try {
+        final dynamic dynProvider = provider;
+        final dynamic candidateFile = dynProvider.file;
+        if (candidateFile is File) {
+          _resolvedFilePath = candidateFile.path;
+          await _initImage();
+          return;
+        }
+      } catch (_) {}
 
-    // 2. Fast path: Memory-based providers (MemoryImage, ExtendedMemoryImageProvider, etc.)
-    try {
-      final dynamic dynProvider = provider;
-      final dynamic candidateBytes = dynProvider.bytes;
-      if (candidateBytes is Uint8List) {
-        final bytes = candidateBytes;
-        final cacheKey = provider.hashCode.abs();
-        final tempFile = await cacheImageBytesToTempFile(
-          tempDir: await getTemporaryDirectory(),
-          baseName: 'ssiv_cache_$cacheKey',
-          extension: detectImageExtension(bytes),
-          bytesProvider: () => bytes,
-        );
-        if (!isCurrentSource()) return;
-        _resolvedFilePath = tempFile.path;
-        await _initImage();
-        return;
-      }
-    } catch (_) {}
+      // 2. Fast path: Memory-based providers (MemoryImage, ExtendedMemoryImageProvider, etc.)
+      try {
+        final dynamic dynProvider = provider;
+        final dynamic candidateBytes = dynProvider.bytes;
+        if (candidateBytes is Uint8List) {
+          final bytes = candidateBytes;
+          final cacheKey = provider.hashCode.abs();
+          final tempFile = await cacheImageBytesToTempFile(
+            tempDir: await getTemporaryDirectory(),
+            baseName: 'ssiv_cache_$cacheKey',
+            extension: detectImageExtension(bytes),
+            bytesProvider: () => bytes,
+          );
+          if (!isCurrentSource()) return;
+          _resolvedFilePath = tempFile.path;
+          await _initImage();
+          return;
+        }
+      } catch (_) {}
+    }
 
     // 3. The app's network pages: the file the cache manager downloaded,
     // as it came. Read straight from disk, a page shown before comes back
@@ -725,15 +820,18 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     // 3b. Fast path: Network/Cached-based providers (CustomExtendedNetworkImageProvider)
     String? networkUrl;
     String? cacheFolderName;
-    try {
-      final dynamic dynProvider = provider;
-      final dynamic candidateUrl = dynProvider.url;
-      final dynamic candidateCacheFolderName = dynProvider.imageCacheFolderName;
-      if (candidateUrl is String) networkUrl = candidateUrl;
-      if (candidateCacheFolderName is String) {
-        cacheFolderName = candidateCacheFolderName;
-      }
-    } catch (_) {}
+    if (legacyProvider) {
+      try {
+        final dynamic dynProvider = provider;
+        final dynamic candidateUrl = dynProvider.url;
+        final dynamic candidateCacheFolderName =
+            dynProvider.imageCacheFolderName;
+        if (candidateUrl is String) networkUrl = candidateUrl;
+        if (candidateCacheFolderName is String) {
+          cacheFolderName = candidateCacheFolderName;
+        }
+      } catch (_) {}
+    }
 
     if (networkUrl != null) {
       final cachedFile = await _findCachedFile(networkUrl, cacheFolderName);
@@ -767,7 +865,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       },
       onChunk: (ImageChunkEvent chunk) {
         if (isCurrentSource()) {
-          setState(() => _loadingProgress = chunk);
+          _queueProgress(chunk.cumulativeBytesLoaded, chunk.expectedTotalBytes);
         }
       },
     );
@@ -789,6 +887,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         final cachedFile = await _findCachedFile(networkUrl, cacheFolderName);
         if (!isCurrentSource()) return;
         if (cachedFile != null) {
+          // The disk file can now supply the decoder; the fallback stream
+          // clone does not need to overlap the native decode.
+          frame.dispose();
+          ownedFrame = null;
           _resolvedFilePath = cachedFile.path;
           await _initImage();
           return;
@@ -813,6 +915,8 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       );
 
       if (!isCurrentSource()) return;
+      frame.dispose();
+      ownedFrame = null;
       _resolvedFilePath = tempFile.path;
       await _initImage();
     } catch (e, st) {
@@ -822,6 +926,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       }
       _cancelImageStream();
       setState(() => _loadState = LoadState.failed);
+      _updateDecoderCacheRetention();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (isCurrentSource()) widget.onError?.call(e.toString());
       });
@@ -836,6 +941,26 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   /// after a mode change, a resize, a new chapter and back — skips even the
   /// cache lookup.
   static final Map<String, String> _networkFiles = <String, String>{};
+  static final _defaultNetworkFileKeys = <String>{};
+  static const _defaultNetworkFileLimit = 512;
+
+  String _rememberNetworkFile(
+    String key,
+    String path, {
+    required bool bounded,
+  }) {
+    _networkFiles[key] = path;
+    _defaultNetworkFileKeys.remove(key);
+    if (bounded) {
+      _defaultNetworkFileKeys.add(key);
+      if (_defaultNetworkFileKeys.length > _defaultNetworkFileLimit) {
+        final oldest = _defaultNetworkFileKeys.first;
+        _defaultNetworkFileKeys.remove(oldest);
+        _networkFiles.remove(oldest);
+      }
+    }
+    return path;
+  }
 
   /// The downloaded file for [provider], fetched into the cache first when
   /// it is not there yet, or null if it cannot be had.
@@ -844,14 +969,26 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     bool Function() isCurrentSource,
   ) async {
     final key = provider.cacheKey ?? provider.url;
+    final standardProvider = provider.runtimeType == CachedNetworkImageProvider;
     final known = _networkFiles[key];
-    if (known != null && File(known).existsSync()) return known;
-    final manager = provider.cacheManager ?? DefaultCacheManager();
+    if (known != null && File(known).existsSync()) {
+      // Only the default cache promises a persisted lookup on eviction.
+      // Keep externally supplied managers' previous path behavior.
+      if (_defaultNetworkFileKeys.remove(key) &&
+          standardProvider &&
+          provider.cacheManager == null) {
+        _defaultNetworkFileKeys.add(key);
+      }
+      return known;
+    }
+    final suppliedManager = provider.cacheManager;
+    final bounded = standardProvider && suppliedManager == null;
+    final manager = suppliedManager ?? DefaultCacheManager();
     try {
       final cached = await manager.getFileFromCache(key);
       if (!isCurrentSource()) return null;
       if (cached != null && cached.file.existsSync()) {
-        return _networkFiles[key] = cached.file.path;
+        return _rememberNetworkFile(key, cached.file.path, bounded: bounded);
       }
       await for (final response in manager.getFileStream(
         provider.url,
@@ -861,14 +998,13 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       )) {
         if (!isCurrentSource()) return null;
         if (response is DownloadProgress) {
-          setState(
-            () => _loadingProgress = ImageChunkEvent(
-              cumulativeBytesLoaded: response.downloaded,
-              expectedTotalBytes: response.totalSize,
-            ),
-          );
+          _queueProgress(response.downloaded, response.totalSize);
         } else if (response is FileInfo) {
-          return _networkFiles[key] = response.file.path;
+          return _rememberNetworkFile(
+            key,
+            response.file.path,
+            bounded: bounded,
+          );
         }
       }
     } catch (e) {
@@ -982,17 +1118,21 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     Duration duration, {
     Curve curve = Curves.easeOutCubic,
   }) {
+    final animation = _animation;
+    // No reverse curve is used. Share one transformed progress value and
+    // avoid CurvedAnimation status listeners accumulating across gestures.
+    final progress = animation.drive(CurveTween(curve: curve));
     _scaleAnimation = Tween<double>(
       begin: fromScale,
       end: toScale,
-    ).animate(CurvedAnimation(parent: _animationController, curve: curve));
+    ).animate(progress);
     _translateAnimation = Tween<ui.Offset>(
       begin: fromTranslate,
       end: toTranslate,
-    ).animate(CurvedAnimation(parent: _animationController, curve: curve));
-    _animationController.duration = duration;
-    _animationController.reset();
-    _animationController.forward();
+    ).animate(progress);
+    animation.duration = duration;
+    animation.reset();
+    animation.forward();
   }
 
   // ── State Callbacks ────────────────────────────────────────────────────────
@@ -1101,6 +1241,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       }
       if (mounted) {
         setState(() => _loadState = LoadState.failed);
+        _updateDecoderCacheRetention();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (isCurrentSource()) widget.onError?.call(msg);
         });
@@ -1118,37 +1259,41 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     }
   }
 
-  void _setupInitialViewState() {
+  void _ensureTileGrid() {
     final sourceRect = widget.srcRect;
-    // Tiles describe raw pixels; rotation, viewport size, and fit change
-    // only the painter's transform. Keep both decoded and in-flight tiles.
-    if (_tilingEngine.tileMap.isEmpty || _tileSourceRect != sourceRect) {
+    if (_tilingEngine.tileMap.isNotEmpty && _tileSourceRect == sourceRect) {
+      return;
+    }
+    if (_tilingEngine.tileMap.isNotEmpty) {
       _tilingEngine.dispose();
       _tilingEngine = TilingEngine();
-      _tileSourceRect = sourceRect;
-      _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
-      _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
-      _tilingEngine.initialiseTileMap(
-        sWidth: _sWidth,
-        sHeight: _sHeight,
-        maxTileWidth: 4096.0,
-        maxTileHeight: 4096.0,
-        baseSampleSize: 1,
-        viewWidth: _viewSize.width,
-        viewHeight: _viewSize.height,
-      );
     }
-
-    final transformer = CoordinateTransformer(
-      scale: 1.0,
-      vTranslate: ui.Offset.zero,
-      rotation: widget.rotation,
+    _singleGridNeedsLoad = true;
+    _tileSourceRect = sourceRect;
+    _sWidth = sourceRect?.width.toInt() ?? _sourceWidth;
+    _sHeight = sourceRect?.height.toInt() ?? _sourceHeight;
+    // A settled distant row still reports geometry, but it does not need
+    // tile descriptors until its owner brings it back into the warm window.
+    if (!widget.retainDecodedTiles && _loadState == LoadState.completed) return;
+    _tilingEngine.initialiseTileMap(
       sWidth: _sWidth,
       sHeight: _sHeight,
+      maxTileWidth: 4096.0,
+      maxTileHeight: 4096.0,
+      baseSampleSize: 1,
+      viewWidth: _viewSize.width,
+      viewHeight: _viewSize.height,
     );
+  }
 
-    final effWidth = transformer.effectiveSWidth.toDouble();
-    final effHeight = transformer.effectiveSHeight.toDouble();
+  void _setupInitialViewState() {
+    // Tiles describe raw pixels; rotation, viewport size, and fit change
+    // only the painter's transform. Keep both decoded and in-flight tiles.
+    _ensureTileGrid();
+
+    final swapsAxes = _swapsSourceAxes;
+    final effWidth = (swapsAxes ? _sHeight : _sWidth).toDouble();
+    final effHeight = (swapsAxes ? _sWidth : _sHeight).toDouble();
 
     _scale = _calcMinScaleForType(effWidth, effHeight);
 
@@ -1206,38 +1351,27 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     }
   }
 
+  bool get _swapsSourceAxes => widget.rotation == 90 || widget.rotation == 270;
+
   double _getMinScale() {
-    final transformer = CoordinateTransformer(
-      scale: 1.0,
-      vTranslate: ui.Offset.zero,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
+    final swapsAxes = _swapsSourceAxes;
     return _calcMinScaleForType(
-      transformer.effectiveSWidth.toDouble(),
-      transformer.effectiveSHeight.toDouble(),
+      (swapsAxes ? _sHeight : _sWidth).toDouble(),
+      (swapsAxes ? _sWidth : _sHeight).toDouble(),
     );
   }
 
-  double _getMaxScale() => widget.maxScale ?? _getMinScale() * 8.0;
-
-  double _clampScale(double scale) =>
-      max(_getMinScale(), min(_getMaxScale(), scale));
+  double _clampScale(double scale) {
+    final minimum = _getMinScale();
+    return max(minimum, min(widget.maxScale ?? minimum * 8.0, scale));
+  }
 
   // ── Pan clamping ─────────────────────────────────────────────────────────────
 
   ui.Offset _clampTranslate(ui.Offset translate, double scale) {
-    final transformer = CoordinateTransformer(
-      scale: scale,
-      vTranslate: translate,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
-
-    final double imageWidth = transformer.effectiveSWidth * scale;
-    final double imageHeight = transformer.effectiveSHeight * scale;
+    final swapsAxes = _swapsSourceAxes;
+    final double imageWidth = (swapsAxes ? _sHeight : _sWidth) * scale;
+    final double imageHeight = (swapsAxes ? _sWidth : _sHeight) * scale;
 
     double tx = translate.dx;
     double ty = translate.dy;
@@ -1270,9 +1404,49 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
   // ── Tile loading ─────────────────────────────────────────────────────────────
 
-  void _refreshTiles({required bool load}) {
-    if (!_isInitialized || _resolvedFilePath == null) return;
+  void _releaseDecodedTiles() {
+    // Cancel/rescind outstanding results before clearing their Flutter
+    // image handles. The render size and source bounds stay mounted.
+    _tileRequestsGeneration++;
+    _singleGridNeedsLoad = true;
+    _tilingEngine.dispose();
+    _tilesRevision++;
+  }
 
+  void _refreshTiles({required bool load}) {
+    if (!_isInitialized ||
+        _resolvedFilePath == null ||
+        (!widget.retainDecodedTiles && _loadState == LoadState.completed)) {
+      return;
+    }
+
+    if (_tilingEngine.tileMap.isEmpty) {
+      if (!load) return;
+      _ensureTileGrid();
+    }
+    final baseSampleSize = _tilingEngine.fullImageSampleSize;
+    // Every tile of the single-resolution reader grid is visible and
+    // admitted in one pass. Each completion can repaint without rescanning
+    // the same loaded/in-flight tiles; only a failure re-arms the load pass.
+    if (baseSampleSize == 1) {
+      if (!load || !_singleGridNeedsLoad) return;
+      _singleGridNeedsLoad = false;
+    }
+    final targetSampleSize = baseSampleSize == 1 ? 1 : _calculateSampleSize();
+
+    _tilingEngine.refreshRequiredTiles(
+      scale: _scale,
+      vTranslate: _vTranslate,
+      viewSize: _viewSize,
+      rotation: widget.rotation,
+      sWidth: _sWidth,
+      sHeight: _sHeight,
+      targetSampleSize: targetSampleSize,
+      loadTileCallback: load ? _dispatchTile : null,
+    );
+  }
+
+  int _calculateSampleSize() {
     final transformer = CoordinateTransformer(
       scale: _scale,
       vTranslate: _vTranslate,
@@ -1284,36 +1458,27 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     final effWidth = transformer.effectiveSWidth;
     final double reqWidth = effWidth * _scale * widget.parentScale;
 
-    int targetSampleSize = 1;
+    int sample = 1;
     if (effWidth > reqWidth) {
-      targetSampleSize = (effWidth / reqWidth).round();
+      sample = (effWidth / reqWidth).round();
       int power = 1;
-      while (power * 2 < targetSampleSize) {
+      while (power * 2 < sample) {
         power *= 2;
       }
-      targetSampleSize = power;
+      sample = power;
     }
-    targetSampleSize = min(targetSampleSize, _tilingEngine.fullImageSampleSize);
-
-    _tilingEngine.refreshRequiredTiles(
-      scale: _scale,
-      vTranslate: _vTranslate,
-      viewSize: _viewSize,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-      targetSampleSize: targetSampleSize,
-      loadTileCallback: (tile) {
-        if (load) _loadTile(tile);
-      },
-    );
+    return min(sample, _tilingEngine.fullImageSampleSize);
   }
 
   void _loadTile(Tile tile) {
     if (_resolvedFilePath == null) return;
     tile.loading = true;
     final engine = _tilingEngine;
-    bool currentGrid() => mounted && identical(_tilingEngine, engine);
+    final requestsGeneration = _tileRequestsGeneration;
+    bool currentGrid() =>
+        mounted &&
+        identical(_tilingEngine, engine) &&
+        _tileRequestsGeneration == requestsGeneration;
 
     // TilingEngine partitions the unrotated file/region. The painter rotates
     // those tiles as it draws; inverse-rotating again here can request pixels
@@ -1343,6 +1508,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       }
       if (result?.pointerAddress == null) {
         tile.loading = false;
+        _singleGridNeedsLoad = true;
         final message = result?.error;
         if (message != null && message != 'Cancelled') {
           if (kDebugMode) {
@@ -1360,6 +1526,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       } catch (error) {
         if (!currentGrid()) return;
         tile.loading = false;
+        _singleGridNeedsLoad = true;
         widget.onTileError?.call(error.toString());
         return;
       }
@@ -1375,6 +1542,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         _notifyStateChanged();
         widget.onReady?.call();
         widget.onImageLoaded?.call(_sWidth, _sHeight);
+        // Even a cold row must finish its initial layout/admission. Only
+        // discard its decoded pixels after the dimensions were reported.
+        if (!widget.retainDecodedTiles) _releaseDecodedTiles();
+        _updateDecoderCacheRetention();
       }
       _scheduleBatchRebuild();
     }());
@@ -1400,9 +1571,8 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   // ── Gesture handlers ─────────────────────────────────────────────────────────
 
   void _handleScaleStart(ScaleStartDetails details) {
-    if (_animationController.isAnimating) {
-      _animationController.stop();
-    }
+    final animation = _animationController;
+    if (animation != null && animation.isAnimating) animation.stop();
     _scaleStart = _scale;
     _vTranslateStart = _vTranslate;
     _focalPointStart = details.localFocalPoint;
@@ -1527,7 +1697,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
     final double minScale = _getMinScale();
     final double dtScale = widget.doubleTapZoomScale ?? (minScale * 2.5);
-    final double clampedDtScale = min(_getMaxScale(), dtScale);
+    final double clampedDtScale = min(
+      widget.maxScale ?? minScale * 8.0,
+      dtScale,
+    );
     final double targetScale = (_scale > minScale * 1.5)
         ? minScale
         : clampedDtScale;
@@ -1553,21 +1726,18 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       targetScale,
     );
 
-    _scaleAnimation = Tween<double>(begin: _scale, end: targetScale).animate(
-      CurvedAnimation(
-        parent: _animationController,
-        curve: Curves.easeInOutCubic,
-      ),
-    );
-    _translateAnimation =
-        Tween<ui.Offset>(begin: _vTranslate, end: targetTranslate).animate(
-          CurvedAnimation(
-            parent: _animationController,
-            curve: Curves.easeInOutCubic,
-          ),
-        );
-    _animationController.duration = widget.doubleTapZoomDuration;
-    _animationController.forward(from: 0.0);
+    final animation = _animation;
+    final progress = animation.drive(CurveTween(curve: Curves.easeInOutCubic));
+    _scaleAnimation = Tween<double>(
+      begin: _scale,
+      end: targetScale,
+    ).animate(progress);
+    _translateAnimation = Tween<ui.Offset>(
+      begin: _vTranslate,
+      end: targetTranslate,
+    ).animate(progress);
+    animation.duration = widget.doubleTapZoomDuration;
+    animation.forward(from: 0.0);
   }
 
   // ── Build ────────────────────────────────────────────────────────────────────
@@ -1646,33 +1816,32 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
           };
         }
 
-        return GestureDetector(
-          onScaleStart: widget.zoomEnabled || widget.panEnabled
-              ? _handleScaleStart
-              : null,
-          onScaleUpdate: widget.zoomEnabled || widget.panEnabled
-              ? _handleScaleUpdate
-              : null,
-          onScaleEnd: widget.zoomEnabled || widget.panEnabled
-              ? _handleScaleEnd
-              : null,
-          onDoubleTapDown: widget.zoomEnabled ? _handleDoubleTapDown : null,
-          child: ClipRect(
-            child: SubsamplingImageRenderWidget(
-              tilingEngine: _tilingEngine,
-              tilesRevision: _tilesRevision,
-              scale: _scale,
-              vTranslate: _vTranslate,
-              rotation: widget.rotation,
-              sWidth: _sWidth,
-              sHeight: _sHeight,
-              showDebug: widget.showDebug,
-              color: widget.color,
-              colorBlendMode: widget.colorBlendMode,
-              filterQuality: widget.filterQuality,
-              preferredSize: _viewSize,
-            ),
+        final content = ClipRect(
+          child: SubsamplingImageRenderWidget(
+            tilingEngine: _tilingEngine,
+            tilesRevision: _tilesRevision,
+            scale: _scale,
+            vTranslate: _vTranslate,
+            rotation: widget.rotation,
+            sWidth: _sWidth,
+            sHeight: _sHeight,
+            showDebug: widget.showDebug,
+            color: widget.color,
+            colorBlendMode: widget.colorBlendMode,
+            filterQuality: widget.filterQuality,
+            preferredSize: _viewSize,
+            clipToViewport: true,
           ),
+        );
+        // The manga reader owns gestures on both the paged and strip
+        // layouts. Avoid mounting an empty recognizer around each page.
+        if (!widget.zoomEnabled && !widget.panEnabled) return content;
+        return GestureDetector(
+          onScaleStart: _handleScaleStart,
+          onScaleUpdate: _handleScaleUpdate,
+          onScaleEnd: _handleScaleEnd,
+          onDoubleTapDown: widget.zoomEnabled ? _handleDoubleTapDown : null,
+          child: content,
         );
       },
     );

@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -18,8 +19,18 @@ class MangaReaderPageCache {
   static const int maxCacheSizeBytes = 100 * 1024 * 1024;
 
   final Directory? _customCacheDirectory;
+  Future<Directory>? _temporaryCacheDirectory;
   _PageCacheMaintenance? _lastMaintenance;
   static int _temporaryFileId = 0;
+
+  // Repeated visits and preloads of neighbouring chapters reuse only the
+  // filename digest. Directory existence and content are still read afresh.
+  final _recentFileNames = List<({String id, String url, String name})?>.filled(
+    8,
+    null,
+  );
+
+  final _recentReadablePath = List<String?>.filled(8, null);
 
   Future<Directory> _directory() async {
     final custom = _customCacheDirectory;
@@ -27,57 +38,67 @@ class MangaReaderPageCache {
       if (!await custom.exists()) await custom.create(recursive: true);
       return custom;
     }
+    // The app's temp path is stable while this controller is alive. Share
+    // resolution, but recheck the directory on each use because cache
+    // clearing may remove it (and don't cache a transient failure).
+    final pending = _temporaryCacheDirectory ??= _resolveCacheDirectory();
+    try {
+      final directory = await pending;
+      if (!await directory.exists()) await directory.create(recursive: true);
+      return directory;
+    } catch (_) {
+      if (identical(_temporaryCacheDirectory, pending)) {
+        _temporaryCacheDirectory = null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<Directory> _resolveCacheDirectory() async {
     final root = await getTemporaryDirectory();
-    final directory = Directory(p.join(root.path, cacheFolderName));
-    if (!await directory.exists()) await directory.create(recursive: true);
-    return directory;
+    return Directory(p.join(root.path, cacheFolderName));
+  }
+
+  String _fileName(String mangaId, String url) {
+    // Fixed slots avoid a hash-map entry and eviction on unrelated cold
+    // chapters. A collision simply recalculates the exact filename.
+    final slot = url.hashCode & 7;
+    final prior = _recentFileNames[slot];
+    if (prior != null && prior.id == mangaId && prior.url == url) {
+      return prior.name;
+    }
+    final hash = md5.convert(utf8.encode('${mangaId.trim()}_$url')).toString();
+    final name = '$hash.json';
+    _recentFileNames[slot] = (id: mangaId, url: url, name: name);
+    return name;
   }
 
   Future<File> _file(String mangaId, MangaChapter chapter) async {
     final directory = await _directory();
-    final key = '${mangaId.trim()}_${chapter.url}';
-    final hash = md5.convert(utf8.encode(key)).toString();
-    return File(p.join(directory.path, '$hash.json'));
+    return File(p.join(directory.path, _fileName(mangaId, chapter.url)));
   }
 
   Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async {
+    final slot = chapter.url.hashCode & 7;
+    String? attemptedPath;
     try {
       final file = await _file(mangaId, chapter);
-      if (!await file.exists()) return null;
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map) return null;
-      final savedAt = decoded['timestamp'];
-      if (savedAt is! int ||
-          DateTime.now().millisecondsSinceEpoch - savedAt >
-              const Duration(minutes: 5).inMilliseconds) {
+      attemptedPath = file.path;
+      if (_recentReadablePath[slot] != attemptedPath &&
+          !await file.exists()) {
         return null;
       }
-      final rawPages = decoded['pages'];
-      if (rawPages is! List || rawPages.isEmpty) return null;
-
-      final pages = <MangaPage>[];
-      for (final raw in rawPages) {
-        if (raw is! Map) continue;
-        final imageUrl = raw['imageUrl']?.toString().trim() ?? '';
-        if (imageUrl.isEmpty) continue;
-        final headersRaw = raw['headers'];
-        final headers = <String, String>{
-          if (headersRaw is Map)
-            for (final entry in headersRaw.entries)
-              entry.key.toString(): entry.value.toString(),
-        };
-        pages.add(
-          MangaPage(
-            index: raw['index'] is num
-                ? (raw['index'] as num).toInt()
-                : pages.length,
-            imageUrl: imageUrl,
-            headers: headers,
-          ),
-        );
+      final bytes = await file.readAsBytes();
+      _recentReadablePath[slot] = attemptedPath;
+      if (bytes.length < 256 * 1024) {
+        return _decodeCachedPages(utf8.decode(bytes));
       }
-      return pages.isEmpty ? null : List<MangaPage>.unmodifiable(pages);
+      final transfer = TransferableTypedData.fromList([bytes]);
+      return await _decodeLargeCachedPageBytes(transfer);
     } catch (_) {
+      if (attemptedPath != null && _recentReadablePath[slot] == attemptedPath) {
+        _recentReadablePath[slot] = null;
+      }
       return null;
     }
   }
@@ -102,21 +123,23 @@ class MangaReaderPageCache {
           '${file.path}.$pid.${stamp.microsecondsSinceEpoch}.$id.tmp',
         );
         try {
-          await temp.writeAsString(
-            jsonEncode(<String, Object?>{
-              'timestamp': stamp.millisecondsSinceEpoch,
-              'chapterUrl': chapter.url,
-              'pages': <Map<String, Object?>>[
-                for (final page in pages)
-                  <String, Object?>{
-                    'index': page.index,
-                    'imageUrl': page.imageUrl,
-                    if (page.headers.isNotEmpty) 'headers': page.headers,
-                  },
-              ],
-            }),
-            flush: true,
-          );
+          if (_needsEncodingWorker(pages)) {
+            await _writeLargeCachePages(
+              temp.path,
+              stamp.millisecondsSinceEpoch,
+              chapter.url,
+              pages,
+            );
+          } else {
+            await temp.writeAsBytes(
+              _encodeCachePages(
+                stamp.millisecondsSinceEpoch,
+                chapter.url,
+                pages,
+              ),
+              flush: true,
+            );
+          }
           // The published name is never a partially written JSON file.
           await temp.rename(file.path);
         } catch (_) {
@@ -281,3 +304,117 @@ Future<void> _deleteCacheEntries(_CacheTrimPlan plan) => runLocalFileIo(() {
     }
   }
 });
+
+bool _needsEncodingWorker(List<MangaPage> pages) {
+  if (pages.length >= 512) return true;
+  var text = 0;
+  for (final page in pages) {
+    text += page.imageUrl.length;
+    for (final header in page.headers.entries) {
+      text += header.key.length + header.value.length;
+    }
+    if (text >= 256 * 1024) return true;
+  }
+  return false;
+}
+
+Map<String, Object?> _cachePageObject(
+  int stamp,
+  String url,
+  List<MangaPage> pages,
+) => {'timestamp': stamp, 'chapterUrl': url, 'pages': pages};
+
+List<int> _encodeCachePages(int stamp, String url, List<MangaPage> pages) =>
+    JsonUtf8Encoder(
+      null,
+      _encodeMangaPage,
+    ).convert(_cachePageObject(stamp, url, pages));
+
+// The encoder pushes bounded chunks straight to the worker-owned file.
+// Atomic replacement and maintenance remain on the serialized caller path.
+Future<void> _writeLargeCachePages(
+  String path,
+  int stamp,
+  String url,
+  List<MangaPage> pages,
+) => runLocalFileIo(() {
+  final output = File(path).openSync(mode: FileMode.write);
+  try {
+    final encoder = JsonUtf8Encoder(
+      null,
+      _encodeMangaPage,
+      64 * 1024,
+    ).startChunkedConversion(_CacheFileSink(output));
+    encoder
+      ..add(_cachePageObject(stamp, url, pages))
+      ..close();
+    output.flushSync();
+  } finally {
+    output.closeSync();
+  }
+});
+
+final class _CacheFileSink implements Sink<List<int>> {
+  _CacheFileSink(this.file);
+  final RandomAccessFile file;
+
+  @override
+  void add(List<int> chunk) => file.writeFromSync(chunk);
+
+  @override
+  void close() {} // The caller flushes and closes the opened file.
+}
+
+Map<String, Object?> _encodeMangaPage(Object? value) {
+  final page = value as MangaPage;
+  return <String, Object?>{
+    'index': page.index,
+    'imageUrl': page.imageUrl,
+    if (page.headers.isNotEmpty) 'headers': page.headers,
+  };
+}
+
+List<MangaPage>? _decodeCachedPages(String json) {
+  final decoded = jsonDecode(json);
+  if (decoded is! Map) return null;
+  final savedAt = decoded['timestamp'];
+  if (savedAt is! int ||
+      DateTime.now().millisecondsSinceEpoch - savedAt >
+          const Duration(minutes: 5).inMilliseconds) {
+    return null;
+  }
+  final rawPages = decoded['pages'];
+  if (rawPages is! List || rawPages.isEmpty) return null;
+
+  final pages = <MangaPage>[];
+  for (final raw in rawPages) {
+    if (raw is! Map) continue;
+    final imageUrl = raw['imageUrl']?.toString().trim() ?? '';
+    if (imageUrl.isEmpty) continue;
+    final headersRaw = raw['headers'];
+    final headers = headersRaw is Map && headersRaw.isNotEmpty
+        ? <String, String>{
+            for (final entry in headersRaw.entries)
+              entry.key.toString(): entry.value.toString(),
+          }
+        : const <String, String>{};
+    pages.add(
+      MangaPage(
+        index: raw['index'] is num
+            ? (raw['index'] as num).toInt()
+            : pages.length,
+        imageUrl: imageUrl,
+        headers: headers,
+      ),
+    );
+  }
+  return pages.isEmpty ? null : List<MangaPage>.unmodifiable(pages);
+}
+
+// Only the transferred bytes cross to the worker; UTF-8 conversion and
+// JSON parsing both stay off the reader isolate for large entries.
+Future<List<MangaPage>?> _decodeLargeCachedPageBytes(
+  TransferableTypedData bytes,
+) => runLocalFileIo(
+  () => _decodeCachedPages(utf8.decode(bytes.materialize().asUint8List())),
+);

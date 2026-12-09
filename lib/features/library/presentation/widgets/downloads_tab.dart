@@ -7,7 +7,7 @@ import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,7 +18,6 @@ import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 
 import '../../../../core/domain/entity/manga.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/services/download_v2/download_continued_processing_v2.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/router/app_router.dart';
@@ -32,6 +31,7 @@ import '../../../details/presentation/playback_launcher.dart';
 import '../download_progress_v2_provider.dart';
 import '../download_delete_confirmation.dart';
 import '../downloads_provider.dart';
+import '../download_playback_catalog.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
 import '../download_episode_artwork.dart';
 import '../download_unit_count_label.dart';
@@ -41,46 +41,6 @@ import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/file_size_formatter.dart';
 import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
-
-MultimediaItem _savedPlaybackItem(
-  DownloadItem selected,
-  Iterable<DownloadItem> downloads,
-) {
-  String mediaIdentity(MultimediaItem item) =>
-      item.tmdbId?.toString() ??
-      ((item.imdbId?.trim().isNotEmpty ?? false)
-          ? item.imdbId!.trim()
-          : item.url.trim());
-  final media = mediaIdentity(selected.item);
-  final episodes = <String, Episode>{
-    for (final episode in selected.item.episodes ?? const <Episode>[])
-      if (episode.url.trim().isNotEmpty) episode.url.trim(): episode,
-  };
-  for (final download in downloads) {
-    final episode = download.episode;
-    if (download.status == TaskStatus.complete &&
-        media.isNotEmpty &&
-        mediaIdentity(download.item) == media &&
-        sameDownloadProvider(download.item, selected.item) &&
-        episode != null &&
-        episode.url.trim().isNotEmpty) {
-      episodes[episode.url.trim()] = episode;
-    }
-  }
-  final current = selected.episode;
-  if (current != null && current.url.trim().isNotEmpty) {
-    episodes[current.url.trim()] = current;
-  }
-  return episodes.isEmpty
-      ? selected.item
-      : selected.item.copyWith(
-          episodes: episodeItemsInDisplayOrder(
-            episodes.values.toList(),
-            episodeOf: (episode) => episode,
-            ascending: true,
-          ),
-        );
-}
 
 Future<String?> _resolveLocalPlaybackUrl(
   WidgetRef ref,
@@ -811,6 +771,7 @@ class _CompletedDownloadsList extends StatefulWidget {
 
 class _CompletedDownloadsListState extends State<_CompletedDownloadsList> {
   late List<MapEntry<String, List<DownloadItem>>> _groups;
+  Widget? _listPane;
 
   @override
   void initState() {
@@ -823,7 +784,13 @@ class _CompletedDownloadsListState extends State<_CompletedDownloadsList> {
     super.didUpdateWidget(oldWidget);
     // Committed rows keep their identity on another transfer's progress tick.
     // Rebuild the groups only for a genuinely new completed snapshot.
-    if (!listEquals(oldWidget.items, widget.items)) _groupRows();
+    if (!listEquals(oldWidget.items, widget.items)) {
+      _groupRows();
+    } else if (!setEquals(oldWidget.selectedIds, widget.selectedIds) ||
+        oldWidget.onToggleSelection != widget.onToggleSelection ||
+        oldWidget.onToggleGroupSelection != widget.onToggleGroupSelection) {
+      _listPane = null;
+    }
   }
 
   void _groupRows() {
@@ -841,6 +808,7 @@ class _CompletedDownloadsListState extends State<_CompletedDownloadsList> {
       grouped.putIfAbsent(key, () => []).add(item);
     }
     _groups = grouped.entries.toList(growable: false);
+    _listPane = null;
   }
 
   @override
@@ -848,20 +816,30 @@ class _CompletedDownloadsListState extends State<_CompletedDownloadsList> {
     if (_groups.isEmpty) {
       return _DownloadsEmptyState(message: widget.emptyMessage);
     }
+    // A new sliver builder recreates every opened group's episode cards.
+    // Keep this one config through unrelated active-transfer updates.
+    return _listPane ??= _buildListPane();
+  }
+
+  Widget _buildListPane() {
+    final groups = _groups;
+    final selectedIds = widget.selectedIds;
+    final onToggleSelection = widget.onToggleSelection;
+    final onToggleGroupSelection = widget.onToggleGroupSelection;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ListView.separated(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-        itemCount: _groups.length,
+        itemCount: groups.length,
         separatorBuilder: (context, index) => const SizedBox(height: 16),
         itemBuilder: (context, index) {
-          final group = _groups[index];
+          final group = groups[index];
           return _GroupedDownloadTile(
             key: ValueKey(group.key),
             items: group.value,
-            selectedIds: widget.selectedIds,
-            onToggleSelection: widget.onToggleSelection,
-            onToggleGroupSelection: widget.onToggleGroupSelection,
+            selectedIds: selectedIds,
+            onToggleSelection: onToggleSelection,
+            onToggleGroupSelection: onToggleGroupSelection,
           );
         },
       ),
@@ -1266,7 +1244,11 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         .playDownloaded(
           context,
           item.trackingUrl,
-          prepareBaseItem: () => _savedPlaybackItem(item, groupItems),
+          prepareBaseItem: () => savedDownloadPlaybackItem(
+            item.item,
+            groupItems,
+            current: item.episode,
+          ),
           episode: item.episode,
           resolveUrl: () => _resolveLocalPlaybackUrl(ref, item),
           onMissingFile: () => _removeMissingDownload(context, ref, item, l10n),
@@ -1769,9 +1751,10 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         .playDownloaded(
           context,
           selected.trackingUrl,
-          prepareBaseItem: () => _savedPlaybackItem(
-            selected,
+          prepareBaseItem: () => savedDownloadPlaybackItem(
+            selected.item,
             ref.read(downloadsProvider).value ?? [selected],
+            current: selected.episode,
           ),
           episode: selected.episode,
           resolveUrl: () => _resolveLocalPlaybackUrl(ref, item),

@@ -31,7 +31,16 @@ class MangaHomeScreen extends ConsumerStatefulWidget {
 
 class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   List<MangaLatestChapter> _latest = const <MangaLatestChapter>[];
+  SliverToBoxAdapter? _latestRail;
   List<MultimediaItem> _popular = const <MultimediaItem>[];
+  ({
+    int count,
+    ThemeData theme,
+    TextDirection direction,
+    Size viewport,
+    SliverChildBuilderDelegate children,
+  })?
+  _popularGrid;
   bool _loading = false;
   bool _failed = false;
   int _loadGeneration = 0;
@@ -43,10 +52,15 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   void initState() {
     super.initState();
     final prefetched = ref.read(mangaHomeWarmupProvider).open();
-    final provider = prefetched == null ? null : _provider();
+    final warmProviders = prefetched == null
+        ? null
+        : ref.read(extensionManagerProvider);
+    final provider = warmProviders == null
+        ? null
+        : mangaCatalogueOf(warmProviders);
     final warm = identical(prefetched?.source, provider) ? prefetched : null;
     _latest = warm?.cachedLatest ?? _latest;
-    _popular = warm?.cachedPopular ?? _popular;
+    if (warm?.cachedPopular case final popular?) _publishPopular(popular);
     // An in-flight request belongs to the first entry. A settled prefetch
     // still seeds the screen and then gets the usual background refresh.
     final latest = warm?.pendingLatest;
@@ -54,7 +68,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
-        _reload(warmSource: provider, warmLatest: latest, warmPopular: popular),
+        _reload(
+          warmSource: provider,
+          warmProviders: warmProviders,
+          warmLatest: latest,
+          warmPopular: popular,
+        ),
       );
     });
   }
@@ -64,11 +83,17 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
 
   Future<void> _reload({
     AnimeWitcherProvider? warmSource,
+    List<AnimeWitcherProvider>? warmProviders,
     Future<List<MangaLatestChapter>?>? warmLatest,
     Future<List<MultimediaItem>?>? warmPopular,
   }) async {
     final generation = ++_loadGeneration;
-    final provider = _provider();
+    final providers = ref.read(extensionManagerProvider);
+    // The registry publishes replacement snapshots. A change before the
+    // post-frame load must resolve the new source, not revive the warm one.
+    final provider = identical(providers, warmProviders)
+        ? warmSource
+        : mangaCatalogueOf(providers);
     setState(() {
       _failed = false;
       _loading = provider != null && _popular.isEmpty;
@@ -83,7 +108,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
             : null;
         if (!isCurrent()) return;
         final items = prefetched ?? await loadMangaHomeLatest(provider);
-        if (isCurrent()) setState(() => _latest = items);
+        if (isCurrent()) {
+          setState(() {
+            _latest = items;
+            _latestRail = null;
+          });
+        }
       } catch (_) {}
     }
 
@@ -95,7 +125,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
           : null;
       if (!isCurrent()) return;
       final items = prefetched ?? await loadMangaHomePopular(provider);
-      if (isCurrent()) setState(() => _popular = items);
+      if (isCurrent()) setState(() => _publishPopular(items));
     } catch (_) {
       if (isCurrent()) setState(() => _failed = true);
     } finally {
@@ -170,11 +200,61 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
         .push<void>(context);
   }
 
+  void _publishPopular(List<MultimediaItem> items) {
+    // Invalidate on every accepted page, including a reused provider list or
+    // a same-URL entry with new metadata. Do not retain a mutable producer list.
+    _popular = List<MultimediaItem>.unmodifiable(items);
+    _popularGrid = null;
+  }
+
+  SliverChildBuilderDelegate _popularChildren({
+    required int count,
+    required ThemeData theme,
+    required TextDirection direction,
+    required Size viewport,
+  }) {
+    final cached = _popularGrid;
+    if (cached != null &&
+        cached.count == count &&
+        identical(cached.theme, theme) &&
+        cached.direction == direction &&
+        cached.viewport == viewport) {
+      return cached.children;
+    }
+
+    // SliverLayoutBuilder also runs when only the offset changes. Retain the
+    // builder, not the widgets, so rolling new rows still mount lazily and
+    // existing rows can react to inherited artwork/style changes themselves.
+    final items = _popular;
+    final children = SliverChildBuilderDelegate((context, index) {
+      if (index >= items.length) return const AnimePosterShimmer();
+      final item = items[index];
+      return CatalogDirection(
+        child: MultimediaCard.fromItem(
+          key: ValueKey<String>('manga-home-${item.url}'),
+          item: item,
+          heroTag: heroTagWithUrl('manga_home', item, index),
+          onTap: () => _open(context, item),
+        ),
+      );
+    }, childCount: count);
+    _popularGrid = (
+      count: count,
+      theme: theme,
+      direction: direction,
+      viewport: viewport,
+      children: children,
+    );
+    return children;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final direction = Directionality.of(context);
+    final viewport = MediaQuery.sizeOf(context);
     final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
-    final mq = MediaQuery.of(context);
+    final viewPadding = MediaQuery.paddingOf(context);
 
     return Scaffold(
       body: RefreshIndicator(
@@ -187,7 +267,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   padding + 8,
-                  mq.padding.top + 24,
+                  viewPadding.top + 24,
                   padding + 8,
                   8,
                 ),
@@ -214,7 +294,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
               ),
             ),
             if (_latest.isNotEmpty)
-              SliverToBoxAdapter(
+              _latestRail ??= SliverToBoxAdapter(
                 child: LatestMangaChaptersSection(
                   title: 'فصول جديدة',
                   items: _latest,
@@ -236,7 +316,7 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                 padding,
                 4,
                 padding,
-                24 + mq.padding.bottom,
+                24 + viewPadding.bottom,
               ),
               sliver: _failed && _popular.isEmpty
                   ? SliverToBoxAdapter(
@@ -261,27 +341,12 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                             : _popular.length.clamp(0, shown);
                         return SliverGrid(
                           gridDelegate: delegate,
-                          delegate: SliverChildBuilderDelegate((
-                            context,
-                            index,
-                          ) {
-                            if (index >= _popular.length) {
-                              return const AnimePosterShimmer();
-                            }
-                            final item = _popular[index];
-                            return CatalogDirection(
-                              child: MultimediaCard.fromItem(
-                                key: ValueKey<String>('manga-home-${item.url}'),
-                                item: item,
-                                heroTag: heroTagWithUrl(
-                                  'manga_home',
-                                  item,
-                                  index,
-                                ),
-                                onTap: () => _open(context, item),
-                              ),
-                            );
-                          }, childCount: count),
+                          delegate: _popularChildren(
+                            count: count,
+                            theme: theme,
+                            direction: direction,
+                            viewport: viewport,
+                          ),
                         );
                       },
                     ),

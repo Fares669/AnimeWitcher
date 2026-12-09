@@ -23,12 +23,12 @@ enum AppLayoutStyle {
   /// A bar of named pages across the top, over the artwork on home.
   topBar;
 
-  static AppLayoutStyle? fromName(String? raw) {
-    for (final value in AppLayoutStyle.values) {
-      if (value.name == raw?.trim()) return value;
-    }
-    return null;
-  }
+  static AppLayoutStyle? fromName(String? raw) => switch (raw?.trim()) {
+    'dock' => AppLayoutStyle.dock,
+    'sideRail' => AppLayoutStyle.sideRail,
+    'topBar' => AppLayoutStyle.topBar,
+    _ => null,
+  };
 
   String label() => switch (this) {
     AppLayoutStyle.dock => 'الشريط السفلي',
@@ -55,11 +55,10 @@ AppLayoutStyle effectiveAppLayout({
   required AppLayoutStyle? stored,
   required bool isDesktopPlatform,
 }) {
-  if (stored != null &&
-      appLayoutChoices(wide: isDesktopPlatform).contains(stored)) {
-    return stored;
-  }
-  return AppLayoutStyle.dock;
+  // Wide screens offer every style; a handset always uses the dock.
+  return isDesktopPlatform
+      ? (stored ?? AppLayoutStyle.dock)
+      : AppLayoutStyle.dock;
 }
 
 /// Whether to put the picker in front of the viewer: a desktop that has

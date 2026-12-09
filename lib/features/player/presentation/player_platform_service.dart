@@ -6,8 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/legacy.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
+import 'package:video_view/video_view.dart' as vv;
 
 import 'player_pip.dart';
+
+typedef _PipUpdate = ({
+  bool active,
+  bool enabled,
+  bool isPlaying,
+  int? width,
+  int? height,
+});
 
 class PlayerPlatformService {
   PlayerPlatformService({MethodChannel? pipChannel, bool? nativePip})
@@ -16,6 +25,12 @@ class PlayerPlatformService {
 
   final MethodChannel _pipChannel;
   final bool? _nativePip;
+
+  ({_PipUpdate value, Future<void> result})? _pendingPipUpdate;
+
+  /// Owns the secondary VideoView controller configuration for the player.
+  vv.VideoController createAdaptiveController() =>
+      vv.VideoController(autoPlay: true, deferNativeCreation: true);
 
   Future<double> getVolumeLevel() async {
     final value = await FlutterVolumeController.getVolume();
@@ -97,6 +112,8 @@ class PlayerPlatformService {
     int? height,
   }) async {
     if (!_usesNativePip) return false;
+    // Manual entry can change the native parameters independently.
+    _pendingPipUpdate = null;
     try {
       final result = await _pipChannel.invokeMethod<bool>(
         'enterPip',
@@ -119,15 +136,34 @@ class PlayerPlatformService {
     int? height,
   }) async {
     if (!_usesNativePip) return;
+    final update = (
+      active: active,
+      enabled: enabled,
+      isPlaying: isPlaying,
+      width: width,
+      height: height,
+    );
+    final pending = _pendingPipUpdate;
+    if (pending != null && pending.value == update) return pending.result;
+
+    final result = _sendPipUpdate(update);
+    _pendingPipUpdate = (value: update, result: result);
+    await result;
+    if (identical(_pendingPipUpdate?.result, result)) {
+      _pendingPipUpdate = null;
+    }
+  }
+
+  Future<void> _sendPipUpdate(_PipUpdate update) async {
     try {
       await _pipChannel.invokeMethod<void>(
         'updatePip',
         _pipPayload(
-          isPlaying: isPlaying,
-          active: active,
-          enabled: enabled,
-          width: width,
-          height: height,
+          isPlaying: update.isPlaying,
+          active: update.active,
+          enabled: update.enabled,
+          width: update.width,
+          height: update.height,
         ),
       );
     } catch (e) {
@@ -148,6 +184,8 @@ class PlayerPlatformService {
 
   Future<void> _orientationChange = Future<void>.value();
   Future<void>? _orientationRestore;
+  List<DeviceOrientation>? _requestedOrientations;
+  int _orientationRequestId = 0;
   bool _orientationEnded = false;
 
   bool get _isMobile =>
@@ -156,13 +194,22 @@ class PlayerPlatformService {
           defaultTargetPlatform == TargetPlatform.iOS);
 
   void _setOrientation(List<DeviceOrientation> orientations) {
-    if (!_isMobile || _orientationEnded) return;
+    if (!_isMobile ||
+        _orientationEnded ||
+        identical(_requestedOrientations, orientations)) {
+      return;
+    }
+    // Both call sites supply canonical const orientation policies. Native
+    // width and height events often ask for the same policy in one session.
+    final requestId = ++_orientationRequestId;
+    _requestedOrientations = orientations;
     _orientationChange = _orientationChange
         .then((_) async {
           if (_orientationEnded) return;
           await SystemChrome.setPreferredOrientations(orientations);
         })
         .catchError((Object error) {
+          if (requestId == _orientationRequestId) _requestedOrientations = null;
           if (kDebugMode) debugPrint('Player orientation: $error');
         });
   }

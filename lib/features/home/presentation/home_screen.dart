@@ -33,7 +33,6 @@ import '../../../l10n/generated/app_localizations.dart';
 
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
-import 'package:animewitcher/core/extensions/home_section_titles.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 
@@ -41,9 +40,9 @@ import '../../../shared/widgets/shimmer_placeholder.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../shared/widgets/recoverable_network_state.dart';
-import '../../../../core/utils/layout_constants.dart';
-import '../../../../core/utils/responsive_breakpoints.dart';
-import '../../../../core/providers/device_info_provider.dart';
+import '../../../core/utils/layout_constants.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
+import '../../../core/providers/device_info_provider.dart';
 import 'widgets/news_section.dart';
 import '../../../shared/widgets/taskbar_visibility.dart';
 
@@ -87,22 +86,24 @@ class _NoScrollbarBehavior extends ScrollBehavior {
 class _HomeCatalogueLayout {
   _HomeCatalogueLayout(Iterable<String> keys) : keys = keys.toList() {
     for (final title in this.keys) {
-      if (isHiddenHomeRailTitle(title)) continue;
+      final rule = classifyHomeRailTitle(
+        title,
+        checkLatestEpisodes: latestEpisodesIndex < 0,
+        checkMostWatched: mostWatchedIndex < 0,
+      );
+      if (rule.hidden) continue;
       final index = rails.length;
-      final isLatestAdded = isLatestAddedSectionTitle(title);
-      if (latestEpisodesIndex < 0 && isLatestEpisodesSectionTitle(title)) {
-        latestEpisodesIndex = index;
-      }
-      if (mostWatchedIndex < 0 && isMostWatchedAnimationSectionTitle(title)) {
-        mostWatchedIndex = index;
-      }
-      if (latestAddedIndex < 0 && isLatestAdded) latestAddedIndex = index;
-      rails.add((title, isLatestAdded));
+      if (rule.latestEpisodes) latestEpisodesIndex = index;
+      if (rule.mostWatched) mostWatchedIndex = index;
+      if (latestAddedIndex < 0 && rule.latestAdded) latestAddedIndex = index;
+      ordinalByTitle[title] = index;
+      rails.add((title, rule.latestAdded));
     }
   }
 
   final List<String> keys;
   final rails = <(String, bool)>[];
+  final ordinalByTitle = <String, int>{};
   int latestEpisodesIndex = -1;
   int mostWatchedIndex = -1;
   int latestAddedIndex = -1;
@@ -151,11 +152,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       duration: kThemeAnimationDuration,
     );
     _scrollController.addListener(_onScroll);
-    // Preload only the rankings Home can display, directly in the provider
-    // each rail watches. Hidden rankings don't need to run at startup.
-    for (final (ranking, _, _) in _rankingRails) {
-      ref.read(homeMalRankingPageProvider(ranking).future).ignore();
-    }
+    // These rails are native-only. Warm them when that source becomes
+    // active, without creating unused ranking work for external catalogues.
+    ref.listenManual(
+      activeProviderProvider.select(
+        (source) => source is AnimeWitcherNativeProvider,
+      ),
+      (_, nativeActive) {
+        if (!nativeActive) return;
+        for (final (ranking, _, _) in _rankingRails) {
+          ref.read(homeMalRankingPageProvider(ranking).future).ignore();
+        }
+      },
+      fireImmediately: true,
+    );
     // Once home has had the network to itself for a while, the manga tab's
     // first page is fetched too, so the tab opens already filled.
     _prefetchTimer = Timer(const Duration(seconds: 6), () {
@@ -285,11 +295,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  HomeState _watchHomeWithoutNews() {
+  HomeState _watchHomeLayout({required bool showNewsOnHome}) {
     ref.watch(
       homeDataProvider.select(
         (state) => switch (state) {
-          HomeSuccess(:final data, :final latestManga) => (data, latestManga),
+          // A phone only needs to rearrange the catalogue when the News
+          // rail appears or disappears. The headlines belong to the rail.
+          HomeSuccess(:final data, :final latestManga, :final news) =>
+            showNewsOnHome
+                ? (data, latestManga, news.isNotEmpty)
+                : (data, latestManga),
           _ => state,
         },
       ),
@@ -304,20 +319,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     // On a desktop or tablet the shell has its own News button, which reads
     // the latest articles on tap. Only phones render the News rail here.
     final showNewsOnHome = !appLayoutsAvailable(context);
-    final homeDataAsync = showNewsOnHome
-        ? ref.watch(homeDataProvider)
-        : _watchHomeWithoutNews();
+    final homeDataAsync = _watchHomeLayout(showNewsOnHome: showNewsOnHome);
     // Keep history subscribed from startup, but only rearrange Home when
     // the shelf appears or disappears. Progress updates belong to its cards.
     final hasContinueWatching = ref.watch(
       continueWatchingProvider.select((items) => items.isNotEmpty),
     );
-    final profile = ref.watch(deviceProfileProvider).asData?.value;
+    final hasLargeDeviceProfile = ref.watch(
+      deviceProfileProvider.select((state) {
+        final profile = state.asData?.value;
+        return profile?.isTv == true || profile?.isLargeScreen == true;
+      }),
+    );
     final isWidescreen =
-        profile?.isTv == true ||
-        context.isTv ||
-        profile?.isLargeScreen == true ||
-        context.isTabletOrLarger;
+        hasLargeDeviceProfile || context.isTv || context.isTabletOrLarger;
 
     final scaffold = AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -355,55 +370,60 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  List<Widget> _buildProviderSectionsWithNews(
+  SliverChildBuilderDelegate _buildProviderSectionsWithNews(
     BuildContext context,
     Map<String, List<MultimediaItem>> data,
-    List<NewsItem> news,
     List<MangaLatestChapter> latestManga,
     AnimeWitcherProvider provider,
     List<Widget> secondaryEpisodeRails,
-    _HomeCatalogueLayout layout,
-  ) {
+    _HomeCatalogueLayout layout, {
+    required bool hasNews,
+  }) {
     final entries = layout.rails;
     final latestEpisodesIndex = layout.latestEpisodesIndex;
     final newsAfterIndex = layout.newsAfterIndex;
     final mangaHasOwnTab = ref.watch(mangaHasOwnTabProvider);
 
     Widget buildNewsSection() {
-      return NewsSection(
-        title: 'الأخبار',
-        items: news,
-        onViewAll: () => _openNewsList(context, provider, news),
-        onOpen: _openNewsArticle,
-        onAnimeTap: (item) {
-          openLinkedNewsAnime(context, provider, item);
+      return Consumer(
+        key: const ValueKey<String>('home-news'),
+        builder: (_, ref, _) {
+          final news = ref.watch(
+            homeDataProvider.select(
+              (state) => switch (state) {
+                HomeSuccess(:final news) => news,
+                _ => const <NewsItem>[],
+              },
+            ),
+          );
+          return NewsSection(
+            title: 'الأخبار',
+            items: news,
+            onViewAll: () => _openNewsList(context, provider, news),
+            onOpen: _openNewsArticle,
+            onAnimeTap: (item) {
+              openLinkedNewsAnime(context, provider, item);
+            },
+          );
         },
       );
     }
 
-    final sections = <Widget>[];
-    if (latestEpisodesIndex < 0) sections.addAll(secondaryEpisodeRails);
-    if (entries.isEmpty && news.isNotEmpty) {
-      sections.add(buildNewsSection());
+    // Preserve the catalog order and existing insertion priorities without
+    // constructing rail widgets/callbacks for rows the sliver never mounts.
+    final beforeRail = <int, List<Widget>>{};
+    void insert(int before, List<Widget> rows) {
+      if (rows.isEmpty) return;
+      (beforeRail[before] ??= []).addAll(rows);
     }
 
-    for (var index = 0; index < entries.length; index++) {
-      final (title, forcePortrait) = entries[index];
-      sections.add(
-        _buildMediaSection(
-          context,
-          provider,
-          title,
-          data[title]!,
-          forcePortrait: forcePortrait,
-        ),
-      );
-      if (index == latestEpisodesIndex) sections.addAll(secondaryEpisodeRails);
-      // With manga on a tab of its own, its new chapters live there.
-      if (latestManga.isNotEmpty &&
-          !mangaHasOwnTab &&
-          index == latestEpisodesIndex) {
-        sections.add(
+    if (latestEpisodesIndex < 0) {
+      insert(0, secondaryEpisodeRails);
+    } else {
+      final afterEpisodes = latestEpisodesIndex + 1;
+      insert(afterEpisodes, secondaryEpisodeRails);
+      if (latestManga.isNotEmpty && !mangaHasOwnTab) {
+        insert(afterEpisodes, [
           LatestMangaChaptersSection(
             title: AppLocalizations.of(context)!.latestChapters,
             items: latestManga,
@@ -413,17 +433,62 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ).push<void>(context);
             },
           ),
-        );
+        ]);
       }
-      if (news.isNotEmpty && index == newsAfterIndex) {
-        sections.add(buildNewsSection());
-      }
-      // MyAnimeList's rankings, after the newest episodes.
-      if (index == 0) sections.addAll(_malRankingRails(context));
     }
-    if (entries.isEmpty) sections.addAll(_malRankingRails(context));
+    if (hasNews) {
+      insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [buildNewsSection()]);
+    }
+    // Keep observing all three ranking seeds from Home rather than starting
+    // subscriptions from an individual lazy child.
+    insert(entries.isEmpty ? 0 : 1, _malRankingRails(context));
 
-    return sections;
+    final groups = beforeRail.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final sourceId = provider.packageName;
+    return SliverChildBuilderDelegate(
+      (_, index) {
+        var ordinal = index;
+        for (final MapEntry(:key, :value) in groups) {
+          if (ordinal < key) break;
+          if (ordinal < key + value.length) return value[ordinal - key];
+          ordinal -= value.length;
+        }
+        final (title, forcePortrait) = entries[ordinal];
+        return _buildMediaSection(
+          context,
+          provider,
+          title,
+          data[title]!,
+          forcePortrait: forcePortrait,
+        );
+      },
+      childCount:
+          entries.length +
+          groups.fold(0, (length, group) => length + group.value.length),
+      // The former list delegate automatically reconciled keyed rails when
+      // rankings or catalog sections arrived above them. Retain that state.
+      findChildIndexCallback: (key) {
+        if (key is ValueKey<(String, String)> && key.value.$1 == sourceId) {
+          final ordinal = layout.ordinalByTitle[key.value.$2];
+          if (ordinal == null) return null;
+          var index = ordinal;
+          for (final group in groups) {
+            if (group.key > ordinal) break;
+            index += group.value.length;
+          }
+          return index;
+        }
+        var inserted = 0;
+        for (final group in groups) {
+          for (var i = 0; i < group.value.length; i++) {
+            if (group.value[i].key == key) return group.key + inserted + i;
+          }
+          inserted += group.value.length;
+        }
+        return null;
+      },
+    );
   }
 
   Widget _buildMediaSection(
@@ -461,14 +526,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final load = ref.watch(malRankingLoaderProvider);
     final rails = <Widget>[];
     for (final (ranking, english, arabic) in _rankingRails) {
-      final page = ref.watch(homeMalRankingPageProvider(ranking)).value;
-      if (page == null || (page.items.isEmpty && !page.hasMore)) continue;
-      final items = page.items;
+      final seed = ref.watch(homeMalRankingSeedProvider(ranking));
+      if (seed == null) continue;
+      final (:page, :items) = seed;
       rails.add(
         MediaHorizontalList(
           key: ValueKey<String>('home-mal-${ranking.name}'),
           title: appText(context, english: english, arabic: arabic),
-          mediaList: items.take(malRankingPageSize).toList(growable: false),
+          mediaList: items,
           // Keep ranking data ready, but leave encoded poster warming to the
           // mounted rail's post-frame path, behind the visible cards.
           warmProviderPosters: true,
@@ -511,29 +576,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (activeProvider == null) {
       return _buildNoProviderState(context, l10n, isWidescreen: isWidescreen);
     }
-    final secondarySources = ref
-        .watch(extensionManagerProvider)
-        .where(
-          (source) =>
-              source.packageName != activeProvider.packageName &&
-              source.supportedTypes.contains(ProviderType.anime),
-        );
-    final secondaryEpisodeRails = <Widget>[
-      for (final source in secondarySources)
-        if (ref
-            .watch(latestEpisodesSettingsProvider)
-            .contains(source.packageName))
-          if (ref.watch(secondaryLatestEpisodesProvider(source)).value
-              case final entry? when entry.value.isNotEmpty)
-            _buildMediaSection(
-              context,
-              source,
-              entry.key,
-              entry.value,
-              title: 'أحدث الحلقات (${source.name})',
-              forcePortrait: isLatestAddedSectionTitle(entry.key),
-            ),
-    ];
+    final secondaryEnabled = ref.watch(latestEpisodesSettingsProvider);
+    final secondarySources = secondaryEnabled.isEmpty
+        ? const <AnimeWitcherProvider>[]
+        : ref.watch(extensionManagerProvider);
+    final activeId = activeProvider.packageName;
+    final showSecondaryRails = state is HomeSuccess;
+    final secondaryEpisodeRails = <Widget>[];
+    for (final source in secondarySources) {
+      final id = source.packageName;
+      if (id == activeId ||
+          !secondaryEnabled.contains(id) ||
+          !source.supportedTypes.contains(ProviderType.anime)) {
+        continue;
+      }
+      final provider = secondaryLatestEpisodesProvider(source);
+      if (!showSecondaryRails) {
+        // Keep the existing request warm, but do not rebuild an unrelated
+        // loading or error surface when a hidden rail becomes ready.
+        ref.listen(provider, (_, _) {});
+        continue;
+      }
+      final entry = ref.watch(provider).value;
+      if (entry == null || entry.value.isEmpty) continue;
+      secondaryEpisodeRails.add(
+        _buildMediaSection(
+          context,
+          source,
+          entry.key,
+          entry.value,
+          title: 'أحدث الحلقات (${source.name})',
+          forcePortrait: isLatestAddedSectionTitle(entry.key),
+        ),
+      );
+    }
 
     return switch (state) {
       HomeLoading() => _withGradientEdgeHint(
@@ -622,16 +698,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ),
 
             SliverList(
-              delegate: SliverChildListDelegate(
-                _buildProviderSectionsWithNews(
-                  context,
-                  data,
-                  showNewsOnHome ? homeNews : const <NewsItem>[],
-                  latestManga,
-                  activeProvider,
-                  secondaryEpisodeRails,
-                  layout,
-                ),
+              delegate: _buildProviderSectionsWithNews(
+                context,
+                data,
+                latestManga,
+                activeProvider,
+                secondaryEpisodeRails,
+                layout,
+                hasNews: showNewsOnHome && homeNews.isNotEmpty,
               ),
             ),
 

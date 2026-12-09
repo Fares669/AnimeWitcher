@@ -77,6 +77,16 @@ class _FakeProvider extends AnimeWitcherProvider {
   }
 }
 
+class _ChangingSource extends StreamResult {
+  _ChangingSource()
+    : super(url: '/synthetic', source: 'Server A', quality: '1080p');
+
+  int reads = 0;
+
+  @override
+  String get source => ++reads <= 2 ? 'Server A' : 'different source';
+}
+
 void main() {
   const saved = DownloadUrlRefreshDescriptor(
     trackingUrl: 'episode',
@@ -213,6 +223,49 @@ void main() {
     );
     expect(await store.get(descriptor.trackingUrl), isNull);
     expect(backend.values, isEmpty);
+  });
+
+  test('refresh ranking keeps first equal-quality playable source', () async {
+    final provider = _FakeProvider(sources: const [
+      StreamResult(url: '/wrong-source', source: 'Server B', quality: '1080p'),
+      StreamResult(url: '/wrong-quality', source: 'Server A', quality: '720p'),
+      StreamResult(url: '/unresolved', source: 'Server A', requiresResolution: true),
+      StreamResult(url: '/first', source: '  SERVER a  ', quality: ' 1080P '),
+      StreamResult(url: '/next', source: 'server a', quality: '1080p'),
+    ]);
+    final refresher = DownloadUrlRefresher(providerForId: (_) => provider);
+    final result = await refresher.refresh(saved, currentUrl: '/expired');
+    expect(result?.url, '/first');
+    expect(result?.source, '  SERVER a  ');
+    expect(provider.lastResolvedUrl, isNull);
+  });
+
+  test('immutable direct renewal keeps URL and copied request headers', () async {
+    const headers = {'Referer': 'https://provider.test/catalog'};
+    final provider = _FakeProvider(sources: const [
+      StreamResult(url: '  direct  ', source: ' Server A ', quality: '1080p',
+          headers: headers),
+    ]);
+    final refresh = DownloadUrlRefresher(providerForId: (_) => provider);
+    final direct = await refresh.refresh(saved, currentUrl: 'expired');
+    expect(direct?.url, 'direct');
+    expect(direct?.source, ' Server A ');
+    expect(direct?.headers, headers);
+    direct!.headers['Referer'] = 'edited';
+    expect(headers['Referer'], 'https://provider.test/catalog');
+    expect(provider.lastSourcesUrl, 'episode');
+    expect(provider.lastResolvedUrl, isNull);
+    expect(provider.prepared, isTrue);
+  });
+
+  test('a custom source that changes after the first rank is reranked',
+      () async {
+    final changing = _ChangingSource();
+    final provider = _FakeProvider(sources: [changing]);
+    final refresh = DownloadUrlRefresher(providerForId: (_) => provider);
+    expect(await refresh.refresh(saved, currentUrl: 'expired'), isNull);
+    expect(changing.reads, 3);
+    expect(provider.lastResolvedUrl, isNull);
   });
 
   test('refreshUrl directly mints a fresh signed CDN URL', () async {

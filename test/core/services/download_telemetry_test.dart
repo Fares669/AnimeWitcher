@@ -85,6 +85,31 @@ void main() {
       expect(reading.speedBytesPerSecond, 600000);
     });
 
+    test('one fallback sample passes through only after finite-positive filtering', () {
+      final estimator = DownloadTelemetryEstimator(maxSamples: 1);
+      final start = DateTime.utc(2026, 12, 1);
+      final single = estimator.observe(
+        taskId: 'native',
+        fallbackSpeedBytesPerSecond: 121.5,
+        now: start,
+      );
+      expect(single.speedBytesPerSecond, 121.5);
+      for (final (offset, speed) in [
+        (1, double.nan),
+        (2, double.infinity),
+        (3, -1.0),
+      ]) {
+        final reading = estimator.observe(
+          taskId: 'native',
+          fallbackSpeedBytesPerSecond: speed,
+          now: start.add(Duration(milliseconds: offset)),
+        );
+        expect(reading.speedBytesPerSecond, 121.5);
+      }
+      estimator.resetSpeed('native');
+      expect(estimator.current('native', now: start).speedBytesPerSecond, 0);
+    });
+
     test('fresh native speed survives sparse byte callbacks', () {
       final estimator = DownloadTelemetryEstimator();
       final start = DateTime(2026, 1, 1, 12);

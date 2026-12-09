@@ -4,7 +4,8 @@ import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show SynchronousFuture;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:octo_image/octo_image.dart';
@@ -37,6 +38,7 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
     this.memCacheWidth,
     this.coverDecodeSize,
     this.queueStaticPosterDecode = false,
+    this.quietNativeDisk = false,
     this.filterQuality = FilterQuality.medium,
     this.fadeInDuration = const Duration(milliseconds: 120),
   });
@@ -79,8 +81,13 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
   /// [memCacheWidth] remains an upper bound if supplied.
   final Size? coverDecodeSize;
 
-  /// Opt-in for standard-quality desktop cards, not heroes or the player.
+  /// Opt-in for catalog cards that use a bounded native decode budget, not
+  /// heroes or the player.
   final bool queueStaticPosterDecode;
+
+  /// Uses the native disk-file loader for a static placeholder. Windows and
+  /// web retain their existing path; this does not queue the first frame.
+  final bool quietNativeDisk;
   final FilterQuality filterQuality;
   final Duration fadeInDuration;
 
@@ -194,8 +201,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   @override
   void initState() {
     super.initState();
-    artworkFallbackEnabled.addListener(_onSwitchChanged);
-    malArtworkUnreachable.addListener(_onSwitchChanged);
+    if (!widget.manga) _listenToAnimeArtworkSwitches(true);
     _adoptCachedFallback();
     _resolveWhenNothingToShow();
   }
@@ -203,9 +209,19 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   @override
   void dispose() {
     _retryTimer?.cancel();
-    artworkFallbackEnabled.removeListener(_onSwitchChanged);
-    malArtworkUnreachable.removeListener(_onSwitchChanged);
+    if (!widget.manga) _listenToAnimeArtworkSwitches(false);
     super.dispose();
+  }
+
+  // Manga lookup has its own policy; _onSwitchChanged never acts on manga.
+  void _listenToAnimeArtworkSwitches(bool listen) {
+    if (listen) {
+      artworkFallbackEnabled.addListener(_onSwitchChanged);
+      malArtworkUnreachable.addListener(_onSwitchChanged);
+    } else {
+      artworkFallbackEnabled.removeListener(_onSwitchChanged);
+      malArtworkUnreachable.removeListener(_onSwitchChanged);
+    }
   }
 
   /// Turning the lookup on is how someone reacts to posters that are already
@@ -247,9 +263,13 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   @override
   void didUpdateWidget(FallbackPosterImage old) {
     super.didUpdateWidget(old);
+    if (old.manga != widget.manga) _listenToAnimeArtworkSwitches(!widget.manga);
+    final followsTitle = widget.manga
+        ? (widget.malId ?? 0) <= 0
+        : !widget.preferBanner;
     if (old.imageUrl != widget.imageUrl ||
         old.malId != widget.malId ||
-        old.title != widget.title ||
+        (followsTitle && old.title != widget.title) ||
         old.manga != widget.manga ||
         old.preferBanner != widget.preferBanner) {
       _artworkGeneration++;
@@ -296,12 +316,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!mounted || _failedUrl != url) return;
-    unawaited(
-      CachedNetworkImage.evictFromCache(
-        url,
-        cacheManager: posterCacheManager,
-      ).catchError((Object _) => false),
-    );
+    unawaited(evictPosterForRetry(url).catchError((Object _) => false));
     setState(() {
       _failedUrl = null;
       _retry++;
@@ -327,32 +342,28 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
 
     String? cached;
     if (widget.manga) {
-      if (!service.hasResolvedManga(malId, title)) return;
-      _lookedUp = true;
+      // The record is non-null even for a cached miss, so this single
+      // lookup distinguishes unresolved manga without rebuilding its key.
       final art = service.cachedManga(malId, title);
-      cached = widget.preferBanner ? art?.banner : art?.cover;
+      if (art == null) return;
+      _lookedUp = true;
+      cached = widget.preferBanner ? art.banner : art.cover;
       if (cached == null || cached.isEmpty) return;
       _fallbackUrl = cached;
       return;
     }
-    if (widget.preferBanner) {
-      if (malId != null && malId > 0 && service.hasResolvedBanner(malId)) {
-        cached = service.cachedBanner(malId);
-        _lookedUp = true;
-      }
-      if (cached == null || cached.isEmpty) return;
-      _fallbackUrl = cached;
-      return;
+    if (malId != null && malId > 0) {
+      cached = service.cachedAnimeResolution(
+        malId,
+        preferBanner: widget.preferBanner,
+      );
     }
-    if (malId != null && malId > 0 && service.hasResolved(malId)) {
-      cached = service.cached(malId);
-      _lookedUp = true;
-    } else if (title.isNotEmpty && service.hasResolvedTitle(title)) {
-      cached = service.cachedForTitle(title);
-      _lookedUp = true;
+    if (cached == null && !widget.preferBanner && title.isNotEmpty) {
+      cached = service.cachedTitleResolution(title);
     }
-    if (cached == null || cached.isEmpty) return;
-    _fallbackUrl = cached;
+    if (cached == null) return;
+    _lookedUp = true;
+    if (cached.isNotEmpty) _fallbackUrl = cached;
   }
 
   /// Starts the lookup without waiting for a load to fail, when there is
@@ -360,7 +371,9 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
   /// known to be unreachable. Waiting for that request to time out is the
   /// difference between a poster appearing at once and appearing late.
   void _resolveWhenNothingToShow() {
-    if (!_lookupAllowed || _fallbackUrl != null) return;
+    // A cached miss is already an answer. Don't schedule a no-op callback
+    // on every blank card in a cached row.
+    if (_lookedUp || !_lookupAllowed || _fallbackUrl != null) return;
     final url = widget.imageUrl.trim();
     final doomed =
         url.isEmpty || (malArtworkUnreachable.value && isMalArtworkUrl(url));
@@ -420,10 +433,57 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     });
   }
 
+  ImageProvider<Object>? _displayProvider;
+  bool _displayQueued = false;
+
+  ImageProvider<Object> _displayProviderFor(
+    String url,
+    Size? cover, {
+    required bool quietDisk,
+  }) {
+    final limit = widget.memCacheWidth;
+    final queued = widget.queueStaticPosterDecode;
+    final progress = !quietDisk && cover == null && limit == null;
+    final width = cover?.width.ceil();
+    final height = cover?.height.ceil();
+    final previous = _displayProvider;
+    final oldCover = previous is _DisplayCoverPoster ? previous : null;
+    final oldSource = oldCover?.source ?? previous;
+    if (oldSource is CachedNetworkImageProvider &&
+        oldSource.url == url &&
+        _displayQueued == queued &&
+        (queued || quietDisk
+            ? oldSource is QueuedPosterImageProvider &&
+                  oldSource.reportProgress == progress
+            : oldSource is! QueuedPosterImageProvider) &&
+        (cover == null
+            ? oldCover == null
+            : oldCover?.width == width &&
+                  oldCover?.height == height &&
+                  oldCover?.maxWidth == limit)) {
+      return previous!;
+    }
+
+    final source = queued
+        ? QueuedPosterImageProvider(url, reportProgress: progress)
+        : quietDisk
+        ? QueuedPosterImageProvider.quietPosterDisk(url)
+        : CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
+    final ImageProvider<Object> next = cover == null
+        ? source
+        : _DisplayCoverPoster(source, width!, height!, limit);
+    _displayProvider = next;
+    _displayQueued = queued;
+    return next;
+  }
+
   @override
   Widget build(BuildContext context) {
     final url = _fallbackUrl ?? widget.imageUrl;
-    if (url.trim().isEmpty) return widget.errorWidget(context);
+    if (url.trim().isEmpty) {
+      _displayProvider = null;
+      return widget.errorWidget(context);
+    }
     // A host known to be blocked here is not asked at all: the request would
     // hang for twenty seconds holding one of the few download slots, and
     // every other poster would queue behind it. The lookup started in
@@ -431,6 +491,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     if (_fallbackUrl == null &&
         malArtworkUnreachable.value &&
         isMalArtworkUrl(url)) {
+      _displayProvider = null;
       return _lookedUp && _lookupFinished
           ? widget.errorWidget(context)
           : widget.placeholder(context);
@@ -447,9 +508,13 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
             if (_isCurrentImage(generation, url)) _resolveFallback();
           });
         }
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_isCurrentImage(generation, url)) _scheduleRetry(url);
-        });
+        // The retry already has this failed URL. A synchronous paint
+        // rebuild cannot run its timer before this frame's callbacks.
+        if (_failedUrl != url || !(_retryTimer?.isActive ?? false)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_isCurrentImage(generation, url)) _scheduleRetry(url);
+          });
+        }
       }
       return widget.errorWidget(context);
     }
@@ -457,23 +522,20 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final key = _keyForImage(url);
     final Widget image;
     final coverDecodeSize = widget.coverDecodeSize;
-    if (widget.queueStaticPosterDecode || coverDecodeSize != null) {
+    final quietDisk =
+        widget.quietNativeDisk &&
+        !widget.queueStaticPosterDecode &&
+        !kIsWeb &&
+        defaultTargetPlatform != TargetPlatform.windows;
+    if (widget.queueStaticPosterDecode ||
+        quietDisk ||
+        coverDecodeSize != null) {
       // CachedNetworkImage itself renders through OctoImage. Keep its visual
       // options and original cache provider semantics, adding only the codec
       // adapter at the public provider boundary.
-      final source = widget.queueStaticPosterDecode
-          ? QueuedPosterImageProvider(url)
-          : CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
       image = OctoImage(
         key: key,
-        image: coverDecodeSize == null
-            ? source
-            : _DisplayCoverPoster(
-                source,
-                coverDecodeSize.width.ceil(),
-                coverDecodeSize.height.ceil(),
-                widget.memCacheWidth,
-              ),
+        image: _displayProviderFor(url, coverDecodeSize, quietDisk: quietDisk),
         fit: widget.fit,
         alignment: widget.alignment,
         width: widget.width,
@@ -487,6 +549,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
         gaplessPlayback: true,
       );
     } else {
+      _displayProvider = null;
       image = CachedNetworkImage(
         key: key,
         imageUrl: url,

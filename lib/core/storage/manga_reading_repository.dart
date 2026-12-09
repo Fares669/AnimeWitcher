@@ -97,10 +97,12 @@ class MangaReadingRepository {
   final MangaCloudReadSync? _syncReadStates;
   final void Function()? _onChanged;
 
-  // Chapter lists and the reader repeatedly look up the same title.
-  // Keep only its key prefix, never stored progress or a map of title IDs.
+  // Only remember one normalized storage key. Saving another page of the
+  // same chapter still reads and writes fresh storage as before.
   String? _lastMangaId;
   String _lastKeyPrefix = '';
+  String? _lastChapterId;
+  String _lastChapterKey = '';
 
   String _hash(String value) =>
       md5.convert(utf8.encode(value.trim())).toString();
@@ -109,13 +111,33 @@ class MangaReadingRepository {
     if (_lastMangaId != mangaId) {
       _lastKeyPrefix = 'manga_progress:${_hash(mangaId)}:';
       _lastMangaId = mangaId;
+      _lastChapterId = null;
     }
-    return '$_lastKeyPrefix${_hash(chapterId)}';
+    if (chapterId == _lastChapterId) return _lastChapterKey;
+    final key = '$_lastKeyPrefix${_hash(chapterId)}';
+    _lastChapterId = chapterId;
+    return _lastChapterKey = key;
   }
 
-  MangaReadingProgress? _local(String mangaId, String chapterId) {
+  // Chapter rows revisit a short viewport. Keep only a few successfully
+  // decoded local values, never the storage keys or an account decision.
+  static const _recentLocalLimit = 24;
+  static const _recentLocalMaxRawLength = 2048;
+  final _recentLocal = <String, MangaReadingProgress>{};
+
+  MangaReadingProgress? _local(
+    String mangaId,
+    String chapterId, {
+    bool reuseDecoded = false,
+  }) {
     final raw = _storage.getString(_key(mangaId, chapterId));
-    if (raw == null || raw.trim().isEmpty) return null;
+    if (raw == null) return null;
+    final cacheable = reuseDecoded && raw.length <= _recentLocalMaxRawLength;
+    if (cacheable) {
+      final cached = _recentLocal[raw];
+      if (cached != null) return cached;
+    }
+    if (raw.trim().isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
@@ -123,14 +145,73 @@ class MangaReadingRepository {
         Map<String, Object?>.from(decoded),
       );
       if (progress.mangaId.isEmpty || progress.chapterId.isEmpty) return null;
+      if (cacheable) {
+        if (_recentLocal.length >= _recentLocalLimit) {
+          _recentLocal.remove(_recentLocal.keys.first);
+        }
+        _recentLocal[raw] = progress;
+      }
       return progress;
     } catch (_) {
       return null;
     }
   }
 
+  /// Use the merged read flag without loading local progress when cloud
+  /// membership already confirms completion.
+  bool isChapterRead(String mangaId, String chapterId) =>
+      (_isCloudRead?.call(mangaId, chapterId) ?? false) ||
+      _localReadFlag(mangaId, chapterId);
+
+  bool _localReadFlag(String mangaId, String chapterId) {
+    final raw = _storage.getString(_key(mangaId, chapterId));
+    if (raw == null || raw.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['isRead'] != true) return false;
+
+      // Range badges and the unread filter do not need a page position,
+      // timestamp or bookmark. For our own stored shape, validate the ID
+      // fields without copying the map or constructing a progress record.
+      final storedMangaId = decoded['mangaId'];
+      final storedChapterId = decoded['chapterId'];
+      if (storedMangaId is String &&
+          storedChapterId is String &&
+          decoded['pageIndex'] is int &&
+          decoded['pageCount'] is int &&
+          decoded['updatedAt'] is int) {
+        return storedMangaId.trim().isNotEmpty &&
+            storedChapterId.trim().isNotEmpty;
+      }
+
+      // Legacy values still use the full decoder's coercion and validation.
+      final progress = MangaReadingProgress.fromJson(
+        Map<String, Object?>.from(decoded),
+      );
+      return progress.mangaId.isNotEmpty && progress.chapterId.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The Details button only needs to know whether a chapter is done or
+  /// part-read. A current cloud completion needs no local lookup or merge.
+  ({bool isRead, bool partRead}) resumeState(String mangaId, String chapterId) {
+    if (_isCloudRead?.call(mangaId, chapterId) ?? false) {
+      return const (isRead: true, partRead: false);
+    }
+    final local = _local(mangaId, chapterId, reuseDecoded: true);
+    if (local == null) return const (isRead: false, partRead: false);
+    if (local.isRead) return const (isRead: true, partRead: false);
+    final pagesRead = local.pagesRead;
+    return (
+      isRead: false,
+      partRead: pagesRead > 0 && pagesRead < local.pageCount,
+    );
+  }
+
   MangaReadingProgress? get(String mangaId, String chapterId) {
-    final local = _local(mangaId, chapterId);
+    final local = _local(mangaId, chapterId, reuseDecoded: true);
     final cloudRead = _isCloudRead?.call(mangaId, chapterId) ?? false;
     if (!cloudRead) return local;
 

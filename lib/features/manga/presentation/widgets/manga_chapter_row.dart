@@ -27,14 +27,14 @@ class MangaChapterRow extends StatelessWidget {
 
   String? get progressLabel {
     final state = progress;
-    if (state == null || state.pageCount <= 0 || state.pagesRead <= 0) {
-      return null;
-    }
-    // A finished chapter is told by its dimmed colour alone; the count
-    // is only news while there is still something left to read.
-    if (state.isRead || state.pagesRead >= state.pageCount) return null;
-    return '${state.pagesRead}/${state.pageCount}';
+    if (state == null || state.isRead || state.pageCount <= 0) return null;
+    return _progressLabel(state.pagesRead, state.pageCount);
   }
+
+  // Reaching the last page hides the fraction even before this chapter is
+  // marked read. The unmarked row still keeps its full progress indicator.
+  static String? _progressLabel(int pages, int pageCount) =>
+      pages > 0 && pages < pageCount ? '$pages/$pageCount' : null;
 
   @override
   Widget build(BuildContext context) {
@@ -48,11 +48,11 @@ class MangaChapterRow extends StatelessWidget {
       alpha: isRead ? 0.45 : 0.72,
     );
     final state = progress;
-    final partRead =
-        state != null &&
-        !state.isRead &&
-        state.pageCount > 0 &&
-        state.pagesRead > 0;
+    final pageCount = state?.pageCount ?? 0;
+    final pagesRead = state == null || isRead || pageCount <= 0
+        ? 0
+        : state.pagesRead;
+    final label = _progressLabel(pagesRead, pageCount);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -86,9 +86,9 @@ class MangaChapterRow extends StatelessWidget {
                               text: chapter.displayName,
                               style: TextStyle(color: foreground),
                             ),
-                            if (progressLabel != null)
+                            if (label != null)
                               TextSpan(
-                                text: ' • $progressLabel',
+                                text: ' • $label',
                                 style: TextStyle(color: secondary),
                               ),
                           ],
@@ -110,7 +110,7 @@ class MangaChapterRow extends StatelessWidget {
                           ),
                         ),
                       ],
-                      if (partRead) ...<Widget>[
+                      if (pagesRead > 0) ...<Widget>[
                         const SizedBox(height: 6),
                         SizedBox(
                           width: 140,
@@ -120,7 +120,7 @@ class MangaChapterRow extends StatelessWidget {
                               key: const ValueKey<String>(
                                 'manga-chapter-current-progress',
                               ),
-                              value: state.pagesRead / state.pageCount,
+                              value: pagesRead / pageCount,
                               minHeight: 3,
                               color: accent,
                               backgroundColor: colors.onSurface.withValues(

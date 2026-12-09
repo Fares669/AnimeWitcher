@@ -204,6 +204,7 @@ class _ActorPagingSource extends _Source {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) {
     final response = Completer<ProviderCharacterPage>();
     actorPages[(query, page)] = response;
@@ -915,6 +916,108 @@ void main() {
       final state = container.read(searchPagedResultsProvider);
       expect(state.characters, [newFirst, last]);
       expect(state.hasMore, isFalse);
+    },
+  );
+
+  testWidgets(
+    'the real phone preview keeps result rows through a committed page append',
+    (tester) async {
+      final source = _Source();
+      final harness = await _mount(tester, source);
+      final field = find.byType(TextField);
+      await tester.enterText(field, _typedLink);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await pumpUntil(
+        tester,
+        () =>
+            harness.container
+                .read(searchPagedResultsProvider)
+                .results
+                .firstOrNull
+                ?.results
+                .length ==
+            30,
+        'committed first page',
+      );
+      const query = 'اقتراح جديد';
+      await tester.enterText(field, query);
+      await tester.pump(const Duration(milliseconds: 351));
+      expect(source.suggestionCalls, [query]);
+      final suggestions = [
+        for (var index = 0; index < 10; index++) _work('preview-$index'),
+      ];
+      source.suggestions.complete(suggestions);
+      Finder row(int index) =>
+          find.byKey(ValueKey('phone-suggestion-${suggestions[index].url}'));
+      await pumpUntil(
+        tester,
+        () => row(5).evaluate().isNotEmpty,
+        'six visible phone suggestions',
+      );
+      final snapshot = harness.container.read(
+        searchSuggestionControllerProvider,
+      );
+      List<Widget> currentRows() => [
+        for (var index = 0; index < 6; index++) tester.widget(row(index)),
+      ];
+      int changedRows(List<Widget> previous, List<Widget> next) => [
+        for (var index = 0; index < previous.length; index++)
+          if (!identical(previous[index], next[index])) index,
+      ].length;
+      expect(row(6), findsNothing);
+      final before = currentRows();
+
+      final append = harness.container
+          .read(searchPagedResultsProvider.notifier)
+          .loadMore();
+      await tester.pump();
+      expect(
+        harness.container.read(searchPagedResultsProvider).isLoadingMore,
+        isTrue,
+      );
+      final inFlight = currentRows();
+      source.secondPage.complete(
+        ProviderMediaPage(
+          items: [source.nextWork],
+          nextOffset: 31,
+          hasMore: false,
+        ),
+      );
+      await append;
+      await tester.pump();
+      final complete = currentRows();
+      final replacedAtStart = changedRows(before, inFlight);
+      final replacedOnCompletion = changedRows(inFlight, complete);
+      debugPrint(
+        'NAV0719 real_append_row_replacements=$replacedAtStart+$replacedOnCompletion '
+        'committed_requests=${source.committedCalls.length}',
+      );
+      expect(
+        harness.container.read(searchSuggestionControllerProvider),
+        same(snapshot),
+      );
+      expect(source.committedCalls, [(_link, 0), (_link, 30)]);
+      expect(
+        harness.container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .last,
+        same(source.nextWork),
+      );
+      expect(row(6), findsNothing);
+      await tester.tap(row(2));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(
+        harness.opened.map((entry) => entry.item.url),
+        contains(suggestions[2].url),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(replacedAtStart + replacedOnCompletion, 0);
     },
   );
 

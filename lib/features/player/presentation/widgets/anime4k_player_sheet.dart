@@ -1,25 +1,26 @@
 import 'package:flutter/material.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
+
+import '../../data/adaptive_line_source.dart';
 import '../../data/anime4k.dart';
+import '../upscaling_labels.dart';
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
-/// Picks the Anime4K mode, and nothing else.
-///
-/// Everything about setting the feature up — the shader folder, the network
-/// size, the before-and-after — lives in settings. Mid-episode the only
-/// question worth a panel is which mode is running, so this is a list of
-/// modes and a line saying what the chosen one is for.
+/// Original in-player Anime4K mode list, plus independent line strength.
+/// Shader folders, network sizes and the comparison still live in settings.
 class Anime4kPlayerSheet {
   const Anime4kPlayerSheet._();
 
-  static void show({
+  static Future<void> show({
     required BuildContext context,
     required Anime4kMode currentMode,
     required ValueChanged<Anime4kMode> onModeSelected,
-  }) {
-    showPlayerDialog<void>(
+    AdaptiveLines? lineStrength,
+    ValueChanged<AdaptiveLines>? onLineStrengthSelected,
+  }) async {
+    await showPlayerDialog<void>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
@@ -88,6 +89,36 @@ class Anime4kPlayerSheet {
                                   Navigator.pop<void>(ctx);
                                 },
                               ),
+                            if (lineStrength != null &&
+                                onLineStrengthSelected != null) ...[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  18,
+                                  12,
+                                  18,
+                                  4,
+                                ),
+                                child: Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Text(
+                                    adaptiveLineTitle(context),
+                                    style: const TextStyle(
+                                      color: HotstarPlayerStyle.secondaryText,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              for (final level in AdaptiveLines.values)
+                                _ModeRow(
+                                  label: level.label(context),
+                                  selected: level == lineStrength,
+                                  onTap: () {
+                                    onLineStrengthSelected(level);
+                                    Navigator.pop<void>(ctx);
+                                  },
+                                ),
+                            ],
                           ],
                         ),
                       ),
@@ -117,6 +148,7 @@ class _ModeRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final font = Theme.of(context).textTheme.labelLarge;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: Material(
@@ -142,6 +174,8 @@ class _ModeRow extends StatelessWidget {
               label,
               style: TextStyle(
                 color: HotstarPlayerStyle.primaryText,
+                fontFamily: font?.fontFamily,
+                fontFamilyFallback: font?.fontFamilyFallback,
                 fontSize: 14,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
               ),

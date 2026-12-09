@@ -7,6 +7,7 @@ import '../../../core/account/animewitcher_account_config.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/account_profile_avatar.dart';
+import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/layout_constants.dart';
@@ -427,10 +428,13 @@ class _AnimeWitcherAccountScreenState
               // hundred pixels tall, and every paint rescales it.
               ArtworkDecode(
                 paintedWidth: MediaQuery.sizeOf(context).width,
-                builder: (context, decodeWidth) => Image.network(
-                  coverUrl,
+                builder: (context, decodeWidth) => Image(
+                  image: ResizeImage.resizeIfNeeded(
+                    decodeWidth,
+                    null,
+                    accountProfileCover(profile.uid, coverUrl),
+                  ),
                   fit: BoxFit.cover,
-                  cacheWidth: decodeWidth,
                   errorBuilder: (_, _, _) => DecoratedBox(
                     decoration: BoxDecoration(color: colors.primaryContainer),
                   ),

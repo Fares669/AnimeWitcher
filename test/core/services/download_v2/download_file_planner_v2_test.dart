@@ -127,6 +127,32 @@ void main() {
     },
   );
 
+  test('planned logical episode leaf preserves UTF-8 rune boundaries', () async {
+    await _useTestDownloads();
+    final title = MultimediaItem(title: 'Example', url: '/anime', posterUrl: '');
+    const id = DownloadLogicalId('dl_123456789012abcdefghijklmnopqrst');
+    const suffix = '-123456789012.mp4';
+    final fixtures = <(String, String)>[
+      ('${'面' * 78}😀', '面' * 75),
+      ('${'ب' * 111}A😀tail', '${'ب' * 111}A😀'),
+      ('${'A' * 225}😀tail', 'A' * 225),
+      ('literal�text', 'literal�text'),
+      (
+        'broken${String.fromCharCode(0xd800)}text',
+        'broken${String.fromCharCode(0xd800)}text',
+      ),
+    ];
+    for (final (source, expected) in fixtures) {
+      final destination = await downloadDestinationPathV2(
+        title,
+        filename: '$source.mp4',
+        logicalId: id,
+      );
+      expect(p.basename(destination), '$expected$suffix',
+        reason: 'original scalar and surrogate handling: ${source.codeUnits}');
+    }
+  });
+
   test('planned bounded episode base keeps visible uncommon quality and matches identity', () async {
     await _useTestDownloads();
     final title = List<String>.filled(100, '🧙').join();
@@ -555,6 +581,47 @@ void main() {
     },
   );
 
+  test('relative chapter placement resolves its current sandbox once', () async {
+    if (Platform.isAndroid || Platform.isWindows) return;
+    final sandbox = await Directory.systemTemp.createTemp('aw-relative-manga-');
+    final replacement = await Directory.systemTemp.createTemp('aw-later-manga-');
+    addTearDown(() => sandbox.delete(recursive: true));
+    addTearDown(() => replacement.delete(recursive: true));
+    final previous = PathProviderPlatform.instance;
+    final paths = _RelativePaths(sandbox.path);
+    PathProviderPlatform.instance = paths;
+    addTearDown(() => PathProviderPlatform.instance = previous);
+    final manga = MultimediaItem(title: 'Example', url: '/manga', posterUrl: '');
+    const chapter = MangaChapter(
+      id: 'one',
+      mangaId: 'm1',
+      url: '/chapter',
+      name: 'Chapter 1',
+      number: 1,
+    );
+    final target = p.join('Downloads', 'manga', 'Example', 'الفصل 1');
+    expect(await mangaChapterDestinationDirectoryV2(manga, chapter), target);
+    expect(paths.documentsCalls, 1, reason: 'fresh placement checks five paths');
+
+    final existing = Directory(p.join(sandbox.path, target));
+    await const MangaChapterManifestV2(
+      version: 1,
+      mangaId: 'm1',
+      chapterId: 'one',
+      pageCount: 1,
+      completedIndexes: {},
+      isComplete: false,
+    ).writeTo(existing);
+    expect(await mangaChapterDestinationDirectoryV2(manga, chapter), target);
+    expect(paths.documentsCalls, 2, reason: 'resume checks the same relative path');
+
+    await File(p.join(existing.path, 'user')).writeAsString('keep');
+    paths.documents = replacement.path;
+    expect(await mangaChapterDestinationDirectoryV2(manga, chapter), target);
+    expect(paths.documentsCalls, 3, reason: 'never reuse across invocations');
+    expect(await File(p.join(existing.path, 'user')).readAsString(), 'keep');
+  });
+
   test('existing chapter manifest keeps its legacy destination', () async {
     final temp = await Directory.systemTemp.createTemp('aw-chapter-legacy-');
     addTearDown(() => temp.delete(recursive: true));
@@ -597,6 +664,21 @@ final class _TestPaths extends PathProviderPlatform {
 
   @override
   Future<String?> getApplicationDocumentsPath() async => path;
+}
+
+final class _RelativePaths extends PathProviderPlatform {
+  _RelativePaths(this.documents);
+  String documents;
+  int documentsCalls = 0;
+
+  @override
+  Future<String?> getDownloadsPath() async => 'Downloads';
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async {
+    documentsCalls++;
+    return documents;
+  }
 }
 
 Future<Directory> _useTestDownloads() async {

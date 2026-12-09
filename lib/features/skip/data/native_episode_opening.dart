@@ -33,11 +33,26 @@ List<SkipSegment> withNativeEpisodeOpening({
       continue;
     }
 
-    final fileMatch = chapterBoundaries.any(
-      (first) =>
-          near(start, first) &&
-          chapterBoundaries.any((next) => next > first && near(end, next)),
-    );
+    double? earliestStart;
+    double? latestEnd;
+    var fileMatch = false;
+    // A witness is any matching end after a matching start. Keep only the
+    // earliest and latest candidates, even when chapter order is arbitrary.
+    for (final boundary in chapterBoundaries) {
+      if (near(start, boundary) &&
+          (earliestStart == null || boundary < earliestStart)) {
+        earliestStart = boundary;
+      }
+      if (near(end, boundary) && (latestEnd == null || boundary > latestEnd)) {
+        latestEnd = boundary;
+      }
+      if (earliestStart != null &&
+          latestEnd != null &&
+          latestEnd > earliestStart) {
+        fileMatch = true;
+        break;
+      }
+    }
     bool agrees(SkipSegment s) =>
         near(start, s.startTime) && near(end, s.endTime);
     // A conflicting opening or a recap/ending inside this range can mean a

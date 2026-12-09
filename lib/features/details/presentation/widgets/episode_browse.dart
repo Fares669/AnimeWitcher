@@ -7,15 +7,12 @@ import 'package:flutter/material.dart';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 
+import 'episode_ranges.dart';
+
+export 'episode_ranges.dart';
+
 /// Which episodes the list shows.
 enum EpisodeListFilter { all, unwatched, downloaded }
-
-/// The episodes in a block: a hundred to a block, the size the streaming
-/// apps' blocks come to.
-const int episodeRangeSize = 100;
-
-/// A series only gets blocks once it runs past one of them.
-bool episodeRangesApply(int count) => count > episodeRangeSize;
 
 /// The block the list is showing, by its place among [episodeRanges]; null
 /// for every episode. Reset when a details page opens.
@@ -29,28 +26,6 @@ final ValueNotifier<EpisodeListFilter> episodeListFilter =
 void resetEpisodeBrowse() {
   episodeRangeIndex.value = null;
   episodeListFilter.value = EpisodeListFilter.all;
-}
-
-/// [episodes] in blocks of [episodeRangeSize], first episode first,
-/// whichever way the list itself is sorted.
-List<List<Episode>> episodeRanges(List<Episode> episodes) {
-  final ascending = List<Episode>.of(episodes)
-    ..sort((a, b) => a.episode.compareTo(b.episode));
-  return <List<Episode>>[
-    for (var start = 0; start < ascending.length; start += episodeRangeSize)
-      ascending.sublist(
-        start,
-        (start + episodeRangeSize).clamp(0, ascending.length),
-      ),
-  ];
-}
-
-/// "801–900", the numbers a block runs from and to.
-String episodeRangeLabel(List<Episode> range) {
-  if (range.isEmpty) return '';
-  final first = range.first.episode;
-  final last = range.last.episode;
-  return first == last ? '$first' : '$first–$last';
 }
 
 /// The rows of [ordered] whose URLs appear in [block], in display order.
@@ -71,6 +46,7 @@ List<Episode> browseEpisodes({
   required EpisodeListFilter filter,
   required bool Function(Episode) isWatched,
   required bool Function(Episode) isDownloaded,
+  bool Function(Episode)? matchesSearch,
 }) {
   Iterable<Episode> candidates = ordered;
   if (rangeIndex != null && episodeRangesApply(ordered.length)) {
@@ -79,6 +55,10 @@ List<Episode> browseEpisodes({
       candidates = episodeRowsInRange(ordered, blocks[rangeIndex]);
     }
   }
+  // Narrow the range by text before asking storage about watch/download
+  // state; deep episode searches often leave only one row for that lookup.
+  final search = matchesSearch;
+  if (search != null) candidates = candidates.where(search);
   return <Episode>[
     for (final episode in candidates)
       if (switch (filter) {

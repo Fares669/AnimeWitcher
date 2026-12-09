@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -75,6 +77,33 @@ void main() {
     expect(write.arguments['brightness'], closeTo(0.35, 0.0001));
   });
 
+
+  test('same-level brightness echoes do not republish the release HUD', () async {
+    await startBrightness();
+    handler.handleDragEnd(DragEndDetails());
+    var publications = 0;
+    final watch = container.listen(playerGestureHandlerProvider, (_, _) {
+      publications++;
+    });
+    try {
+      for (var i = 0; i < 20; i++) {
+        handler.syncDeviceBrightness(0.25);
+      }
+      final same = publications;
+      debugPrintSynchronously('PLAYBACK0904_BRIGHTNESS_PUBLICATIONS $same');
+      expect(container.read(playerGestureHandlerProvider).osdValue, 0.25);
+      handler.syncDeviceBrightness(0.43);
+      expect(container.read(playerGestureHandlerProvider).osdValue, 0.43);
+      expect(container.read(playerGestureHandlerProvider).osdLabel, 'Brightness');
+      handler.syncDeviceBrightness(double.nan);
+      expect(publications, same + 1);
+      expect(calls.where((call) => call.method == 'setSystemScreenBrightness'), isEmpty);
+      expect(same, 0);
+    } finally {
+      watch.close();
+    }
+  });
+
   test('zero brightness is minimum, not an app-only auto override', () async {
     await startBrightness();
     drag(300);
@@ -83,6 +112,33 @@ void main() {
     expect(calls.last.arguments['brightness'], 0.0);
     expect(container.read(playerGestureHandlerProvider).osdLabel, 'Brightness');
   });
+
+  test(
+    'dragging against the brightness limit writes the endpoint only once',
+    () async {
+      await startBrightness();
+      drag(-300);
+      await flush();
+      for (var i = 0; i < 20; i++) {
+        drag(-20);
+        await flush();
+      }
+      expect(container.read(playerGestureHandlerProvider).osdValue, 1.0);
+      final endpointWrites = calls
+          .where((call) => call.method == 'setSystemScreenBrightness')
+          .length;
+      debugPrint('METRIC playback_brightness_endpoint_writes=$endpointWrites');
+      expect(endpointWrites, 1);
+
+      drag(30);
+      await flush();
+      expect(calls.last.arguments['brightness'], closeTo(0.9, 0.0001));
+      expect(
+        container.read(playerGestureHandlerProvider).osdValue,
+        closeTo(0.9, 0.0001),
+      );
+    },
+  );
 
   test('rapid changes keep only newest pending device write', () async {
     await startBrightness();
@@ -104,6 +160,52 @@ void main() {
         .toList();
     expect(values.length, 2);
     expect(values.last, closeTo(0.55, 0.0001));
+  });
+
+  test('a seek swipe at the endpoint publishes only real updates', () async {
+    handler.isTv = false;
+    handler.isDesktop = false;
+    handler.getPosition = () => const Duration(seconds: 9);
+    handler.getDuration = () => const Duration(seconds: 10);
+    handler.canSeek = () => true;
+    final seeks = <Duration>[];
+    handler.onSeekTo = (target) async => seeks.add(target);
+    await handler.handleHorizontalDragStart(
+      DragStartDetails(globalPosition: const Offset(150, 100)),
+      false,
+      600,
+      400,
+      0,
+    );
+    final published = <PlayerGestureState>[];
+    final listener = container.listen(
+      playerGestureHandlerProvider,
+      (_, next) => published.add(next),
+    );
+    addTearDown(listener.close);
+    void move(double delta) {
+      handler.handleHorizontalDragUpdate(
+        DragUpdateDetails(
+          globalPosition: const Offset(150, 100),
+          delta: Offset(delta, 0),
+          primaryDelta: delta,
+        ),
+      );
+    }
+
+    move(10);
+    for (var i = 0; i < 60; i++) {
+      move(2);
+    }
+    debugPrint('PLAYBACK0837_GESTURE_PUBLICATIONS ${published.length}');
+    expect(published, hasLength(1));
+    expect(published.single.swipeSeekValue, const Duration(seconds: 10));
+    expect(published.single.swipeSeekForward, isTrue);
+    move(-1);
+    expect(published.last.swipeSeekValue, const Duration(milliseconds: 9800));
+    expect(published.last.swipeSeekForward, isFalse);
+    handler.handleHorizontalDragEnd(DragEndDetails());
+    expect(seeks, [const Duration(milliseconds: 9800)]);
   });
 
   test('permission denial stops drag and explains required grant', () async {
@@ -134,6 +236,115 @@ void main() {
       container.read(playerGestureHandlerProvider).activeDragMode,
       PlayerDragMode.none,
     );
+  });
+
+
+
+  test('device level HUD retains the exact trailing expiry under repeated samples', () {
+    fakeAsync((clock) {
+      final timers = <Duration>[];
+      runZoned(
+        () {
+          for (var i = 0; i < 20; i++) {
+            handler.syncDeviceVolume(0.35 + i / 100);
+            if (i < 19) clock.elapse(const Duration(milliseconds: 10));
+          }
+          clock.elapse(const Duration(milliseconds: 999));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+          clock.elapse(const Duration(milliseconds: 1));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+          final count = timers.length;
+          debugPrintSynchronously('PLAYBACK0895_VOLUME_TIMERS $count');
+
+          handler.syncDeviceVolume(0.6);
+          clock.elapse(const Duration(milliseconds: 700));
+          handler.showToast('toggle captions', Icons.subtitles);
+          clock.elapse(const Duration(milliseconds: 1999));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+          expect(container.read(playerGestureHandlerProvider).osdLabel, 'toggle captions');
+          clock.elapse(const Duration(milliseconds: 1));
+          expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+          handler.syncDeviceVolume(0.6);
+          handler.detachDeviceControls();
+          clock.flushMicrotasks();
+          expect(clock.nonPeriodicTimerCount, 0);
+          expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+          expect(count, 2);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            timers.add(delay);
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+    });
+  });
+
+  test('ordinary device volume HUD samples avoid volume boost capability lookups', () async {
+    var reads = 0;
+    handler.getMaxVolumeLevel = () {
+      reads++;
+      return 2.0;
+    };
+    for (var i = 0; i < 20; i++) {
+      handler.syncDeviceVolume(0.9);
+    }
+    debugPrint('PLAYBACK0894_VOLUME_CAPABILITY_READS $reads');
+    final normalReads = reads;
+    final ordinary = container.read(playerGestureHandlerProvider);
+    expect(ordinary.osdIcon, Icons.volume_up);
+    expect(ordinary.osdValue, 0.9);
+    expect(ordinary.osdLabel, 'Volume 90%');
+
+    reads = 0;
+    handler.onVolumeChange = (_) async => 1.4;
+    await handler.changeVolume(.5);
+    final boosted = container.read(playerGestureHandlerProvider);
+    expect(boosted.osdIcon, Icons.campaign);
+    expect(boosted.osdLabel, 'Volume 140%');
+    expect(boosted.osdValue, 1.4);
+    expect(normalReads, 0);
+    expect(reads, 1);
+  });
+
+  test('identical hardware volume echoes still extend HUD visibility', () {
+    fakeAsync((clock) {
+      final updates = <PlayerGestureState>[];
+      final listener = container.listen(
+        playerGestureHandlerProvider,
+        (_, next) => updates.add(next),
+      );
+      try {
+        handler.syncDeviceVolume(0.45);
+        expect(updates.single.osdLabel, 'Volume 45%');
+        updates.clear();
+        for (var i = 0; i < 20; i++) {
+          clock.elapse(const Duration(milliseconds: 25));
+          handler.syncDeviceVolume(0.45);
+        }
+        final sameLevel = updates.length;
+        debugPrintSynchronously('PLAYBACK0905_VOLUME_PUBLICATIONS $sameLevel');
+        clock.elapse(const Duration(milliseconds: 999));
+        expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+        clock.elapse(const Duration(milliseconds: 1));
+        expect(container.read(playerGestureHandlerProvider).showOSD, isFalse);
+        handler.syncDeviceVolume(0.45);
+        expect(container.read(playerGestureHandlerProvider).showOSD, isTrue);
+        handler.syncDeviceVolume(0.65);
+        expect(updates.last.osdLabel, 'Volume 65%');
+        handler.showToast('Subtitles', Icons.subtitles);
+        handler.syncDeviceVolume(0.65);
+        expect(updates.last.osdLabel, 'Volume 65%');
+        expect(calls, isEmpty);
+        handler.detachDeviceControls();
+        clock.flushMicrotasks();
+        expect(clock.nonPeriodicTimerCount, 0);
+        expect(sameLevel, 0);
+      } finally {
+        listener.close();
+      }
+    });
   });
 
   test('hardware volume updates UI without writing device settings', () {

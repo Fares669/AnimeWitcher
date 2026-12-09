@@ -22,7 +22,7 @@ const Key kNextAiringChipKey = Key('next-airing-chip');
 ///
 /// Arabic counts in more than two forms — one thing, two things, a few, many
 /// — so the unit is chosen by the count rather than by adding an 's'.
-String formatNextAiringWait(BuildContext context, Duration remaining) {
+String formatNextAiringWait(Duration remaining) {
   if (remaining <= Duration.zero) {
     return 'الآن';
   }
@@ -72,9 +72,12 @@ class NextAiringChip extends StatefulWidget {
   State<NextAiringChip> createState() => _NextAiringChipState();
 }
 
-class _NextAiringChipState extends State<NextAiringChip> {
+class _NextAiringChipState extends State<NextAiringChip>
+    with WidgetsBindingObserver {
   Timer? _timer;
-  late Duration _remaining;
+  String? _visibleWait;
+  bool? _routeVisible;
+  late bool _appVisible;
 
   DateTime get _airingDate => DateTime.fromMillisecondsSinceEpoch(
     widget.nextAiring.unixTime * 1000,
@@ -84,13 +87,45 @@ class _NextAiringChipState extends State<NextAiringChip> {
   @override
   void initState() {
     super.initState();
-    _start();
+    final binding = WidgetsBinding.instance;
+    _appVisible = _isAppVisible(binding.lifecycleState);
+    binding.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The app's retained navigator branches and Flutter's fully covered
+    // overlays disable their ticker subtree. A non-opaque route stays live.
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_routeVisible == visible) return;
+    _routeVisible = visible;
+    _restart(notify: false);
   }
 
   @override
   void didUpdateWidget(covariant NextAiringChip oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.nextAiring.unixTime != widget.nextAiring.unixTime) _start();
+    if (oldWidget.nextAiring.unixTime != widget.nextAiring.unixTime) {
+      _restart(notify: false);
+    }
+  }
+
+  // Inactive windows can still be visible, for example when another desktop
+  // window holds focus. Only hide the polling when the app itself is hidden.
+  static bool _isAppVisible(AppLifecycleState? state) => switch (state) {
+    AppLifecycleState.hidden ||
+    AppLifecycleState.paused ||
+    AppLifecycleState.detached => false,
+    _ => true,
+  };
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _isAppVisible(state);
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    _restart(notify: true);
   }
 
   Duration _calculateRemaining() {
@@ -98,31 +133,46 @@ class _NextAiringChipState extends State<NextAiringChip> {
     return difference.isNegative ? Duration.zero : difference;
   }
 
-  void _start() {
+  static String? _waitFor(Duration remaining) =>
+      remaining == Duration.zero ? null : formatNextAiringWait(remaining);
+
+  void _restart({required bool notify}) {
     _timer?.cancel();
-    _remaining = _calculateRemaining();
-    if (_remaining == Duration.zero) return;
+    _timer = null;
+    if (!_appVisible || _routeVisible != true) return;
 
-    // A line that says "six days" has nothing to show a second later. It is
-    // read once a minute, and only in the last minute is there a second hand
-    // worth following.
-    void schedule() {
-      final interval = _remaining.inMinutes >= 1
-          ? const Duration(seconds: 30)
-          : const Duration(seconds: 1);
-      _timer = Timer(interval, () {
-        if (!mounted) return;
-        setState(() => _remaining = _calculateRemaining());
-        if (_remaining == Duration.zero) return;
-        schedule();
-      });
+    // Don't subtract the time we were hidden or latch the last displayed
+    // value: wall-clock changes and a replacement deadline still apply.
+    final remaining = _calculateRemaining();
+    final wait = _waitFor(remaining);
+    if (notify && wait != _visibleWait) {
+      setState(() => _visibleWait = wait);
+    } else {
+      _visibleWait = wait;
     }
+    _schedule(remaining);
+  }
 
-    schedule();
+  void _schedule(Duration remaining) {
+    if (remaining == Duration.zero) return;
+    final interval = remaining.inMinutes >= 1
+        ? const Duration(seconds: 30)
+        : const Duration(seconds: 1);
+    _timer = Timer(interval, () {
+      if (!mounted) return;
+      _timer = null;
+      final remaining = _calculateRemaining();
+      final wait = _waitFor(remaining);
+      // Keep polling on the same cadence for the release transition, but
+      // don't rebuild the glass chip for a label that hasn't changed.
+      if (wait != _visibleWait) setState(() => _visibleWait = wait);
+      _schedule(remaining);
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
@@ -132,12 +182,12 @@ class _NextAiringChipState extends State<NextAiringChip> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    final wait = formatNextAiringWait(context, _remaining);
+    final wait = _visibleWait;
 
     // The episode number is left out: the catalog does not always carry one
     // for the episode still to come, and "الحلقة 0" is worse than saying
     // plainly that the next one is on its way.
-    final label = _remaining == Duration.zero
+    final label = wait == null
         ? appText(
             context,
             english: 'Next episode is out',

@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart' show HeapPriorityQueue;
 import 'package:crypto/crypto.dart';
 
 import '../network/poster_cache.dart';
@@ -59,18 +60,32 @@ typedef RecentHistoryUpdate = ({
 
 class StorageService {
   StorageService({DownloadPersistenceWorker? downloadPersistenceWorker})
-    : _downloadPersistenceWorker = downloadPersistenceWorker == null
-          ? null
-          : Future.value(downloadPersistenceWorker);
+    : _providedDownloadWorker = downloadPersistenceWorker;
 
+  final DownloadPersistenceWorker? _providedDownloadWorker;
   Future<DownloadPersistenceWorker>? _downloadPersistenceWorker;
+
+  Future<DownloadPersistenceWorker> _prepareDownloadMetadataWorker() async {
+    try {
+      final worker =
+          _providedDownloadWorker ??
+          await DownloadPersistenceWorker.application();
+      await worker.run('hive.safeOpen', [kDownloadMetadataBox]);
+      return worker;
+    } catch (_) {
+      _downloadPersistenceWorker = null;
+      rethrow;
+    }
+  }
 
   Future<dynamic> _downloadMetadata(
     String operation,
     List<Object?> arguments,
   ) async {
+    // Downloads own this legacy metadata sidecar; foreground library/history
+    // startup must not wait for its worker, disk open or corruption recovery.
     final worker = await (_downloadPersistenceWorker ??=
-        DownloadPersistenceWorker.application());
+        _prepareDownloadMetadataWorker());
     return worker.run(operation, <Object?>[kDownloadMetadataBox, ...arguments]);
   }
 
@@ -94,7 +109,6 @@ class StorageService {
     _openedLibraryBox = await _safeOpenBox(kLibraryBox);
     _settingsBox = await _safeOpenBox(kSettingsBox);
     _extensionsBox = await _safeOpenBox(kExtensionsBox);
-    await _downloadMetadata('hive.safeOpen', []);
     await initHistory();
     _continueWatchingBox = await _safeOpenBox(kContinueWatchingBox);
     await _migrateContinueWatchingStorage();
@@ -568,6 +582,48 @@ class StorageService {
       _hydrateLibraryCard(card, _storedLibraryContentType(card.row)),
   ];
 
+  /// Project local fallback cards for one visible native shelf page.
+  ///
+  /// Keep the same canonical first-row dedup and full ordering as
+  /// [getLibraryItems]. When two different URLs decode to one media ID, the
+  /// last ordered matching row still wins. A short or unusual legacy snapshot
+  /// returns null so the caller can use the original hydration/error path.
+  Map<String, MultimediaItem>? tryProjectLibraryFallbackCards({
+    required Iterable<String?> neededIds,
+    required String? Function(String url, MultimediaContentType type) idFor,
+  }) {
+    final box = _openedLibraryBox;
+    if (box == null || !box.isOpen || box.length < 240) return null;
+    final needed = {
+      for (final id in neededIds)
+        if (id != null) id,
+    };
+    final winners = <String, (_StoredLibraryCard, MultimediaContentType)>{};
+    for (final card in _orderedLibraryRows(null)) {
+      final row = card.row;
+      final year = row['year'];
+      // A bad unrelated row used to fail during full hydration too. Fall
+      // back before projecting any cards so those errors retain their order.
+      if ((row['type'] ?? row['contentType']) is! String? ||
+          row['posterUrl'] is! String? ||
+          row['bannerUrl'] is! String? ||
+          row['description'] is! String? ||
+          row['catalogType'] is! String? ||
+          row['provider'] is! String? ||
+          row['status'] is! String? ||
+          (year != null && (year is! num || !year.isFinite))) {
+        return null;
+      }
+      final type = _storedLibraryContentType(row);
+      final id = idFor(card.url, type);
+      if (id != null && needed.contains(id)) winners[id] = (card, type);
+    }
+    return {
+      for (final entry in winners.entries)
+        entry.key: _hydrateLibraryCard(entry.value.$1, entry.value.$2),
+    };
+  }
+
   /// Page of the local shelf in the same order as [getLibraryItems], plus
   /// the full unpaginated count for this media kind. Off-page rows remain raw
   /// Hive metadata, not transient [MultimediaItem]s.
@@ -575,11 +631,75 @@ class StorageService {
     required String category,
     required bool manga,
     required int limit,
-  }) => _hydrateLocalShelf(
-    _orderedLibraryRows(category),
-    manga: manga,
-    limit: limit,
-  );
+  }) {
+    if (limit > 0 &&
+        limit <= 120 &&
+        _libraryBox.length >= 240 &&
+        _libraryBox.length >= limit * 8) {
+      final rows = _orderedLibraryRows(category, sort: false);
+      if (rows.length >= 240 && rows.length >= limit * 8) {
+        final prefix = _boundedLocalShelf(rows, manga: manga, limit: limit);
+        if (prefix != null) return prefix;
+      }
+      rows.sort(_compareLibraryRows);
+      return _hydrateLocalShelf(rows, manga: manga, limit: limit);
+    }
+    return _hydrateLocalShelf(
+      _orderedLibraryRows(category),
+      manga: manga,
+      limit: limit,
+    );
+  }
+
+  ({List<MultimediaItem> items, int total})? _boundedLocalShelf(
+    List<_StoredLibraryCard> rows, {
+    required bool manga,
+    required int limit,
+  }) {
+    final winners = HeapPriorityQueue<_StoredLibraryCard>(
+      (a, b) => _compareLibraryRows(b, a),
+    );
+    var total = 0;
+    for (final card in rows) {
+      final rawType = card.row['type'] ?? card.row['contentType'];
+      if (rawType is! String?) return null; // Keep legacy failure ordering.
+      final type = MultimediaItem.parseContentType(rawType);
+      if ((type == MultimediaContentType.manga) != manga) continue;
+      total++;
+      if (winners.length < limit) {
+        // Saturated exact ties can keep the legacy sort without first
+        // filling a heap that would not be used.
+        if (winners.isNotEmpty &&
+            _compareLibraryRows(card, winners.first) == 0) {
+          return null;
+        }
+        winners.add(card);
+        continue;
+      }
+      final worst = winners.first;
+      final rank = _compareLibraryRows(card, worst);
+      if (rank == 0) return null;
+      if (rank > 0) continue;
+      winners
+        ..removeFirst()
+        ..add(card);
+      // A discarded equal-rank row may still tie at the visible boundary.
+      if (_compareLibraryRows(worst, winners.first) == 0) return null;
+    }
+    final visible = winners.toUnorderedList()..sort(_compareLibraryRows);
+    for (var i = 1; i < visible.length; i++) {
+      // Dart's full sort may order equal comparator results differently;
+      // only use the prefix when its visible order is fully determined.
+      if (_compareLibraryRows(visible[i - 1], visible[i]) == 0) return null;
+    }
+    return (
+      items: [
+        for (final card in visible)
+          _hydrateLibraryCard(card, _storedLibraryContentType(card.row)),
+      ],
+      total: total,
+    );
+  }
 
   /// Search can read several unmounted local shelves together. Bucket raw
   /// row references in Hive order, then use the same per-shelf winners and
@@ -633,6 +753,7 @@ class StorageService {
   List<_StoredLibraryCard> _orderedLibraryRows(
     String? category, {
     Iterable<dynamic>? rows,
+    bool sort = true,
   }) {
     final entries = <_StoredLibraryCard>[];
     final seen = <String>{};
@@ -658,12 +779,21 @@ class StorageService {
         updatedAt: (raw['updatedAt'] as num?)?.toInt() ?? 0,
       ));
     }
-    entries.sort((a, b) {
-      final cmp = b.updatedAt.compareTo(a.updatedAt);
-      if (cmp != 0) return cmp;
-      return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-    });
+    if (sort) {
+      entries.sort((a, b) {
+        final cmp = b.updatedAt.compareTo(a.updatedAt);
+        if (cmp != 0) return cmp;
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      });
+    }
     return entries;
+  }
+
+  // Exact same ranking as the direct legacy path above.
+  static int _compareLibraryRows(_StoredLibraryCard a, _StoredLibraryCard b) {
+    final cmp = b.updatedAt.compareTo(a.updatedAt);
+    if (cmp != 0) return cmp;
+    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
   }
 
   MultimediaContentType _storedLibraryContentType(Map<dynamic, dynamic> row) =>
@@ -1072,6 +1202,12 @@ class StorageService {
       if (raw is! String || raw.trim().isEmpty) return <String, String>{};
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return <String, String>{};
+      if (decoded is Map<String, dynamic> &&
+          decoded.values.every((value) => value is String)) {
+        // App-written values are already strings. Return a typed view of this
+        // fresh JSON map rather than copying all restored entries again.
+        return decoded.cast<String, String>();
+      }
       return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
     } catch (_) {
       return <String, String>{};
@@ -1685,12 +1821,14 @@ class StorageService {
     }
 
     final newestByAnime = <String, Map<String, dynamic>>{};
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      // Filter out episode-specific entries from the main history list
+    // Hive exposes keys in the same order used by getAt. Walk them once
+    // and only look up values for the main history rows.
+    var index = -1;
+    for (final key in _historyBox.keys) {
+      index++;
       if (key is String && key.startsWith('EP_')) continue;
 
-      final raw = _historyBox.getAt(i);
+      final raw = _historyBox.getAt(index);
       if (raw is! Map) continue;
       final map = Map<String, dynamic>.from(raw);
       final rawUrl = (map['url'] ?? '').toString();
@@ -1729,23 +1867,51 @@ class StorageService {
     return (episode?['position'] as int?) ?? 0;
   }
 
-  int getEpisodePosition(
+  Map<dynamic, dynamic>? _episodePlaybackEntry(
     String epUrl, {
     String? mainUrl,
     int? season,
     int? episode,
   }) {
-    final ep = _playbackEntry('EP_${_getKey(epUrl)}');
-    if (ep != null) return (ep['position'] as int?) ?? 0;
+    final exact = _playbackEntry('EP_${_getKey(epUrl)}');
+    if (exact != null) return exact;
     if (mainUrl != null && season != null && episode != null) {
       final main = _playbackEntry(_getKey(mainUrl));
-      if (main != null &&
-          main['season'] == season &&
-          main['episode'] == episode) {
-        return (main['position'] as int?) ?? 0;
+      if (main != null && main['season'] == season && main['episode'] == episode) {
+        return main;
       }
     }
-    return 0;
+    return null;
+  }
+
+  int getEpisodePosition(
+    String epUrl, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => (_episodePlaybackEntry(
+    epUrl,
+    mainUrl: mainUrl,
+    season: season,
+    episode: episode,
+  )?['position'] as int?) ?? 0;
+
+  ({int position, int duration}) getEpisodeTimeline(
+    String epUrl, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    final entry = _episodePlaybackEntry(
+      epUrl,
+      mainUrl: mainUrl,
+      season: season,
+      episode: episode,
+    );
+    return (
+      position: (entry?['position'] as int?) ?? 0,
+      duration: (entry?['duration'] as int?) ?? 0,
+    );
   }
 
   int getDuration(String url) {
@@ -1760,19 +1926,12 @@ class StorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) {
-    final ep = _playbackEntry('EP_${_getKey(epUrl)}');
-    if (ep != null) return (ep['duration'] as int?) ?? 0;
-    if (mainUrl != null && season != null && episode != null) {
-      final main = _playbackEntry(_getKey(mainUrl));
-      if (main != null &&
-          main['season'] == season &&
-          main['episode'] == episode) {
-        return (main['duration'] as int?) ?? 0;
-      }
-    }
-    return 0;
-  }
+  }) => (_episodePlaybackEntry(
+    epUrl,
+    mainUrl: mainUrl,
+    season: season,
+    episode: episode,
+  )?['duration'] as int?) ?? 0;
 
   String? getLastStreamUrl(String url) {
     return _playbackEntry(_getKey(url))?['lastStreamUrl'] as String?;

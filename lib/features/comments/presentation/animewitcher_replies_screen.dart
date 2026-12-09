@@ -167,7 +167,10 @@ class _AnimeWitcherRepliesScreenState
       case AnimeWitcherReplyMentionStatus.ownReply:
         return;
       case AnimeWitcherReplyMentionStatus.alreadyTagged:
-        showCommentMessage(animeWitcherReplyAlreadyTaggedMessage(), isInfo: true);
+        showCommentMessage(
+          animeWitcherReplyAlreadyTaggedMessage(),
+          isInfo: true,
+        );
         return;
       case AnimeWitcherReplyMentionStatus.applied:
         _replyController.value = TextEditingValue(
@@ -313,9 +316,47 @@ class _AnimeWitcherRepliesScreenState
   Widget _buildNotificationThread(BuildContext context) {
     final parent = widget.parentComment;
     final showText = !parent.spoiler || _parentRevealed;
+    final header = <Widget>[
+      Text(
+        parent.isReview ? 'المراجعة' : 'التعليق الأصلي',
+        textAlign: TextAlign.right,
+        style: Theme.of(context).textTheme.titleSmall,
+      ),
+      const SizedBox(height: 8),
+      if (parent.mangaId case final id?) ...[
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: MangaCommentTag(id: id, name: parent.mangaName),
+        ),
+        const SizedBox(height: 8),
+      ],
+      if (showText)
+        _buildReplyCard(context, parent, showActions: false)
+      else
+        TextButton.icon(
+          onPressed: () => setState(() => _parentRevealed = true),
+          icon: const Icon(Icons.visibility_off_outlined),
+          label: const Text('تعليق يحتوي على حرق — اضغط للعرض'),
+        ),
+      const SizedBox(height: 16),
+      if (pager.loadingInitial)
+        const Center(child: CircularProgressIndicator())
+      else if (pager.loadError != null)
+        TextButton(
+          onPressed: reloadThread,
+          child: const Text('تعذر تحميل الردود. إعادة المحاولة'),
+        )
+      else if (pager.items.isEmpty)
+        const Text('لا توجد ردود بعد.', textAlign: TextAlign.center),
+    ];
+    final replies = pager.items;
+    // Keep the same individual sliver children (including the final gap),
+    // without building offscreen reply cards whenever the thread changes.
+    final replySlots = pager.loadingInitial ? 0 : replies.length * 2;
+    final hasFooter = !pager.loadingInitial && pager.loadingMore;
     return MouseDragRefreshIndicator(
       onRefresh: reloadThread,
-      child: ListView(
+      child: ListView.builder(
         controller: threadScroll,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.fromLTRB(
@@ -324,47 +365,16 @@ class _AnimeWitcherRepliesScreenState
           12,
           24,
         ),
-        children: [
-          Text(
-            parent.isReview ? 'المراجعة' : 'التعليق الأصلي',
-            textAlign: TextAlign.right,
-            style: Theme.of(context).textTheme.titleSmall,
-          ),
-          const SizedBox(height: 8),
-          if (parent.mangaId case final id?) ...[
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: MangaCommentTag(id: id, name: parent.mangaName),
-            ),
-            const SizedBox(height: 8),
-          ],
-          if (showText)
-            _buildReplyCard(context, parent, showActions: false)
-          else
-            TextButton.icon(
-              onPressed: () => setState(() => _parentRevealed = true),
-              icon: const Icon(Icons.visibility_off_outlined),
-              label: const Text('تعليق يحتوي على حرق — اضغط للعرض'),
-            ),
-          const SizedBox(height: 16),
-          if (pager.loadingInitial)
-            const Center(child: CircularProgressIndicator())
-          else ...[
-            if (pager.loadError != null)
-              TextButton(
-                onPressed: reloadThread,
-                child: const Text('تعذر تحميل الردود. إعادة المحاولة'),
-              ),
-            if (pager.items.isEmpty && pager.loadError == null)
-              const Text('لا توجد ردود بعد.', textAlign: TextAlign.center),
-            for (final reply in pager.items) ...[
-              _buildReplyCard(context, reply),
-              const SizedBox(height: 8),
-            ],
-            if (pager.loadingMore)
-              const Center(child: CircularProgressIndicator()),
-          ],
-        ],
+        itemCount: header.length + replySlots + (hasFooter ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (index < header.length) return header[index];
+          final slot = index - header.length;
+          if (slot >= replySlots) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (slot.isOdd) return const SizedBox(height: 8);
+          return _buildReplyCard(context, replies[slot ~/ 2]);
+        },
       ),
     );
   }

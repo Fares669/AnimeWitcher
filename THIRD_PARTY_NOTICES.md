@@ -33,3 +33,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Anime4K preview shaders
+
+The on-demand comparison bundles the unmodified
+[Anime4K v4.0.1 shader archive](https://github.com/bloc97/Anime4K/releases/tag/v4.0.1)
+(© 2019–2021 bloc97, MIT). Its shader files include the copyright and
+[MIT permission notice](assets/anime4k-preview/Anime4K-LICENSE.txt).
+The preview verifies the full archive and extracts only
+the existing pinned shader subset in its own cache, independently of the
+shader directory chosen for video playback.

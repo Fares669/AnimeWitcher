@@ -32,7 +32,10 @@ final class MangaChapterDownloadIndex {
       }
 
       final logicalId = item.logicalId?.trim() ?? '';
-      if (logicalId.isNotEmpty) _add(_logicalIds, logicalId, completeIndex);
+      if (logicalId.isNotEmpty) {
+        _add(_logicalIds, logicalId, completeIndex);
+        _firstCompletedLogical ??= completeIndex;
+      }
       final chapter = item.chapter;
       if (chapter != null) {
         _add(_chapters, _chapterKey(chapter), completeIndex);
@@ -48,6 +51,7 @@ final class MangaChapterDownloadIndex {
   // A null value is an active download; a non-null value is the earliest
   // completed row. containsKey distinguishes active from absent.
   final _logicalIds = <String, int?>{};
+  int? _firstCompletedLogical;
   final _chapters = <(String, String), int?>{};
   final _urls = <String, int?>{};
 
@@ -78,6 +82,13 @@ final class MangaChapterDownloadIndex {
     var first = _chapters[key];
     final byUrl = _urls[chapter.url.trim()];
     if (byUrl != null && (first == null || byUrl < first)) first = byUrl;
+    final firstLogical = _firstCompletedLogical;
+    // A logical alias cannot beat a completed chapter/URL row that already
+    // occurs at or before the first completed row with any logical ID.
+    // Active aliases remain indexed for alreadyPresent, not completion.
+    if (firstLogical == null || (first != null && first <= firstLogical)) {
+      return first == null ? null : _items[first];
+    }
     final logicalKey = _logicalKey(key);
     final byLogicalId = logicalKey == null ? null : _logicalIds[logicalKey];
     if (byLogicalId != null && (first == null || byLogicalId < first)) {

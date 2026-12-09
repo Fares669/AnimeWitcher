@@ -3,6 +3,8 @@ import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_download_index.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:background_downloader/background_downloader.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 MultimediaItem _show(String url, String? provider) =>
@@ -48,7 +50,99 @@ DownloadItem? _oldActiveMatcher(
     )
     .firstOrNull;
 
+class _DownloadSnapshots extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => const [];
+
+  void publish(List<DownloadItem> rows) => state = AsyncData(rows);
+}
+
 void main() {
+  test('an open Episode index ignores progress from another series', () async {
+    final provider = _DownloadSnapshots();
+    final container = ProviderContainer(
+      overrides: [downloadsProvider.overrideWith(() => provider)],
+    );
+    addTearDown(container.dispose);
+    final show = _show('title', 'Local');
+    final foreign = _show('foreign-series', 'Remote');
+    final family = episodeDownloadsForDetailsProvider(
+      episodeDownloadScope(show),
+    );
+    final subscription = container.listen(family, (_, _) {});
+    addTearDown(subscription.close);
+    await container.read(downloadsProvider.future);
+    final completed = [
+      for (var i = 0; i < 128; i++)
+        _download(
+          id: 'c$i',
+          show: show,
+          status: TaskStatus.complete,
+          tracking: 'tracking$i',
+          episode: 'episode$i',
+        ),
+    ];
+    final active = _download(
+      id: 'running',
+      show: show,
+      status: TaskStatus.running,
+      tracking: 'active',
+    );
+    DownloadItem other(int tick) => _download(
+      id: 'foreign-$tick',
+      show: foreign,
+      status: TaskStatus.running,
+      tracking: 'detail',
+    );
+    provider.publish([...completed, active, other(0)]);
+    final original = container.read(family);
+    var replacements = 0;
+    for (var i = 1; i <= 8; i++) {
+      provider.publish([...completed, active, other(i)]);
+      final current = container.read(family);
+      if (!identical(current, original)) replacements++;
+      expect(current.forEpisode('episode37').completed, same(completed[37]));
+      expect(current.forEpisode('active').active, same(active));
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0206_STOCK');
+    expect(replacements, stock ? 8 : 0);
+    final membership = original.completedEpisodes;
+    var membershipReplacements = 0;
+    for (var i = 1; i <= 8; i++) {
+      final progressRow = _download(
+        id: 'active-new-$i',
+        show: show,
+        status: TaskStatus.running,
+        tracking: 'active',
+      );
+      provider.publish([...completed, progressRow, other(i)]);
+      final current = container.read(family);
+      expect(current.forEpisode('active').active, same(progressRow));
+      if (!identical(current.completedEpisodes, membership)) {
+        membershipReplacements++;
+      }
+    }
+    expect(membershipReplacements, stock ? 8 : 0);
+
+    final paused = _download(
+      id: 'paused-new',
+      show: show,
+      status: TaskStatus.paused,
+      tracking: 'active',
+    );
+    provider.publish([paused, ...completed.skip(1), other(9)]);
+    final latest = container.read(family);
+    expect(latest.forEpisode('active').active, same(paused));
+    expect(latest.forEpisode('episode0').completed, isNull);
+    expect(latest.completedEpisodes.contains('episode37'), isTrue);
+    if (const bool.fromEnvironment('AW_CYCLE0206_INSTRUMENTED')) {
+      debugPrint(
+        'DETAILS0206 index replacements=$replacements; '
+        'membership replacements=$membershipReplacements',
+      );
+    }
+  });
+
   test(
     'first current row, provider/media/series scope and aliases match baseline',
     () {

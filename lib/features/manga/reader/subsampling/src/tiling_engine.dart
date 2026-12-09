@@ -8,16 +8,34 @@ class Tile {
   final int sampleSize;
   bool visible = false;
   bool loading = false;
-  ui.Image? image;
+  ({ui.Image image, ui.Rect sourceRect})? _pixels;
+
+  ({ui.Image image, ui.Rect sourceRect})? get pixels => _pixels;
+
+  ui.Image? get image => _pixels?.image;
+
+  set image(ui.Image? value) {
+    _pixels = value == null
+        ? null
+        : (
+            image: value,
+            sourceRect: ui.Rect.fromLTWH(
+              0,
+              0,
+              value.width.toDouble(),
+              value.height.toDouble(),
+            ),
+          );
+  }
 
   Tile({required this.sRect, required this.sampleSize});
 
   /// Releases the graphical memory of the tile
-  void dispose() {
+  void dispose({bool cancelQueued = true}) {
     image?.dispose();
     image = null;
     if (loading) {
-      ffiImageDecoder.cancel(this);
+      if (cancelQueued) ffiImageDecoder.cancel(this);
       loading = false;
     }
   }
@@ -27,7 +45,10 @@ class Tile {
 class TilingEngine {
   Map<int, List<Tile>> tileMap = {};
   int fullImageSampleSize = 1;
-  List<int> sortedKeys = [];
+  int? _detailSampleSize;
+
+  List<Tile> get baseTiles => tileMap[fullImageSampleSize] ?? const [];
+  List<Tile> get detailTiles => tileMap[_detailSampleSize] ?? const [];
 
   /// Initializes the tile grid for different sampleSizes (powers of 2)
   void initialiseTileMap({
@@ -39,11 +60,8 @@ class TilingEngine {
     required double viewWidth,
     required double viewHeight,
   }) {
-    // Clears the old grid
+    // The map stays with this engine; dispose clears every retired grid.
     dispose();
-
-    tileMap = {};
-    sortedKeys = [];
     fullImageSampleSize = baseSampleSize;
     int sampleSize = fullImageSampleSize;
 
@@ -78,12 +96,11 @@ class TilingEngine {
         sampleSize = sampleSize ~/ 2;
       }
     }
-    sortedKeys = tileMap.keys.toList()..sort((a, b) => b.compareTo(a));
   }
 
   /// Updates visibility and loads tiles.
   /// Keeps loaded tiles visible without disposing them on scroll to ensure 0 FFI overhead during panning.
-  void refreshRequiredTiles({
+  bool refreshRequiredTiles({
     required double scale,
     required ui.Offset vTranslate,
     required ui.Size viewSize,
@@ -91,16 +108,23 @@ class TilingEngine {
     required int sWidth,
     required int sHeight,
     required int targetSampleSize,
-    required void Function(Tile tile) loadTileCallback,
+    required void Function(Tile tile)? loadTileCallback,
   }) {
+    _detailSampleSize = targetSampleSize == fullImageSampleSize
+        ? null
+        : targetSampleSize;
+    var targetHasTiles = false;
+    var targetComplete = true;
     for (final entry in tileMap.entries) {
       final tiles = entry.value;
 
       for (final tile in tiles) {
         if (tile.sampleSize == targetSampleSize) {
+          targetHasTiles = true;
           tile.visible = true;
-          if (!tile.loading && tile.image == null) {
-            loadTileCallback(tile);
+          if (tile.image == null) {
+            targetComplete = false;
+            if (!tile.loading) loadTileCallback?.call(tile);
           }
         } else if (tile.sampleSize != fullImageSampleSize) {
           tile.visible = false;
@@ -108,6 +132,7 @@ class TilingEngine {
         }
       }
     }
+    return targetHasTiles && targetComplete;
   }
 
   /// Determines if the base layer is completely loaded
@@ -122,12 +147,27 @@ class TilingEngine {
 
   /// Disposes of all tiles
   void dispose() {
+    Tile? firstPending;
+    Set<Object>? pending;
     for (final grid in tileMap.values) {
       for (final tile in grid) {
-        tile.dispose();
+        if (tile.loading) {
+          final first = firstPending;
+          if (first == null) {
+            firstPending = tile;
+          } else {
+            (pending ??= <Object>{first}).add(tile);
+          }
+        }
+        tile.dispose(cancelQueued: false);
       }
     }
+    if (pending != null) {
+      ffiImageDecoder.cancelRegionJobs(pending);
+    } else if (firstPending != null) {
+      ffiImageDecoder.cancel(firstPending);
+    }
     tileMap.clear();
-    sortedKeys.clear();
+    _detailSampleSize = null;
   }
 }

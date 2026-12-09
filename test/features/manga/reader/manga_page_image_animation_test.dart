@@ -2,12 +2,42 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/features/manga/reader/subsampling/manga_min_subsampling_image.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  testWidgets('a reused page widget updates its local file and decoder tier', (
+    tester,
+  ) async {
+    final directory = Directory.systemTemp.createTempSync('manga-source-');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final gif = File('${directory.path}/first page.GIF');
+    final png = File('${directory.path}/second page.png');
+    final pixels = img.Image(width: 8, height: 12);
+    gif.writeAsBytesSync(img.encodeGif(pixels));
+    png.writeAsBytesSync(img.encodePng(pixels));
+    Widget app(File source) => MaterialApp(
+      home: MangaPageImage(
+        page: MangaPage(index: 0, imageUrl: source.uri.toString()),
+      ),
+    );
+
+    await tester.pumpWidget(app(gif));
+    expect(find.byType(MangaMinSubsamplingImage), findsNothing);
+    expect(tester.widget<Image>(find.byType(Image)).image, FileImage(gif));
+    await tester.pumpWidget(app(png));
+    final staticPage = tester.widget<MangaMinSubsamplingImage>(
+      find.byType(MangaMinSubsamplingImage),
+    );
+    expect(staticPage.image, FileImage(png));
+    expect(staticPage.resolvedFilePath, png.path);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('paused local GIF keeps first pixels without a size listener', (
     tester,
   ) async {

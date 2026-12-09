@@ -14,6 +14,31 @@ void main() {
   setUp(() async => fixture = await _CheckpointCrashFixture.create());
   tearDown(() async => fixture.dispose());
 
+  test('wide checkpoints write canonical UTF-8 bytes and restore', () async {
+    const display = 'الحلقة 🌸 テスト "title"\n';
+    final wide = _CheckpointCrashFixture(
+      await Directory.systemTemp.createTemp('wide-checkpoint-utf8-'),
+      chunks: 8,
+      displayName: display,
+    );
+    addTearDown(wide.dispose);
+    wide.rebuild();
+    expect(await wide.coordinator.start(wide.parent, 96 * 1024 * 1024), isTrue);
+    expect(await wide.coordinator.pause(wide.parent), isTrue);
+
+    wide.manifest = File('${await wide.parent.filePath()}.parts/manifest.json');
+    final bytes = await wide.manifest.readAsBytes();
+    final decoded = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+    expect((decoded['parts'] as List).length, greaterThanOrEqualTo(16));
+    expect((decoded['parentTask'] as Map)['displayName'], display);
+    expect(bytes, utf8.encode(jsonEncode(decoded)));
+    expect(await wide.temp.exists(), isFalse);
+    await wide.coordinator.dispose();
+    wide.rebuild();
+    expect(await wide.coordinator.restore(wide.parent), isTrue);
+    expect(await wide.manifest.readAsBytes(), bytes);
+  });
+
   test(
     'torn temporary write leaves the committed checkpoint authoritative',
     () async {
@@ -130,14 +155,19 @@ void main() {
 }
 
 class _CheckpointCrashFixture {
-  _CheckpointCrashFixture(this.directory) {
+  _CheckpointCrashFixture(
+    this.directory, {
+    int chunks = 1,
+    String displayName = '',
+  }) {
     parent = ParallelDownloadTask(
       taskId: 'checkpoint-crash',
       url: 'https://example.test/video',
       filename: 'video.mp4',
       directory: directory.path,
       baseDirectory: BaseDirectory.root,
-      chunks: 1,
+      chunks: chunks,
+      displayName: displayName,
       allowPause: true,
     );
   }

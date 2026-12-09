@@ -563,6 +563,23 @@ static void video_view_plugin_texture_update_callback(void* id) {
 	g_mutex_unlock(&mutex);
 }
 
+// A profile change can overwrite scaler options. Reassert on open/low latency
+// as well as startup; do not make a software-only device fail to play video.
+static void video_view_lanczos3(mpv_handle* mpv) {
+	static const char *opt[][2] = {
+		{"scale","lanczos"}, {"dscale","lanczos"}, {"cscale","lanczos"},
+		{"scale-radius","3"}, {"dscale-radius","3"}, {"cscale-radius","3"},
+		// Match MediaKit: do not clamp the low-pass separable downscaler.
+		{"scale-antiring","0.7"}, {"dscale-antiring","0"}, {"cscale-antiring","0.7"},
+		{"correct-downscaling","yes"},
+		{"sws-scaler","lanczos"}, {"zimg-scaler","lanczos"}, {"zimg-scaler-chroma","lanczos"},
+		{"linear-upscaling","no"}, {"linear-downscaling","no"}, {"sigmoid-upscaling","no"},
+	};
+	for (gsize i = 0; i < G_N_ELEMENTS(opt); i++)
+		if (mpv_set_property_string(mpv, opt[i][0], opt[i][1]) < 0)
+			g_warning("video_view: unsupported mpv scale option %s", opt[i][0]);
+}
+
 static void video_view_plugin_close(VideoViewPlugin* self) {
 	video_view_plugin_set_inhibit(self, false);
 	self->state = 0;
@@ -582,6 +599,7 @@ static void video_view_plugin_close(VideoViewPlugin* self) {
 	const gchar* clear[] = { "playlist-clear", NULL };
 	mpv_command(self->mpv, clear);
 	mpv_set_property_string(self->mpv, "profile", "libmpv");
+	video_view_lanczos3(self->mpv);
 }
 
 static void video_view_plugin_open(VideoViewPlugin* self, const gchar* source) {
@@ -897,6 +915,7 @@ static gboolean video_view_plugin_event_callback(void* id) {
 				double speed = 1;
 				if (self->streaming) {
 					mpv_set_property_string(self->mpv, "profile", "low-latency");
+					video_view_lanczos3(self->mpv);
 				} else {
 					speed = self->speed;
 					if (self->position > 0) {
@@ -1106,6 +1125,7 @@ static VideoViewPlugin* video_view_plugin_new() {
 	//mpv_set_option_string(self->mpv, "terminal", "yes");
 	//mpv_set_option_string(self->mpv, "msg-level", "all=v");
 	mpv_initialize(self->mpv);
+	video_view_lanczos3(self->mpv);
 	mpv_observe_property(self->mpv, 0, "time-pos/full", MPV_FORMAT_DOUBLE);
 	mpv_observe_property(self->mpv, 0, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
 	mpv_observe_property(self->mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG);

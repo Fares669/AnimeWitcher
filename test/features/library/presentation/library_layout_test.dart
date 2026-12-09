@@ -1,3 +1,7 @@
+import 'dart:collection';
+
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/features/library/presentation/widgets/library_side_list.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
@@ -8,6 +12,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
 import 'package:animewitcher/features/library/presentation/widgets/bookmarks_tab.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
@@ -39,7 +44,12 @@ final class _LibraryStorage extends MemoryStorageService {
   String selectedCategory = 'watching';
 
   @override
-  String? getString(String key) => strings[key];
+  String? getString(String key) {
+    if (key == 'library_shelves_sort') sortReads++;
+    return strings[key];
+  }
+
+  int sortReads = 0;
 
   @override
   Future<void> setString(String key, String? value) async {
@@ -56,6 +66,13 @@ final class _LibraryStorage extends MemoryStorageService {
 
   int reads = 0;
   int dateLookups = 0;
+  int countReads = 0;
+
+  @override
+  Map<String, ({int anime, int manga})> getLocalLibraryCounts() {
+    countReads++;
+    return super.getLocalLibraryCounts();
+  }
 
   @override
   List<MultimediaItem> getLibraryItems({String? category}) => _read(category);
@@ -97,6 +114,69 @@ final class _History extends WatchHistory {
   }
 
   void replace(List<HistoryItem> rows) => state = List.unmodifiable(rows);
+
+  void publishReadOnlySnapshot(List<HistoryItem> rows) => state = rows;
+}
+
+final class _CountedHistorySnapshot extends ListBase<HistoryItem> {
+  _CountedHistorySnapshot(this._rows);
+  final List<HistoryItem> _rows;
+  int reads = 0;
+
+  @override
+  int get length => _rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only history fixture');
+  @override
+  HistoryItem operator [](int index) {
+    reads++;
+    return _rows[index];
+  }
+
+  @override
+  void operator []=(int index, HistoryItem item) =>
+      throw UnsupportedError('read-only history fixture');
+}
+
+class _CountedSnapshot extends ListBase<MultimediaItem> {
+  _CountedSnapshot(this.rows);
+
+  final List<MultimediaItem> rows;
+  int reads = 0;
+
+  @override
+  int get length => rows.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only snapshot');
+
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only snapshot');
+}
+
+class _ProjectionLibrary extends Library {
+  _ProjectionLibrary(this.snapshot);
+  final _CountedSnapshot snapshot;
+
+  @override
+  LibraryState build() => LibrarySuccess(
+    snapshot,
+    LibraryCategory.watching,
+    LibraryMediaKind.anime,
+  );
+
+  @override
+  List<MultimediaItem> itemsForCategory(
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => category == LibraryCategory.watching ? snapshot.rows : const [];
 }
 
 Future<_LibraryStorage> _pump(
@@ -108,6 +188,8 @@ Future<_LibraryStorage> _pump(
   bool? showPageMenuButtons,
   int extraAnime = 0,
   Map<String, List<MultimediaItem>> extraLists = const {},
+  Library Function()? libraryOverride,
+  Future<DeviceProfile> Function(Ref)? loadDeviceProfile,
 }) async {
   final storage =
       _LibraryStorage({
@@ -138,6 +220,10 @@ Future<_LibraryStorage> _pump(
         storageServiceProvider.overrideWithValue(storage),
         animeWitcherAccountServiceProvider.overrideWithValue(account),
         watchHistoryProvider.overrideWith(() => _History(history)),
+        if (libraryOverride != null)
+          libraryProvider.overrideWith(libraryOverride),
+        if (loadDeviceProfile != null)
+          deviceProfileProvider.overrideWith(loadDeviceProfile),
       ],
       child: MaterialApp(
         locale: const Locale('ar'),
@@ -158,7 +244,292 @@ Future<_LibraryStorage> _pump(
   return storage;
 }
 
+class _LibraryFixtureDevice extends Notifier<DeviceProfile> {
+  @override
+  DeviceProfile build() => const DeviceProfile();
+  void publish(DeviceProfile profile) => state = profile;
+}
+
+final _libraryFixtureDevice =
+    NotifierProvider<_LibraryFixtureDevice, DeviceProfile>(
+      _LibraryFixtureDevice.new,
+    );
+
 void main() {
+  testWidgets(
+    'phone Library reads saved shelf sort once per preferences snapshot',
+    (tester) async {
+      final storage = await _pump(
+        tester,
+        size: const Size(400, 860),
+        strings: const {'library_shelves_sort': 'year'},
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(LibraryPhoneShelves), findsOneWidget);
+      final items = tester
+          .widget<LibraryItemsGrid>(find.byType(LibraryItemsGrid))
+          .items;
+      expect(
+        items.map((item) => item.title),
+        orderedEquals(['Vagabond', 'Berserk']),
+      );
+      debugPrint('NAV0736 phone_prefs_sort_reads=${storage.sortReads}');
+      expect(storage.sortReads, 2);
+    },
+  );
+
+  testWidgets(
+    'desktop Library ignores six device profiles with the same TV mode',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(1440, 900),
+        loadDeviceProfile: (ref) async => ref.watch(_libraryFixtureDevice),
+      );
+      await tester.pumpAndSettle();
+      final finder = find.byType(LibrarySideList);
+      final grid = find.byType(LibraryItemsGrid);
+      final firstItems = tester.widget<LibraryItemsGrid>(grid).items;
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryScreen)),
+      );
+      final source = container.read(_libraryFixtureDevice.notifier);
+      var replacements = 0;
+      for (var index = 0; index < 6; index++) {
+        final previous = tester.widget<LibrarySideList>(finder);
+        final next = DeviceProfile(
+          isTablet: index.isEven,
+          isDesktopOS: index.isOdd,
+        );
+        source.publish(next);
+        await tester.pumpAndSettle();
+        expect(container.read(deviceProfileProvider).asData?.value, same(next));
+        if (!identical(tester.widget<LibrarySideList>(finder), previous))
+          replacements++;
+      }
+      debugPrint(
+        'NAV0737 non_tv_profiles=6 sidebar_replacements=$replacements',
+      );
+      expect(
+        tester.widget<LibraryItemsGrid>(grid).items,
+        orderedEquals(firstItems),
+      );
+      final priorTvChange = tester.widget<LibrarySideList>(finder);
+      const tv = DeviceProfile(isTv: true);
+      source.publish(tv);
+      await tester.pumpAndSettle();
+      expect(container.read(deviceProfileProvider).asData?.value, same(tv));
+      expect(
+        tester.widget<LibrarySideList>(finder),
+        isNot(same(priorTvChange)),
+      );
+      expect(tester.takeException(), isNull);
+      expect(replacements, 0);
+    },
+  );
+
+  testWidgets('phone shelf rebuilds do not scan the published item URLs', (
+    tester,
+  ) async {
+    final snapshot = _CountedSnapshot([
+      for (var i = 0; i < 30; i++) _item('Fixture $i'),
+    ]);
+    await _pump(
+      tester,
+      size: const Size(400, 860),
+      kind: 'anime',
+      libraryOverride: () => _ProjectionLibrary(snapshot),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(LibraryPhoneShelves)),
+    );
+    final history = container.read(watchHistoryProvider.notifier) as _History;
+    history.replace([
+      HistoryItem(
+        item: _item('recent'),
+        timestamp: 1,
+        position: 0,
+        duration: 0,
+      ),
+    ]);
+    await tester.pump();
+    expect(find.text('Fixture 0'), findsWidgets);
+    expect(snapshot.reads, 0);
+  });
+
+  for (final kind in ['anime', 'manga']) {
+    testWidgets('$kind shelf only rebuilds for watch history it needs', (
+      tester,
+    ) async {
+      await _pump(tester, size: const Size(400, 860), kind: kind);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      final previous = debugOnRebuildDirtyWidget;
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        if (element.widget is LibraryPhoneShelves) rebuilds++;
+        previous?.call(element, builtOnce);
+      };
+      try {
+        history.replace([
+          HistoryItem(
+            item: _item('recent'),
+            timestamp: 1,
+            position: 0,
+            duration: 0,
+          ),
+        ]);
+        await tester.pump();
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(rebuilds, kind == 'anime' ? greaterThan(0) : 0);
+    });
+  }
+
+  testWidgets('unchanged history badge count does not rebuild phone shelves', (
+    tester,
+  ) async {
+    final movie = _item('recent');
+    HistoryItem progress(int position) => HistoryItem(
+      item: movie,
+      timestamp: 1,
+      position: position,
+      duration: 100,
+    );
+    await _pump(
+      tester,
+      size: const Size(400, 860),
+      kind: 'anime',
+      history: [progress(1)],
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(LibraryPhoneShelves)),
+    );
+    final history = container.read(watchHistoryProvider.notifier) as _History;
+    final previous = debugOnRebuildDirtyWidget;
+    var rebuilds = 0;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is LibraryPhoneShelves) rebuilds++;
+      previous?.call(element, builtOnce);
+    };
+    try {
+      for (var position = 2; position <= 6; position++) {
+        history.replace([progress(position)]);
+        await tester.pump();
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(rebuilds, 0);
+  });
+
+  testWidgets(
+    'phone hidden Recent avoids history scans and resumes with fresh results',
+    (tester) async {
+      const stock = bool.fromEnvironment('LIBRARY_HIDDEN_HISTORY_STOCK');
+      final recentTab = find.byKey(const ValueKey('library-list-tab-recent'));
+      final searchGrid = find.byKey(
+        const ValueKey('library-grid-anime-search'),
+      );
+      await _pump(
+        tester,
+        size: const Size(400, 860),
+        kind: 'anime',
+        strings: {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      List<HistoryItem> entries(int count) => [
+        for (var i = 0; i < count; i++)
+          HistoryItem(
+            item: _item(i == 0 ? 'Frieren from history' : 'Played $i'),
+            timestamp: count - i,
+            position: 0,
+            duration: 0,
+          ),
+      ];
+
+      Future<void> toggleRecent() async {
+        await tester.tap(find.byKey(const ValueKey('library-filter')));
+        await tester.pumpAndSettle();
+        final showRecent = find.byKey(const ValueKey('library-filter-recent'));
+        await tester.tap(showRecent);
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(showRecent)).pop();
+        await tester.pumpAndSettle();
+      }
+
+      expect(recentTab, findsNothing);
+      final idle = _CountedHistorySnapshot(entries(1200));
+      history.publishReadOnlySnapshot(idle);
+      await tester.pump();
+      expect(idle.reads, stock ? greaterThanOrEqualTo(1200) : 0);
+      expect(find.text('Frieren'), findsWidgets);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('library-search')),
+        'Frieren',
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(searchGrid, findsOneWidget);
+      expect(find.text('Frieren from history'), findsNothing);
+      final gridBefore = tester.widget<LibraryItemsGrid>(searchGrid);
+      final live = _CountedHistorySnapshot(entries(1500));
+      history.publishReadOnlySnapshot(live);
+      await tester.pump();
+      debugPrint(
+        'LIBRARY_HIDDEN_HISTORY idle_1200=${idle.reads} search_1500=${live.reads}',
+      );
+      expect(live.reads, stock ? greaterThanOrEqualTo(1500) : 0);
+      if (!stock)
+        expect(tester.widget<LibraryItemsGrid>(searchGrid), same(gridBefore));
+      expect(find.text('Frieren'), findsWidgets);
+      expect(find.text('Frieren from history'), findsNothing);
+      expect(recentTab, findsNothing);
+
+      final beforeNoOp = tester.widget<LibraryItemsGrid>(searchGrid);
+      history.publishReadOnlySnapshot(live);
+      await tester.pump();
+      expect(tester.widget<LibraryItemsGrid>(searchGrid), same(beforeNoOp));
+
+      await toggleRecent();
+      expect(recentTab, findsOneWidget);
+      expect(find.text('آخر المشاهدات 1500'), findsOneWidget);
+      expect(
+        tester
+            .widget<LibraryItemsGrid>(searchGrid)
+            .items
+            .map((item) => item.title),
+        ['Frieren', 'Frieren from history'],
+      );
+      final short = _CountedHistorySnapshot(entries(2));
+      history.publishReadOnlySnapshot(short);
+      await tester.pump();
+      expect(short.reads, greaterThanOrEqualTo(2));
+      expect(find.text('آخر المشاهدات 2'), findsOneWidget);
+      expect(find.text('Frieren from history'), findsWidgets);
+
+      await toggleRecent();
+      expect(recentTab, findsNothing);
+      expect(find.text('Frieren'), findsWidgets);
+      expect(find.text('Frieren from history'), findsNothing);
+      final disabledAgain = _CountedHistorySnapshot(entries(3));
+      history.publishReadOnlySnapshot(disabledAgain);
+      await tester.pump();
+      debugPrint(
+        'LIBRARY_HIDDEN_HISTORY disable_again_3=${disabledAgain.reads}',
+      );
+      expect(disabledAgain.reads, stock ? greaterThanOrEqualTo(3) : 0);
+      expect(history.serverRefreshes, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('native library keeps its existing history refresh', (
     tester,
   ) async {
@@ -840,6 +1211,49 @@ void main() {
     expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
   });
 
+  testWidgets('phone: history search keeps exact ties in Latest and Year', (
+    tester,
+  ) async {
+    final history = List<HistoryItem>.unmodifiable([
+      for (var i = 0; i < 347; i++)
+        HistoryItem(
+          item: _item('ذاكرة $i', year: i.isEven ? 2000 + i % 12 : null),
+          timestamp: (i * 193) % 67,
+          position: 3,
+          duration: 100,
+        ),
+    ]);
+    final input = List<HistoryItem>.of(history);
+    final chronology = List<HistoryItem>.of(history)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final latest = List<HistoryItem>.of(chronology)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    final year = List<HistoryItem>.of(chronology)
+      ..sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0));
+    await _pump(
+      tester,
+      size: const Size(390, 825),
+      kind: 'anime',
+      history: history,
+    );
+    final field = find.byKey(const ValueKey('library-search'));
+    expect(Directionality.of(tester.element(field)), TextDirection.rtl);
+    await tester.enterText(field, 'ذاكرة');
+    await tester.pump(const Duration(milliseconds: 501));
+    await tester.pump();
+    final grid = find.byKey(const ValueKey('library-grid-anime-search'));
+    List<MultimediaItem> shown() => tester.widget<LibraryItemsGrid>(grid).items;
+    expect(shown(), orderedEquals(latest.map((row) => row.item)));
+    await tester.tap(find.byKey(const ValueKey('library-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'السنة'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 40));
+    await tester.pumpAndSettle();
+    expect(shown(), orderedEquals(year.map((row) => row.item)));
+    expect(history, orderedEquals(input));
+  });
+
   testWidgets('phone: active search follows changed shelf sources and kind', (
     tester,
   ) async {
@@ -905,11 +1319,14 @@ void main() {
     await tester.pump();
     expect(shown('anime'), [once, freshSecond, freshHistory]);
 
+    final priorCountReads = storage.countReads;
+    expect(priorCountReads, greaterThan(0));
     await openFilters();
     await tester.tap(find.widgetWithText(ChoiceChip, 'السنة'));
     await tester.pumpAndSettle();
     await closeFilters();
     expect(shown('anime'), [freshSecond, once, freshHistory]);
+    expect(storage.countReads, priorCountReads);
     expect(storage.strings['library_shelves_sort'], 'year');
 
     await openFilters();

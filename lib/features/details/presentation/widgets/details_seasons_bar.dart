@@ -113,6 +113,9 @@ List<String> seasonsBarLabels(
   return _numberRepeats(labels);
 }
 
+bool _usesAniZipSeasonNumber(SeasonsBarEntry entry) =>
+    entry.label.startsWith('الموسم ');
+
 List<SeasonsBarEntry> applyAniZipSeasonNumbers(
   List<SeasonsBarEntry> entries,
   Map<String, int> seasonNumbers,
@@ -122,7 +125,7 @@ List<SeasonsBarEntry> applyAniZipSeasonNumbers(
   final mainIndexes = <int>[];
   final mainItems = <MultimediaItem>[];
   for (var i = 0; i < entries.length; i++) {
-    if (!entries[i].label.startsWith('الموسم ')) continue;
+    if (!_usesAniZipSeasonNumber(entries[i])) continue;
     mainIndexes.add(i);
     mainItems.add(entries[i].item);
   }
@@ -133,17 +136,20 @@ List<SeasonsBarEntry> applyAniZipSeasonNumbers(
     rootTitle: mainItems.first.title,
     aniZipSeasonNumbers: seasonNumbers,
   );
-  final relabeled = entries.toList(growable: false);
+  List<SeasonsBarEntry>? relabeled;
   for (var i = 0; i < mainIndexes.length; i++) {
     final index = mainIndexes[i];
     final entry = entries[index];
-    relabeled[index] = SeasonsBarEntry(
+    final label = labels[i];
+    if (label == entry.label) continue;
+    final output = relabeled ??= entries.toList(growable: false);
+    output[index] = SeasonsBarEntry(
       item: entry.item,
       isCurrent: entry.isCurrent,
-      label: labels[i],
+      label: label,
     );
   }
-  return relabeled;
+  return relabeled ?? entries;
 }
 
 /// A movie's or an OVA's name: what its title adds to the franchise name
@@ -264,16 +270,35 @@ Future<List<SeasonsBarEntry>> walkSeasonsBar({
   // Spin-off series the main seasons name — "Wan!" from season one — with
   // their own seasons, so every page of the franchise shows the same bar,
   // not only the spin-off's own pages.
+  // Tiny franchises only check a few rows. Larger graphs should not
+  // repeatedly scan the main/spin-off lists for every alias they discover.
+  final mainUrls = spinOffStarts.length > 2
+      ? {for (final item in main) item.url}
+      : null;
+  Set<String>? spinOffUrls = spinOffStarts.length + spinOff.length > 8
+      ? {for (final item in spinOff) item.url}
+      : null;
   for (final start in spinOffStarts) {
-    if (spinOff.any((item) => item.url == start.url)) continue;
-    if (main.any((item) => item.url == start.url)) continue;
+    final url = start.url;
+    if (spinOffUrls?.contains(url) ?? spinOff.any((item) => item.url == url))
+      continue;
+    if (mainUrls?.contains(url) ?? main.any((item) => item.url == url)) {
+      continue;
+    }
     final walk = await _walkChain(
       start: start,
       fetchRelated: fetchRelated,
       budget: budget,
     );
+    if (spinOffUrls == null && spinOff.length + walk.chain.length > 8) {
+      spinOffUrls = {for (final item in spinOff) item.url};
+    }
     for (final item in walk.chain) {
-      if (!spinOff.any((known) => known.url == item.url)) spinOff.add(item);
+      final itemUrl = item.url;
+      if (spinOffUrls?.add(itemUrl) ??
+          !spinOff.any((known) => known.url == itemUrl)) {
+        spinOff.add(item);
+      }
     }
   }
 
@@ -372,26 +397,29 @@ _walkChain({
   MultimediaItem? parent;
 
   final queue = <MultimediaItem>[start];
-  var first = true;
-  while (queue.isNotEmpty) {
-    final node = queue.removeAt(0);
+  // Ranks are recorded on discovery, so the unfetched tail is already part
+  // of the result. It cannot change the graph once this budget is spent.
+  for (
+    var index = 0;
+    index < queue.length &&
+        ((index == 0 && startRelated != null) || budget.remaining > 0);
+    index++
+  ) {
+    final node = queue[index];
     final rank = ranks[node.url]!.rank;
     List<MultimediaItem> list;
-    if (first && startRelated != null) {
+    if (index == 0 && startRelated != null) {
       list = startRelated;
     } else {
-      if (budget.remaining <= 0) continue;
       budget.remaining--;
       try {
         list = await fetchRelated(node.url);
       } catch (_) {
         // One season that will not answer shortens the bar; it does not
         // stop the rest of it being drawn.
-        first = false;
         continue;
       }
     }
-    first = false;
     for (final r in list) {
       final type = _relationOf(r);
       if (type == 'SEQUEL' || type == 'PREQUEL') {
@@ -499,6 +527,10 @@ class SeasonsBarStyleNotifier extends Notifier<SeasonsBarStyle> {
   }
 }
 
+final seasonsBarAniZipProvider = Provider.autoDispose<AniZipService>(
+  (ref) => AniZipService(),
+);
+
 /// A row of the show's seasons, movies and side stories above its episodes.
 /// The one on screen is highlighted; the others open their own page.
 class DetailsSeasonsBar extends ConsumerStatefulWidget {
@@ -594,29 +626,40 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
       final resolved = await provider.resolveCatalogAnimeByMalIds(ids);
       if (!isCurrent() || resolved.isEmpty) return;
 
-      final aniZip = AniZipService();
-      final seasonPairs = await Future.wait(
-        graphEntries.map((entry) async {
-          final sync = entry.item.syncData;
-          if (sync?['anilistFormat'] != 'TV') return null;
-          final aniListId = int.tryParse(
-            sync?['anilistId'] ?? sync?['anilist_id'] ?? '',
-          );
-          if (aniListId == null || aniListId <= 0) return null;
-          final mapping = await aniZip
+      final seasonNumbers = <String, int>{};
+      final pending = <Future<({String url, int season})?>>[];
+      AniZipService? aniZip;
+      for (final entry in graphEntries) {
+        // A TV-format spin-off can have a named card. Only numeric season
+        // cards consume this mapping; avoid requesting and decoding the rest.
+        if (!_usesAniZipSeasonNumber(entry)) continue;
+        final sync = entry.item.syncData;
+        if (sync?['anilistFormat'] != 'TV') continue;
+        final aniListId = int.tryParse(
+          sync?['anilistId'] ?? sync?['anilist_id'] ?? '',
+        );
+        if (aniListId == null || aniListId <= 0) continue;
+        final AniZipService service =
+            aniZip ?? ref.read(seasonsBarAniZipProvider);
+        aniZip = service;
+        pending.add(
+          service
               .fetchSeasonMapping(aniListId)
-              .timeout(const Duration(seconds: 2), onTimeout: () => null);
-          return mapping == null
-              ? null
-              : (url: entry.item.url, season: mapping.seasonNumber);
-        }),
-      );
-      if (!isCurrent()) return;
-
-      final seasonNumbers = <String, int>{
-        for (final pair in seasonPairs)
-          if (pair != null) pair.url: pair.season,
-      };
+              .timeout(const Duration(seconds: 2), onTimeout: () => null)
+              .then(
+                (mapping) => mapping == null
+                    ? null
+                    : (url: entry.item.url, season: mapping.seasonNumber),
+              ),
+        );
+      }
+      if (pending.isNotEmpty) {
+        final seasonPairs = await Future.wait(pending);
+        if (!isCurrent()) return;
+        for (final pair in seasonPairs) {
+          if (pair != null) seasonNumbers[pair.url] = pair.season;
+        }
+      }
       final matched = <SeasonsBarEntry>[];
       for (final entry in applyAniZipSeasonNumbers(
         graphEntries,

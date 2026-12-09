@@ -21,6 +21,7 @@ import 'package:animewitcher/features/settings/presentation/general_settings_pro
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_navigation_bars.dart';
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -305,6 +306,24 @@ void main() {
       expect(source.calls, isEmpty);
       expect(_allCards(tester), seed);
       final frames = [await _frame(tester)];
+      final headerElement = tester.element(
+        find.descendant(of: _route, matching: find.byType(AppPageAppBar)),
+      );
+      final backdropElement = tester.element(
+        find.descendant(
+          of: _route,
+          matching: find.byType(AppProgressiveHeaderBackdrop),
+        ),
+      );
+      final previousRebuildHook = debugOnRebuildDirtyWidget;
+      var headerRebuilds = 0;
+      var backdropRebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previousRebuildHook?.call(element, builtOnce);
+        if (identical(element, headerElement)) headerRebuilds++;
+        if (identical(element, backdropElement)) backdropRebuilds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
 
       // The reference expectation is maintained explicitly (not derived with
       // the production merge): old positions stay put, new IDs append once.
@@ -420,6 +439,13 @@ void main() {
         0,
       ]);
       debugPrint('C26_NEWS_RENDER ${frames.join(",")}');
+      debugPrint(
+        'NEWS_FEED_HEADER requests=${source.calls.length} '
+        'header=$headerRebuilds backdrop=$backdropRebuilds',
+      );
+      const measuringStock = bool.fromEnvironment('AW_NEWS_HEADER_STOCK');
+      expect(headerRebuilds, measuringStock ? greaterThan(0) : 0);
+      expect(backdropRebuilds, measuringStock ? greaterThan(0) : 0);
       await tester.tap(find.byType(AppBackButton).hitTestable());
       await tester.pumpAndSettle();
       expect(_route, findsNothing);

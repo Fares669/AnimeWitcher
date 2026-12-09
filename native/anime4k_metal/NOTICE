@@ -7,6 +7,6 @@ https://github.com/imxieyi/Anime4KMetal
 Anime4KMetal is licensed under the Apache License, Version 2.0.
 Copyright 2021 Yi Xie.
 
-Anime4K GLSL shaders themselves are provided by bloc97/Anime4K under the
-licenses shipped with that project. AnimeWitcher does not bundle those shader
-files; they are downloaded separately by the application/user.
+Anime4K GLSL shaders are by bloc97/Anime4K (MIT). The comparison preview
+ships the official release shader archive and Restore CNN S shader asset,
+which retain the original MIT notices.

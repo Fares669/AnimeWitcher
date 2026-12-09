@@ -1,9 +1,13 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/artwork_quality.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
 
@@ -15,6 +19,7 @@ class NewsListScreen extends StatefulWidget {
     this.title = 'الأخبار',
     this.initialNextOffset = 0,
     this.initialHasMore = true,
+    this.refreshReplacesPagination = false,
     this.onOpen,
     this.onAnimeTap,
   });
@@ -23,6 +28,10 @@ class NewsListScreen extends StatefulWidget {
   final List<NewsItem> initialItems;
   final int initialNextOffset;
   final bool initialHasMore;
+
+  /// Whether a successful refresh supersedes a pending positive-offset page.
+  /// The general News feed continues to merge any already pending page.
+  final bool refreshReplacesPagination;
   final Future<ProviderNewsPage> Function(int offset, int limit) loadPage;
   final void Function(NewsItem item)? onOpen;
   final void Function(NewsItem item)? onAnimeTap;
@@ -39,13 +48,26 @@ class _PendingFirstNewsPage {
 }
 
 class _NewsListScreenState extends State<NewsListScreen> {
+  static const _sideInset = 12.0;
+  static const _columnGap = 12.0;
+
   late final ScrollController _scrollController;
+  late AppPageAppBar _appBar = _makeAppBar();
+
+  // Feed page updates do not change the progressive header. Keep the same
+  // header widget so its theme-aware tree only rebuilds for its own inputs.
+  AppPageAppBar _makeAppBar() => AppPageAppBar(
+    title: widget.title,
+    onBack: () => Navigator.of(context).maybePop(),
+  );
   late List<NewsItem> _items;
   bool _canAppendInPlace = false;
   bool _hasMore = true;
   bool _isLoading = false;
   int _nextOffset = 0;
+  int _sourceGeneration = 0;
   _PendingFirstNewsPage? _pendingFirstPage;
+  Future<ProviderNewsPage>? _pendingSnapshotAppend;
 
   @override
   void initState() {
@@ -62,14 +84,21 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void didUpdateWidget(NewsListScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.title != widget.title) {
+      _appBar = _makeAppBar();
+    }
     if (!identical(oldWidget.loadPage, widget.loadPage)) {
+      _sourceGeneration++;
       _pendingFirstPage = null;
+      _pendingSnapshotAppend = null;
+      _isLoading = false;
     }
   }
 
   @override
   void dispose() {
     _pendingFirstPage = null;
+    _pendingSnapshotAppend = null;
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -105,19 +134,33 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   Future<void> _loadMore() async {
     if (_isLoading || !_hasMore) return;
+    final generation = _sourceGeneration;
+    final offset = _nextOffset;
+    final snapshotAppend = widget.refreshReplacesPagination && offset > 0;
     setState(() => _isLoading = true);
+    final request = _requestPage(offset);
+    if (snapshotAppend) _pendingSnapshotAppend = request;
+    bool isCurrent() =>
+        mounted &&
+        generation == _sourceGeneration &&
+        (!snapshotAppend || identical(_pendingSnapshotAppend, request));
     try {
-      final page = await _requestPage(_nextOffset);
-      if (!mounted) return;
+      final page = await request;
+      if (!isCurrent()) return;
       setState(() {
         _appendItems(page.items);
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (mounted) setState(() => _hasMore = false);
+      if (isCurrent()) setState(() => _hasMore = false);
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (isCurrent()) {
+        setState(() {
+          if (snapshotAppend) _pendingSnapshotAppend = null;
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -155,10 +198,19 @@ class _NewsListScreenState extends State<NewsListScreen> {
   }
 
   Future<void> _refresh() async {
+    final generation = _sourceGeneration;
     try {
       final page = await _requestPage(0);
-      if (!mounted) return;
+      // The callback can change while a pull is pending. Its old result
+      // cannot replace the selected source's list or pagination state.
+      if (!mounted || generation != _sourceGeneration) return;
       setState(() {
+        if (_pendingSnapshotAppend != null) {
+          // The old positive-offset page may still complete, but only the
+          // newly refreshed cursor can own the next append and its spinner.
+          _pendingSnapshotAppend = null;
+          _isLoading = false;
+        }
         _items = page.items;
         _canAppendInPlace = false;
         _nextOffset = page.nextOffset;
@@ -173,6 +225,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final columns = newsListColumnCount(size);
+    final galleryCoverSize = _galleryCoverSize(size);
     final landscapeExtent = newsListLandscapeMainAxisExtent(
       size: size,
       padding: MediaQuery.paddingOf(context),
@@ -180,16 +233,18 @@ class _NewsListScreenState extends State<NewsListScreen> {
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
-        title: widget.title,
-        onBack: () => Navigator.of(context).maybePop(),
-      ),
+      appBar: _appBar,
       body: MouseDragRefreshIndicator(
         onRefresh: _refresh,
         child: columns == 1
             ? ListView.separated(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(12, headerTop + 12, 12, 28),
+                padding: EdgeInsets.fromLTRB(
+                  _sideInset,
+                  headerTop + 12,
+                  _sideInset,
+                  28,
+                ),
                 physics: const AlwaysScrollableScrollPhysics(),
                 itemCount: _items.length + (_isLoading ? 1 : 0),
                 separatorBuilder: (_, index) {
@@ -198,31 +253,77 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   }
                   return const SizedBox(height: 12);
                 },
-                itemBuilder: (context, index) =>
-                    _newsItem(context, index, expandToFill: false),
+                itemBuilder: (context, index) => _newsItem(
+                  index,
+                  expandToFill: false,
+                  galleryCoverSize: galleryCoverSize,
+                ),
               )
             : GridView.builder(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(12, headerTop + 12, 12, 28),
+                padding: EdgeInsets.fromLTRB(
+                  _sideInset,
+                  headerTop + 12,
+                  _sideInset,
+                  28,
+                ),
                 physics: const AlwaysScrollableScrollPhysics(),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
                   mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
+                  crossAxisSpacing: _columnGap,
                   mainAxisExtent: landscapeExtent,
                 ),
                 itemCount: _items.length + (_isLoading ? 1 : 0),
-                itemBuilder: (context, index) =>
-                    _newsItem(context, index, expandToFill: true),
+                itemBuilder: (context, index) => _newsItem(
+                  index,
+                  expandToFill: true,
+                  galleryCoverSize: galleryCoverSize,
+                ),
               ),
       ),
     );
   }
 
+  (int, int)? _galleryCoverSize(Size size) {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        !artworkUsesLowRamAndroid) {
+      return null;
+    }
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final shortSide = size.shortestSide;
+    final longSide = size.longestSide;
+    // Keep high-density screens and larger windows on the original path.
+    if (!dpr.isFinite ||
+        dpr <= 0 ||
+        dpr > 2.5 ||
+        !longSide.isFinite ||
+        shortSide <= _sideInset * 2 ||
+        shortSide >= 600) {
+      return null;
+    }
+    final paintWidth = math.max(
+      shortSide - _sideInset * 2,
+      (longSide - _sideInset * 2 - _columnGap) / 2,
+    );
+    // The full grid tile height bounds its image. Use zero safe-area padding
+    // so cutouts and 90° rotation don't change these cover cache keys.
+    final paintHeight = math.max(
+      NewsCard.fullImageHeight,
+      newsListLandscapeMainAxisExtent(
+        size: Size(longSide, shortSide),
+        padding: EdgeInsets.zero,
+      ),
+    );
+    int bucket(double paint) => (paint * dpr * 1.375 / 32).ceil() * 32;
+    return (bucket(paintWidth), bucket(paintHeight));
+  }
+
   Widget _newsItem(
-    BuildContext context,
     int index, {
     required bool expandToFill,
+    required (int, int)? galleryCoverSize,
   }) {
     if (index >= _items.length) {
       return const Padding(
@@ -243,6 +344,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       item: item,
       compact: false,
       expandToFill: expandToFill,
+      galleryCoverSize: galleryCoverSize,
       onOpen: onOpen,
       onAnimeTap: widget.onAnimeTap == null
           ? null

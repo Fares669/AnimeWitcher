@@ -794,9 +794,14 @@ class VideoViewPlugin : FlutterPlugin, ActivityAware {
 					result.success(player?.seekTo(position!!.toLong(), fast!!))
 				}
 				"setVolume" -> {
-					val player = players[call.argument<Int>("id")!!]
-					val volume = call.argument<Double>("value")?.toFloat()
-					result.success(player?.setVolume(volume!!))
+					val args = call.arguments as? Map<*, *>
+					val id = args?.get("id") as? Int
+					val volume = args?.get("value") as? Double
+					if (id == null || volume == null || !volume.isFinite()) {
+						result.error("invalid_volume_arguments", "Expected a player ID and finite volume.", null)
+					} else {
+						result.success(players[id]?.setVolume(volume.coerceIn(0.0, 1.0).toFloat()))
+					}
 				}
 				"setSpeed" -> {
 					val player = players[call.argument<Int>("id")!!]

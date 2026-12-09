@@ -87,6 +87,24 @@ void main() {
     expect(removed, 0);
   });
 
+  test('disabled manga notifications preserve page task identity without a group label', () async {
+    const page = MangaChapterPageTaskV2(
+      taskId: 'chapter-with-an-earlier_p0001-suffix_p0017',
+      pageIndex: 16,
+      url: 'http://127.0.0.1/fixture.webp',
+      headers: <String, String>{},
+      destinationPath: 'manga/fixture/0017.webp',
+      retries: 2,
+    );
+    final silent = await packageMangaPageTaskForV2(
+      page, userInitiated: true, showRunningNotification: false,
+    );
+    expect(silent.notificationConfig, isNull);
+    expect(silent.taskId, page.taskId);
+    final audible = await packageMangaPageTaskForV2(page, userInitiated: true);
+    expect(audible.notificationConfig?.groupNotificationId, 'manga_chapter-with-an-earlier_p0001-suffix');
+  });
+
   test('recovered paused manga child resumes before reuse', () async {
     final handle = _PausedHandle('chapter_p0001', resumeAccepted: true);
     var removed = 0;

@@ -1,4 +1,7 @@
 // Adapted from Mangayomi's continuous reader behavior (Apache-2.0).
+import 'dart:collection';
+
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -8,9 +11,13 @@ import '../manga_reader_settings.dart';
 import 'manga_page_image.dart';
 import 'manga_reader_load_scheduler.dart';
 import 'manga_reader_page_loading.dart';
+import 'manga_reader_retention_window.dart';
+import 'manga_reader_settled_pages.dart';
 import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
+import 'manga_continuous_plain_layout.dart';
 import 'manga_continuous_zoom_surface.dart';
+import 'manga_webtoon_double_layout.dart';
 
 class _ContinuousPagePart {
   const _ContinuousPagePart(this.pageIndex, this.slice);
@@ -19,22 +26,118 @@ class _ContinuousPagePart {
   final MangaReaderPageSlice slice;
 }
 
+String _continuousVisibilityKey(
+  int primaryIndex,
+  _ContinuousPagePart first,
+  _ContinuousPagePart? second,
+) {
+  if (second == null) {
+    return 'manga-continuous-$primaryIndex-${first.pageIndex}:${first.slice.name}';
+  }
+  return 'manga-continuous-$primaryIndex-${first.pageIndex}:${first.slice.name}-${second.pageIndex}:${second.slice.name}';
+}
+
 class _ContinuousEntry {
-  const _ContinuousEntry(this.parts) : divider = null, dividerPageIndex = null;
+  const _ContinuousEntry(this.first, [this.second])
+    : divider = null,
+      dividerPageIndex = null;
 
   const _ContinuousEntry.dividerEntry(this.divider, this.dividerPageIndex)
-    : parts = const <_ContinuousPagePart>[];
+    : first = null,
+      second = null;
 
-  final List<_ContinuousPagePart> parts;
+  // Each projected row contains one page slice, a two-page spread, or a
+  // divider. Keep the two available slots inline instead of a list per row.
+  final _ContinuousPagePart? first;
+  final _ContinuousPagePart? second;
 
   /// A between-chapters divider shown in the stream instead of pages.
   final Widget? divider;
   final int? dividerPageIndex;
 
   bool get isDivider => divider != null;
-  int get primaryIndex =>
-      parts.isNotEmpty ? parts.first.pageIndex : dividerPageIndex!;
+  int get primaryIndex => first?.pageIndex ?? dividerPageIndex!;
 }
+
+abstract class _OnDemandContinuousEntries extends ListBase<_ContinuousEntry> {
+  int rowForPage(int pageIndex);
+
+  @override
+  set length(int value) => throw UnsupportedError('Reader layout is read-only');
+
+  @override
+  void operator []=(int index, _ContinuousEntry value) =>
+      throw UnsupportedError('Reader layout is read-only');
+}
+
+/// Single, unsplit pages use their arithmetic row positions instead of
+/// materializing and retaining a separate entry for every page.
+class _PlainContinuousEntries extends _OnDemandContinuousEntries {
+  _PlainContinuousEntries(int pageCount, this._dividers)
+    : layout = MangaContinuousPlainLayout(pageCount, _dividers.keys);
+
+  final MangaContinuousPlainLayout layout;
+  final Map<int, Widget> _dividers;
+
+  @override
+  int get length => layout.length;
+
+  @override
+  int rowForPage(int pageIndex) => layout.rowForPage(pageIndex);
+
+  @override
+  _ContinuousEntry operator [](int index) {
+    final entry = layout.pageOrDividerAt(index);
+    if (entry < 0) {
+      final page = ~entry;
+      return _ContinuousEntry.dividerEntry(_dividers[page]!, page);
+    }
+    return _ContinuousEntry(
+      _ContinuousPagePart(entry, MangaReaderPageSlice.full),
+    );
+  }
+}
+
+/// Long paired chapters retain only their section boundaries and create each
+/// visible spread from the same arithmetic used by the Webtoon reader.
+class _DoubleContinuousEntries extends _OnDemandContinuousEntries {
+  _DoubleContinuousEntries(int pageCount, bool singleFirst, this._dividers)
+    : layout = MangaWebtoonDoubleLayout(
+        pageCount: pageCount,
+        singleFirst: singleFirst,
+        dividerPages: _dividers.keys,
+      );
+
+  final MangaWebtoonDoubleLayout layout;
+  final Map<int, Widget> _dividers;
+
+  @override
+  int get length => layout.rowCount;
+
+  @override
+  int rowForPage(int pageIndex) => layout.rowForPage(pageIndex);
+
+  @override
+  _ContinuousEntry operator [](int index) {
+    final row = layout.rowAt(index);
+    if (row.divider) {
+      return _ContinuousEntry.dividerEntry(_dividers[row.first]!, row.first);
+    }
+    final second = row.second;
+    return _ContinuousEntry(
+      _ContinuousPagePart(row.first, MangaReaderPageSlice.full),
+      second == null
+          ? null
+          : _ContinuousPagePart(second, MangaReaderPageSlice.full),
+    );
+  }
+}
+
+bool _isWideContinuousPage(Size? size) =>
+    size != null &&
+    size.width > 0 &&
+    size.height > 0 &&
+    size.width > size.height * 1.2;
 
 List<MangaReaderPageSlice> mangaContinuousPageSlices({
   required MangaReaderSettings settings,
@@ -48,15 +151,19 @@ List<MangaReaderPageSlice> mangaContinuousPageSlices({
   }
   return mangaReaderWidePageSlices(
     settings: settings,
-    isWide:
-        imageSize != null &&
-        imageSize.width > 0 &&
-        imageSize.height > 0 &&
-        imageSize.width > imageSize.height * 1.2,
+    isWide: _isWideContinuousPage(imageSize),
     isRtl: isRtl,
     doublePageActive: doublePageActive,
   );
 }
+
+typedef _ContinuousEntryKey = ({
+  int pageCount,
+  bool doublePage,
+  bool? singleFirst,
+  bool? splitRightFirst,
+  int splitRevision,
+});
 
 class MangaContinuousReader extends StatefulWidget {
   const MangaContinuousReader({
@@ -104,13 +211,18 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   late final bool _ownsController = widget.controller == null;
   final ListController _listController = ListController();
   final _visiblePages = MangaReaderVisiblePages();
-  final Map<int, Size> _imageSizes = <int, Size>{};
-  final Set<int> _settledPages = <int>{};
+  final Map<int, Size> _wideImageSizes = <int, Size>{};
+  final _settledPages = MangaReaderSettledPages();
+  MangaReaderRetentionWindow? _offlineTileWindow;
   late final int _sessionInitialPage;
   late int _lastReported;
   late bool _initialJumpPending;
   bool _scheduled = false;
   MangaReaderLoadBatchController? _loadBatches;
+  _ContinuousEntryKey? _entryKey;
+  Map<int, Widget>? _entryDividers;
+  List<_ContinuousEntry>? _projectedEntries;
+  int _splitRevision = 0;
 
   @override
   ScrollController get trailingScrollController => _controller;
@@ -124,34 +236,94 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   bool get _doublePageActive =>
       widget.doublePage && widget.scrollDirection == Axis.vertical;
 
+  // Restrict retention changes to vertical single pages. Horizontal pages
+  // and split/double layouts keep their existing decoded-tile behavior.
+  bool get _canWindowOfflineTiles =>
+      widget.scrollDirection == Axis.vertical &&
+      !_doublePageActive &&
+      !widget.settings.splitWidePages;
+
+  int get _offlineTileWindowRadius =>
+      8 + widget.settings.pagePreloadAmount.clamp(1, 20);
+
   List<_ContinuousEntry> get _entries {
+    final doublePage = _doublePageActive;
+    final splits =
+        !doublePage &&
+        widget.pageBuilder == null &&
+        widget.settings.splitWidePages;
+    final key = (
+      pageCount: widget.pages.length,
+      doublePage: doublePage,
+      singleFirst: doublePage
+          ? widget.settings.doublePageSingleFirstPage
+          : null,
+      splitRightFirst: splits
+          ? widget.reverse ^ widget.settings.dualPageInvert
+          : null,
+      splitRevision: splits ? _splitRevision : 0,
+    );
+    final dividers = widget.sectionDividers;
+    final cached = _projectedEntries;
+    if (cached != null &&
+        _entryKey == key &&
+        mapEquals(_entryDividers, dividers)) {
+      return cached;
+    }
+    _entryKey = key;
+    // Keep an independent snapshot in case an embedding caller mutates its map.
+    _entryDividers = dividers.isEmpty
+        ? const {}
+        : Map<int, Widget>.of(dividers);
+    // Until a wide image reports its dimensions, split mode still has one
+    // full row per page. Keep long chapters lazy for that entire period.
+    return _projectedEntries =
+        key.pageCount >= 128 &&
+            !doublePage &&
+            (!splits || _wideImageSizes.isEmpty)
+        ? _PlainContinuousEntries(key.pageCount, _entryDividers!)
+        : _buildEntries();
+  }
+
+  List<_ContinuousEntry> _buildEntries() {
+    final pageCount = widget.pages.length;
+    if (_doublePageActive && pageCount >= 128) {
+      return _DoubleContinuousEntries(
+        pageCount,
+        widget.settings.doublePageSingleFirstPage,
+        _entryDividers!,
+      );
+    }
+    final entries = <_ContinuousEntry>[];
     if (_doublePageActive) {
-      return <_ContinuousEntry>[
-        for (final spread in mangaReaderPageSpreads(
-          pageCount: widget.pages.length,
-          singleFirst: widget.settings.doublePageSingleFirstPage,
-          sectionStarts: widget.sectionDividers.keys,
-        )) ...<_ContinuousEntry>[
-          if (widget.sectionDividers.containsKey(spread.first))
-            _ContinuousEntry.dividerEntry(
-              widget.sectionDividers[spread.first],
-              spread.first,
-            ),
-          _ContinuousEntry(<_ContinuousPagePart>[
-            for (final index in spread)
-              _ContinuousPagePart(index, MangaReaderPageSlice.full),
-          ]),
-        ],
-      ];
+      for (final spread in mangaReaderPageSpreads(
+        pageCount: widget.pages.length,
+        singleFirst: widget.settings.doublePageSingleFirstPage,
+        sectionStarts: widget.sectionDividers.keys,
+      )) {
+        final first = spread.first;
+        final divider = widget.sectionDividers[first];
+        if (divider != null) {
+          entries.add(_ContinuousEntry.dividerEntry(divider, first));
+        }
+        entries.add(
+          _ContinuousEntry(
+            _ContinuousPagePart(first, MangaReaderPageSlice.full),
+            spread.length == 2
+                ? _ContinuousPagePart(spread[1], MangaReaderPageSlice.full)
+                : null,
+          ),
+        );
+      }
+      return entries;
     }
 
-    final entries = <_ContinuousEntry>[];
     for (var index = 0; index < widget.pages.length; index++) {
       final divider = widget.sectionDividers[index];
       if (divider != null) {
         entries.add(_ContinuousEntry.dividerEntry(divider, index));
       }
-      final size = _imageSizes[index];
+      final size = _wideImageSizes[index];
       final slices = mangaContinuousPageSlices(
         settings: widget.settings,
         imageSize: size,
@@ -160,11 +332,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         hasCustomPageBuilder: widget.pageBuilder != null,
       );
       for (final slice in slices) {
-        entries.add(
-          _ContinuousEntry(<_ContinuousPagePart>[
-            _ContinuousPagePart(index, slice),
-          ]),
-        );
+        entries.add(_ContinuousEntry(_ContinuousPagePart(index, slice)));
       }
     }
     return entries;
@@ -187,12 +355,33 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   int _spreadIndexForPage(int pageIndex) {
     final entries = _entries;
-    for (var index = 0; index < entries.length; index++) {
-      if (entries[index].parts.any((part) => part.pageIndex == pageIndex)) {
-        return index;
+    if (entries is _OnDemandContinuousEntries) {
+      return entries.rowForPage(pageIndex);
+    }
+    var low = 0;
+    var high = entries.length;
+    // Row ends are ordered, even with separate left/right rows for one page.
+    // A divider precedes its page: rank it just below that page so it cannot
+    // block the first real row matching the requested resume index.
+    while (low < high) {
+      final middle = (low + high) >>> 1;
+      final entry = entries[middle];
+      final last =
+          entry.second?.pageIndex ??
+          entry.first?.pageIndex ??
+          (entry.dividerPageIndex! - 1);
+      if (last < pageIndex) {
+        low = middle + 1;
+      } else {
+        high = middle;
       }
     }
-    return 0;
+    if (low >= entries.length) return 0;
+    final entry = entries[low];
+    return entry.first?.pageIndex == pageIndex ||
+            entry.second?.pageIndex == pageIndex
+        ? low
+        : 0;
   }
 
   void _jumpToInitialSpread([int attempt = 0]) {
@@ -218,17 +407,19 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   void _resetLoadBatches() {
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
-    _loadBatches = MangaReaderLoadBatchController(
+    final batches = MangaReaderLoadBatchController(
       pageCount: widget.pages.length,
       initialPage: _sessionInitialPage,
       batchSize: widget.settings.pagePreloadAmount,
-    )..addListener(_onLoadBatchChanged);
+    );
 
-    // Re-seed a rebuilt scheduler with pages already completed in this reader
-    // session so a settings rebuild can never relock or stall them.
-    final settled = _settledPages.toList()..sort();
-    for (final pageIndex in settled) {
-      _loadBatches?.markSettled(pageIndex);
+    // A rebuild is already scheduled. Replay prior completions before the
+    // listener is attached so intermediate batches don't need a tail check.
+    final admittedBeforeReplay = batches.admittedPageCount;
+    _settledPages.visitAscending(batches.markSettled);
+    _loadBatches = batches..addListener(_onLoadBatchChanged);
+    if (batches.admittedPageCount != admittedBeforeReplay) {
+      checkTrailingProximitySoon();
     }
   }
 
@@ -242,6 +433,13 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   @override
   void didUpdateWidget(covariant MangaContinuousReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final tileWindow = _offlineTileWindow;
+    if (!_canWindowOfflineTiles || widget.pageBuilder != null) {
+      _offlineTileWindow = null;
+    } else if (tileWindow != null &&
+        _offlineTileWindowRadius != tileWindow.radius) {
+      tileWindow.move(_lastReported, _offlineTileWindowRadius);
+    }
     if (oldWidget.pages.length != widget.pages.length ||
         oldWidget.settings.pagePreloadAmount !=
             widget.settings.pagePreloadAmount) {
@@ -258,14 +456,24 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   }
 
   void _changed(int pageIndex, VisibilityInfo info) {
+    if (!mounted) return;
+    final tileWindow = _offlineTileWindow;
+    if (tileWindow != null) {
+      final visible = info.visibleFraction > 0;
+      if (!visible ||
+          (pageIndex < widget.pages.length &&
+              widget.pages[pageIndex].imageUrl.startsWith('file:'))) {
+        tileWindow.setVisible(pageIndex, info.key, visible);
+      }
+    }
     _visiblePages.record(pageIndex, info.visibleFraction);
     if (_scheduled) return;
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
       if (!mounted || _visiblePages.isEmpty) return;
-      _visiblePages.advanceRound();
       if (_initialJumpPending) {
+        _visiblePages.advanceRound();
         final targetPage = _sessionInitialPage
             .clamp(0, widget.pages.length - 1)
             .toInt();
@@ -280,9 +488,13 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         // A later user/visibility update may advance it normally.
         return;
       }
-      final best = _visiblePages.mostVisiblePage;
+      final best = _visiblePages.advanceRoundAndPick();
       if (best != null && best != _lastReported) {
         _lastReported = best;
+        final activeTileWindow = _offlineTileWindow;
+        if (activeTileWindow != null) {
+          activeTileWindow.move(best, activeTileWindow.radius);
+        }
         widget.onPageChanged(best);
       }
     });
@@ -290,28 +502,31 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
 
   void _imageSizeChanged(int index, Size size) {
     if (!mounted || size.width <= 0 || size.height <= 0) return;
-    final previous = _imageSizes[index];
+    final previous = _wideImageSizes[index];
     if (previous == size) return;
-    _imageSizes[index] = size;
-    if (!widget.settings.splitWidePages || _doublePageActive) return;
+    final isWide = _isWideContinuousPage(size);
+    if (isWide) {
+      // Retain potential split dimensions even while split mode is off.
+      _wideImageSizes[index] = size;
+    } else if (previous != null) {
+      _wideImageSizes.remove(index);
+    } else {
+      return; // Normal portrait dimensions only affect the child image.
+    }
+    if (!widget.settings.splitWidePages ||
+        _doublePageActive ||
+        widget.pageBuilder != null) {
+      return;
+    }
 
-    // The image handles its own layout. Refresh the reader only if the old
-    // or new dimensions affect the split spread or its crop rectangles.
-    bool isSplit(Size? dimensions) =>
-        mangaContinuousPageSlices(
-          settings: widget.settings,
-          imageSize: dimensions,
-          isRtl: widget.reverse,
-          doublePageActive: false,
-          hasCustomPageBuilder: widget.pageBuilder != null,
-        ).length >
-        1;
-    if (isSplit(previous) || isSplit(size)) setState(() {});
+    if ((previous != null) != isWide) _splitRevision++;
+    // One side of the change is wide, so update the spread or its crop.
+    setState(() {});
   }
 
   Rect? _sourceRectFor(_ContinuousPagePart part) {
     if (part.slice == MangaReaderPageSlice.full) return null;
-    final size = _imageSizes[part.pageIndex];
+    final size = _wideImageSizes[part.pageIndex];
     if (size == null || size.width <= 0 || size.height <= 0) return null;
     final halfWidth = size.width / 2;
     return switch (part.slice) {
@@ -336,9 +551,31 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         !batches.canLoad(part.pageIndex)) {
       return const MangaReaderPageLoadingPlaceholder();
     }
+    // Remote cache files are transient. Only explicit offline files can
+    // retire decoded tiles and reread them on return without a new request.
+    if (!page.imageUrl.startsWith('file:') || !_canWindowOfflineTiles) {
+      return _pageImage(page, part);
+    }
+    final tileWindow = _offlineTileWindow ??= MangaReaderRetentionWindow(
+      _lastReported,
+      _offlineTileWindowRadius,
+    );
+    return MangaReaderRetainedPage(
+      window: tileWindow,
+      page: part.pageIndex,
+      builder: (retain) => _pageImage(page, part, retainDecodedTiles: retain),
+    );
+  }
+
+  Widget _pageImage(
+    MangaPage page,
+    _ContinuousPagePart part, {
+    bool retainDecodedTiles = true,
+  }) {
     return MangaPageImage(
       page: page,
       settings: widget.settings,
+      retainDecodedTiles: retainDecodedTiles,
       fit: widget.scrollDirection == Axis.horizontal ? BoxFit.contain : null,
       sourceRect: _sourceRectFor(part),
       onLoadSettled: () {
@@ -354,14 +591,16 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   Widget _spread(BuildContext context, _ContinuousEntry entry) {
     if (entry.isDivider) return entry.divider!;
     final primaryIndex = entry.primaryIndex;
-    Widget child = entry.parts.length == 1
-        ? _pageContent(context, entry.parts.first)
+    final first = entry.first!;
+    final second = entry.second;
+    Widget child = second == null
+        ? _pageContent(context, first)
         : Row(
             key: const ValueKey<String>('manga-reader-continuous-double-page'),
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              for (final part in entry.parts)
-                Expanded(child: _pageContent(context, part)),
+              Expanded(child: _pageContent(context, first)),
+              Expanded(child: _pageContent(context, second)),
             ],
           );
 
@@ -381,8 +620,7 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
       keepAlive: true,
       child: VisibilityDetector(
         key: ValueKey<String>(
-          'manga-continuous-$primaryIndex-'
-          '${entry.parts.map((part) => '${part.pageIndex}:${part.slice.name}').join('-')}',
+          _continuousVisibilityKey(primaryIndex, first, second),
         ),
         onVisibilityChanged: (info) => _changed(primaryIndex, info),
         child: child,

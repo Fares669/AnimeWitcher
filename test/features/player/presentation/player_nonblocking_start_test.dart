@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -18,7 +19,196 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as media;
+import 'package:video_view/video_view.dart' as vv;
+
+class _ProbeFixture {
+  final clients = <_ProbeClient>[];
+  final heads = <String, Completer<http.StreamedResponse>>{};
+  final methods = <String>[];
+  final stalledBody = Completer<void>();
+  final fallbackHeaders = <String, String>{};
+  var bodyCanceled = false;
+
+  http.Client create() {
+    final client = _ProbeClient(this);
+    clients.add(client);
+    return client;
+  }
+
+  http.StreamedResponse response(int status, String type) =>
+      http.StreamedResponse(
+        Stream<List<int>>.empty(),
+        status,
+        headers: {'content-type': type},
+      );
+
+  void completeHead(String path, int status, String type) {
+    final head = heads[path]!;
+    if (!head.isCompleted) head.complete(response(status, type));
+  }
+
+  int get liveLosers =>
+      (heads['/secondary.mp4']?.isCompleted == false ? 1 : 0) +
+      (stalledBody.isCompleted && !bodyCanceled ? 1 : 0);
+
+  void close() {
+    for (final client in clients.toList()) {
+      client.close();
+    }
+  }
+}
+
+class _ProbeClient extends http.BaseClient {
+  _ProbeClient(this.fixture);
+  final _ProbeFixture fixture;
+  final ownHeads = <Completer<http.StreamedResponse>>[];
+  final bodies = <StreamController<List<int>>>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final path = request.url.path;
+    fixture.methods.add('${request.method} $path');
+    if (request.method == 'HEAD') {
+      final reply = Completer<http.StreamedResponse>();
+      ownHeads.add(reply);
+      fixture.heads[path] = reply;
+      return reply.future;
+    }
+    if (path == '/tertiary.mp4') {
+      for (final entry in request.headers.entries) {
+        fixture.fallbackHeaders[entry.key.toLowerCase()] = entry.value;
+      }
+      final stream = StreamController<List<int>>(
+        onListen: () => fixture.stalledBody.complete(),
+        onCancel: () => fixture.bodyCanceled = true,
+      );
+      bodies.add(stream);
+      return http.StreamedResponse(
+        stream.stream,
+        206,
+        headers: {'content-type': 'video/mp4'},
+      );
+    }
+    return fixture.response(404, 'text/html');
+  }
+
+  @override
+  void close() {
+    for (final head in ownHeads) {
+      if (!head.isCompleted) head.completeError(const HttpException('closed'));
+    }
+    for (final body in bodies) {
+      if (!body.isClosed) unawaited(body.close());
+    }
+  }
+}
+
+class _MeteredSourceAttempts extends UnmodifiableListView<SourceAttemptEntry> {
+  _MeteredSourceAttempts(super.source, this.onAnyRow);
+
+  final VoidCallback onAnyRow;
+
+  @override
+  bool any(bool Function(SourceAttemptEntry) test) => super.any((entry) {
+    onAnyRow();
+    return test(entry);
+  });
+}
+
+class _CountedNavigationController extends PlayerController {
+  int nextReads = 0;
+  int failoverAnyRows = 0;
+  bool _measureSourceAttemptScans = false;
+
+  @override
+  set state(PlayerState value) {
+    final attempts = value.sourceAttempts;
+    super.state =
+        _measureSourceAttemptScans &&
+            attempts.isNotEmpty &&
+            attempts is! _MeteredSourceAttempts
+        ? value.copyWith(
+            sourceAttempts: _MeteredSourceAttempts(attempts, () {
+              failoverAnyRows++;
+            }),
+          )
+        : value;
+  }
+
+  void seedSourceCatalogue(
+    List<StreamResult> streams, {
+    Set<int> tried = const {0, 1},
+  }) {
+    // Begin a normal failover with the same statuses a prior checked batch
+    // published. Keep measuring after the failed current row is replaced.
+    _measureSourceAttemptScans = true;
+    state = state.copyWith(
+      streams: streams,
+      sourceAttempts: [
+        for (var i = 0; i < streams.length; i++)
+          SourceAttemptEntry(
+            index: i,
+            status: tried.contains(i)
+                ? SourceAttemptStatus.trying
+                : SourceAttemptStatus.pending,
+          ),
+      ],
+    );
+  }
+
+  @override
+  Episode? get nextEpisode {
+    nextReads++;
+    return super.nextEpisode;
+  }
+}
+
+class _ObservedVideoProperty<T> extends vv.VideoControllerProperty<T> {
+  _ObservedVideoProperty(super.value);
+  final registered = <VoidCallback>{};
+
+  @override
+  void addListener(VoidCallback listener) {
+    registered.add(listener);
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    registered.remove(listener);
+    super.removeListener(listener);
+  }
+}
+
+class _VideoController extends Fake implements vv.VideoController {
+  @override
+  final _ObservedVideoProperty<bool> loading = _ObservedVideoProperty(false);
+  @override
+  final _ObservedVideoProperty<int> position = _ObservedVideoProperty(0);
+  @override
+  final _ObservedVideoProperty<int> finishedTimes = _ObservedVideoProperty(0);
+  @override
+  final _ObservedVideoProperty<String?> error = _ObservedVideoProperty<String?>(
+    null,
+  );
+  @override
+  final _ObservedVideoProperty<vv.VideoControllerMediaInfo?> mediaInfo =
+      _ObservedVideoProperty<vv.VideoControllerMediaInfo?>(null);
+  @override
+  final _ObservedVideoProperty<vv.VideoControllerPlaybackState> playbackState =
+      _ObservedVideoProperty(vv.VideoControllerPlaybackState.closed);
+
+  int get listenerCount => [
+    loading.registered.length,
+    position.registered.length,
+    finishedTimes.registered.length,
+    error.registered.length,
+    mediaInfo.registered.length,
+    playbackState.registered.length,
+  ].reduce((a, b) => a + b);
+}
 
 class _Player extends Fake implements media.Player {
   final positions = StreamController<Duration>.broadcast(sync: true);
@@ -37,9 +227,13 @@ class _Player extends Fake implements media.Player {
   final seekSignal = Completer<void>();
   bool settleSeek = true;
   media.PlayerState value = const media.PlayerState();
+  int stateReads = 0;
 
   @override
-  media.PlayerState get state => value;
+  media.PlayerState get state {
+    stateReads++;
+    return value;
+  }
   @override
   media.PlayerStream get stream => _Streams(
     positions.stream,
@@ -416,7 +610,7 @@ void main() {
   });
 
   late ProviderContainer container;
-  late PlayerController controller;
+  late _CountedNavigationController controller;
   late _Catalog catalog;
   late _Player player;
   late _Account account;
@@ -441,6 +635,7 @@ void main() {
     player = _Player();
     account = _Account();
     history = _HistoryRepository();
+    controller = _CountedNavigationController();
     container = ProviderContainer(
       overrides: [
         extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
@@ -453,10 +648,11 @@ void main() {
         watchHistoryProvider.overrideWith(_History.new),
         continueWatchingProvider.overrideWith(_ContinueWatching.new),
         downloadedFilesProvider.overrideWith(_Files.new),
+        playerControllerProvider.overrideWith(() => controller),
       ],
     );
     await container.read(playerSettingsProvider.future);
-    controller = container.read(playerControllerProvider.notifier);
+    container.read(playerControllerProvider.notifier);
   });
   tearDown(() async {
     container.dispose();
@@ -499,6 +695,324 @@ void main() {
     player.advance(const Duration(seconds: 5));
     await flush();
   }
+
+  test(
+    'closing the player releases its native video notifier listeners',
+    () async {
+      final episode = _episode(1);
+      final video = _VideoController();
+      await controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: '/saved/video-fixture.mp4',
+        episode: episode,
+        videoViewController: video,
+      );
+      expect(video.listenerCount, 6);
+      controller.disposeController(player: player);
+      await flush();
+      debugPrint(
+        'METRIC playback_native_listeners_after_close=${video.listenerCount}',
+      );
+      expect(video.listenerCount, 0);
+    },
+  );
+
+  test('MediaKit controller reuses the healthy playback clock snapshot', () async {
+    void reportDuration(int seconds) {
+      final duration = Duration(seconds: seconds);
+      player.value = player.value.copyWith(duration: duration);
+      player.durations.add(duration);
+    }
+
+    await startSource();
+    reportDuration(120);
+    await flush();
+    player.stateReads = 0;
+    for (var i = 0; i < 30; i++) {
+      player.advance(Duration(milliseconds: 1000 + i * 40));
+    }
+    final reads = player.stateReads;
+    debugPrintSynchronously('PLAYBACK0887_MEDIAKIT_STATE_READS $reads');
+    expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isFalse);
+    reportDuration(80);
+    player.advance(const Duration(seconds: 63));
+    expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isFalse);
+    player.advance(const Duration(seconds: 66));
+    expect(container.read(playerControllerProvider).nextEpisodeTitle, _episode(2).name);
+    expect(container.read(playerControllerProvider).showNextEpisodeOverlay, isTrue);
+    expect(reads, 30);
+  });
+
+
+  test('already-checked failover does not republish unchanged source statuses', () async {
+    final episode = _episode(1);
+    final sources = [
+      for (var i = 0; i < 30; i++)
+        StreamResult(url: 'https://video.test/source-$i.mp4', source: '$i'),
+    ];
+    await controller.init(
+      player: player,
+      item: _item([episode]),
+      videoUrl: sources.first.url,
+      episode: episode,
+      selectedSource: sources.first,
+    );
+    controller.seedSourceCatalogue(sources);
+    var duplicate = 0;
+    final changes = <List<SourceAttemptStatus>>[];
+    final watch = container.listen(playerControllerProvider, (previous, next) {
+      final before = previous?.sourceAttempts;
+      final after = next.sourceAttempts;
+      if (before == null || identical(before, after)) return;
+      if (before.length == after.length &&
+          Iterable.generate(before.length, (i) => i).every(
+            (i) => before[i].index == after[i].index && before[i].status == after[i].status,
+          )) {
+        duplicate++;
+      } else {
+        changes.add(after.take(2).map((entry) => entry.status).toList());
+      }
+    });
+    try {
+      player.errors.add('Connection reset by peer');
+      await flush();
+      expect(player.opened, sources.take(2).map((source) => source.url));
+      expect(container.read(playerControllerProvider).currentStreamIndex, 1);
+      player.advance(const Duration(seconds: 5));
+      await flush();
+      expect(changes, [
+        [SourceAttemptStatus.failed, SourceAttemptStatus.trying],
+        [SourceAttemptStatus.failed, SourceAttemptStatus.playing],
+      ]);
+      debugPrintSynchronously('PLAYBACK0896_DUPLICATE_SOURCE_ATTEMPTS $duplicate');
+      expect(duplicate, 0);
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME03_BASELINE');
+      debugPrintSynchronously(
+        'PLAYBACK_RESUME03 checked rows=${controller.failoverAnyRows}',
+      );
+      expect(controller.failoverAnyRows, stock ? 30 : 0);
+    } finally {
+      watch.close();
+    }
+  });
+
+  for (final (caseName, count, tried, expectedRows, probes) in [
+    ('last candidate', 2, const {0}, 0, false),
+    ('nonadjacent previous check', 8, const {0, 3}, 4, false),
+    ('new unchecked batch', 8, const {0}, 8, true),
+  ]) {
+    test('failover retains probe policy for $caseName', () async {
+      final probe = _ProbeFixture();
+      addTearDown(probe.close);
+      final episode = _episode(1);
+      final paths = [for (var i = 0; i < count; i++) '/failover-$i.mp4'];
+      final sources = [
+        for (final path in paths)
+          StreamResult(url: 'https://video.test$path', source: path),
+      ];
+      await http.runWithClient(() async {
+        await controller.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: sources.first.url,
+          episode: episode,
+          selectedSource: sources.first,
+        );
+        controller.seedSourceCatalogue(sources, tried: tried);
+        player.errors.add('Connection reset by peer');
+        await flush();
+        if (probes) {
+          expect(probe.heads.keys, paths.skip(1).take(3));
+          expect(player.opened, [sources.first.url]);
+          probe.completeHead(paths[1], 200, 'video/mp4');
+          await flush();
+          expect(
+            probe.methods,
+            paths.skip(1).take(3).map((path) => 'HEAD $path'),
+          );
+        } else {
+          expect(probe.methods, isEmpty);
+        }
+        expect(player.opened, sources.take(2).map((source) => source.url));
+        expect(container.read(playerControllerProvider).currentStreamIndex, 1);
+        player.advance(const Duration(seconds: 5));
+        await flush();
+        expect(
+          container.read(playerControllerProvider).sourceAttempts[1].status,
+          SourceAttemptStatus.playing,
+        );
+        const stock = bool.fromEnvironment('PLAYBACK_RESUME03_BASELINE');
+        debugPrintSynchronously(
+          'PLAYBACK_RESUME03 $caseName rows=${controller.failoverAnyRows} heads=${probe.heads.length}',
+        );
+        expect(
+          controller.failoverAnyRows,
+          stock && count == 2 ? 2 : expectedRows,
+        );
+      }, probe.create);
+    });
+  }
+
+  test('priority winner stops two losing health probes', () async {
+    final probe = _ProbeFixture();
+    addTearDown(probe.close);
+    final episode = _episode(1);
+    const urls = [
+      'https://video.test/preferred.mp4',
+      'https://video.test/secondary.mp4',
+      'https://video.test/tertiary.mp4',
+    ];
+    await http.runWithClient(() async {
+      final startup = controller.init(
+        player: player,
+        item: _item([episode]),
+        videoUrl: episode.url,
+        episode: episode,
+        sourceResolution: Future.value([
+          for (final url in urls)
+            StreamResult(
+              url: url,
+              source: 'mirror',
+              headers: const {'Referer': 'https://catalog.test'},
+            ),
+        ]),
+      );
+      await flush();
+      expect(probe.heads.keys, [
+        '/preferred.mp4',
+        '/secondary.mp4',
+        '/tertiary.mp4',
+      ]);
+      probe.completeHead('/tertiary.mp4', 405, 'text/html');
+      await probe.stalledBody.future.timeout(const Duration(seconds: 2));
+      expect(probe.fallbackHeaders['range'], 'bytes=0-511');
+      expect(probe.fallbackHeaders['referer'], 'https://catalog.test');
+      expect(player.opened, isEmpty);
+      expect(probe.liveLosers, 2);
+      probe.completeHead('/preferred.mp4', 200, 'video/mp4');
+      await startup.timeout(const Duration(seconds: 2));
+      await flush();
+      expect(player.opened, [urls.first]);
+      expect(container.read(playerControllerProvider).currentStreamIndex, 0);
+      expect(probe.methods, [
+        'HEAD /preferred.mp4',
+        'HEAD /secondary.mp4',
+        'HEAD /tertiary.mp4',
+        'GET /tertiary.mp4',
+      ]);
+      const baseline = bool.fromEnvironment('PLAYBACK_MEASURE_0932_BASELINE');
+      debugPrintSynchronously('PLAYBACK0932_LIVE_LOSERS ${probe.liveLosers}');
+      expect(probe.liveLosers, baseline ? 2 : 0);
+    }, probe.create);
+  });
+
+  for (final count in [7, 8, 32]) {
+    test(
+      'parallel startup preserves ordered $count-mirror snapshots',
+      () async {
+        final probe = _ProbeFixture();
+        addTearDown(probe.close);
+        final episode = _episode(1);
+        final paths = [for (var i = 0; i < count; i++) '/batch-$i.mp4'];
+        final sources = [
+          for (final path in paths)
+            StreamResult(url: 'https://video.test$path', source: path),
+        ];
+        final snapshots = <List<SourceAttemptEntry>>[];
+        final watch = container.listen(playerControllerProvider, (
+          before,
+          next,
+        ) {
+          final attempts = next.sourceAttempts;
+          if (attempts.length == count &&
+              !identical(before?.sourceAttempts, attempts)) {
+            snapshots.add(attempts);
+          }
+        });
+        addTearDown(watch.close);
+
+        await http.runWithClient(() async {
+          final startup = controller.init(
+            player: player,
+            item: _item([episode]),
+            videoUrl: episode.url,
+            episode: episode,
+            sourceResolution: Future.value(sources),
+          );
+          await flush();
+          expect(probe.heads.keys, paths.take(3));
+          expect(player.opened, isEmpty);
+          expect(snapshots, hasLength(2));
+          final (pending, checking) = (snapshots[0], snapshots[1]);
+          for (var i = 0; i < count; i++) {
+            expect(pending[i].index, i);
+            expect(checking[i].index, i);
+            expect(pending[i].status, SourceAttemptStatus.pending);
+            expect(
+              checking[i].status,
+              i < 3 ? SourceAttemptStatus.trying : SourceAttemptStatus.pending,
+            );
+            if (i >= 3) expect(checking[i], same(pending[i]));
+          }
+
+          probe.completeHead(paths.first, 200, 'video/mp4');
+          await startup.timeout(const Duration(seconds: 2));
+          player.advance(const Duration(seconds: 1));
+          await flush();
+          expect(player.opened, [sources.first.url]);
+          expect(probe.methods, paths.take(3).map((path) => 'HEAD $path'));
+          final playing = container
+              .read(playerControllerProvider)
+              .sourceAttempts;
+          expect(playing.first.status, SourceAttemptStatus.playing);
+          expect(checking.first.status, SourceAttemptStatus.trying);
+          expect(pending.first.status, SourceAttemptStatus.pending);
+        }, probe.create);
+      },
+    );
+  }
+
+  test(
+    'an early lower health success still waits for the preferred failure',
+    () async {
+      final probe = _ProbeFixture();
+      addTearDown(probe.close);
+      final episode = _episode(1);
+      final sources = [
+        const StreamResult(
+          url: 'https://video.test/preferred.mp4',
+          source: 'first',
+        ),
+        const StreamResult(
+          url: 'https://video.test/secondary.mp4',
+          source: 'second',
+        ),
+      ];
+      await http.runWithClient(() async {
+        final startup = controller.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: episode.url,
+          episode: episode,
+          sourceResolution: Future.value(sources),
+        );
+        await flush();
+        expect(probe.heads.keys, ['/preferred.mp4', '/secondary.mp4']);
+        probe.completeHead('/secondary.mp4', 200, 'video/mp4');
+        await flush();
+        expect(player.opened, isEmpty);
+        probe.completeHead('/preferred.mp4', 405, 'text/html');
+        await startup.timeout(const Duration(seconds: 2));
+        expect(player.opened, [sources.last.url]);
+        expect(probe.methods, [
+          'HEAD /preferred.mp4',
+          'HEAD /secondary.mp4',
+          'GET /preferred.mp4',
+        ]);
+      }, probe.create);
+    },
+  );
 
   test('player opens a prepared source without resolving it again', () async {
     final episode = _episode(1);
@@ -654,7 +1168,11 @@ void main() {
         expect(controller.currentEpisode?.name, first.name);
 
         if (next) {
+          final before = controller.nextReads;
           await controller.playNextEpisode();
+          final reads = controller.nextReads - before;
+          debugPrint('PLAYBACK0859_NEXT_EPISODE_LOOKUPS $reads');
+          expect(reads, 1);
         } else {
           await controller.loadEpisode(second);
         }
@@ -1740,6 +2258,37 @@ void main() {
     expect(catalog.episodes, isNotEmpty);
     expect(catalog.artwork, isNotEmpty);
   }
+
+  test('catalog refresh reuses episodes without poster changes', () async {
+    const savedPoster = 'https://image.test/saved.jpg';
+    const newPoster = 'https://image.test/metadata.jpg';
+    final fetched = [
+      for (var i = 1; i <= 1200; i++)
+        _episode(i, poster: i == 1 ? 'https://image.test/original.jpg' : null),
+    ];
+    await startCatalog([fetched.first, _episode(5, poster: savedPoster)]);
+    catalog.episodes.single.complete(fetched);
+    await flush();
+    final imported = controller.currentState.episodes;
+    final copies = [
+      for (var i = 0; i < fetched.length; i++)
+        if (!identical(fetched[i], imported[i])) i,
+    ];
+    debugPrint('METRIC playback_catalogue_episode_clones=${copies.length}');
+    expect(copies, [4]);
+    expect(imported[4].posterUrl, savedPoster);
+
+    catalog.artwork.single.complete([
+      fetched.first, // Already the same artwork.
+      _episode(6, poster: newPoster),
+    ]);
+    await flush();
+    final enriched = controller.currentState.episodes;
+    expect(enriched.first, same(imported.first));
+    expect(enriched[4].posterUrl, savedPoster);
+    expect(enriched[5].posterUrl, newPoster);
+    expect(enriched[6], same(imported[6]));
+  });
 
   test('artwork arriving first is retained when the catalog follows', () async {
     final first = _episode(1);

@@ -87,6 +87,73 @@ abstract interface class DownloadDiagnosticsV2 {
   void recordTransport(String event, Map<String, Object?> fields);
 }
 
+extension DownloadSnapshotDiagnosticsV2 on DownloadDiagnosticsV2 {
+  /// Whether this sink wants work done solely to collect transport facts.
+  /// Unknown/custom sinks retain the default recording behavior.
+  bool get isTransportRecordingEnabled {
+    final sink = this;
+    if (sink is NoopDownloadDiagnosticsV2) return false;
+    return sink is! FileDownloadDiagnosticsV2 || sink._enabled();
+  }
+
+  /// Builds costly ancillary fields only for a sink that will record them.
+  void recordTransportLazy(
+    String event,
+    Map<String, Object?> Function() fields,
+  ) {
+    final sink = this;
+    if (sink is NoopDownloadDiagnosticsV2) return;
+    if (sink is FileDownloadDiagnosticsV2) {
+      if (!_safeDiagnosticToken(event) || !sink._enabled()) return;
+      sink._recordTransportEnabled(event, fields());
+    } else {
+      sink.recordTransport(event, fields());
+    }
+  }
+
+  /// Build event fields only when the sink would actually record this sample.
+  /// The manager's presentation listeners remain independent of diagnostics.
+  void recordSnapshot(
+    DownloadLogicalId logicalId,
+    int generation,
+    DownloadTransportSnapshot snapshot, {
+    DownloadV2SourceRefreshReason? sourceRefreshReason,
+    DownloadV2IntegrityResult? integrityResult,
+  }) {
+    final sink = this;
+    if (sink is NoopDownloadDiagnosticsV2) return;
+    if (sink is FileDownloadDiagnosticsV2 && !sink._enabled()) return;
+    final event = DownloadDiagnosticEventV2(
+      logicalId: logicalId,
+      generation: generation,
+      taskId: snapshot.taskId,
+      status: snapshot.status,
+      progress: snapshot.progress,
+      transferredBytes: snapshot.transferredBytes,
+      totalBytes: snapshot.totalBytes,
+      networkSpeedMBps: snapshot.networkSpeedMBps >= 0
+          ? snapshot.networkSpeedMBps
+          : null,
+      timeRemainingSeconds: snapshot.timeRemaining > Duration.zero
+          ? snapshot.timeRemaining.inSeconds
+          : null,
+      configuredConnections: snapshot.configuredConnections,
+      activeConnections: snapshot.activeConnections,
+      failureCategory: snapshot.failureCategory,
+      holdCategory: snapshot.status == DownloadTransportStatus.held
+          ? DownloadV2HoldCategory.packageHeld
+          : null,
+      sourceRefreshReason: sourceRefreshReason,
+      integrityResult: integrityResult,
+    );
+    if (sink is FileDownloadDiagnosticsV2) {
+      sink._recordEnabled(event);
+    } else {
+      sink.record(event);
+    }
+  }
+}
+
 final class NoopDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
   const NoopDownloadDiagnosticsV2();
 
@@ -186,6 +253,12 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
 
   @override
   void record(DownloadDiagnosticEventV2 event) {
+    // When logging is off, do not build throwaway payloads on every tick.
+    if (!_enabled()) return;
+    _recordEnabled(event);
+  }
+
+  void _recordEnabled(DownloadDiagnosticEventV2 event) {
     _enqueue(<String, Object?>{
       'recordType': 'snapshot',
       'event': 'snapshot',
@@ -195,7 +268,11 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
 
   @override
   void recordTransport(String event, Map<String, Object?> fields) {
-    if (!_safeDiagnosticToken(event)) return;
+    if (!_safeDiagnosticToken(event) || !_enabled()) return;
+    _recordTransportEnabled(event, fields);
+  }
+
+  void _recordTransportEnabled(String event, Map<String, Object?> fields) {
     _enqueue(<String, Object?>{
       'recordType': 'transport',
       'event': event,
@@ -204,7 +281,6 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
   }
 
   void _enqueue(Map<String, Object?> body) {
-    if (!_enabled()) return;
     final payload = <String, Object?>{
       'timestampMillis': _nowMillis(),
       'sessionId': _sessionId,
@@ -267,9 +343,12 @@ final class FileDownloadDiagnosticsV2 implements DownloadDiagnosticsV2 {
     File active,
     int incomingBytes,
   ) async {
-    if (!await active.exists()) return;
-    final length = await active.length();
-    if (length == 0 || length + incomingBytes <= maxBytes) return;
+    final stat = await active.stat();
+    if (stat.type != FileSystemEntityType.file ||
+        stat.size == 0 ||
+        stat.size + incomingBytes <= maxBytes) {
+      return;
+    }
     if (maxFiles == 1) {
       await active.delete();
       return;

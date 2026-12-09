@@ -9,7 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_character_models.dart';
 import '../../../core/account/firestore_rest_client.dart';
-import '../../../../core/extensions/native_provider_resolution.dart';
+import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
@@ -23,6 +23,7 @@ import '../../search/presentation/search_text_direction.dart';
 import '../../settings/presentation/account_screen.dart';
 import 'character_card.dart';
 import 'character_details_screen.dart';
+import 'character_page_append.dart';
 
 class CharactersScreen extends ConsumerStatefulWidget {
   const CharactersScreen({
@@ -133,7 +134,12 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   Future<void> _applySearch(String raw) async {
     final query = raw.trim();
-    if (query == _activeQuery && _catalog.isNotEmpty) return;
+    if (query == _activeQuery &&
+        (_catalog.isNotEmpty || (query.isNotEmpty && _searching))) {
+      // Submitting the field again must not restart its pending search.
+      // An empty or failed settled response can still be explicitly retried.
+      return;
+    }
     _activeQuery = query;
     if (_tabController.index != 0) {
       _tabController.animateTo(0);
@@ -146,6 +152,9 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   }
 
   Future<void> _search(String query) async {
+    // Browse and search share the same visible rows. Starting one makes an
+    // earlier completion of the other ineligible to index or replace them.
+    _catalogGeneration.begin();
     final provider = _provider ??= ref.nativeProvider;
     if (provider == null) {
       if (mounted) {
@@ -191,16 +200,21 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       await _search(_activeQuery);
       return;
     }
+    _searchGeneration.begin();
     final provider = _provider ??= ref.nativeProvider;
     if (provider == null) {
       if (mounted) {
-        setState(() => _catalogError = nativeProviderUnavailable());
+        setState(() {
+          _catalogError = nativeProviderUnavailable();
+          _searching = false;
+        });
       }
       return;
     }
     final generation = _catalogGeneration.begin();
     final page = reset ? 0 : _catalogPage;
     setState(() {
+      _searching = false;
       _catalogLoading = true;
       _catalogError = null;
       if (reset) {
@@ -213,10 +227,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       final result = await provider.getCharactersPage(page: page);
       if (!mounted || !_catalogGeneration.isCurrent(generation)) return;
       setState(() {
-        final seen = _catalog.map((item) => item.id).toSet();
-        for (final hit in result.items) {
-          if (seen.add(hit.id)) _catalog.add(hit);
-        }
+        appendCharacterPage(_catalog, result.items, (item) => item.id);
         _catalogPage = result.page + 1;
         _catalogHasMore = result.hasMore;
         _catalogLoading = false;
@@ -233,6 +244,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   Future<void> _loadFavorites({bool reset = false}) async {
     final service = ref.read(animeWitcherAccountServiceProvider);
     if (!service.isSignedIn) {
+      _favoritesGeneration.begin();
       if (mounted) {
         setState(() {
           _favorites.clear();
@@ -245,6 +257,12 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     }
     if (_favoritesLoading && !reset) return;
     final generation = _favoritesGeneration.begin();
+    final owner = service.accountUid;
+    bool isCurrent() =>
+        mounted &&
+        _favoritesGeneration.isCurrent(generation) &&
+        service.isSignedIn &&
+        service.accountUid == owner;
     setState(() {
       _favoritesLoading = true;
       _favoritesError = null;
@@ -258,18 +276,15 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       final page = await service.loadFavoriteCharacters(
         cursor: reset ? null : _favoritesCursor,
       );
-      if (!mounted || !_favoritesGeneration.isCurrent(generation)) return;
+      if (!isCurrent()) return;
       setState(() {
-        final seen = _favorites.map((item) => item.malId).toSet();
-        for (final favorite in page.items) {
-          if (seen.add(favorite.malId)) _favorites.add(favorite);
-        }
+        appendCharacterPage(_favorites, page.items, (item) => item.malId);
         _favoritesCursor = page.cursor;
         _favoritesHasMore = page.hasMore;
         _favoritesLoading = false;
       });
     } catch (error) {
-      if (!mounted || !_favoritesGeneration.isCurrent(generation)) return;
+      if (!isCurrent()) return;
       setState(() {
         _favoritesError = error;
         _favoritesLoading = false;
@@ -424,11 +439,11 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
   Widget _buildFavoritesTab() {
     final signedIn =
-        ref
-            .watch(animeWitcherAccountControllerProvider)
-            .asData
-            ?.value
-            .isSignedIn ??
+        ref.watch(
+          animeWitcherAccountControllerProvider.select(
+            (state) => state.asData?.value.isSignedIn,
+          ),
+        ) ??
         ref.read(animeWitcherAccountServiceProvider).isSignedIn;
     if (!signedIn) {
       return _CharactersStatus(

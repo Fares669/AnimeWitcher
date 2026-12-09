@@ -70,6 +70,10 @@ class ParallelAssemblyFailure {
 /// presentation/history only and is never recovery byte authority.
 const int kParallelManifestSchemaVersion = 7;
 
+// For wider manifests, encode directly into UTF-8 chunks instead of creating
+// an entire JSON String and then a second byte representation for the file.
+final _wideParallelCheckpointEncoder = JsonUtf8Encoder(null, null, 8 * 1024);
+
 typedef ParallelManifestFileResolver = Future<File> Function(DownloadTask task);
 
 class ParallelManifestRecoveryEvidence {
@@ -118,6 +122,7 @@ Future<List<ParallelManifestRecoveryEvidence>>
 discoverParallelManifestRecoveryEvidence(
   Iterable<Directory> roots, {
   ParallelManifestFileResolver? manifestFileResolver,
+  String? exactParentTaskId,
 }) async {
   final grouped = <String, List<_DiscoveredParallelManifestCandidate>>{};
 
@@ -139,7 +144,9 @@ discoverParallelManifestRecoveryEvidence(
         );
 
         try {
-          final decoded = jsonDecode(await localReadString(entity));
+          final decoded = exactParentTaskId == null
+              ? jsonDecode(await localReadString(entity))
+              : await _readRequestedParallelManifest(entity, exactParentTaskId);
           if (decoded is! Map) continue;
           final snapshot = Map<String, dynamic>.from(decoded);
           final schemaVersion =
@@ -306,6 +313,18 @@ discoverParallelManifestRecoveryEvidence(
   return result;
 }
 
+// A point lookup still examines the checkpoint header under every trusted
+// root; neither the path nor the parent id alone grants recovery authority.
+// Keep unrelated descriptor maps on the file worker, and run every existing
+// ownership, child extent and sequence check on the matching manifest(s).
+Future<Map?> _readRequestedParallelManifest(File file, String taskId) =>
+    runLocalFileIo(() {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map) return null;
+      final parentTaskId = decoded['parentTaskId']?.toString().trim() ?? '';
+      return parentTaskId == taskId ? decoded : null;
+    });
+
 /// Validate response metadata from a native multipart child. A full HTTP
 /// 200 is safe only when this child already represents the entire resource;
 /// multi-part ignored-Range responses are handled by the full-body fallback.
@@ -417,6 +436,7 @@ class PersistentParallelDownload {
   PersistentParallelDownload({
     this.diagnosticLog,
     this.diagnosticEvent,
+    this.shouldRecordChildDiagnostics,
     required this.startPart,
     required this.pausePart,
     required this.cancelParts,
@@ -450,6 +470,9 @@ class PersistentParallelDownload {
   final DownloadDiagnosticLog? diagnosticLog;
   final void Function(String event, Map<String, Object?> fields)?
   diagnosticEvent;
+  /// Dynamic switch for expensive child status diagnostics only.
+  /// A directly supplied legacy diagnostic log always receives events.
+  final bool Function()? shouldRecordChildDiagnostics;
   final Future<bool> Function(DownloadTask task, double progress, int size)
   startPart;
   final Future<void> Function(DownloadTask task) pausePart;
@@ -543,6 +566,10 @@ class PersistentParallelDownload {
     diagnosticLog?.record(event, fields);
     diagnosticEvent?.call(event, fields);
   }
+
+  bool get _recordsChildDiagnostics =>
+      diagnosticLog != null ||
+      (diagnosticEvent != null && (shouldRecordChildDiagnostics?.call() ?? true));
 
   void _recordSessionAnomaly(
     _ParallelSession session,
@@ -677,7 +704,7 @@ class PersistentParallelDownload {
     _cancelTailStallWatch(part);
     part.progress = repaired;
     part.credibleProgress = repaired;
-    part.durableBytes = durableBytes;
+    session.setDurableBytes(part, durableBytes);
     part.speed = 0;
     part.recoveryAttempts = 0;
     part.tailRecoveryAttempted = false;
@@ -905,11 +932,13 @@ class PersistentParallelDownload {
   int get _occupiedConnectionCount =>
       _activeConnectionIds.length + _verificationConnections.length;
 
-  int _occupiedConnectionsForSession(_ParallelSession session) =>
-      _activeConnectionsForSession(session) +
-      _verificationConnections.values
-          .where((owner) => identical(owner, session))
-          .length;
+  int _occupiedConnectionsForSession(_ParallelSession session) {
+    var count = _activeConnectionsForSession(session);
+    for (final owner in _verificationConnections.values) {
+      if (identical(owner, session)) count++;
+    }
+    return count;
+  }
 
   void _releaseVerificationConnection(_PartSourceVerification pending) {
     if (_verificationConnections.remove(pending) == null) return;
@@ -1065,17 +1094,8 @@ class PersistentParallelDownload {
     }
   }
 
-  int? _taskAttemptGeneration(Task task) {
-    try {
-      final raw = task.metaData.trim();
-      if (raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      return (decoded['attemptGeneration'] as num?)?.toInt();
-    } catch (_) {
-      return null;
-    }
-  }
+  int? _taskAttemptGeneration(Task task) =>
+      _attemptGenerationFromMetadata(task.metaData);
 
   String _partAttemptMetadata(_ParallelSession session, _DownloadPart part) {
     final metadata = <String, dynamic>{};
@@ -1331,7 +1351,7 @@ class PersistentParallelDownload {
                 );
               } else if (bytes > 0 && bytes < part.size) {
                 part.credibleProgress = bytes / part.size;
-                part.durableBytes = bytes;
+                session.setDurableBytes(part, bytes);
               }
             } catch (_) {}
           }
@@ -1619,7 +1639,7 @@ class PersistentParallelDownload {
             final diskProgress = saved.bytes / part.size;
             if (diskProgress > part.credibleProgress) {
               part.credibleProgress = diskProgress;
-              part.durableBytes = saved.bytes;
+              session.setDurableBytes(part, saved.bytes);
             }
           }
           if (part.complete) {
@@ -1674,8 +1694,16 @@ class PersistentParallelDownload {
       !part.complete &&
       _activeConnectionIds.contains(part.task.taskId);
 
-  int _activeConnectionsForSession(_ParallelSession session) =>
-      session.parts.where(_ownsActiveConnection).length;
+  int _activeConnectionsForSession(_ParallelSession session) {
+    // A verification reservation can exist while no native writer exists.
+    // The global writer set is still the authoritative membership test.
+    if (_activeConnectionIds.isEmpty) return 0;
+    var count = 0;
+    for (final part in session.parts) {
+      if (_ownsActiveConnection(part)) count++;
+    }
+    return count;
+  }
 
   bool _hasActiveNativeClaimOffer(_DownloadPart part) {
     final offer = _nativeClaimOffers[part.task.taskId];
@@ -2399,7 +2427,7 @@ class PersistentParallelDownload {
     // or any of its already-completed siblings.
     part.progress = part.size > 0 ? savedBytes / part.size : 0;
     part.credibleProgress = part.progress;
-    part.durableBytes = savedBytes;
+    session.setDurableBytes(part, savedBytes);
     part.recoveryAttempts = 0;
     await saveRecord(
       TaskRecord(part.task, TaskStatus.paused, part.progress, part.size),
@@ -2796,7 +2824,7 @@ class PersistentParallelDownload {
     part.complete = true;
     part.progress = 1;
     part.credibleProgress = 1;
-    part.durableBytes = part.size;
+    session.setDurableBytes(part, part.size);
     await saveRecord(TaskRecord(part.task, TaskStatus.complete, 1, part.size));
     onPartProgress(session.task.taskId, part.task.taskId, 1);
     return true;
@@ -2920,8 +2948,19 @@ class PersistentParallelDownload {
       }
       try {
         final file = File(await part.task.filePath());
-        if (!await file.exists()) continue;
-        final bytes = await file.length();
+        final int bytes;
+        if (part.durableBytes > 0) {
+          // A previously confirmed range normally still exists. One metadata
+          // query supplies both the live type and length.
+          final stat = await file.stat();
+          if (stat.type != FileSystemEntityType.file) continue;
+          bytes = stat.size;
+        } else {
+          // Missing is normal before the first durable sample. Keep that
+          // common path on the cheaper existence-only check.
+          if (!await file.exists()) continue;
+          bytes = await file.length();
+        }
         if (bytes <= 0 || bytes > part.size) continue;
 
         if (bytes == part.size &&
@@ -2939,7 +2978,7 @@ class PersistentParallelDownload {
         if (diskProgress <= part.credibleProgress) continue;
 
         part.credibleProgress = diskProgress;
-        part.durableBytes = bytes;
+        session.setDurableBytes(part, bytes);
         if (part.progress >= kParallelNativeCompletionSentinel ||
             diskProgress > part.progress) {
           part.progress = diskProgress;
@@ -3564,19 +3603,21 @@ class PersistentParallelDownload {
             return;
           final part = session.partsByTaskId[update.task.taskId];
           if (part == null) return;
-          final callbackAttempt = _taskAttemptGeneration(update.task);
+          final callbackAttempt = part.attemptFromCallback(update.task.metaData);
           if (callbackAttempt != null &&
               part.attemptGeneration > 0 &&
               callbackAttempt != part.attemptGeneration) {
-            _recordDiagnostic('parallel.staleChildCallback', {
-              'taskId': session.task.taskId,
-              'childTaskId': part.task.taskId,
-              'callbackAttempt': callbackAttempt,
-              'currentAttempt': part.attemptGeneration,
-            });
+            if (_recordsChildDiagnostics) {
+              _recordDiagnostic('parallel.staleChildCallback', {
+                'taskId': session.task.taskId,
+                'childTaskId': part.task.taskId,
+                'callbackAttempt': callbackAttempt,
+                'currentAttempt': part.attemptGeneration,
+              });
+            }
             return;
           }
-          if (update is TaskStatusUpdate) {
+          if (update is TaskStatusUpdate && _recordsChildDiagnostics) {
             _recordDiagnostic('parallel.childState', {
               'taskId': session.task.taskId,
               'childTaskId': part.task.taskId,
@@ -3754,7 +3795,7 @@ class PersistentParallelDownload {
             part.complete = true;
             part.progress = 1;
             part.credibleProgress = 1;
-            part.durableBytes = part.size;
+            session.setDurableBytes(part, part.size);
             await saveRecord(
               TaskRecord(part.task, TaskStatus.complete, 1, part.size),
             );
@@ -4052,20 +4093,19 @@ class PersistentParallelDownload {
     // width when other ranges are demonstrably receiving this same source.
     // A repeat refusal without new bytes still takes the signed-URL refresh
     // path; this must never become an unbounded authentication retry loop.
-    final receiving = session.parts
-        .where(
-          (sibling) =>
-              !identical(sibling, part) &&
-              sibling.launched &&
-              !sibling.complete &&
-              sibling.credibleProgress > 0,
-        )
-        .length;
+    var receiving = 0;
+    if (statusCode == 403 && part.recoveryAttempts == 0) {
+      for (final sibling in session.parts) {
+        if (!identical(sibling, part) &&
+            sibling.launched &&
+            !sibling.complete &&
+            sibling.credibleProgress > 0) {
+          receiving++;
+        }
+      }
+    }
     final connectionRefusal =
-        statusCode == 403 &&
-        part.recoveryAttempts == 0 &&
-        receiving > 0 &&
-        _activeConnectionsForSession(session) > receiving;
+        receiving > 0 && _activeConnectionsForSession(session) > receiving;
     if (connectionRefusal) {
       final learned = _connectionGovernor.learnTransferCeiling(
         session.task.url,
@@ -4544,7 +4584,7 @@ class PersistentParallelDownload {
     }
     await session.manifest.parent.create(recursive: true);
     session.checkpointSequence++;
-    final payload = jsonEncode({
+    final checkpoint = {
       'schemaVersion': kParallelManifestSchemaVersion,
       'parentTaskId': session.task.taskId,
       'parentTask': session.task.toJson(),
@@ -4559,8 +4599,15 @@ class PersistentParallelDownload {
       if (session.readyToPublish != null)
         'readyToPublish': session.readyToPublish!.toJson(session),
       'parts': session.parts.map((part) => part.toJson()).toList(),
-    });
-    await temp.writeAsString(payload, flush: true);
+    };
+    if (session.parts.length >= 16) {
+      await temp.writeAsBytes(
+        _wideParallelCheckpointEncoder.convert(checkpoint),
+        flush: true,
+      );
+    } else {
+      await temp.writeAsString(jsonEncode(checkpoint), flush: true);
+    }
     await temp.rename(session.manifest.path);
     for (final part in session.parts) {
       part.retryCheckpointPending = false;
@@ -4628,6 +4675,24 @@ class PersistentParallelDownload {
   ) async {
     if (session.parts.any((part) => !part.complete || part.launched)) {
       return false;
+    }
+    if (session.size >= _parallelAssemblyWorkerThresholdBytes) {
+      try {
+        final ranges = <({String path, int bytes})>[
+          for (final part in session.parts)
+            (path: await part.task.filePath(), bytes: part.size),
+        ];
+        final matches = await tryAssemblyWorkerMatchesRanges(
+          target.path,
+          ranges,
+          session.size,
+        );
+        if (matches != null) return matches;
+      } on IsolateSpawnException {
+        // A constrained runtime may still verify via the original async path.
+      } on FileSystemException {
+        return false;
+      }
     }
     RandomAccessFile? reader;
     try {
@@ -4789,7 +4854,7 @@ class PersistentParallelDownload {
     part.complete = false;
     part.progress = 0;
     part.credibleProgress = 0;
-    part.durableBytes = 0;
+    session.setDurableBytes(part, 0);
     part.speed = 0;
     part.recoveryAttempts = 0;
     part.tailRecoveryAttempted = false;
@@ -5252,6 +5317,32 @@ class PersistentParallelDownload {
     }
   }
 
+  Future<bool> _assemblyPreflight(_ParallelSession session) async {
+    if (session.parts.length >= 8) {
+      final ranges = <AssemblyRangeLength>[];
+      try {
+        for (final part in session.parts) {
+          final path = await part.task.filePath();
+          if (!part.complete || part.launched) return false;
+          ranges.add((path: path, bytes: part.size));
+        }
+        return await assemblyWorkerMatchesLengths(ranges);
+      } catch (_) {
+        // Preserve the per-range failure/path ordering if a worker or path
+        // cannot be resolved. This remains a read-only preflight.
+      }
+    }
+    for (final part in session.parts) {
+      final file = File(await part.task.filePath());
+      if (!part.complete ||
+          part.launched ||
+          !await assemblyPartMatchesLength(file, part.size)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _assemble(_ParallelSession session) async {
     if (session.readyToPublish != null) {
       await _recoverReadyPublication(session);
@@ -5275,15 +5366,9 @@ class PersistentParallelDownload {
     try {
       // Verify every durable source and settled writer before discarding stale
       // staging. Keep the ranges as the recovery authority throughout assembly.
-      for (final part in session.parts) {
-        final file = File(await part.task.filePath());
-        if (!part.complete ||
-            part.launched ||
-            !await file.exists() ||
-            await file.length() != part.size) {
-          await _pause(session);
-          return;
-        }
+      if (!await _assemblyPreflight(session)) {
+        await _pause(session);
+        return;
       }
       final stagingType = await FileSystemEntity.type(
         staging.path,
@@ -5356,7 +5441,7 @@ class PersistentParallelDownload {
       var assembledBytes = 0;
       for (final part in session.parts) {
         final file = File(await part.task.filePath());
-        if (!await file.exists() || await file.length() != part.size) {
+        if (!await assemblyPartMatchesLength(file, part.size)) {
           await _pause(session);
           return;
         }
@@ -5380,7 +5465,16 @@ class PersistentParallelDownload {
         final input = await file.open();
         try {
           while (true) {
-            final bytes = await input.read(_parallelAssemblyReadBytes);
+            // The async Dart read allocates its requested capacity. Once a
+            // range is nearly exhausted, one extra byte is enough to detect
+            // growth; don't reserve another full block just to prove EOF.
+            final bytes = await input.read(
+              assemblyReadLimit(
+                _parallelAssemblyReadBytes,
+                remainingPartBytes,
+                session.size - assembledBytes,
+              ),
+            );
             if (session.deleted) return;
             if (bytes.isEmpty) break;
             if (bytes.length > remainingPartBytes ||
@@ -5406,7 +5500,8 @@ class PersistentParallelDownload {
       }
       final worker = writer;
       if (worker != null) {
-        await worker.flush();
+        writer = null;
+        await worker.flushAndClose();
       } else {
         await output!.flush();
       }
@@ -5426,7 +5521,7 @@ class PersistentParallelDownload {
       } catch (_) {}
     }
     if (session.deleted) return;
-    if (!await staging.exists() || await staging.length() != session.size) {
+    if (!await assemblyPartMatchesLength(staging, session.size)) {
       await _pause(session);
       return;
     }
@@ -5457,7 +5552,8 @@ class _ParallelSession {
     this.resourceValidatorQualified = true,
   }) : partsByTaskId = <String, _DownloadPart>{
          for (final part in parts) part.task.taskId: part,
-       };
+       },
+       _creditedBytes = parts.fold<int>(0, (sum, part) => sum + part.durableBytes);
 
   ParallelDownloadTask task;
   final File manifest;
@@ -5513,8 +5609,13 @@ class _ParallelSession {
   // Ranges are fixed for the life of this session, including across source
   // replacement and child retries. Only their task handles/state can mutate.
   late final int size = parts.fold(0, (sum, part) => sum + part.size);
-  int get creditedBytes =>
-      parts.fold<int>(0, (sum, part) => sum + part.durableBytes);
+  int _creditedBytes;
+  int get creditedBytes => _creditedBytes;
+
+  void setDurableBytes(_DownloadPart part, int bytes) {
+    _creditedBytes += bytes - part._durableBytes;
+    part._durableBytes = bytes;
+  }
   double get progress => size <= 0
       ? 0
       : parts.fold<double>(
@@ -5596,6 +5697,18 @@ DownloadTask _canonicalMultipartPartTask(DownloadTask task, int from, int to) {
   return task.copyWith(headers: headers);
 }
 
+int? _attemptGenerationFromMetadata(String metadata) {
+  try {
+    final raw = metadata.trim();
+    if (raw.isEmpty) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return null;
+    return (decoded['attemptGeneration'] as num?)?.toInt();
+  } catch (_) {
+    return null;
+  }
+}
+
 class _DownloadPart {
   _DownloadPart(
     DownloadTask task,
@@ -5612,7 +5725,7 @@ class _DownloadPart {
     this.retryNotBefore,
     this.pendingRetryMetadataGeneration,
   }) : task = _canonicalMultipartPartTask(task, from, to),
-       durableBytes = complete
+       _durableBytes = complete
            ? to - from + 1
            : (durableBytes ?? 0).clamp(0, to - from + 1).toInt(),
        credibleProgress = complete
@@ -5628,6 +5741,24 @@ class _DownloadPart {
   final int from;
   final int to;
 
+  ({String metadata, int? attempt})? _attemptMetadata;
+
+  int? attemptFromCallback(String metadata) {
+    // Late or unfamiliar callbacks still go through the full parser without
+    // evicting or poisoning the one-entry cache for the current transport.
+    final currentMetadata = task.metaData;
+    if (metadata != currentMetadata) {
+      return _attemptGenerationFromMetadata(metadata);
+    }
+    final cached = _attemptMetadata;
+    if (cached != null && cached.metadata == currentMetadata) {
+      return cached.attempt;
+    }
+    final attempt = _attemptGenerationFromMetadata(currentMetadata);
+    _attemptMetadata = (metadata: currentMetadata, attempt: attempt);
+    return attempt;
+  }
+
   /// Raw native/resume marker. This may legitimately be 0.999 while the
   /// complete callback is pending, so it is not used for parent byte totals.
   double progress;
@@ -5637,7 +5768,8 @@ class _DownloadPart {
   double credibleProgress;
 
   /// Exact recoverable bytes proven by a visible part file or completion.
-  int durableBytes;
+  int _durableBytes;
+  int get durableBytes => _durableBytes;
 
   bool complete;
   int attemptGeneration;

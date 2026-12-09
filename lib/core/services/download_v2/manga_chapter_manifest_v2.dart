@@ -1,8 +1,65 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+
+// Only one long chapter uses the isolated filesystem pass at a time. Other
+// chapters keep the ordinary per-file asynchronous path.
+bool _mangaLengthWorkerBusy = false;
+
+/// Read live lengths after the selected pages have been validated. Keep the
+/// same file order, recheck every path rather than caching the digest read's
+/// length, and propagate the first filesystem error to the caller.
+Future<int> sumVerifiedMangaPageLengthsV2(Iterable<File> pages) async {
+  const batchSize = 64;
+  if (pages.length < 16 ||
+      _mangaLengthWorkerBusy ||
+      IOOverrides.current != null) {
+    var bytes = 0;
+    for (final page in pages) {
+      bytes += await page.length();
+    }
+    return bytes;
+  }
+
+  _mangaLengthWorkerBusy = true;
+  try {
+    var bytes = 0;
+    final paths = <String>[];
+    for (final page in pages) {
+      paths.add(page.path);
+      if (paths.length == batchSize) {
+        bytes += await _measureMangaLengthBatch(paths);
+        paths.clear();
+      }
+    }
+    if (paths.isNotEmpty) bytes += await _measureMangaLengthBatch(paths);
+    return bytes;
+  } finally {
+    _mangaLengthWorkerBusy = false;
+  }
+}
+
+Future<int> _measureMangaLengthBatch(List<String> paths) async {
+  try {
+    return await Isolate.run(() {
+      var bytes = 0;
+      for (final path in paths) {
+        bytes += File(path).lengthSync();
+      }
+      return bytes;
+    });
+  } on IsolateSpawnException {
+    var bytes = 0;
+    for (final path in paths) {
+      bytes += await File(path).length();
+    }
+    return bytes;
+  }
+}
 
 /// Supported image signature only; decoding remains the reader's job.
 Future<bool> isMangaPageImageV2(File file) async {
@@ -10,7 +67,7 @@ Future<bool> isMangaPageImageV2(File file) async {
   try {
     input = await file.open();
     final header = await input.read(64);
-    return _isMangaPageImageHeader(header);
+    return isMangaPageImageHeaderV2(header);
   } on FileSystemException {
     return false;
   } finally {
@@ -18,7 +75,129 @@ Future<bool> isMangaPageImageV2(File file) async {
   }
 }
 
-bool _isMangaPageImageHeader(List<int> header) {
+/// Inspect and hash a completed page from one open file. A missing or empty
+/// path has zero bytes; a readable non-image has bytes but no digest.
+Future<({int bytes, String? digest})> inspectCompletedMangaPageV2(
+  File file, {
+  bool offloadLarge = false,
+}) async {
+  final stat = await file.stat();
+  if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+    return (bytes: 0, digest: null);
+  }
+
+  if (offloadLarge &&
+      stat.size >= 4 * 1024 * 1024 &&
+      !_largePageCheckInFlight) {
+    _largePageCheckInFlight = true;
+    try {
+      final path = file.path;
+      final size = stat.size;
+      return await Isolate.run(() => _inspectLargeMangaPage(path, size));
+    } on IsolateSpawnException {
+      // A worker startup failure is not grounds to reject downloaded bytes.
+    } finally {
+      _largePageCheckInFlight = false;
+    }
+  }
+
+  RandomAccessFile? input;
+  try {
+    final List<int> header;
+    try {
+      input = await file.open();
+      header = await input.read(64);
+    } on FileSystemException {
+      return (bytes: stat.size, digest: null);
+    }
+    if (!isMangaPageImageHeaderV2(header)) {
+      return (bytes: stat.size, digest: null);
+    }
+    final inspection = await _readPageDigest(input, header);
+    if (inspection.bytes != stat.size) {
+      throw FileSystemException(
+        'Manga page changed during validation',
+        file.path,
+      );
+    }
+    return (bytes: inspection.bytes, digest: inspection.digest.toString());
+  } finally {
+    await input?.close();
+  }
+}
+
+// One large page at a time; small pages and concurrent chapters retain the
+// existing asynchronous path rather than allocating additional worker heaps.
+var _largePageCheckInFlight = false;
+
+({int bytes, String? digest}) _inspectLargeMangaPage(String path, int size) {
+  RandomAccessFile? input;
+  try {
+    final List<int> header;
+    try {
+      input = File(path).openSync();
+      header = input.readSync(64);
+    } on FileSystemException {
+      return (bytes: size, digest: null);
+    }
+    if (!isMangaPageImageHeaderV2(header)) {
+      return (bytes: size, digest: null);
+    }
+    final result = _PageDigestSink();
+    final hash = sha256.startChunkedConversion(result)..add(header);
+    final buffer = Uint8List(64 * 1024);
+    var bytes = header.length;
+    while (true) {
+      final count = input.readIntoSync(buffer);
+      if (count == 0) break;
+      bytes += count;
+      hash.addSlice(buffer, 0, count, false);
+    }
+    hash.close();
+    if (bytes != size) {
+      throw FileSystemException('Manga page changed during validation', path);
+    }
+    return (bytes: bytes, digest: result.result.toString());
+  } finally {
+    input?.closeSync();
+  }
+}
+
+Future<({int bytes, Digest digest})> _readPageDigest(
+  RandomAccessFile input,
+  List<int> header,
+) async {
+  final result = _PageDigestSink();
+  final hash = sha256.startChunkedConversion(result)..add(header);
+  var bytes = header.length;
+  while (true) {
+    final block = await input.read(64 * 1024);
+    if (block.isEmpty) break;
+    bytes += block.length;
+    hash.add(block);
+  }
+  hash.close();
+  return (bytes: bytes, digest: result.result);
+}
+
+/// Verify the stored lowercase hexadecimal digest without allocating a new
+/// hexadecimal string for every existing page.
+bool _matchesStoredPageDigest(Digest computed, String expected) {
+  final bytes = computed.bytes;
+  if (expected.length != bytes.length * 2) return false;
+  const hex = '0123456789abcdef';
+  for (var index = 0; index < bytes.length; index++) {
+    final byte = bytes[index];
+    if (expected.codeUnitAt(index * 2) != hex.codeUnitAt(byte >> 4) ||
+        expected.codeUnitAt(index * 2 + 1) != hex.codeUnitAt(byte & 15)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Tests a bounded header without decoding or reopening the image.
+bool isMangaPageImageHeaderV2(List<int> header) {
   bool matches(int offset, List<int> bytes) {
     if (offset + bytes.length > header.length) return false;
     for (var index = 0; index < bytes.length; index++) {
@@ -27,14 +206,22 @@ bool _isMangaPageImageHeader(List<int> header) {
     return true;
   }
 
-  if (matches(0, const <int>[0xff, 0xd8, 0xff]) ||
-      matches(0, const <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+  if (header.isEmpty) return false;
+  final matchesCommonImage = switch (header.first) {
+    0xff => matches(0, const <int>[0xff, 0xd8, 0xff]),
+    0x89 => matches(
+      0,
+      const <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    ),
+    71 =>
       matches(0, const <int>[71, 73, 70, 56, 55, 97]) ||
-      matches(0, const <int>[71, 73, 70, 56, 57, 97]) ||
-      (matches(0, const <int>[82, 73, 70, 70]) &&
-          matches(8, const <int>[87, 69, 66, 80]))) {
-    return true;
-  }
+          matches(0, const <int>[71, 73, 70, 56, 57, 97]),
+    82 =>
+      matches(0, const <int>[82, 73, 70, 70]) &&
+          matches(8, const <int>[87, 69, 66, 80]),
+    _ => false,
+  };
+  if (matchesCommonImage) return true;
   if (header.length < 16 || !matches(4, const <int>[102, 116, 121, 112])) {
     return false;
   }
@@ -65,6 +252,20 @@ bool _isMangaPageImageHeader(List<int> header) {
   return false;
 }
 
+bool _isManifestSha256(String value) {
+  if (value.length != 64) return false;
+  for (var index = 0; index < 64; index++) {
+    final code = value.codeUnitAt(index);
+    // Each interval has a nonnegative mask only for members. At least one
+    // interval must contain this unit: ASCII '0'–'9' or lowercase 'a'–'f'.
+    final digits = (code - 48) | (57 - code);
+    final lowerHex = (code - 97) | (102 - code);
+    // Test the sign bit explicitly, including on Dart's web bitwise backend.
+    if ((digits & lowerHex & 0x80000000) != 0) return false;
+  }
+  return true;
+}
+
 final class _PageDigestSink implements Sink<Digest> {
   late Digest result;
 
@@ -73,6 +274,33 @@ final class _PageDigestSink implements Sink<Digest> {
 
   @override
   void close() {}
+}
+
+// Consecutive page publications serialize the same numeric keys repeatedly.
+final _manifestPageKeyCache = List<String?>.filled(256, null);
+
+Map<String, String> _manifestDigestsToJson(Map<int, String> pageDigests) {
+  final encoded = <String, String>{};
+  pageDigests.forEach((index, digest) {
+    final key = index >= 0 && index < _manifestPageKeyCache.length
+        ? (_manifestPageKeyCache[index] ??= index.toString())
+        : index.toString();
+    encoded[key] = digest;
+  });
+  return encoded;
+}
+
+// Single-connection chapters and resumed canonical manifests usually record
+// a sorted prefix. Keep canonical output for out-of-order page arrivals.
+List<int> _completedIndexesToJson(Set<int> completedIndexes) {
+  final indexes = completedIndexes.toList();
+  for (var index = 1; index < indexes.length; index++) {
+    if (indexes[index - 1] > indexes[index]) {
+      indexes.sort();
+      break;
+    }
+  }
+  return indexes;
 }
 
 /// Durable chapter-level checkpoint. Page URLs stay outside this file because
@@ -107,7 +335,8 @@ final class MangaChapterManifestV2 {
       final expected = pageDigests[index];
       // Legacy checkpoints have no hash; retain existing offline chapters.
       if (expected == null) {
-        return await file.exists() && await file.length() > 0;
+        final stat = await file.stat();
+        return stat.type == FileSystemEntityType.file && stat.size > 0;
       }
       final before = await file.stat();
       if (before.type != FileSystemEntityType.file || before.size <= 0) {
@@ -119,16 +348,9 @@ final class MangaChapterManifestV2 {
       final input = await file.open();
       try {
         final header = await input.read(64);
-        if (!_isMangaPageImageHeader(header)) return false;
-        final result = _PageDigestSink();
-        final hash = sha256.startChunkedConversion(result)..add(header);
-        while (true) {
-          final block = await input.read(64 * 1024);
-          if (block.isEmpty) break;
-          hash.add(block);
-        }
-        hash.close();
-        if (result.result.toString() != expected) return false;
+        if (!isMangaPageImageHeaderV2(header)) return false;
+        final computed = (await _readPageDigest(input, header)).digest;
+        if (!_matchesStoredPageDigest(computed, expected)) return false;
       } finally {
         await input.close();
       }
@@ -165,10 +387,10 @@ final class MangaChapterManifestV2 {
     'mangaId': mangaId,
     'chapterId': chapterId,
     'pageCount': pageCount,
-    'completedIndexes': completedIndexes.toList()..sort(),
+    'completedIndexes': _completedIndexesToJson(completedIndexes),
     'isComplete': isComplete,
     if (pageDigests.isNotEmpty)
-      'pageDigests': pageDigests.map((index, hash) => MapEntry('$index', hash)),
+      'pageDigests': _manifestDigestsToJson(pageDigests),
   };
 
   static MangaChapterManifestV2? fromJson(Object? raw) {
@@ -200,12 +422,11 @@ final class MangaChapterManifestV2 {
     final rawDigests = map['pageDigests'];
     if (rawDigests != null && rawDigests is! Map) return null;
     if (rawDigests is Map) {
-      final validDigest = RegExp(r'^[a-f0-9]{64}$');
       for (final entry in rawDigests.entries) {
         final index = int.tryParse(entry.key.toString());
         if (index == null || index < 0 || index >= pageCount) continue;
         final value = entry.value;
-        pageDigests[index] = value is String && validDigest.hasMatch(value)
+        pageDigests[index] = value is String && _isManifestSha256(value)
             ? value
             : 'invalid';
       }

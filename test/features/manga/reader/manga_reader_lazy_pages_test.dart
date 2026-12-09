@@ -183,7 +183,8 @@ void main() {
         source,
         isNot(contains('oldWidget.initialPage != widget.initialPage')),
       );
-      expect(source, contains('final Set<int> _settledPages'));
+      expect(source, contains('final _settledPages = MangaReaderSettledPages()'));
+      expect(source, contains('_settledPages.visitAscending'));
       expect(source, contains('_settledPages.contains'));
     }
   });

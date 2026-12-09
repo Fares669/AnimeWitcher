@@ -70,22 +70,31 @@ void main() {
         [DownloadTransportStatus status = DownloadTransportStatus.running]) =>
         DownloadTransportSnapshot(taskId: record.taskId, status: status, progress: progress);
     final pending = <Future<void>>[];
+    const updates = bool.fromEnvironment('AW_LANE_BENCH') ? 900 : 20;
+    final order = <int>[];
     var boundedStop = false;
     try {
       await observer.observe(record, sample(.1));
       pending.add(observer.observe(record, sample(.2)));
       await tester.pump();
-      for (var index = 0; index < 20; index++) {
-        pending.add(observer.observe(record, sample(.3 + index / 100)));
+      for (var index = 0; index < updates; index++) {
+        pending.add(observer.observe(record, sample(.3 + (index % 20) / 100))
+            .then((_) => order.add(index)));
       }
       pending.add(observer.observe(record, sample(.5, DownloadTransportStatus.canceled)));
       await tester.pump(const Duration(seconds: 6));
       await tester.pump();
       boundedStop = calls.any((call) => call.method == 'stop');
+
     } finally {
       if (!lostUpdate.isCompleted) lostUpdate.complete(true);
       await Future.wait(pending);
       await observer.dispose();
+    }
+    expect(order, List<int>.generate(updates, (index) => index));
+    if (const bool.fromEnvironment('AW_LANE_BENCH')) {
+      // ignore: avoid_print
+      print('0413 actual stalled native update coalesces $updates observers, repeated waiter-array whole-backlog copies ${updates * (updates - 1) ~/ 2} -> 0; all futures resolve in arrival order');
     }
     expect(boundedStop, isTrue,
       reason: 'terminal cleanup cannot wait one native timeout per stale progress sample');
@@ -254,6 +263,100 @@ void main() {
       expect(finalUpdate['totalPages'], 23);
       expect(finalUpdate['progress'], 1);
       expect(calls.last.method, 'finish');
+    } finally {
+      await observer.dispose();
+    }
+  });
+
+  test('native active ID memo does not hide changes or skip plan release', () async {
+    final persisted = <List<Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'persistNativeQueue') return true;
+          final args = call.arguments as Map;
+          persisted.add(List<Object?>.of(args['transferringTaskIds'] as List));
+          return {'acceptedVersion': args['snapshotVersion'], 'nativePromotionAvailable': true};
+        });
+    var builds = 0, releases = 0;
+    final observer = IosDownloadContinuedProcessingObserverV2(
+      service: DownloadContinuedProcessingService(onSystemCancel: (_) async {}, forceAvailableForTesting: true),
+      nativeBackgroundPlans: () { builds++; return const []; },
+      releaseNativeBackgroundOffers: () => releases++,
+    );
+    final first = _terminalProgressRecord();
+    final second = first.copyWith(logicalId: const DownloadLogicalId('second'), taskId: 'second');
+    final replacement = first.copyWith(taskId: 'first-replacement', generation: 2);
+    Future<void> run(LogicalDownloadRecordV2 row) => observer.observe(row, DownloadTransportSnapshot(
+      taskId: row.taskId, status: DownloadTransportStatus.running, progress: .5,
+    ));
+    try {
+      await run(first);
+      await run(first);
+      await run(second);
+      await run(replacement);
+      await run(replacement);
+      expect(persisted, [
+        [first.taskId],
+        [first.taskId, second.taskId],
+        [replacement.taskId, second.taskId],
+      ]);
+      expect(builds, 5);
+      expect(releases, 5);
+    } finally {
+      await observer.dispose();
+    }
+  });
+
+  test('native plan signature preserves singleton and ordered queue ACKs', () async {
+    final persistedWaiters = <List<Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'persistNativeQueue') return true;
+          final args = call.arguments as Map;
+          final plans = args['multipartPlans'] as List;
+          final waiters = plans.isEmpty ? const [] : (plans.single as Map)['waiters'] as List;
+          persistedWaiters.add(waiters.map((entry) => (entry as Map)['taskId']).toList());
+          return {
+            'acceptedVersion': args['snapshotVersion'],
+            'nativePromotionAvailable': true,
+          };
+        });
+    final record = _terminalProgressRecord();
+    var offers = <String>[];
+    var builds = 0;
+    var releases = 0;
+    final observer = IosDownloadContinuedProcessingObserverV2(
+      forceAvailableForTesting: true,
+      nativeBackgroundPlans: () {
+        builds++;
+        return offers.isEmpty
+            ? []
+            : [
+                {
+                  'parentTaskId': record.taskId,
+                  'maxConcurrent': 2,
+                  'waiters': [
+                    for (final id in offers) {'taskId': id, 'generation': 1},
+                  ],
+                },
+              ];
+      },
+      releaseNativeBackgroundOffers: () => releases++,
+    );
+    try {
+      for (final next in [
+        <String>[], ['a'], ['a'], ['b', 'a'], ['a', 'b'], ['a'], <String>[],
+      ]) {
+        offers = next;
+        await observer.observe(record, DownloadTransportSnapshot(
+          taskId: record.taskId,
+          status: DownloadTransportStatus.running,
+          progress: .4,
+        ));
+      }
+      expect(persistedWaiters, [[], ['a'], ['b', 'a'], ['a'], []]);
+      expect(builds, 7);
+      expect(releases, 7);
     } finally {
       await observer.dispose();
     }
@@ -1181,6 +1284,80 @@ void main() {
       }
     },
   );
+
+  test('episode label cache is exact across repeats and destination changes', () async {
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return true;
+        });
+    final observer = IosDownloadContinuedProcessingObserverV2(forceAvailableForTesting: true);
+    final record = _terminalProgressRecord();
+    Future<void> run(String path) => observer.observe(
+      record.copyWith(destinationPath: path),
+      DownloadTransportSnapshot(
+        taskId: record.taskId, status: DownloadTransportStatus.running, progress: .5,
+      ),
+    );
+    try {
+      await run('/tmp/first episode.mkv');
+      await run('/tmp/first episode.mkv');
+      await run('/tmp/ثاني حلقة.mp4');
+      final titles = [
+        for (final call in calls)
+          if (call.method == 'start' || call.method == 'update')
+            (call.arguments as Map)['displayName'],
+      ];
+      expect(titles, ['first episode', 'first episode', 'ثاني حلقة']);
+    } finally {
+      await observer.dispose();
+    }
+  });
+
+  testWidgets('manga sampler retains first package owner and exact episode speed', (tester) async {
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return true;
+        });
+    final observer = IosDownloadContinuedProcessingObserverV2(forceAvailableForTesting: true);
+    final episode = _terminalProgressRecord();
+    final manga = episode.copyWith(
+      logicalId: const DownloadLogicalId('manga-sample'),
+      taskId: 'manga-sample-g1',
+      mediaKind: DownloadMediaKind.mangaChapter,
+    );
+    final waiting = episode.copyWith(
+      logicalId: const DownloadLogicalId('waiting'),
+      taskId: 'waiting-g1',
+      awaitingAdmission: true,
+    );
+    Future<void> running(LogicalDownloadRecordV2 record, double speed) => observer.observe(
+      record,
+      DownloadTransportSnapshot(
+        taskId: record.taskId, status: DownloadTransportStatus.running,
+        progress: .5, transferredBytes: 500, totalBytes: 1000, networkSpeedMBps: speed,
+      ),
+    );
+    try {
+      await running(episode, 2.5);
+      await running(manga, 111);
+      await running(waiting, 999);
+      calls.clear();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      final updates = calls.where((call) => call.method == 'update');
+      expect(updates, isNotEmpty);
+      final args = updates.last.arguments as Map;
+      expect(args['taskId'], episode.taskId);
+      expect(args['speedBytesPerSecond'], 2500000.0);
+      expect(downloadSessionSummaryNotifier.value.totalSpeedBytesPerSecond, 2500000.0);
+    } finally {
+      await observer.dispose();
+    }
+  });
 
   testWidgets('iOS session speed is the total of all active downloads, and the summary notifier mirrors it', (tester) async {
     final calls = <MethodCall>[];

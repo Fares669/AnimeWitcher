@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -11,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../network/poster_cache.dart';
+import '../../utils/download_artwork_http.dart';
 import '../../utils/image_fallbacks.dart';
 import '../../utils/local_file_io.dart';
 import 'download_continued_processing_v2.dart';
@@ -30,7 +30,7 @@ final class DownloadArtworkStoreV2 {
     Future<void> Function(File temporary, String targetPath)? publishFile,
   }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
        _cachedFileForUrl = cachedFileForUrl ?? _cachedFile,
-       _fetchBytes = fetchBytes ?? _fetchImage,
+       _fetchBytes = fetchBytes,
        _publishFile =
            publishFile ??
            ((file, path) async {
@@ -41,7 +41,7 @@ final class DownloadArtworkStoreV2 {
   static const Duration _fetchTimeout = Duration(seconds: 20);
   final Future<Directory> Function() _supportDirectory;
   final Future<File?> Function(String) _cachedFileForUrl;
-  final Future<List<int>?> Function(Uri) _fetchBytes;
+  final Future<List<int>?> Function(Uri)? _fetchBytes;
   final Future<void> Function(File, String) _publishFile;
   final Map<String, int> _deletionEpochs = <String, int>{};
   final Map<String, _ArtworkWriteV2> _writes = <String, _ArtworkWriteV2>{};
@@ -51,14 +51,6 @@ final class DownloadArtworkStoreV2 {
   final Queue<Completer<void>> _fetchWaiters = Queue<Completer<void>>();
 
   int _epochFor(String logicalId) => _deletionEpochs[logicalId] ?? 0;
-
-  Future<Directory> _support() async {
-    final directory = await _supportDirectory().timeout(_fetchTimeout);
-    return runLocalFileIo(() {
-      directory.createSync(recursive: true);
-      return Directory(directory.resolveSymbolicLinksSync());
-    });
-  }
 
   static Directory? _childDirectory(
     Directory parent,
@@ -78,39 +70,45 @@ final class DownloadArtworkStoreV2 {
     return directory;
   }
 
+  static Directory? _ownedDirectorySync(
+    Directory directory,
+    String logicalId, {
+    required bool create,
+  }) {
+    directory.createSync(recursive: true);
+    final support = Directory(directory.resolveSymbolicLinksSync());
+    final root = _childDirectory(
+      support,
+      'download_artwork_v2',
+      create: create,
+    );
+    if (root == null) return null;
+    return _childDirectory(
+      root,
+      sha256.convert(utf8.encode(logicalId)).toString(),
+      create: create,
+    );
+  }
+
   Future<Directory?> _ownedDirectory(
     String logicalId, {
     bool create = false,
   }) async {
     if (kIsWeb || logicalId.trim().isEmpty) return null;
     final directory = await _supportDirectory().timeout(_fetchTimeout);
-    // Resolve the whole path in one worker round trip. Keep the same
-    // no-follow and canonical-path checks on both owned subdirectories.
-    return runLocalFileIo(() {
-      directory.createSync(recursive: true);
-      final support = Directory(directory.resolveSymbolicLinksSync());
-      final root = _childDirectory(
-        support,
-        'download_artwork_v2',
-        create: create,
-      );
-      if (root == null) return null;
-      return _childDirectory(
-        root,
-        sha256.convert(utf8.encode(logicalId)).toString(),
-        create: create,
-      );
-    });
+    return runLocalFileIo(
+      () => _ownedDirectorySync(directory, logicalId, create: create),
+    );
   }
 
   Future<File?> legacyFileFor(String taskId) async {
     if (kIsWeb || taskId.trim().isEmpty) return null;
     try {
-      final support = await _support();
-      final directory = Directory(
-        p.join(support.path, 'download_episode_artwork'),
-      );
-      final safe = await runLocalFileIo(() {
+      final supportDirectory = await _supportDirectory().timeout(_fetchTimeout);
+      return await runLocalFileIo(() {
+        supportDirectory.createSync(recursive: true);
+        final support = supportDirectory.resolveSymbolicLinksSync();
+        final directory = Directory(p.join(support, 'download_episode_artwork'));
         final type = FileSystemEntity.typeSync(
           directory.path,
           followLinks: false,
@@ -121,13 +119,11 @@ final class DownloadArtworkStoreV2 {
                   directory.resolveSymbolicLinksSync(),
                   directory.path,
                 ))) {
-          return false;
+          return null;
         }
-        return true;
+        final key = sha1.convert(taskId.codeUnits).toString();
+        return File(p.join(directory.path, '$key.img'));
       });
-      if (!safe) return null;
-      final key = sha1.convert(taskId.codeUnits).toString();
-      return File(p.join(directory.path, '$key.img'));
     } catch (_) {
       return null;
     }
@@ -152,15 +148,37 @@ final class DownloadArtworkStoreV2 {
 
   Future<File?> existing(String logicalId, DownloadArtworkKindV2 kind) async {
     try {
-      // A replaced observer may still have an issued rename in flight. Never
-      // return its bytes before the publication's obsolete-file cleanup settles.
+      // Do not validate bytes while an obsolete publication is settling.
       await _waitForPublication(logicalId);
-      final directory = await _ownedDirectory(logicalId);
-      if (directory == null) return null;
-      final file = File(p.join(directory.path, '${kind.name}.img'));
-      return await _validImage(file) ? file : null;
+      if (kIsWeb || logicalId.trim().isEmpty) return null;
+      final support = await _supportDirectory().timeout(_fetchTimeout);
+      return await runLocalFileIo(
+        () => _existingSync(support, logicalId, kind),
+      );
     } catch (_) {
       return null;
+    }
+  }
+
+  static File? _existingSync(
+    Directory support,
+    String logicalId,
+    DownloadArtworkKindV2 kind,
+  ) {
+    final directory = _ownedDirectorySync(support, logicalId, create: false);
+    if (directory == null) return null;
+    final file = File(p.join(directory.path, '${kind.name}.img'));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    final length = file.lengthSync();
+    if (length <= 0 || length > _maxBytes) return null;
+    final input = file.openSync();
+    try {
+      return isMangaPageImageHeaderV2(input.readSync(64)) ? file : null;
+    } finally {
+      input.closeSync();
     }
   }
 
@@ -197,8 +215,11 @@ final class DownloadArtworkStoreV2 {
     if (!allowed()) return null;
     if (saved != null) return saved;
     final key = '$logicalId:${kind.name}';
-    final candidates = <String>{
-      for (final value in [url, ...fallbackUrls])
+    // Snapshot the incoming iterable before waiting, as before. Successful
+    // shared writes never need to parse or deduplicate their alternative URLs.
+    final requestedUrls = [url, ...fallbackUrls];
+    Set<String> normalizedCandidates() => {
+      for (final value in requestedUrls)
         if (AppImageFallbacks.optional(value) case final String normalized)
           normalized,
     };
@@ -206,8 +227,10 @@ final class DownloadArtworkStoreV2 {
     if (pending != null && pending.allowed()) {
       final result = await pending.future;
       if (!allowed()) return null;
-      if (result != null || candidates.every(pending.candidates.contains))
+      if (result != null ||
+          normalizedCandidates().every(pending.candidates.contains)) {
         return result;
+      }
       if (identical(_writes[key], pending)) _writes.remove(key);
       return _ensure(
         logicalId: logicalId,
@@ -219,6 +242,7 @@ final class DownloadArtworkStoreV2 {
         legacyTaskId: legacyTaskId,
       );
     }
+    final candidates = normalizedCandidates();
     final operation = _persist(
       logicalId,
       kind,
@@ -243,12 +267,8 @@ final class DownloadArtworkStoreV2 {
     bool Function() allowed,
   ) async {
     Directory? staging;
-    Future<File?> publishBytes(List<int>? bytes) async {
-      if (!allowed() ||
-          bytes == null ||
-          bytes.isEmpty ||
-          bytes.length > _maxBytes)
-        return null;
+    Future<File?> stageAndPublish(Future<bool> Function(File) stage) async {
+      if (!allowed()) return null;
       final directory = await _ownedDirectory(logicalId, create: true);
       if (!allowed() || directory == null) return null;
       if (staging == null) {
@@ -257,8 +277,11 @@ final class DownloadArtworkStoreV2 {
       }
       if (!allowed() || !await _ownedStaging(logicalId, staging!)) return null;
       final temporary = File(p.join(staging!.path, 'pending.img'));
-      await temporary.writeAsBytes(bytes, flush: true);
-      if (!allowed() || !await _validImage(temporary)) return null;
+      if (!await stage(temporary) ||
+          !allowed() ||
+          !await _validImage(temporary)) {
+        return null;
+      }
       return _publish(
         logicalId,
         temporary,
@@ -267,13 +290,24 @@ final class DownloadArtworkStoreV2 {
       );
     }
 
+    Future<File?> publishBytes(List<int>? bytes) async {
+      if (bytes == null || bytes.isEmpty || bytes.length > _maxBytes) {
+        return null;
+      }
+      return stageAndPublish((temporary) async {
+        await temporary.writeAsBytes(bytes, flush: true);
+        return true;
+      });
+    }
+
+    Future<File?> publishLocal(File file) =>
+        stageAndPublish((temporary) => _stageLocalCopy(file, temporary, allowed));
+
     try {
       if (kind == DownloadArtworkKindV2.episode && legacyTaskId != null) {
         final legacy = await existingLegacy(legacyTaskId);
         if (legacy != null) {
-          final saved = await publishBytes(
-            await _collectBytes(legacy.openRead()),
-          );
+          final saved = await publishLocal(legacy);
           if (saved != null) return saved;
         }
       }
@@ -284,9 +318,7 @@ final class DownloadArtworkStoreV2 {
           final cached = await _cachedFileForUrl(remote)
               .timeout(const Duration(seconds: 2));
           if (cached != null && await _validImage(cached)) {
-            final saved = await publishBytes(
-              await _collectBytes(cached.openRead()),
-            );
+            final saved = await publishLocal(cached);
             if (saved != null) return saved;
           }
         } catch (_) {
@@ -301,7 +333,28 @@ final class DownloadArtworkStoreV2 {
             uri.host.isEmpty)
           continue;
         try {
-          final saved = await publishBytes(await _fetchLimited(uri, allowed));
+          final fetch = _fetchBytes;
+          final saved = fetch == null
+              ? await stageAndPublish((temporary) async {
+                  return await _fetchLimited(
+                        () => downloadArtworkResponseToStage(
+                          uri,
+                          temporary,
+                          maxBytes: _maxBytes,
+                          timeout: _fetchTimeout,
+                          allowed: allowed,
+                          acceptsHeader: isMangaPageImageHeaderV2,
+                        ),
+                        allowed,
+                      ) ??
+                      false;
+                })
+              : await publishBytes(
+                  await _fetchLimited(
+                    () => fetch(uri).timeout(_fetchTimeout),
+                    allowed,
+                  ),
+                );
           if (saved != null) return saved;
         } catch (_) {
           // Missing or invalid artwork must not prevent the next fallback.
@@ -321,13 +374,18 @@ final class DownloadArtworkStoreV2 {
   }
 
   Future<bool> _ownedStaging(String logicalId, Directory staging) async {
-    final parent = await _ownedDirectory(logicalId);
-    return parent != null &&
-        p.equals(parent.path, staging.parent.path) &&
-        await runLocalFileIo(() =>
-            FileSystemEntity.typeSync(staging.path, followLinks: false) ==
-                FileSystemEntityType.directory &&
-            p.equals(staging.resolveSymbolicLinksSync(), staging.path));
+    if (kIsWeb || logicalId.trim().isEmpty) return false;
+    final support = await _supportDirectory().timeout(_fetchTimeout);
+    return runLocalFileIo(() {
+      // Validate the parent and staging directories in the same worker job.
+      // Keep every no-follow and canonical-path ownership check before use.
+      final parent = _ownedDirectorySync(support, logicalId, create: false);
+      return parent != null &&
+          p.equals(parent.path, staging.parent.path) &&
+          FileSystemEntity.typeSync(staging.path, followLinks: false) ==
+              FileSystemEntityType.directory &&
+          p.equals(staging.resolveSymbolicLinksSync(), staging.path);
+    });
   }
 
   Future<void> _waitForPublication(String logicalId) =>
@@ -406,7 +464,10 @@ final class DownloadArtworkStoreV2 {
     });
   }
 
-  Future<List<int>?> _fetchLimited(Uri uri, bool Function() allowed) async {
+  Future<T?> _fetchLimited<T>(
+    Future<T?> Function() fetch,
+    bool Function() allowed,
+  ) async {
     if (_activeFetches >= 2) {
       final ready = Completer<void>();
       _fetchWaiters.add(ready);
@@ -416,7 +477,7 @@ final class DownloadArtworkStoreV2 {
     }
     try {
       if (!allowed()) return null;
-      return await _fetchBytes(uri).timeout(_fetchTimeout);
+      return await fetch();
     } finally {
       if (_fetchWaiters.isNotEmpty) {
         // Transfer this permit directly to the oldest waiter.
@@ -435,46 +496,58 @@ final class DownloadArtworkStoreV2 {
                     .getFileFromCache(url)
                     .timeout(const Duration(seconds: 1)))
                 ?.file;
-        if (file != null &&
-            await file.exists() &&
-            await file.length() <= _maxBytes &&
-            await isMangaPageImageV2(file))
+        if (file != null && await matchesDownloadArtworkCacheFile(file, _maxBytes)) {
           return file;
+        }
       } catch (_) {}
     }
     return null;
   }
 
-  static Future<List<int>?> _collectBytes(Stream<List<int>> stream) async {
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in stream) {
-      if (bytes.length + chunk.length > _maxBytes) return null;
-      bytes.add(chunk);
+  static Future<bool> _stageLocalCopy(
+    File source,
+    File target,
+    bool Function() allowed,
+  ) async {
+    final output = await target.open(mode: FileMode.writeOnly);
+    var length = 0;
+    try {
+      // Staging is set up after the earlier image check. Refuse a source
+      // that ceased to be a regular file while those checks were pending.
+      if (!allowed() ||
+          await FileSystemEntity.type(source.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+        return false;
+      }
+      // Await each write before requesting more input: do not accumulate a
+      // full image or concatenate its chunks on the calling isolate.
+      await for (final chunk in source.openRead()) {
+        if (!allowed() || chunk.length > _maxBytes - length) return false;
+        await output.writeFrom(chunk);
+        length += chunk.length;
+      }
+      if (length == 0 || !allowed()) return false;
+      await output.flush();
+      return true;
+    } finally {
+      await output.close();
     }
-    return bytes.takeBytes();
   }
 
-  static Future<List<int>?> _fetchImage(Uri uri) async {
-    final client = HttpClient()..connectionTimeout = _fetchTimeout;
-    try {
-      return await (() async {
-        final request = await client.getUrl(uri);
-        request.maxRedirects = 3;
-        final response = await request.close();
-        if (response.statusCode != HttpStatus.ok ||
-            response.contentLength > _maxBytes)
-          return null;
-        return _collectBytes(response);
-      })().timeout(_fetchTimeout);
-    } catch (_) {
-      return null;
-    } finally {
-      client.close(force: true);
-    }
-  }
+
 }
 
 final downloadArtworkStoreV2 = DownloadArtworkStoreV2();
+
+/// Check a shared Flutter-cache candidate. Like the former exists/length
+/// reads, this follows a cached alias; the later staging copy still refuses
+/// symlinks before publishing anything to the owned download artwork store.
+Future<bool> matchesDownloadArtworkCacheFile(File file, int maximumBytes) async {
+  final stat = await file.stat();
+  return stat.type == FileSystemEntityType.file &&
+      stat.size <= maximumBytes &&
+      await isMangaPageImageV2(file);
+}
 
 Future<void> deleteDownloadArtworkV2(
   String logicalId, {
@@ -537,6 +610,16 @@ final class DownloadArtworkSourceV2 {
   final String? legacyTaskId;
 }
 
+/// Current permission for one observer-owned archive offer.
+enum DownloadProjectedArtworkAccessV2 { allowed, removalPending, stale }
+
+typedef _ArtworkObservationKey = (
+  String logicalId,
+  int generation,
+  int epoch,
+  bool complete,
+);
+
 /// Capture is independent of screen lifetime and never delays a video slot.
 /// Metadata is read once on first active and once on completed/recovered state.
 final class DownloadArtworkObserverV2
@@ -548,14 +631,25 @@ final class DownloadArtworkObserverV2
     DateTime Function()? now,
   }) : _sourceFor = sourceFor,
        _store = store ?? downloadArtworkStoreV2,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _parallelJobs = 2;
 
-  final Future<DownloadArtworkSourceV2?> Function(LogicalDownloadRecordV2)
+  /// Backfill while native transport initializes without flooding local I/O.
+  /// One image at a time leaves room for direct artwork reads and fetches.
+  DownloadArtworkObserverV2.forArchiveProjection()
+    : _sourceFor = null,
+      _store = downloadArtworkStoreV2,
+      _now = DateTime.now,
+      _parallelJobs = 1;
+
+  final Future<DownloadArtworkSourceV2?> Function(LogicalDownloadRecordV2)?
   _sourceFor;
+  final int _parallelJobs;
   final DownloadArtworkStoreV2 _store;
-  final Set<String> _seen = <String>{};
+  final _seen = <_ArtworkObservationKey>{};
+  final _projectedTasks = <String, _ProjectedArtworkOfferV2>{};
   final DateTime Function() _now;
-  final Map<String, DateTime> _retryAfter = {};
+  final _retryAfter = <_ArtworkObservationKey, DateTime>{};
   final Queue<_ArtworkJobV2> _queue = Queue<_ArtworkJobV2>();
   int _active = 0;
   final Set<_ArtworkJobV2> _activeJobs = <_ArtworkJobV2>{};
@@ -576,22 +670,89 @@ final class DownloadArtworkObserverV2
         snapshot.status != DownloadTransportStatus.running &&
         snapshot.status != DownloadTransportStatus.held)
       return Future<void>.value();
-    final epoch = _store._epochFor(record.logicalId.value);
-    final key =
-        '${record.logicalId.value}:${record.generation}:$epoch:${complete ? 'complete' : 'active'}';
-    final retryAt = _retryAfter[key];
-    if (retryAt != null && _now().isBefore(retryAt))
-      return Future<void>.value();
-    if (!_seen.add(key)) return Future<void>.value();
-    _retryAfter.remove(key);
-    final job = _ArtworkJobV2(record, epoch, key);
+    return _offer(record, complete);
+  }
+
+  _ArtworkObservationKey _keyFor(
+    LogicalDownloadRecordV2 record,
+    bool complete,
+  ) => (
+    record.logicalId.value,
+    record.generation,
+    _store._epochFor(record.logicalId.value),
+    complete,
+  );
+
+  bool hasProjected(
+    LogicalDownloadRecordV2 record, {
+    required String? posterUrl,
+    required String? bannerUrl,
+    required String? episodeUrl,
+  }) {
+    final old = _projectedTasks[record.taskId];
+    return old != null &&
+        old.key.$1 == record.logicalId.value &&
+        old.key.$2 == record.generation &&
+        old.key.$3 == _store._epochFor(record.logicalId.value) &&
+        old.source.posterUrl == posterUrl &&
+        old.source.bannerUrl == bannerUrl &&
+        old.source.episodeUrl == episodeUrl;
+  }
+
+  void observeProjected(
+    LogicalDownloadRecordV2 record,
+    DownloadArtworkSourceV2 source, {
+    required DownloadProjectedArtworkAccessV2 Function() access,
+  }) {
+    if (_disposed ||
+        record.mediaKind != DownloadMediaKind.videoEpisode ||
+        record.completedAtMillis == null) {
+      return;
+    }
+    unawaited(_offer(record, true, source: source, projectedAccess: access));
+  }
+
+  Future<void> _offer(
+    LogicalDownloadRecordV2 record,
+    bool complete, {
+    DownloadArtworkSourceV2? source,
+    DownloadProjectedArtworkAccessV2 Function()? projectedAccess,
+  }) {
+    final key = _keyFor(record, complete);
+    _ProjectedArtworkOfferV2? projection;
+    if (source != null) {
+      if (hasProjected(
+        record,
+        posterUrl: source.posterUrl,
+        bannerUrl: source.bannerUrl,
+        episodeUrl: source.episodeUrl,
+      )) {
+        return Future<void>.value();
+      }
+      projection = _ProjectedArtworkOfferV2(key, source);
+      _projectedTasks[record.taskId] = projection;
+    } else {
+      final retryAt = _retryAfter[key];
+      if (retryAt != null && _now().isBefore(retryAt)) {
+        return Future<void>.value();
+      }
+      if (!_seen.add(key)) return Future<void>.value();
+      _retryAfter.remove(key);
+    }
+    final job = _ArtworkJobV2(
+      record,
+      key.$3,
+      key,
+      projection,
+      projectedAccess,
+    );
     _queue.add(job);
     _drain();
     return job.finished.future;
   }
 
   void _drain() {
-    while (!_disposed && _active < 2 && _queue.isNotEmpty) {
+    while (!_disposed && _active < _parallelJobs && _queue.isNotEmpty) {
       final job = _queue.removeFirst();
       _active++;
       _activeJobs.add(job);
@@ -607,35 +768,61 @@ final class DownloadArtworkObserverV2
   }
 
   Future<void> _capture(_ArtworkJobV2 job) async {
-    bool alive() =>
-        !_disposed && _store._epochFor(job.record.logicalId.value) == job.epoch;
+    final projection = job.projection;
+    bool alive() {
+      if (_disposed ||
+          _store._epochFor(job.record.logicalId.value) != job.epoch) {
+        return false;
+      }
+      if (projection != null) {
+        final taskId = job.record.taskId;
+        if (!identical(_projectedTasks[taskId], projection)) return false;
+        final access = job.projectedAccess!.call();
+        if (access == DownloadProjectedArtworkAccessV2.removalPending &&
+            identical(_projectedTasks[taskId], projection)) {
+          // A refused removal can restore this same generation and epoch.
+          // Let its durable reload re-offer it, without reviving this job.
+          _projectedTasks.remove(taskId);
+        }
+        return access == DownloadProjectedArtworkAccessV2.allowed;
+      }
+      return true;
+    }
+
     var retained = false;
+    final fromProjection = projection != null;
     try {
       if (!alive()) return;
-      final source = await _sourceFor(job.record)
-          .timeout(const Duration(seconds: 20));
+      final source =
+          projection?.source ??
+          await _sourceFor
+              ?.call(job.record)
+              .timeout(const Duration(seconds: 20));
       if (!alive() || source == null) return;
       retained = true;
-      for (final kind in DownloadArtworkKindV2.values) {
+      final kinds = fromProjection
+          ? const [DownloadArtworkKindV2.poster, DownloadArtworkKindV2.episode]
+          : DownloadArtworkKindV2.values;
+      for (final kind in kinds) {
         if (!alive()) return;
+        final isEpisode = kind == DownloadArtworkKindV2.episode;
         final saved = await _store._ensure(
           logicalId: job.record.logicalId.value,
           kind: kind,
           epoch: job.epoch,
           alive: alive,
-          url: kind == DownloadArtworkKindV2.episode
-              ? source.episodeUrl
-              : source.posterUrl,
-          fallbackUrls: kind == DownloadArtworkKindV2.episode
+          url: isEpisode ? source.episodeUrl : source.posterUrl,
+          fallbackUrls: isEpisode
               ? [source.bannerUrl, source.posterUrl]
               : const [],
           legacyTaskId: source.legacyTaskId,
         );
-        final candidates = kind == DownloadArtworkKindV2.episode
-            ? [source.episodeUrl, source.bannerUrl, source.posterUrl]
-            : [source.posterUrl];
         if (saved == null &&
-            candidates.any((url) => AppImageFallbacks.optional(url) != null)) {
+            ((isEpisode &&
+                    (AppImageFallbacks.optional(source.episodeUrl) != null ||
+                        AppImageFallbacks.optional(source.bannerUrl) !=
+                            null)) ||
+                AppImageFallbacks.optional(source.posterUrl) != null)) {
           retained = false;
         }
       }
@@ -643,7 +830,7 @@ final class DownloadArtworkObserverV2
       retained = false;
       // Artwork cannot fail a transfer or leak async errors.
     } finally {
-      if (!retained && alive()) {
+      if (!fromProjection && !retained && alive()) {
         _seen.remove(job.key);
         _retryAfter[job.key] = _now().add(const Duration(seconds: 30));
       }
@@ -653,6 +840,11 @@ final class DownloadArtworkObserverV2
   @override
   Future<void> dispose() async {
     _disposed = true;
+    // The final in-flight lookup can outlive this observer. It cannot consume
+    // or repopulate these indexes after disposal.
+    _seen.clear();
+    _projectedTasks.clear();
+    _retryAfter.clear();
     while (_queue.isNotEmpty) {
       _queue.removeFirst().finished.complete();
     }
@@ -671,10 +863,25 @@ final class _ArtworkWriteV2 {
   final bool Function() allowed;
 }
 
+final class _ProjectedArtworkOfferV2 {
+  _ProjectedArtworkOfferV2(this.key, this.source);
+
+  final _ArtworkObservationKey key;
+  final DownloadArtworkSourceV2 source;
+}
+
 final class _ArtworkJobV2 {
-  _ArtworkJobV2(this.record, this.epoch, this.key);
-  final String key;
+  _ArtworkJobV2(
+    this.record,
+    this.epoch,
+    this.key,
+    this.projection,
+    this.projectedAccess,
+  );
+  final _ArtworkObservationKey key;
   final LogicalDownloadRecordV2 record;
   final int epoch;
+  final _ProjectedArtworkOfferV2? projection;
+  final DownloadProjectedArtworkAccessV2 Function()? projectedAccess;
   final Completer<void> finished = Completer<void>();
 }

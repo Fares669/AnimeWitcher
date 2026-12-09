@@ -16,6 +16,7 @@ class MangaMinSubsamplingImage extends StatelessWidget {
     required this.minimumScaleType,
     required this.rotation,
     this.sourceRect,
+    this.retainDecodedTiles = true,
     required this.onImageLoaded,
     required this.onLoadSettled,
     required this.onRetry,
@@ -28,13 +29,13 @@ class MangaMinSubsamplingImage extends StatelessWidget {
   final ScaleType minimumScaleType;
   final int rotation;
   final Rect? sourceRect;
+  final bool retainDecodedTiles;
   final void Function(int width, int height) onImageLoaded;
   final VoidCallback onLoadSettled;
   final VoidCallback onRetry;
   final int retryEpoch;
 
   Widget _failedView(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => onLoadSettled());
     return SizedBox(
       height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
       child: Center(
@@ -57,12 +58,16 @@ class MangaMinSubsamplingImage extends StatelessWidget {
       minimumScaleType: minimumScaleType,
       rotation: rotation,
       srcRect: sourceRect,
+      retainDecodedTiles: retainDecodedTiles,
       // Mangayomi's continuous reader owns zoom/pan for the whole strip.
       // Keep the image renderer out of the gesture arena.
       panEnabled: false,
       zoomEnabled: false,
       quickScaleEnabled: false,
       onImageLoaded: onImageLoaded,
+      // A failure is an event for this source, not a side effect of every
+      // retry-widget redraw. The renderer already de-duplicates the source.
+      onError: (_) => onLoadSettled(),
       loadStateChanged: (state) => switch (state.loadState) {
         LoadState.loading => MangaReaderPageLoadingPlaceholder(
           progress: mangaReaderChunkProgress(state.loadingProgress),

@@ -94,7 +94,202 @@ final class _DownloadCommands extends DownloadsNotifier {
   }
 }
 
+final class _BranchReadRecorder extends MangaReadingRepository {
+  _BranchReadRecorder(super.storage);
+  final batches = <(String, List<String>, bool)>[];
+
+  @override
+  Future<void> setReadStates(
+    String mangaId,
+    Iterable<String> chapterIds, {
+    required bool read,
+  }) async {
+    batches.add((mangaId, chapterIds.toList(), read));
+  }
+}
+
 void main() {
+  testWidgets('Manga mark-read batches normalize contiguous ownership once', (
+    tester,
+  ) async {
+    const count = 1600;
+    final memory = _MemoryStorage();
+    final repository = _BranchReadRecorder(memory);
+    final chapters = [
+      for (var i = 1; i <= count + 4; i++)
+        MangaChapter(
+          id: 'c$i',
+          mangaId: switch (i) {
+            1601 => 'm1',
+            1602 => '  ',
+            1603 => 'm2',
+            _ => ' m1 ',
+          },
+          url: 'https://manga.test/$i',
+          name: 'Chapter $i',
+          number: i.toDouble(),
+        ),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          storageServiceProvider.overrideWithValue(memory),
+          mangaReadingRepositoryProvider.overrideWithValue(repository),
+          mangaReaderSettingsProvider.overrideWith(
+            () => _SwipeSettings(const MangaReaderSettings()),
+          ),
+        ],
+        child: MaterialApp(
+          home: Scaffold(body: MangaChapterList(chapters: chapters)),
+        ),
+      ),
+    );
+    final top = find.text('Chapter 1604').hitTestable();
+    final bottom = find.text('Chapter 1').hitTestable();
+    expect(top.evaluate().length + bottom.evaluate().length, greaterThan(0));
+    await tester.longPress(top.evaluate().isNotEmpty ? top : bottom);
+    await tester.pump();
+    await tester.tap(find.byTooltip('تحديد جميع الفصول'));
+    await tester.pump();
+    final print = debugPrint;
+    var trims = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0219_MANGA_TRIM') trims++;
+    };
+    try {
+      await tester.tap(find.text('تمت قراءته'));
+      await tester.pumpAndSettle();
+    } finally {
+      debugPrint = print;
+    }
+    expect(repository.batches.map((e) => e.$1), ['m1', 'm2']);
+    expect(repository.batches.every((row) => row.$3), isTrue);
+    expect(repository.batches.first.$2, [
+      for (var i = 1; i <= 1601; i++) 'c$i',
+      'c1604',
+    ]);
+    expect(repository.batches.last.$2, ['c1603']);
+    if (const bool.fromEnvironment('AW_CYCLE0219_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0219_STOCK');
+      expect(trims, stock ? 1604 : 5);
+      debugPrint('DETAILS0219 Manga bulk-read identity trims=$trims');
+    }
+    expect(find.text('تم تحديد 1604'), findsNothing);
+  });
+
+  testWidgets(
+    'large Manga batch retains eligible order and exact skipped count',
+    (tester) async {
+      const count = 1600;
+      final chapters = [
+        for (var i = count; i > 0; i--)
+          MangaChapter(
+            id: 'c$i',
+            mangaId: 'm1',
+            url: 'https://example.test/c$i',
+            name: 'Chapter $i',
+            number: i.toDouble(),
+          ),
+      ];
+      final manga = MultimediaItem(
+        title: 'Manga',
+        url: 'manga://m1',
+        posterUrl: '',
+        contentType: MultimediaContentType.manga,
+      );
+      DownloadItem saved(MangaChapter chapter, TaskStatus status) =>
+          DownloadItem(
+            task: DownloadTask(
+              taskId: 'fixture-${chapter.id}',
+              url: chapter.url,
+              filename: chapter.id,
+            ),
+            status: status,
+            progress: .5,
+            item: manga,
+            chapter: chapter,
+            mediaKind: DownloadMediaKind.mangaChapter,
+            timestamp: 1,
+            logicalId: logicalDownloadIdForMangaChapter(
+              mangaId: chapter.mangaId,
+              chapterId: chapter.id,
+            ).value,
+          );
+      final notifications = NotificationService();
+      addTearDown(notifications.dispose);
+      final storage = _MemoryStorage();
+      List<MangaChapter>? submitted;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            notificationServiceProvider.overrideWithValue(notifications),
+            mangaReadingRepositoryProvider.overrideWithValue(
+              MangaReadingRepository(storage),
+            ),
+            mangaReaderSettingsProvider.overrideWith(
+              () => _SwipeSettings(const MangaReaderSettings()),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: MangaChapterList(
+                chapters: chapters,
+                downloads: [
+                  saved(chapters.first, TaskStatus.complete),
+                  saved(chapters.last, TaskStatus.paused),
+                ],
+                onDownloadSelected: (rows) async {
+                  submitted = rows;
+                  return 0;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      final visible = find.text('Chapter 1600').hitTestable();
+      final first = find.text('Chapter 1').hitTestable();
+      expect(
+        visible.evaluate().length + first.evaluate().length,
+        greaterThan(0),
+      );
+      await tester.longPress(visible.evaluate().isNotEmpty ? visible : first);
+      await tester.pump();
+      await tester.tap(find.byTooltip('تحديد جميع الفصول'));
+      await tester.pump();
+      final original = debugPrint;
+      final work = <String>[];
+      var comparisons = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message?.startsWith('DETAILS0203_') ?? false) work.add(message!);
+        if (message == 'DETAILS0235_MANGA_BATCH_COMPARE') comparisons++;
+      };
+      try {
+        await tester.tap(find.byKey(const ValueKey('batch-download-chapters')));
+        await tester.pumpAndSettle();
+      } finally {
+        debugPrint = original;
+      }
+      expect(submitted?.map((row) => row.id), [
+        for (var i = 2; i < count; i++) 'c$i',
+      ]);
+      expect(notifications.toasts.single.message, contains('تمت إضافة 1598'));
+      expect(notifications.toasts.single.message, contains('تم تجاوز 2'));
+      if (const bool.fromEnvironment('AW_CYCLE0203_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0203_STOCK');
+        expect(work, ['DETAILS0203_SELECTED_REFERENCES=${stock ? count : 0}']);
+        debugPrint('DETAILS0203 selected intermediate references=$work');
+      }
+      if (const bool.fromEnvironment('AW_CYCLE0235_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0235_STOCK');
+        debugPrint('DETAILS0235 Manga batch sort comparisons=$comparisons');
+        expect(comparisons, stock ? greaterThanOrEqualTo(1597) : 0);
+      }
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
   const chapter = MangaChapter(
     id: 'c1',
     mangaId: 'm1',
@@ -825,7 +1020,9 @@ void main() {
     );
 
     expect(find.text('الفصول'), findsOneWidget);
-    final sort = find.byKey(const ValueKey<String>('manga-chapter-sort-toggle'));
+    final sort = find.byKey(
+      const ValueKey<String>('manga-chapter-sort-toggle'),
+    );
     double sortTurns() => tester
         .widget<RotationTransition>(
           find.descendant(of: sort, matching: find.byType(RotationTransition)),

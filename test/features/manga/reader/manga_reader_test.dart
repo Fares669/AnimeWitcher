@@ -43,9 +43,10 @@ const pages = <MangaPage>[
 ];
 
 final class _ReaderProvider extends AnimeWitcherProvider {
-  _ReaderProvider({this.emptyPages = false});
+  _ReaderProvider({this.emptyPages = false, this.onMangaPageRequest});
 
   final bool emptyPages;
+  final Future<void> Function(MangaChapter)? onMangaPageRequest;
   final List<String> requestedChapterIds = <String>[];
   @override
   String get packageName => 'test.reader.manga';
@@ -91,7 +92,39 @@ final class _ReaderProvider extends AnimeWitcherProvider {
     MangaChapter chapter,
   ) async {
     requestedChapterIds.add(chapter.id);
+    final callback = onMangaPageRequest;
+    if (callback != null) await callback(chapter);
     return emptyPages ? const <MangaPage>[] : pages;
+  }
+}
+
+final class _EmptyReaderPageCache extends MangaReaderPageCache {
+  @override
+  Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async =>
+      null;
+
+  @override
+  Future<void> put(
+    String mangaId,
+    MangaChapter chapter,
+    List<MangaPage> pages,
+  ) async {}
+}
+
+final class _MemoryReaderPageCache extends MangaReaderPageCache {
+  final entries = <String, List<MangaPage>>{};
+
+  @override
+  Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async =>
+      entries[chapter.id];
+
+  @override
+  Future<void> put(
+    String mangaId,
+    MangaChapter chapter,
+    List<MangaPage> pages,
+  ) async {
+    entries[chapter.id] = List.unmodifiable(pages);
   }
 }
 
@@ -891,12 +924,15 @@ void main() {
     addTearDown(controller.dispose);
 
     expect(controller.chapters.map((c) => c.id), <String>['ord-c1', 'ord-c2']);
+    expect(() => controller.chapters.clear(), throwsUnsupportedError);
     await controller.load();
+    expect(controller.currentChapterIndex, 0);
     expect(controller.canNext, isTrue);
     expect(controller.canPrevious, isFalse);
 
     await controller.nextChapter();
     expect(controller.currentChapter.id, 'ord-c2');
+    expect(controller.currentChapterIndex, 1);
     expect(controller.canNext, isFalse);
     expect(controller.canPrevious, isTrue);
   });
@@ -946,6 +982,102 @@ void main() {
       (await cache.get('m1', second))?.map((page) => page.imageUrl),
       pages.map((page) => page.imageUrl),
     );
+  });
+
+  test('stream request shares an in-flight adjacent chapter fetch', () async {
+    const first = MangaChapter(
+      id: 'a',
+      mangaId: 'm1',
+      url: 'https://example.test/a',
+      name: 'A',
+      number: 1,
+    );
+    const second = MangaChapter(
+      id: 'b',
+      mangaId: 'm1',
+      url: 'https://example.test/b',
+      name: 'B',
+      number: 2,
+    );
+    final started = Completer<void>();
+    final allowResponse = Completer<void>();
+    final provider = _ReaderProvider(
+      onMangaPageRequest: (chapter) async {
+        if (chapter != second) return;
+        if (!started.isCompleted) started.complete();
+        await allowResponse.future;
+      },
+    );
+    final controller = MangaReaderController(
+      provider: provider,
+      progressRepository: _ReaderProgressRepository(),
+      manga: MultimediaItem(
+        title: 'Reader Manga',
+        url: 'https://example.test/title',
+        posterUrl: '',
+        contentType: MultimediaContentType.manga,
+      ),
+      chapter: first,
+      chapters: const [first, second],
+      pageCache: _EmptyReaderPageCache(),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.load();
+    await started.future;
+    final appended = controller.fetchChapterPages(second);
+    // The local path and fake-cache checks settle through microtasks.
+    await Future<void>.delayed(Duration.zero);
+    allowResponse.complete();
+
+    expect(await appended, orderedEquals(pages));
+    expect(provider.requestedChapterIds, ['a', 'b']);
+  });
+
+  test('older chapter preloads fall back to the page-list cache', () async {
+    final chapters = List.generate(
+      10,
+      (i) => MangaChapter(
+        id: 'recent-$i',
+        mangaId: 'm1',
+        url: 'https://example.test/recent/$i',
+        name: 'Chapter $i',
+        number: i.toDouble(),
+      ),
+    );
+    final provider = _ReaderProvider();
+    final cache = _MemoryReaderPageCache();
+    final controller = MangaReaderController(
+      provider: provider,
+      progressRepository: _ReaderProgressRepository(),
+      manga: MultimediaItem(
+        title: 'Reader Manga',
+        url: 'https://example.test/recent',
+        posterUrl: '',
+        contentType: MultimediaContentType.manga,
+      ),
+      chapter: chapters.first,
+      chapters: chapters,
+      pageCache: cache,
+    );
+    addTearDown(controller.close);
+
+    await controller.load();
+    await Future<void>.delayed(Duration.zero);
+    for (final next in chapters.skip(1).take(7)) {
+      await controller.openChapter(next);
+      await Future<void>.delayed(Duration.zero);
+    }
+    const refreshed = MangaPage(index: 0, imageUrl: 'page:refreshed');
+    final recent = chapters[6];
+    await cache.put('m1', recent, const [refreshed]);
+    expect(await controller.fetchChapterPages(recent), orderedEquals(pages));
+
+    final old = chapters.first;
+    await cache.put('m1', old, const [refreshed]);
+    final before = provider.requestedChapterIds.length;
+    expect(await controller.fetchChapterPages(old), [refreshed]);
+    expect(provider.requestedChapterIds.length, before);
   });
 
   test('latest stream chapter wins when an older progress flush is delayed', () async {
@@ -1044,14 +1176,27 @@ void main() {
       // Adopting the segment moves the reading position into it — chapter,
       // pages and index — with no further source request for that chapter.
       final requestsBefore = provider.requestedChapterIds.length;
-      await controller.adoptStreamChapter(second, fetched, 2);
+      await controller.adoptStreamChapter(
+        second,
+        fetched,
+        2,
+        retainPageSnapshot: true,
+      );
       expect(controller.currentChapter.id, 's2');
       expect(controller.pageIndex, 2);
+      expect(controller.pages, same(fetched));
       expect(
         controller.pages.map((page) => page.imageUrl),
         pages.map((p) => p.imageUrl),
       );
       expect(provider.requestedChapterIds.length, requestsBefore);
+
+      final mutable = fetched.toList();
+      await controller.adoptStreamChapter(second, mutable, 1);
+      expect(controller.pages, isNot(same(mutable)));
+      mutable.clear();
+      expect(controller.pages, orderedEquals(fetched));
+      expect(controller.pageIndex, 1);
     },
   );
 
@@ -1177,6 +1322,102 @@ void main() {
       }
       fail('webtoon stream did not reach the expected state');
     }
+
+    testWidgets('long connected reader keeps the active chapter start exact', (
+      tester,
+    ) async {
+      final factoryFixture = await writeBmpPages(tester);
+      final originalPaths = PathProviderPlatform.instance;
+      addTearDown(() => PathProviderPlatform.instance = originalPaths);
+      PathProviderPlatform.instance = _ReaderCachePathProvider(
+        factoryFixture.createTempSync('long-connected').path,
+      );
+      final provider = _LocalStreamProvider(factoryFixture);
+      final chapters = [
+        for (var i = 1; i <= 12; i++)
+          MangaChapter(
+            id: 'long-$i',
+            mangaId: 'm1',
+            url: 'https://example.test/long/$i',
+            name: 'Chapter $i',
+            number: i.toDouble(),
+          ),
+      ];
+      await pumpStreamScreen(tester, provider, chapters.first, chapters: chapters);
+      var reader = await webtoonWhen(tester, (r) => r.pages.length == 3);
+      final controller = reader.controller;
+      final state = tester.state(find.byType(MangaWebtoonReader));
+      for (var i = 2; i <= chapters.length; i++) {
+        reader.onTrailingAdvance!();
+        reader = await webtoonWhen(tester, (r) => r.pages.length == i * 3);
+        expect(reader.controller, same(controller));
+        expect(tester.state(find.byType(MangaWebtoonReader)), same(state));
+      }
+      final pages = reader.pages;
+      final seams = [for (var i = 1; i < chapters.length; i++) i * 3];
+      expect(reader.sectionDividers.keys, seams);
+      expect(reader.onTrailingAdvance, isNull);
+
+      const tail = 33;
+      reader.onPageChanged(tail + 1);
+      reader = await webtoonWhen(tester, (r) => r.initialPage == tail + 1);
+      const controlKeys = [
+        'manga-reader-previous-chapter',
+        'manga-reader-next-chapter',
+        'manga-reader-bar-mode',
+        'manga-reader-bar-rotate',
+        'manga-reader-bar-crop',
+        'manga-reader-settings-button',
+      ];
+      final controls = {
+        for (final key in controlKeys) key: Set<Widget>.identity(),
+      };
+      void sampleDock(double pageValue) {
+        expect(tester.widget<Slider>(find.byType(Slider)).value, pageValue);
+        for (final entry in controls.entries) {
+          entry.value.add(tester.widget(find.byKey(ValueKey(entry.key))));
+        }
+      }
+
+      IconButton chapterButton(String direction) => tester.widget<IconButton>(
+        find.byKey(ValueKey('manga-reader-$direction-chapter')),
+      );
+      sampleDock(1);
+      expect(chapterButton('previous').onPressed, isNotNull);
+      expect(chapterButton('next').onPressed, isNull);
+      debugPrintSynchronously('READER0607 HOT_BEGIN');
+      for (var cycle = 0; cycle < 20; cycle++) {
+        final page = tail + (cycle % 2);
+        reader.onPageChanged(page);
+        reader = await webtoonWhen(tester, (r) => r.initialPage == page);
+        expect(reader.pages, same(pages));
+        expect(reader.sectionDividers.keys, seams);
+        expect(tester.state(find.byType(MangaWebtoonReader)), same(state));
+        sampleDock((page - tail).toDouble());
+      }
+      debugPrintSynchronously('READER0607 HOT_END');
+      final dockConfigCount = controls.values.fold(
+        0,
+        (total, observed) => total + observed.length,
+      );
+      debugPrintSynchronously(
+        'READER_RESUME_01 dock_configs=$dockConfigCount over 21 samples',
+      );
+
+      for (final page in [3, 18, 35, 0, 34]) {
+        reader.onPageChanged(page);
+        reader = await webtoonWhen(tester, (r) => r.initialPage == page);
+        expect(reader.pages, same(pages));
+        expect(reader.controller, same(controller));
+        expect(chapterButton('previous').onPressed != null, page >= 3);
+        expect(chapterButton('next').onPressed != null, page < tail);
+      }
+      expect(pages.map((p) => p.index), [for (var i = 0; i < 12; i++) ...[0, 1, 2]]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 35)));
+      expect(dockConfigCount, controlKeys.length);
+    }, timeout: const Timeout(Duration(seconds: 85)));
 
     testWidgets('mock remote Webtoon paints and reopens with a warm disk cache', (
       tester,
@@ -2092,6 +2333,14 @@ void main() {
       );
       await tester.pump();
       expect(container.read(mangaReaderSettingsProvider).cropBorders, isTrue);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey<String>('manga-reader-bar-crop')),
+            )
+            .isSelected,
+        isTrue,
+      );
 
       // The screen's turning, for this manga, named as it changes.
       await tester.tap(
@@ -2103,6 +2352,14 @@ void main() {
         MangaReaderOrientation.portrait,
       );
       expect(find.text('الشاشة طولية'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey<String>('manga-reader-bar-rotate')),
+            )
+            .tooltip,
+        'الشاشة طولية',
+      );
 
       await tester.tap(
         find.byKey(const ValueKey<String>('manga-reader-bar-mode')),

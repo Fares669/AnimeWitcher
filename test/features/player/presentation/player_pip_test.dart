@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:animewitcher/features/player/presentation/player_chrome_actions.dart';
@@ -278,6 +281,39 @@ void main() {
         });
       },
     );
+
+    test('PiP shares matching in-flight updates without losing new states', () async {
+      final gate = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            if (call.method == 'enterPip') return true;
+            await gate.future;
+            return null;
+          });
+      Future<void> update({int width = 1280}) => service.updatePipSession(
+        active: true,
+        enabled: true,
+        isPlaying: true,
+        width: width,
+        height: 720,
+      );
+
+      final pending = [for (var i = 0; i < 21; i++) update()];
+      await Future<void>.delayed(Duration.zero);
+      debugPrint('PLAYBACK0847_PIP_PLATFORM_CALLS ${calls.length}');
+      // Do not fail before settling the mocked native calls.
+      final duplicates = calls.length;
+      final changed = update(width: 720);
+      final returned = update(width: 1280);
+      gate.complete();
+      await Future.wait([...pending, changed, returned]);
+      expect(duplicates, 1);
+      expect(calls.map((call) => call.arguments['width']), [1280, 720, 1280]);
+
+      await update(); // A subsequent identical update can resync native state.
+      expect(calls, hasLength(4));
+    });
 
     test('isPipAvailable queries the host activity', () async {
       expect(await service.isPipAvailable(), isTrue);

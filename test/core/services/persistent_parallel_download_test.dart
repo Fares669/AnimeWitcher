@@ -371,6 +371,50 @@ void main() {
     }, probes);
   });
 
+  test(
+    'disk fallback keeps settled bytes across a missing part and resumes',
+    () async {
+      final probes = _FileProbeCounter();
+      await IOOverrides.runWithIOOverrides(() async {
+        await coordinator.dispose();
+        coordinator = create(
+          diskProgressPollInterval: const Duration(milliseconds: 10),
+        );
+        expect(await coordinator.start(parent, 100), isTrue);
+        final path = await starts.single.filePath();
+        final file = File(path);
+        await file.parent.create(recursive: true);
+
+        Future<void> observeNextProbe() async {
+          final count = probes.paths[path] ?? 0;
+          // Wait for more than one probe so the first metadata result has
+          // completed before checking the externally visible durable count.
+          await waitUntil(() => (probes.paths[path] ?? 0) >= count + 2);
+        }
+
+        await observeNextProbe();
+        expect(coordinator.durableBytesFor(parent.taskId), 0);
+        await file.writeAsBytes(List<int>.filled(4, 7), flush: true);
+        await waitUntil(() => coordinator.durableBytesFor(parent.taskId) == 4);
+        await file.writeAsBytes(List<int>.filled(8, 7), flush: true);
+        await waitUntil(() => coordinator.durableBytesFor(parent.taskId) == 8);
+
+        await file.rename('$path.moved');
+        await Directory(path).create();
+        await observeNextProbe();
+        expect(coordinator.durableBytesFor(parent.taskId), 8);
+        await Directory(path).delete();
+        await observeNextProbe();
+        expect(coordinator.durableBytesFor(parent.taskId), 8);
+
+        await file.writeAsBytes(List<int>.filled(12, 7), flush: true);
+        await waitUntil(() => coordinator.durableBytesFor(parent.taskId) == 12);
+        expect(pauses, isEmpty);
+        expect(statuses, isNot(contains(TaskStatus.complete)));
+      }, probes);
+    },
+  );
+
   test('fresh native completion bytes allow verified disk adoption', () async {
     await coordinator.dispose();
     coordinator = create(diskProgressPollInterval: const Duration(milliseconds: 10));

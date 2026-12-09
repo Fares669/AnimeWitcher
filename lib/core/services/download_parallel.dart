@@ -210,6 +210,28 @@ bool isInternalDownloaderChunk(Task task) =>
     task.group == FileDownloader.chunkGroup ||
     task.group == kPersistentDownloadChunkGroup;
 
+/// True only for an exact locally owned durable range record of this parent.
+bool isDurableChildRecordForParentV2(TaskRecord record, String parentTaskId) =>
+    record.task.group == kPersistentDownloadChunkGroup &&
+    downloadInternalParentTaskId(record.task) == parentTaskId;
+
+/// Selects package child records owned by one durable V2 range parent.
+///
+/// Child transport state is private to the gateway and must be removed once a
+/// parent is terminal so background_downloader does not rehydrate stale
+/// part transfers on later launches.
+List<String> durableChildTaskIdsForParentV2(
+  Iterable<TaskRecord> records,
+  String parentTaskId,
+) {
+  final ids = <String>[
+    for (final record in records)
+      if (isDurableChildRecordForParentV2(record, parentTaskId)) record.taskId,
+  ];
+  ids.sort();
+  return ids;
+}
+
 /// Persistent multipart children store only their logical parent identity in
 /// JSON metadata. Keep this parsing centralized so retry/source-refresh code
 /// never mistakes a child for an independent logical download.
@@ -228,17 +250,24 @@ String? downloadInternalParentTaskId(Task task) {
   }
 }
 
-/// True when a multipart child was rebound to a refreshed source and must
-/// not consume native resumeData that can still embed the previous URL.
-bool downloadInternalSourceValidationRequired(Task task) {
-  if (!isInternalDownloaderChunk(task)) return false;
+/// Read both range-start fields from the same immutable task metadata.
+({String? parentTaskId, bool sourceValidationRequired})
+downloadInternalStartMetadata(Task task) {
+  const absent = (parentTaskId: null, sourceValidationRequired: false);
+  if (!isInternalDownloaderChunk(task)) return absent;
   final raw = task.metaData.trim();
-  if (raw.isEmpty) return false;
+  if (raw.isEmpty) return absent;
   try {
     final decoded = jsonDecode(raw);
-    return decoded is Map && decoded['sourceValidationRequired'] == true;
+    if (decoded is! Map) return absent;
+    final value = decoded['parentTaskId'];
+    final parent = value is String ? value.trim() : '';
+    return (
+      parentTaskId: parent.isEmpty ? null : parent,
+      sourceValidationRequired: decoded['sourceValidationRequired'] == true,
+    );
   } catch (_) {
-    return false;
+    return absent;
   }
 }
 

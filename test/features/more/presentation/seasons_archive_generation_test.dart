@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -211,6 +212,27 @@ Future<void> _pop(WidgetTester tester) async {
   expect(allScreens, findsNothing);
 }
 
+class _ReadCountedLabels extends ListBase<String> {
+  _ReadCountedLabels(this.labels);
+  final List<String> labels;
+  int reads = 0;
+
+  @override
+  int get length => labels.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only archive fixture');
+
+  @override
+  String operator [](int index) {
+    reads++;
+    return labels[index];
+  }
+
+  @override
+  void operator []=(int index, String value) =>
+      throw UnsupportedError('read-only archive fixture');
+}
+
 void main() {
   testWidgets('archive retry and fresh provider/config generations stay local', (
     tester,
@@ -277,9 +299,18 @@ void main() {
     selection.choose(current);
     await _frames(tester);
     expect(current.configs, hasLength(1));
-    old.archives.single.complete(const <String>['شتاء عام 1971']);
+    final staleLabels = _ReadCountedLabels([
+      for (var year = 1971; year < 2011; year++)
+        for (final season in ['شتاء', 'ربيع', 'صيف', 'خريف'])
+          '$season عام $year',
+    ]);
+    old.archives.single.complete(staleLabels);
     await _frames(tester);
     expect(_oldYear, findsNothing);
+    debugPrint(
+      'NAV0751 retired_archive_labels=${staleLabels.reads} old_requests=${old.archives.length}',
+    );
+    expect(staleLabels.reads, 0);
     expect(current.archives, isEmpty);
     current.finishConfig();
     await _frames(tester);

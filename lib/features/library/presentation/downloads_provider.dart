@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:background_downloader/background_downloader.dart';
+import 'package:clock/clock.dart';
 import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -13,11 +13,12 @@ import '../../../core/account/account_providers.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_concurrency.dart';
 import '../../../core/services/download_v2/download_artwork_store_v2.dart';
+import '../../../core/services/download_v2/download_manager_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/storage/storage_service.dart';
-import 'download_episode_artwork.dart';
+import '../../../core/utils/download_progress_data.dart';
 
 part 'downloads_provider.g.dart';
 
@@ -40,6 +41,31 @@ class DownloadItem {
   final int? totalBytes;
   final int? completedPages;
   final int? totalPages;
+
+  ({DownloadTransportSnapshot? snapshot, DownloadProgressData data})?
+  _progressView;
+
+  /// Memoize only the current projection of this display row. Releasing a row
+  /// releases its view, and a replaced snapshot still rebuilds exact values.
+  DownloadProgressData progressViewFor(DownloadTransportSnapshot? snapshot) {
+    final cached = _progressView;
+    if (cached != null && identical(cached.snapshot, snapshot)) {
+      return cached.data;
+    }
+    final progress = (snapshot?.progress ?? this.progress).clamp(0.0, 1.0);
+    final data = DownloadProgressData(
+      taskId: id,
+      progress: progress.toDouble(),
+      totalSize: snapshot?.totalBytes ?? totalBytes ?? -1,
+      completedPages: mediaKind == DownloadMediaKind.mangaChapter
+          ? (snapshot?.completedPages ?? completedPages ?? 0)
+          : null,
+      totalPages: snapshot?.totalPages ?? totalPages,
+      status: status,
+    );
+    _progressView = (snapshot: snapshot, data: data);
+    return data;
+  }
 
   DownloadItem({
     required this.task,
@@ -69,6 +95,7 @@ class DownloadItem {
 }
 
 bool sameDownloadProvider(MultimediaItem a, MultimediaItem b) =>
+    a.provider == b.provider ||
     downloadProviderScopeV2(a.provider) == downloadProviderScopeV2(b.provider);
 
 bool downloadsPointAtSameTarget(DownloadItem a, DownloadItem b) {
@@ -108,9 +135,11 @@ DownloadItem? completedMangaChapterDownload(
   List<DownloadItem> downloads,
   MangaChapter chapter,
 ) {
+  late final query = _MangaChapterDownloadQuery(chapter);
   for (final item in downloads) {
     if (item.status == TaskStatus.complete &&
-        _downloadMatchesMangaChapter(item, chapter)) {
+        item.mediaKind == DownloadMediaKind.mangaChapter &&
+        query.matches(item)) {
       return item;
     }
   }
@@ -121,15 +150,16 @@ bool mangaChapterDownloadAlreadyPresent(
   List<DownloadItem> downloads,
   MangaChapter chapter,
 ) {
+  late final query = _MangaChapterDownloadQuery(chapter);
   for (final item in downloads) {
-    if (!_downloadMatchesMangaChapter(item, chapter)) continue;
+    if (item.mediaKind != DownloadMediaKind.mangaChapter) continue;
     switch (item.status) {
       case TaskStatus.running:
       case TaskStatus.enqueued:
       case TaskStatus.waitingToRetry:
       case TaskStatus.paused:
       case TaskStatus.complete:
-        return true;
+        if (query.matches(item)) return true;
       case TaskStatus.failed:
       case TaskStatus.notFound:
       case TaskStatus.canceled:
@@ -139,27 +169,37 @@ bool mangaChapterDownloadAlreadyPresent(
   return false;
 }
 
-bool _downloadMatchesMangaChapter(DownloadItem item, MangaChapter chapter) {
-  if (item.mediaKind != DownloadMediaKind.mangaChapter) return false;
-  final mangaId = chapter.mangaId.trim();
-  final chapterId = chapter.id.trim();
-  final logicalId = mangaId.isNotEmpty && chapterId.isNotEmpty
+final class _MangaChapterDownloadQuery {
+  _MangaChapterDownloadQuery(MangaChapter chapter)
+    : mangaId = chapter.mangaId.trim(),
+      chapterId = chapter.id.trim(),
+      chapterUrl = chapter.url.trim();
+
+  final String mangaId;
+  final String chapterId;
+  final String chapterUrl;
+
+  // SHA-256 describes the requested chapter, not each candidate row.
+  late final logicalId = mangaId.isNotEmpty && chapterId.isNotEmpty
       ? logicalDownloadIdForMangaChapter(
           mangaId: mangaId,
           chapterId: chapterId,
         ).value
       : null;
-  final chapterUrl = chapter.url.trim();
-  if (logicalId != null && item.logicalId?.trim() == logicalId) return true;
-  final downloadedChapter = item.chapter;
-  if (downloadedChapter != null &&
-      downloadedChapter.mangaId.trim() == mangaId &&
-      downloadedChapter.id.trim() == chapterId) {
-    return true;
+
+  bool matches(DownloadItem item) {
+    final id = logicalId;
+    if (id != null && item.logicalId?.trim() == id) return true;
+    final downloadedChapter = item.chapter;
+    if (downloadedChapter != null &&
+        downloadedChapter.mangaId.trim() == mangaId &&
+        downloadedChapter.id.trim() == chapterId) {
+      return true;
+    }
+    return chapterUrl.isNotEmpty &&
+        (item.trackingUrl.trim() == chapterUrl ||
+            downloadedChapter?.url.trim() == chapterUrl);
   }
-  return chapterUrl.isNotEmpty &&
-      (item.trackingUrl.trim() == chapterUrl ||
-          downloadedChapter?.url.trim() == chapterUrl);
 }
 
 DownloadItem? completedEpisodeDownload(
@@ -167,20 +207,18 @@ DownloadItem? completedEpisodeDownload(
   MultimediaItem parentItem,
   Episode episode,
 ) {
-  final parentUrl = parentItem.url.trim();
   final episodeUrl = episode.url.trim();
+  if (episodeUrl.isEmpty) return null;
+  final parentUrl = parentItem.url.trim();
   for (final item in downloads) {
     if (item.status != TaskStatus.complete ||
-        item.mediaKind != DownloadMediaKind.videoEpisode) {
+        item.mediaKind != DownloadMediaKind.videoEpisode ||
+        (parentUrl.isNotEmpty && item.item.url.trim() != parentUrl)) {
       continue;
     }
-    if (!sameDownloadProvider(item.item, parentItem)) continue;
-    if (parentUrl.isNotEmpty && item.item.url.trim() != parentUrl) {
-      continue;
-    }
-    if (episodeUrl.isNotEmpty &&
-        (item.trackingUrl.trim() == episodeUrl ||
-            item.episode?.url.trim() == episodeUrl)) {
+    if ((item.trackingUrl.trim() == episodeUrl ||
+            item.episode?.url.trim() == episodeUrl) &&
+        sameDownloadProvider(item.item, parentItem)) {
       return item;
     }
   }
@@ -249,11 +287,26 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
   }
 
   final byLogicalId = <String, int>{};
-  final byTracking = <String, int>{};
-  final byFile = <String, int>{};
+  final byTracking = <({String? scope, String value}), int>{};
+  final byFile = <({String? scope, String value}), int>{};
+  // Legacy aliases may use the same provider across thousands of rows.
+  // Compute each scope hash at most once in this projection.
+  final providerScopes = <String?, String?>{};
+  String? previousProvider;
+  String? previousScope;
+  String? scopeFor(String? provider) {
+    // The usual single-provider list needs no additional map lookups.
+    if (provider == previousProvider) return previousScope;
+    final scope = providerScopes.putIfAbsent(
+      provider,
+      () => downloadProviderScopeV2(provider),
+    );
+    previousProvider = provider;
+    return previousScope = scope;
+  }
 
-  void unionKey(Map<String, int> map, String key, int i) {
-    if (key.isEmpty) return;
+  void unionKey<K extends Object>(Map<K, int> map, K? key, int i) {
+    if (key == null) return;
     final previous = map[key];
     if (previous != null) {
       union(i, previous);
@@ -268,12 +321,12 @@ List<List<DownloadItem>> groupDownloadsByEpisodeOrFile(
       unionKey(byLogicalId, logicalId, i);
       continue;
     }
-    String scoped(String value) {
-      if (value.isEmpty) return '';
+    ({String? scope, String value})? scoped(String value) {
+      if (value.isEmpty) return null;
       final scope = items[i].mediaKind == DownloadMediaKind.videoEpisode
-          ? downloadProviderScopeV2(items[i].item.provider)
+          ? scopeFor(items[i].item.provider)
           : null;
-      return jsonEncode([scope, value]);
+      return (scope: scope, value: value);
     }
 
     unionKey(byTracking, scoped(items[i].trackingUrl.trim()), i);
@@ -445,10 +498,12 @@ final class _DownloadProjectionOrder {
         indices.length != _orderedRows.length) {
       return null;
     }
+    var unchanged = true;
     for (var i = 0; i < current.length; i++) {
       final before = _orderedRows[i];
       final after = current[indices[i]];
       if (identical(before, after)) continue;
+      unchanged = false;
       if (before.logicalId != after.logicalId ||
           before.id != after.id ||
           before.status != after.status ||
@@ -456,6 +511,7 @@ final class _DownloadProjectionOrder {
         return null;
       }
     }
+    if (unchanged) return _orderedRows;
     return _orderedRows = List<DownloadItem>.generate(
       current.length,
       (i) => current[indices[i]],
@@ -463,23 +519,127 @@ final class _DownloadProjectionOrder {
   }
 }
 
+typedef _DownloadMetadataEntry = MapEntry<String, Map<String, dynamic>>;
+
+/// Groups only the captured metadata belonging to this removal batch.
+final class _DownloadRemovalMetadata {
+  _DownloadRemovalMetadata(this._snapshot, this._logicalIds);
+
+  final Map<String, Map<String, dynamic>> _snapshot;
+  final Set<String> _logicalIds;
+  Map<String, List<_DownloadMetadataEntry>>? _byLogicalId;
+
+  String? _logicalIdOf(_DownloadMetadataEntry entry) =>
+      (entry.value['logicalId'] as String?)?.trim();
+
+  Iterable<_DownloadMetadataEntry> entriesFor(String logicalId) {
+    if (_logicalIds.length <= 1) {
+      // A single deletion needs only one scan; avoid building an index.
+      return _snapshot.entries.where(
+        (entry) => _logicalIdOf(entry) == logicalId,
+      );
+    }
+    final index = _byLogicalId ??= _buildIndex();
+    return index[logicalId] ?? const <_DownloadMetadataEntry>[];
+  }
+
+  Map<String, List<_DownloadMetadataEntry>> _buildIndex() {
+    final index = <String, List<_DownloadMetadataEntry>>{};
+    for (final entry in _snapshot.entries) {
+      final logical = _logicalIdOf(entry);
+      if (logical != null && _logicalIds.contains(logical)) {
+        index.putIfAbsent(logical, () => []).add(entry);
+      }
+    }
+    return index;
+  }
+}
+
+typedef _DownloadRemovalKey = (String, String?, int);
+
+_DownloadRemovalKey _removalKey(DownloadItem row) =>
+    (row.id, row.logicalId, row.timestamp);
+
+/// Keep the original 30s phase without waking when there is no durable work.
+/// A new pending row halfway through the interval still gets the original
+/// next due time, not another full interval from the row event.
+final class _DurableRefreshCadence {
+  _DurableRefreshCadence(this.interval, this.reload)
+    : _elapsed =
+          (identical(clock, const Clock()) ? Stopwatch() : clock.stopwatch())
+            ..start();
+
+  final Duration interval;
+  final Future<void> Function() reload;
+  final Stopwatch _elapsed;
+  Timer? _timer;
+  int _pendingHint = -1;
+  bool _disposed = false;
+
+  static bool _isPending(LogicalDownloadRecordV2 record) =>
+      record.completedAtMillis == null &&
+      record.intent != DownloadUserIntent.canceled;
+
+  void accept(List<LogicalDownloadRecordV2> records) {
+    if (_disposed) return;
+    final hint = _pendingHint;
+    if (hint >= 0 && hint < records.length && _isPending(records[hint])) {
+      return;
+    }
+    // Manager publications order the latest record updates last. Looking
+    // there first and rechecking the hint bounds active snapshot scan work.
+    for (var i = records.length - 1; i >= 0; i--) {
+      if (_isPending(records[i])) {
+        _pendingHint = i;
+        if (_timer == null) _arm();
+        return;
+      }
+    }
+    _pendingHint = -1;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void _arm() {
+    final period = interval.inMilliseconds;
+    final elapsedInPeriod = _elapsed.elapsedMilliseconds.remainder(period);
+    _timer = Timer(Duration(milliseconds: period - elapsedInPeriod), () {
+      _timer = null;
+      if (_disposed || _pendingHint < 0) return;
+      // Arm before the async read. A slow/failed read must not shift the
+      // next due time; the notifier already single-flights durable reads.
+      _arm();
+      unawaited(reload());
+    });
+  }
+
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _timer = null;
+    _elapsed.stop();
+  }
+}
+
 @Riverpod(keepAlive: true)
 class DownloadsNotifier extends _$DownloadsNotifier {
   static const Duration _durableRefreshInterval = Duration(seconds: 30);
 
-  final _pendingRemovalBatches = <Object, List<DownloadItem>>{};
+  final _pendingRemovalBatches = <Object, Set<_DownloadRemovalKey>>{};
 
-  bool _isRemovalPending(DownloadItem item) =>
-      _pendingRemovalBatches.values.any(
-        (batch) => batch.any(
-          (pending) =>
-              pending.id == item.id &&
-              pending.logicalId == item.logicalId &&
-              pending.timestamp == item.timestamp,
-        ),
-      );
+  bool _isRemovalPending(DownloadItem item) {
+    if (_pendingRemovalBatches.isEmpty) return false;
+    final key = _removalKey(item);
+    // Keep distinct batches, so settling one cannot reveal a row still owned
+    // by a different removal. A newer incarnation with the same task ID must
+    // remain visible.
+    return _pendingRemovalBatches.values.any((batch) => batch.contains(key));
+  }
 
-  final Set<String> _artworkScheduledIds = <String>{};
+  DownloadArtworkObserverV2? _archiveArtwork;
+  List<LogicalDownloadRecordV2>? _archiveIndexedRecords;
+  Map<DownloadLogicalId, LogicalDownloadRecordV2> _archiveRecordIndex =
+      const {};
   List<LogicalDownloadRecordV2> _records = const <LogicalDownloadRecordV2>[];
   Map<String, Map<String, dynamic>> _metadataByTaskId =
       const <String, Map<String, dynamic>>{};
@@ -488,21 +648,29 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       Map<Map<String, dynamic>, _DownloadProjectionMetadata>.identity();
   StreamSubscription<List<LogicalDownloadRecordV2>>? _recordsSubscription;
   StreamSubscription<void>? _presentationSubscription;
-  Timer? _durableRefreshTimer;
+  _DurableRefreshCadence? _durableCadence;
   Timer? _connectionRefreshTimer;
   Future<void>? _durableReloadInFlight;
   _DownloadProjectionOrder? _projectionOrder;
+  List<DownloadItem>? _lastConnectionProjection;
+  List<DownloadItem> _lastMeasuredConnectionRows = const [];
 
   @override
   Future<List<DownloadItem>> build() async {
     ref.watch(accountDataRevisionProvider);
+    final buildRef = ref;
     final manager = ref.read(downloadManagerV2Provider);
     final store = ref.read(logicalDownloadStoreV2Provider);
     final storage = ref.read(storageServiceProvider);
     // Completed rows are local. Transport recovery may wait for the network.
-    _records = await store.all();
-    _replaceMetadataSnapshot(await storage.getAllDownloadMetadata());
-    if (!ref.mounted) return const <DownloadItem>[];
+    final initialRecords = await store.all();
+    final initialMetadata = await storage.getAllDownloadMetadata();
+    if (!buildRef.mounted) return const <DownloadItem>[];
+    _replaceRecordSnapshot(initialRecords);
+    _replaceMetadataSnapshot(initialMetadata);
+    final archiveArtwork = DownloadArtworkObserverV2.forArchiveProjection();
+    _archiveArtwork = archiveArtwork;
+    late final _DurableRefreshCadence durableCadence;
 
     var recordsSubscriptionDisposed = false;
     var metadataReloadInFlight = false;
@@ -534,7 +702,8 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _recordsSubscription = manager.records.listen(
       (records) {
         if (recordsSubscriptionDisposed || !ref.mounted) return;
-        _records = records;
+        _replaceRecordSnapshot(records);
+        durableCadence.accept(records);
         // Serializing full storage reads bounds work for overlapping durable
         // events without delaying the first read or losing later metadata.
         if (metadataReloadInFlight) {
@@ -545,6 +714,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       },
       onError: (Object error, StackTrace stack) {
         if (!ref.mounted) return;
+        _forgetConnectionProjection();
         state = AsyncError<List<DownloadItem>>(error, stack);
       },
     );
@@ -560,41 +730,83 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       if (!ref.mounted) return;
       final visible = state.value;
       if (visible == null) return;
-      for (final row in visible) {
-        final logicalId = row.logicalId;
-        if (logicalId == null) continue;
-        final connections = manager.activeConnectionsFor(
-          DownloadLogicalId(logicalId),
-          expectedTaskId: row.id,
-        );
-        if (connections != row.activeConnections) {
-          _refreshPresentationState();
-          break;
-        }
+      if (_connectionCountsChanged(manager, visible)) {
+        _refreshPresentationState();
       }
     });
-    // Keep a much slower durable reconciliation as a lifecycle/race safety net.
-    _durableRefreshTimer = Timer.periodic(_durableRefreshInterval, (_) {
-      final needsDurableReconciliation = _records.any(
-        (record) =>
-            record.completedAtMillis == null &&
-            record.intent != DownloadUserIntent.canceled,
-      );
-      if (needsDurableReconciliation) {
-        unawaited(_reloadDurableState());
-      }
-    });
+    // Keep slow durable reconciliation for pending rows, including failed or
+    // paused non-canceled rows, without periodically walking idle history.
+    durableCadence = _DurableRefreshCadence(
+      _durableRefreshInterval,
+      _reloadDurableState,
+    );
+    _durableCadence = durableCadence;
+    durableCadence.accept(_records);
 
     ref.onDispose(() {
       recordsSubscriptionDisposed = true;
+      unawaited(archiveArtwork.dispose());
+      if (identical(_archiveArtwork, archiveArtwork)) {
+        _archiveArtwork = null;
+        _archiveIndexedRecords = null;
+        _archiveRecordIndex = const {};
+      }
       unawaited(_recordsSubscription?.cancel());
       unawaited(_presentationSubscription?.cancel());
-      _durableRefreshTimer?.cancel();
+      durableCadence.dispose();
+      if (identical(_durableCadence, durableCadence)) {
+        _durableCadence = null;
+        _durableReloadInFlight = null;
+      }
       _connectionRefreshTimer?.cancel();
       _projectionOrder = null;
+      _forgetConnectionProjection();
     });
 
     return _projectList();
+  }
+
+  void _forgetConnectionProjection() {
+    _lastConnectionProjection = null;
+    _lastMeasuredConnectionRows = const [];
+  }
+
+  bool _connectionCountsChanged(
+    DownloadManagerV2 manager,
+    List<DownloadItem> visible,
+  ) {
+    bool changed(DownloadItem row) {
+      final logicalId = row.logicalId;
+      return logicalId != null &&
+          manager.activeConnectionsFor(
+                DownloadLogicalId(logicalId),
+                expectedTaskId: row.id,
+              ) != row.activeConnections;
+    }
+
+    if (!identical(visible, _lastConnectionProjection)) {
+      return visible.any(changed);
+    }
+    final previous = _lastMeasuredConnectionRows;
+    if (previous.any(changed)) return true;
+    if (!manager.hasMeasuredConnections) return false;
+
+    // Already displayed measurements were checked above. A newly measured
+    // writer can affect the list only if its exact task is visible.
+    for (final task in manager.measuredConnectionTasks) {
+      final key = task.logicalId.value;
+      if (previous.any((row) => row.logicalId == key && row.id == task.taskId)) {
+        continue;
+      }
+      if (manager.activeConnectionsFor(
+            task.logicalId,
+            expectedTaskId: task.taskId,
+          ) != 0 &&
+          visible.any((row) => row.logicalId == key && row.id == task.taskId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _replaceMetadataSnapshot(Map<String, Map<String, dynamic>> metadata) {
@@ -604,21 +816,41 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _projectionOrder = null;
   }
 
+  void _replaceRecordSnapshot(List<LogicalDownloadRecordV2> records) {
+    if (identical(_records, records)) return;
+    _records = records;
+    // Drop the previous archive snapshot even if no artwork is queued now.
+    _archiveIndexedRecords = null;
+    _archiveRecordIndex = const {};
+  }
+
   void _refreshPresentationState() {
-    state = AsyncData(_projectList());
+    final projected = _projectList();
+    final previous = state;
+    if (previous is AsyncData<List<DownloadItem>> &&
+        identical(previous.value, projected)) {
+      return;
+    }
+    state = AsyncData(projected);
   }
 
   Future<void> _reloadDurableState() {
     final existing = _durableReloadInFlight;
     if (existing != null) return existing;
 
+    final reloadRef = ref;
+    final cadence = _durableCadence;
+    final recordsAtStart = _records;
     final store = ref.read(logicalDownloadStoreV2Provider);
     final storage = ref.read(storageServiceProvider);
     final task = () async {
       final records = await store.all();
       final metadata = await storage.getAllDownloadMetadata();
-      if (!ref.mounted) return;
-      _records = records;
+      // A newer manager publication has already selected the timer state for
+      // this generation. A slow durable result must not reverse that choice.
+      if (!reloadRef.mounted || !identical(_records, recordsAtStart)) return;
+      _replaceRecordSnapshot(records);
+      cadence?.accept(records);
       _replaceMetadataSnapshot(metadata);
       _refreshPresentationState();
     }();
@@ -646,6 +878,62 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     return metadataByLogicalId;
   }
 
+  DownloadProjectedArtworkAccessV2 _archiveArtworkAccess(
+    DownloadArtworkObserverV2 archive,
+    DownloadManagerV2 manager,
+    DownloadItem row,
+    LogicalDownloadRecordV2 expected,
+    Map<String, dynamic> offeredMetadata,
+  ) {
+    if (!identical(_archiveArtwork, archive)) {
+      return DownloadProjectedArtworkAccessV2.stale;
+    }
+    if (_isRemovalPending(row)) {
+      return DownloadProjectedArtworkAccessV2.removalPending;
+    }
+    final records = _records;
+    if (!identical(_archiveIndexedRecords, records)) {
+      _archiveIndexedRecords = records;
+      _archiveRecordIndex = {
+        for (final record in records) record.logicalId: record,
+      };
+    }
+    final current = _archiveRecordIndex[expected.logicalId];
+    if (current == null ||
+        current.taskId != expected.taskId ||
+        current.generation != expected.generation ||
+        current.completedAtMillis == null ||
+        current.intent == DownloadUserIntent.canceled ||
+        !manager.canAccessSourceDescriptor(current.sourceDescriptor)) {
+      return DownloadProjectedArtworkAccessV2.stale;
+    }
+    final logical = current.logicalId.value;
+    final metadata =
+        _metadataByTaskId[logical] ??
+        (_metadataByLogicalId ??= _indexMetadataByLogicalId())[logical] ??
+        _metadataByTaskId[current.taskId];
+    if (identical(metadata, offeredMetadata)) {
+      return DownloadProjectedArtworkAccessV2.allowed;
+    }
+    if (metadata == null ||
+        !downloadArtworkMetadataMatchesRecordV2(metadata, current)) {
+      return DownloadProjectedArtworkAccessV2.stale;
+    }
+    Object? field(Map<String, dynamic> map, String group, String field) {
+      final values = map[group];
+      return values is Map ? values[field] : null;
+    }
+
+    return field(metadata, 'item', 'posterUrl') ==
+            field(offeredMetadata, 'item', 'posterUrl') &&
+        field(metadata, 'item', 'bannerUrl') ==
+            field(offeredMetadata, 'item', 'bannerUrl') &&
+        field(metadata, 'episode', 'posterUrl') ==
+            field(offeredMetadata, 'episode', 'posterUrl')
+        ? DownloadProjectedArtworkAccessV2.allowed
+        : DownloadProjectedArtworkAccessV2.stale;
+  }
+
   List<DownloadItem> _projectList() {
     final manager = ref.read(downloadManagerV2Provider);
     final metadataByTaskId = _metadataByTaskId;
@@ -653,6 +941,16 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         _indexMetadataByLogicalId();
 
     final items = <DownloadItem>[];
+    final archiveArtwork = _archiveArtwork;
+    List<DownloadItem>? measuredRows;
+    List<
+      ({
+        DownloadItem row,
+        LogicalDownloadRecordV2 record,
+        Map<String, dynamic> metadata,
+      })
+    >?
+    newArtwork;
     for (final record in _records) {
       if (!manager.canAccessSourceDescriptor(record.sourceDescriptor)) continue;
       final observed = manager.snapshotFor(record.logicalId);
@@ -676,29 +974,74 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       final projected = parsed.project(metadata, record, snapshot);
       if (_isRemovalPending(projected)) continue;
       items.add(projected);
-      if (projected.status == TaskStatus.complete &&
+      if (projected.activeConnections != 0) {
+        (measuredRows ??= <DownloadItem>[]).add(projected);
+      }
+      if (archiveArtwork != null &&
+          projected.status == TaskStatus.complete &&
           projected.mediaKind == DownloadMediaKind.videoEpisode &&
           projected.artworkMetadataVerified &&
-          _artworkScheduledIds.add(projected.id)) {
-        unawaited(
-          retainDownloadedArtwork(
-            taskId: projected.id,
-            logicalId: projected.logicalId!,
-            item: projected.item,
-            episode: projected.episode,
+          !archiveArtwork.hasProjected(
+            record,
+            posterUrl: projected.item.posterUrl,
+            bannerUrl: projected.item.bannerUrl,
+            episodeUrl: projected.episode?.posterUrl,
+          )) {
+        (newArtwork ??= []).add((
+          row: projected,
+          record: record,
+          metadata: metadata,
+        ));
+      }
+    }
+
+    final additions = newArtwork;
+    if (archiveArtwork != null && additions != null) {
+      // Start with the newest archived rows. Direct artwork lookups in the
+      // visible widgets do not enter this background queue.
+      additions.sort((a, b) => b.row.timestamp.compareTo(a.row.timestamp));
+      for (final entry in additions) {
+        final row = entry.row;
+        archiveArtwork.observeProjected(
+          entry.record,
+          DownloadArtworkSourceV2(
+            episodeUrl: row.episode?.posterUrl,
+            posterUrl: row.item.posterUrl,
+            bannerUrl: row.item.bannerUrl,
+            legacyTaskId: row.id,
+          ),
+          access: () => _archiveArtworkAccess(
+            archiveArtwork,
+            manager,
+            row,
+            entry.record,
+            entry.metadata,
           ),
         );
       }
     }
 
+    List<DownloadItem> rememberConnections(List<DownloadItem> projected) {
+      _lastConnectionProjection = projected;
+      final measured = measuredRows;
+      _lastMeasuredConnectionRows = measured == null
+          ? const []
+          : projected.length == items.length
+          ? measured
+          : measured
+                .where((row) => projected.any((shown) => identical(shown, row)))
+                .toList(growable: false);
+      return projected;
+    }
+
     final reordered = _projectionOrder?.reorder(items);
-    if (reordered != null) return reordered;
+    if (reordered != null) return rememberConnections(reordered);
 
     // Visibility, status, or timestamps changed, or this includes legacy
     // identities. Recompute the exact previous ordering/deduplication rules.
     if (items.length <= 1) {
       _projectionOrder = null;
-      return items;
+      return rememberConnections(items);
     }
     final cacheable = items.every(
       (row) => row.logicalId?.trim().isNotEmpty == true,
@@ -709,7 +1052,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     _projectionOrder = cacheable && ordered.length == items.length
         ? _DownloadProjectionOrder(items, ordered)
         : null;
-    return ordered;
+    return rememberConnections(ordered);
   }
 
   List<DownloadItem> _orderDownloads(List<DownloadItem> items) {
@@ -738,28 +1081,14 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       return true;
     }
     final current = List<DownloadItem>.from(state.value ?? items);
-    if (items.any(
-      (requested) => !current.any(
-        (visible) =>
-            visible.id == requested.id &&
-            visible.logicalId == requested.logicalId,
-      ),
-    )) {
-      return false;
-    }
-    final toRemove = <String, DownloadItem>{};
-
-    for (final requested in items) {
-      toRemove[requested.id] = requested;
-      for (final candidate in current) {
-        if (downloadsPointAtSameTarget(requested, candidate)) {
-          toRemove[candidate.id] = candidate;
-        }
-      }
-    }
+    final toRemove = _selectRemovalCandidates(items, current);
+    if (toRemove == null) return false;
 
     final operation = Object();
-    _pendingRemovalBatches[operation] = toRemove.values.toList();
+    _pendingRemovalBatches[operation] = toRemove.values
+        .map(_removalKey)
+        .toSet();
+    _forgetConnectionProjection();
     state = AsyncData(
       current.where((item) => !_isRemovalPending(item)).toList(),
     );
@@ -775,7 +1104,14 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         );
       // Snapshot metadata once, then register every logical stop before awaiting
       // any deletion. A freed slot must never promote another batch member.
-      final metadata = await storage.getAllDownloadMetadata();
+      final metadata = _DownloadRemovalMetadata(
+        await storage.getAllDownloadMetadata(),
+        {
+          for (final item in orderedItems)
+            if (item.logicalId?.trim() case final String id when id.isNotEmpty)
+              id,
+        },
+      );
       await Future.wait(
         orderedItems.map((item) async {
           final logical = item.logicalId?.trim();
@@ -800,13 +1136,11 @@ class DownloadsNotifier extends _$DownloadsNotifier {
               DownloadLogicalId(logical),
               expectedTaskId: item.id,
             );
-            for (final entry in metadata.entries) {
-              if ((entry.value['logicalId'] as String?)?.trim() == logical) {
-                await storage.removeDownloadMetadataIfUnchanged(
-                  entry.key,
-                  entry.value,
-                );
-              }
+            for (final entry in metadata.entriesFor(logical)) {
+              await storage.removeDownloadMetadataIfUnchanged(
+                entry.key,
+                entry.value,
+              );
             }
           } else {
             final path = item.destinationPath.trim();
@@ -827,6 +1161,7 @@ class DownloadsNotifier extends _$DownloadsNotifier {
       );
 
       if (state.value != null) {
+        _forgetConnectionProjection();
         state = AsyncData(
           state.value!.where((item) => !droppedIds.contains(item.id)).toList(),
         );
@@ -896,6 +1231,64 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         .resume(DownloadLogicalId(logical), expectedTaskId: taskId);
     await _reloadDurableState();
   }
+}
+
+Map<String, DownloadItem>? _selectRemovalCandidates(
+  List<DownloadItem> items,
+  List<DownloadItem> current,
+) {
+  // In a unique V2 projection, passing the existing task/logical identity
+  // gate leaves exactly one possible match. Small or legacy selections use
+  // the existing scan so fallback aliases still preserve snapshot order.
+  if (items.length >= 16) {
+    final currentByTaskId = <String, DownloadItem>{};
+    final seenLogicalIds = <String>{};
+    var unique = true;
+    for (final item in current) {
+      final logicalId = item.logicalId?.trim();
+      if (logicalId == null ||
+          logicalId.isEmpty ||
+          !seenLogicalIds.add(logicalId) ||
+          currentByTaskId.containsKey(item.id)) {
+        unique = false;
+        break;
+      }
+      currentByTaskId[item.id] = item;
+    }
+    if (unique) {
+      final result = <String, DownloadItem>{};
+      for (final requested in items) {
+        final visible = currentByTaskId[requested.id];
+        if (visible == null || visible.logicalId != requested.logicalId) {
+          return null;
+        }
+        result[requested.id] = visible;
+      }
+      return result;
+    }
+  }
+
+  if (items.any(
+    (requested) => !current.any(
+      (visible) =>
+          visible.id == requested.id &&
+          visible.logicalId == requested.logicalId,
+    ),
+  )) {
+    return null;
+  }
+  final toRemove = <String, DownloadItem>{};
+
+  for (final requested in items) {
+    toRemove[requested.id] = requested;
+    for (final candidate in current) {
+      if (downloadsPointAtSameTarget(requested, candidate)) {
+        toRemove[candidate.id] = candidate;
+      }
+    }
+  }
+
+  return toRemove;
 }
 
 String _trackingUrlFor(

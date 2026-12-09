@@ -7,6 +7,7 @@ import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_sample_preview.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
+import 'package:animewitcher/features/settings/presentation/widgets/anime4k_dialog.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
@@ -145,10 +146,6 @@ final class _ObservedSampleFile implements File {
       super.noSuchMethod(invocation);
 }
 
-List<_IoEvent> get _copiedOnce => const <_IoEvent>[
-  (kind: 'write', bytes: _sampleBytes, flush: true, sha: _assetHash),
-  (kind: 'read', bytes: _sampleBytes, flush: false, sha: _assetHash),
-];
 
 Uint8List _view(ByteData bytes) => bytes.buffer.asUint8List(
   bytes.offsetInBytes,
@@ -156,7 +153,7 @@ Uint8List _view(ByteData bytes) => bytes.buffer.asUint8List(
 );
 
 Finder get _preview => find.byType(Anime4kSamplePreview);
-Finder get _dialog => find.byType(AlertDialog);
+Finder get _dialog => find.byType(Anime4kDialog);
 Finder get _tile => find.byWidgetPredicate(
   (widget) => widget is SettingsTile && widget.title == 'Anime4K',
   description: 'the actual Anime4K Settings tile',
@@ -281,6 +278,7 @@ Future<bool> _assertVisiblePreview(
   expect(panel.mode, Anime4kMode.a);
   expect(panel.shaderDirectory, folder);
   expect(_dialog, findsOneWidget);
+  expect(find.byKey(const ValueKey('shader-preview-enhanced')), findsNothing);
   await _alignInScroll(tester, _preview);
   final raw = find.descendant(
     of: _preview,
@@ -349,6 +347,16 @@ Future<void> _openByTitle(WidgetTester tester) async {
   await _alignInScroll(tester, title);
   expect(title.hitTestable(), findsOneWidget);
   await tester.tap(title);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+  final enable = find.byKey(const ValueKey('anime4k-enable'));
+  if (!tester.widget<SwitchListTile>(enable).value) {
+    await _alignInScroll(tester, enable);
+    await tester.tap(enable);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+  // Preview is inline; no extra click or model substitution is needed.
 }
 
 Future<void> _close(WidgetTester tester) async {
@@ -406,16 +414,11 @@ void main() {
             expect(io.events, isEmpty);
             expect(io.sampleOpens, 0);
 
-            final toggle = find.descendant(of: _tile, matching: find.byType(Switch));
-            expect(tester.widget<Switch>(toggle).value, isFalse);
-            await _alignInScroll(tester, toggle);
-            expect(toggle.hitTestable(), findsOneWidget);
-            await tester.tap(toggle);
+            await _openByTitle(tester);
             final firstShared = await _assertVisiblePreview(
               tester, expected, folder: '', dpr: dpr, sharesBacking: !stock,
             );
-            expect(storage.settings['player_anime4k_enabled'], isTrue);
-            expect(storage.settings['player_anime4k_mode'], 'a');
+            expect(storage.settings['player_upscaling_engine'], 'anime4k');
             final first = List<_IoEvent>.of(io.events);
             final firstOpens = io.sampleOpens;
             expect(first, isEmpty);
@@ -485,7 +488,7 @@ void main() {
     );
   }
 
-  testWidgets('Settings nonempty directory without shaders keeps fallback copy', (
+  testWidgets('Configured empty shader folder previews identical pixels without disk IO', (
     tester,
   ) async {
     final support = Directory.systemTemp.createTempSync('anime4k-empty-directory-');
@@ -506,8 +509,8 @@ void main() {
         final configuredShared = await _assertVisiblePreview(
           tester, expected, folder: folder.path, dpr: 1.0, sharesBacking: false,
         );
-        expect(io.events, _copiedOnce);
-        expect(io.sampleOpens, 1);
+        expect(io.events, isEmpty);
+        expect(io.sampleOpens, 0);
         _trace(
           'configured_empty_fallback', io.events, io.sampleOpens, expected,
           dpr: 1.0, sharesBacking: configuredShared,
@@ -516,7 +519,7 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         expect(tester.takeException(), isNull);
       }, io);
-      expect(sha256.convert(sample.readAsBytesSync()).toString(), _assetHash);
+      expect(sample.existsSync(), isFalse);
     } finally {
       PathProviderPlatform.instance = oldPaths;
       support.deleteSync(recursive: true);

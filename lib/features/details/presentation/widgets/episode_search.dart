@@ -9,11 +9,11 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../core/utils/digit_normalization.dart';
-
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import 'details_hero_actions.dart';
+
+export 'episode_search_query.dart';
 
 /// What the viewer is looking for, for as long as the page is open.
 ///
@@ -21,40 +21,6 @@ import 'details_hero_actions.dart';
 /// nothing on the next, and arriving at an anime already filtered down to
 /// four episodes reads as a broken list rather than a remembered search.
 final ValueNotifier<String> episodeSearchQuery = ValueNotifier<String>('');
-
-/// Converts localized digits to ASCII so a typed episode number can match.
-String normalizeDigits(String input) => normalizeLocalizedDigits(input);
-
-/// Whether one episode answers [query].
-///
-/// Digits match the episode number from its start — "12" finds 12, and also
-/// 120 and 1200, which is what someone typing their way toward a number in a
-/// long series wants to see. Anything else is matched against the title, so a
-/// half-remembered name works too.
-bool episodeMatchesQuery({
-  required int number,
-  required String name,
-  required String query,
-}) => EpisodeSearchQuery(query).matches(number, name);
-
-/// A normalized query shared by every row scanned for one search.
-class EpisodeSearchQuery {
-  EpisodeSearchQuery(String query)
-    : _needle = normalizeDigits(query).trim().toLowerCase();
-
-  static final _digits = RegExp(r'^\d+$');
-  final String _needle;
-  late final bool _numberPrefix = _digits.hasMatch(_needle);
-
-  bool get isEmpty => _needle.isEmpty;
-
-  bool matches(int number, String name) {
-    if (isEmpty) return true;
-    return _numberPrefix
-        ? number.toString().startsWith(_needle)
-        : name.toLowerCase().contains(_needle);
-  }
-}
 
 /// A glyph that opens into a field, and closes again when left empty.
 class EpisodeSearchButton extends StatefulWidget {

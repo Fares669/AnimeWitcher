@@ -35,7 +35,7 @@ on:
         type: boolean
 
   push:
-    branches: [fix/download-manager-performance-v2]
+    branches: [fix/download-manager-performance-v2, feature/cunny-upscaling]
 
 jobs:
   android:
@@ -107,7 +107,10 @@ jobs:
 
   ios:
     name: iOS Build (Unsigned)
-    if: ${{ github.event_name == 'push' || github.event.inputs.build_ios == 'true' }}
+    # The feature branch opts in per commit. Ordinary test/fix pushes do not
+    # consume a second macOS runner slot or publish an unsigned IPA.
+    if: >-
+      ${{ github.event.inputs.build_ios == 'true' || (github.event_name == 'push' && (github.ref_name == 'fix/download-manager-performance-v2' || startsWith(github.event.head_commit.message, 'preview: ios'))) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -124,7 +127,7 @@ jobs:
           
       - name: Install Dependencies
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
 
@@ -276,36 +279,9 @@ jobs:
           flutter pub get
           flutter gen-l10n
           dart run build_runner build
-      - name: Download libmpv-2.dll
+      - name: Fetch pinned Windows libmpv 0.42.0
         shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          choco install 7zip -y --no-progress
-          $assetPattern = '^mpv-dev-x86_64-(?!v\d+-)\d{8}-git-[a-f0-9]+\.7z$'
-
-          # Signed in, the lookup gets the token's rate limit rather than the
-          # shared runner IP's, which other jobs often use up.
-          $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN" }
-          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest' -Headers $headers
-          $asset = $release.assets | Where-Object { $_.name -match $assetPattern } | Select-Object -First 1
-          if (-not $asset) {
-            throw "Could not find matching mpv asset for pattern: $assetPattern"
-          }
-
-          $archivePath = Join-Path $env:RUNNER_TEMP 'mpv-dev.7z'
-          $extractDir = Join-Path $env:RUNNER_TEMP 'mpv-dev-extract'
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath
-          New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
-          & 7z x $archivePath "-o$extractDir" -y | Out-Null
-
-          $dll = Get-ChildItem -Path $extractDir -Filter 'libmpv-2.dll' -Recurse | Select-Object -First 1
-          if (-not $dll) {
-            throw 'libmpv-2.dll was not found in extracted mpv archive'
-          }
-
-          "ANIMEWITCHER_WINDOWS_MPV_DLL=$($dll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Using downloaded libmpv: $($dll.FullName)"
+        run: python3 scripts/windows_mpv.py prepare "$env:RUNNER_TEMP/mpv-0.42.0"
 
       - name: Generate dart-defines file
         env:
@@ -318,6 +294,10 @@ jobs:
 
       - name: Build Windows
         run: flutter build windows --release --dart-define-from-file=dart-defines.json
+
+      - name: Verify the bundled libmpv and license
+        shell: pwsh
+        run: python3 scripts/windows_mpv.py verify "build/windows/${{ matrix.arch }}/runner/Release"
 
       - name: Bundle Visual C++ Runtime DLLs
         shell: pwsh

@@ -86,8 +86,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final profile = ref.watch(deviceProfileProvider).asData?.value;
-    final isTv = profile?.isTv == true || context.isTv;
+    final isTv =
+        ref.watch(
+          deviceProfileProvider.select(
+            (state) => state.asData?.value.isTv == true,
+          ),
+        ) ||
+        context.isTv;
     final isWidescreen = isTv || context.isTabletOrLarger;
     if (isWidescreen) return _buildWide(context);
 
@@ -140,10 +145,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     builder: (context, ref, _) {
                       final recentCount = ref.watch(
                         watchHistoryProvider.select(
-                          (history) => libraryRecentEntries(
-                            history,
-                            LibraryMediaKind.anime,
-                          ).length,
+                          animeLibraryRecentCount,
                         ),
                       );
                       return LibrarySideList(

@@ -5,6 +5,8 @@
 /// without competing for the same top-row button.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -30,9 +32,16 @@ const int kDetailsCommentsPageSize = 6;
 const double kDetailsCommentsLoadMargin = 700;
 
 class DetailsCommentsPreview extends ConsumerStatefulWidget {
-  const DetailsCommentsPreview({super.key, required this.item});
+  const DetailsCommentsPreview({
+    super.key,
+    required this.item,
+    this.sliver = false,
+  });
 
   final MultimediaItem item;
+
+  /// Use the host viewport to mount only nearby review rows.
+  final bool sliver;
 
   @override
   ConsumerState<DetailsCommentsPreview> createState() =>
@@ -41,19 +50,32 @@ class DetailsCommentsPreview extends ConsumerStatefulWidget {
 
 class _DetailsCommentsPreviewState
     extends ConsumerState<DetailsCommentsPreview> {
-  // Keep each page's rows stable across pagination and parent rebuilds. A
-  // fresh backend read replaces the snapshot, including its action targets.
-  final List<Widget> _reviewRows = <Widget>[];
+  final _reviews = <AnimeWitcherComment>[];
+  // A desktop box still mounts every row. Handset slivers build on demand
+  // and retain a bounded window of stable widget configs across pagination.
+  final _reviewRows = <Widget>[];
+  final _nearbyRows = <int, Widget>{};
+  static const _nearbyLimit = 24;
+  late final GlobalKey _sliverRevealKey = GlobalKey();
   bool _loading = true;
   bool _startedLoading = false;
+  bool _initialCheckScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = true;
   FirestoreDocument? _cursor;
   Object? _error;
   ScrollPosition? _watchedPosition;
 
-  AnimeWitcherCommentTarget? get _target =>
-      animeWitcherAnimeReviewTarget(widget.item);
+  AnimeWitcherCommentTarget? _cachedTarget;
+  bool _targetResolved = false;
+
+  AnimeWitcherCommentTarget? get _target {
+    if (!_targetResolved) {
+      _cachedTarget = animeWitcherAnimeReviewTarget(widget.item);
+      _targetResolved = true;
+    }
+    return _cachedTarget;
+  }
 
   void _watchPageScroll() {
     if (!mounted) return;
@@ -66,20 +88,35 @@ class _DetailsCommentsPreviewState
   void _onPageScroll() {
     if (!mounted) return;
     if (!_startedLoading) {
-      if (_isSectionOnScreen()) {
-        _startedLoading = true;
-        _load();
-      }
+      _scheduleInitialVisibility();
       return;
     }
+    // Completed/loading pages cannot request more. Avoid rebuilding the
+    // canonical review target on every pixel of a scroll in that state.
+    if (_loading || _loadingMore || !_hasMore) return;
     final position = _watchedPosition;
     if (position == null || !position.hasContentDimensions) return;
     final remaining = position.maxScrollExtent - position.pixels;
     if (remaining <= kDetailsCommentsLoadMargin) _loadMore();
   }
 
+  void _scheduleInitialVisibility() {
+    if (_initialCheckScheduled) return;
+    _initialCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initialCheckScheduled = false;
+      if (!mounted || _startedLoading || !_isSectionOnScreen()) return;
+      _startedLoading = true;
+      unawaited(_load());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   bool _isSectionOnScreen() {
-    final object = context.findRenderObject();
+    final revealContext = widget.sliver
+        ? _sliverRevealKey.currentContext
+        : context;
+    final object = revealContext?.findRenderObject();
     if (object is! RenderBox || !object.hasSize || !object.attached) {
       return false;
     }
@@ -116,9 +153,21 @@ class _DetailsCommentsPreviewState
   @override
   void didUpdateWidget(covariant DetailsCommentsPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.item.url != widget.item.url) {
-      _startedLoading = false;
+    final urlChanged = oldWidget.item.url != widget.item.url;
+    if (oldWidget.sliver != widget.sliver) {
       _reviewRows.clear();
+      _nearbyRows.clear();
+      if (!widget.sliver) _reviewRows.addAll(_reviews.map(_reviewRow));
+    }
+    if (urlChanged ||
+        oldWidget.item.title != widget.item.title ||
+        oldWidget.item.provider != widget.item.provider) {
+      _targetResolved = false;
+      _cachedTarget = null;
+    }
+    if (urlChanged) {
+      _startedLoading = false;
+      _clearReviews();
       _loading = true;
       _loadingMore = false;
       _hasMore = true;
@@ -135,7 +184,7 @@ class _DetailsCommentsPreviewState
       return;
     }
     setState(() {
-      _reviewRows.clear();
+      _clearReviews();
       _loading = true;
       _loadingMore = false;
       _hasMore = true;
@@ -148,9 +197,8 @@ class _DetailsCommentsPreviewState
           .loadComments(target, limit: kDetailsCommentsPageSize);
       if (!mounted || widget.item.url != itemUrl) return;
       setState(() {
-        _reviewRows
-          ..clear()
-          ..addAll(page.items.map(_reviewRow));
+        _clearReviews();
+        _appendReviews(page.items);
         _cursor = page.cursor;
         _hasMore = page.hasMore;
         _loading = false;
@@ -179,7 +227,7 @@ class _DetailsCommentsPreviewState
           );
       if (!mounted || widget.item.url != itemUrl) return;
       setState(() {
-        _reviewRows.addAll(page.items.map(_reviewRow));
+        _appendReviews(page.items);
         _cursor = page.cursor;
         // A page that came back short is the end of them, whatever it says.
         _hasMore = page.hasMore && page.items.isNotEmpty;
@@ -214,6 +262,26 @@ class _DetailsCommentsPreviewState
     if (mounted) _load();
   }
 
+  void _clearReviews() {
+    _reviews.clear();
+    _reviewRows.clear();
+    _nearbyRows.clear();
+  }
+
+  void _appendReviews(List<AnimeWitcherComment> page) {
+    _reviews.addAll(page);
+    if (!widget.sliver) _reviewRows.addAll(page.map(_reviewRow));
+  }
+
+  Widget _nearbyReview(int index) {
+    final previous = _nearbyRows.remove(index);
+    if (previous != null) return _nearbyRows[index] = previous;
+    if (_nearbyRows.length >= _nearbyLimit) {
+      _nearbyRows.remove(_nearbyRows.keys.first);
+    }
+    return _nearbyRows[index] = _reviewRow(_reviews[index]);
+  }
+
   Widget _reviewRow(AnimeWitcherComment comment) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: _CommentRow(
@@ -223,73 +291,103 @@ class _DetailsCommentsPreviewState
     ),
   );
 
+  Widget _asCurrentLayout(Widget child) =>
+      widget.sliver ? SliverToBoxAdapter(child: child) : child;
+
   @override
   Widget build(BuildContext context) {
     if (widget.item.provider == Anime3rbProvider.id) {
-      return Anime3rbDetailsCommentsPreview(item: widget.item);
+      return _asCurrentLayout(
+        Anime3rbDetailsCommentsPreview(item: widget.item),
+      );
     }
-    if (_target == null) return const SizedBox.shrink();
+    if (_target == null) return _asCurrentLayout(const SizedBox.shrink());
     if (!_startedLoading) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _onPageScroll());
+      _scheduleInitialVisibility();
     }
 
     final theme = Theme.of(context);
     final title = appText(context, english: 'Reviews', arabic: 'المراجعات');
+    final heading = Row(
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const Spacer(),
+        HomeViewAllButton(onTap: _openAll),
+      ],
+    );
+    final Widget? notice;
+    if (!_startedLoading) {
+      notice = const SizedBox(height: 84);
+    } else if (_loading) {
+      notice = const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    } else if (_error != null) {
+      notice = _PreviewNotice(
+        text: appText(
+          context,
+          english: 'Reviews could not be loaded',
+          arabic: 'تعذر تحميل المراجعات',
+        ),
+        onTap: _load,
+      );
+    } else if (_reviews.isEmpty) {
+      notice = _PreviewNotice(
+        text: appText(
+          context,
+          english: 'No published reviews yet.',
+          arabic: 'لا توجد مراجعات منشورة بعد.',
+        ),
+        onTap: _openAll,
+      );
+    } else {
+      notice = null;
+    }
+    const progress = Padding(
+      padding: EdgeInsets.symmetric(vertical: 16),
+      child: Center(child: CircularProgressIndicator()),
+    );
 
     return KeyedSubtree(
       key: kDetailsCommentsPreviewKey,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
+      child: widget.sliver
+          ? SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    key: _sliverRevealKey,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [heading, const SizedBox(height: 12), ?notice],
+                  ),
                 ),
-              ),
-              const Spacer(),
-              // The same pill as home's rows.
-              HomeViewAllButton(onTap: _openAll),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (!_startedLoading)
-            const SizedBox(height: 84)
-          else if (_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: CircularProgressIndicator()),
+                if (notice == null)
+                  SliverList.builder(
+                    itemCount: _reviews.length + (_loadingMore ? 1 : 0),
+                    itemBuilder: (context, index) => index < _reviews.length
+                        ? _nearbyReview(index)
+                        : progress,
+                  ),
+              ],
             )
-          else if (_error != null)
-            _PreviewNotice(
-              text: appText(
-                context,
-                english: 'Reviews could not be loaded',
-                arabic: 'تعذر تحميل المراجعات',
-              ),
-              onTap: _load,
-            )
-          else if (_reviewRows.isEmpty)
-            _PreviewNotice(
-              text: appText(
-                context,
-                english: 'No published reviews yet.',
-                arabic: 'لا توجد مراجعات منشورة بعد.',
-              ),
-              onTap: _openAll,
-            )
-          else ...[
-            ..._reviewRows,
-            if (_loadingMore)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-          ],
-        ],
-      ),
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                heading,
+                const SizedBox(height: 12),
+                if (notice != null)
+                  notice
+                else ...[
+                  ..._reviewRows,
+                  if (_loadingMore) progress,
+                ],
+              ],
+            ),
     );
   }
 }

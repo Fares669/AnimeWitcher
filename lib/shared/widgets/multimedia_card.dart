@@ -371,10 +371,12 @@ class MultimediaCard extends StatelessWidget {
       width: double.infinity,
       height: double.infinity,
       memCacheWidth: decodeWidth,
-      queueStaticPosterDecode: !kIsWeb &&
-          ResponsiveBreakpoints.isDesktopPlatform() &&
-          !highQualityArtwork.value &&
-          decodeWidth != null,
+      queueStaticPosterDecode:
+          !kIsWeb &&
+          (artworkUsesLowRamAndroid ||
+              (ResponsiveBreakpoints.isDesktopPlatform() &&
+                  !highQualityArtwork.value &&
+                  decodeWidth != null)),
       filterQuality: FilterQuality.medium,
       // Harbor's plate: the card's own colour, from its title, until the
       // picture is in.

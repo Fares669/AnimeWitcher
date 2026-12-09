@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_instant_results.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -30,7 +32,199 @@ Widget _app(Widget child) => ProviderScope(
   ),
 );
 
+class _ReadCountedItems extends ListBase<MultimediaItem> {
+  _ReadCountedItems(this._items);
+
+  final List<MultimediaItem> _items;
+  int reads = 0;
+
+  @override
+  int get length => _items.length;
+
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return _items[index];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only');
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only');
+}
+
 void main() {
+  testWidgets('a loading-only overlay update reuses the visible projection', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final items = _ReadCountedItems(
+      List.generate(30, (index) => _item('Series $index')),
+    );
+    Widget overlay(List<MultimediaItem> results, {required bool loading}) =>
+        _app(
+          SearchInstantResults(
+            items: results,
+            loading: loading,
+            onOpen: (_) {},
+            onSeeAll: () {},
+          ),
+        );
+
+    await tester.pumpWidget(overlay(items, loading: false));
+    final initialReads = items.reads;
+    expect(initialReads, greaterThanOrEqualTo(30));
+
+    await tester.pumpWidget(overlay(items, loading: true));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(items.reads, initialReads);
+
+    final replacement = _ReadCountedItems([_item('A different show')]);
+    await tester.pumpWidget(overlay(replacement, loading: false));
+    expect(replacement.reads, greaterThan(0));
+    expect(find.text('A different show'), findsOneWidget);
+  });
+
+  testWidgets('changing preview tabs does not reclassify the anime results', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final items = _ReadCountedItems(
+      List.generate(
+        30,
+        (index) => _item(
+          'Hit $index',
+          type: index.isEven
+              ? MultimediaContentType.series
+              : MultimediaContentType.movie,
+        ),
+      ),
+    );
+    final replacement = _ReadCountedItems([
+      _item('New movie', type: MultimediaContentType.movie),
+    ]);
+    Widget overlay(List<MultimediaItem> results) => _app(
+      SearchInstantResults(
+        items: results,
+        loading: false,
+        onOpen: (_) {},
+        onSeeAll: () {},
+      ),
+    );
+    Finder topMatch(String label) => find.descendant(
+      of: find.byKey(const ValueKey('search-instant-top')),
+      matching: find.text(label),
+    );
+
+    await tester.pumpWidget(overlay(items));
+    final initialReads = items.reads;
+    await tester.tap(find.byKey(const ValueKey('search-instant-tab-movies')));
+    await tester.pumpAndSettle();
+    expect(topMatch('Hit 1'), findsOneWidget);
+    expect(find.text('أفلام  15'), findsOneWidget);
+    final movieReads = items.reads - initialReads;
+    await tester.tap(find.byKey(const ValueKey('search-instant-tab-series')));
+    await tester.pumpAndSettle();
+    expect(topMatch('Hit 0'), findsOneWidget);
+    expect(find.text('مسلسلات  15'), findsOneWidget);
+    final seriesReads = items.reads - initialReads - movieReads;
+    debugPrint('NAV0669 movie_reads=$movieReads series_reads=$seriesReads');
+    expect(movieReads + seriesReads, 0);
+
+    await tester.tap(find.byKey(const ValueKey('search-instant-tab-movies')));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(overlay(replacement));
+    expect(topMatch('New movie'), findsOneWidget);
+    expect(find.text('أفلام  1'), findsOneWidget);
+    expect(replacement.reads, greaterThan(0));
+  });
+
+  testWidgets('returning to All reuses the settled anime-only preview', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final items = _ReadCountedItems([
+      _item('Classic Franchise: TV'),
+      _item('Classic Franchise Season 2'),
+      _item('Classic Franchise Film', type: MultimediaContentType.movie),
+      for (var index = 0; index < 27; index++)
+        _item(
+          'Other Title $index',
+          type: index.isEven
+              ? MultimediaContentType.series
+              : MultimediaContentType.movie,
+        ),
+    ]);
+    MultimediaItem? opened;
+    Widget overlay(List<MultimediaItem> results) => _app(
+      SearchInstantResults(
+        items: results,
+        loading: false,
+        onOpen: (item) => opened = item,
+        onSeeAll: () {},
+      ),
+    );
+    final top = find.byKey(const ValueKey('search-instant-top'));
+    final related = find.byKey(const ValueKey('search-instant-related'));
+    Future<void> choose(String kind) async {
+      await tester.tap(find.byKey(ValueKey('search-instant-tab-$kind')));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(overlay(items));
+    final firstReads = items.reads;
+    expect(firstReads, lessThanOrEqualTo(61));
+    for (var index = 0; index < 3; index++) {
+      await choose(index.isEven ? 'movies' : 'series');
+      expect(related, findsNothing);
+      await choose('all');
+      expect(
+        find.descendant(of: top, matching: find.text('Classic Franchise: TV')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widgetList<Text>(
+              find.descendant(of: related, matching: find.byType(Text)),
+            )
+            .map((text) => text.data)
+            .where((text) => text?.startsWith('Classic Franchise') == true),
+        orderedEquals(['Classic Franchise Season 2', 'Classic Franchise Film']),
+      );
+    }
+    final revisitReads = items.reads - firstReads;
+
+    // Replacement can arrive while a different tab is selected.
+    await choose('movies');
+    final newTop = _item('New Franchise: TV');
+    await tester.pumpWidget(
+      overlay(
+        _ReadCountedItems([
+          newTop,
+          _item('New Franchise Film', type: MultimediaContentType.movie),
+        ]),
+      ),
+    );
+    await choose('all');
+    expect(
+      find.descendant(of: top, matching: find.text(newTop.title)),
+      findsOne,
+    );
+    expect(related, findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('search-instant-open')));
+    expect(opened, same(newTop));
+    debugPrint('NAV_PREVIEW_REVISIT initial=$firstReads revisit=$revisitReads');
+    expect(revisitReads, 0);
+  });
+
   final items = <MultimediaItem>[
     _item('Naruto', year: 2002, score: 8.4, description: 'A young ninja.'),
     _item('Naruto: Shippuuden', year: 2007, score: 8.5),

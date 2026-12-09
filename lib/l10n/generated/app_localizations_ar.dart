@@ -1291,4 +1291,45 @@ class AppLocalizationsAr extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get upscalingTitle => 'تحسين الفيديو';
+
+  @override
+  String get upscalingEnable => 'تفعيل تحسين الفيديو';
+
+  @override
+  String get upscalingChooseEngine => 'المحرّك';
+
+  @override
+  String get upscalingOffHint =>
+      'يُعرض الفيديو دون تحسين. اختر محرّكًا لتفعيله.';
+
+  @override
+  String get upscalingShaderPreview => 'معاينة الشيدرات';
+
+  @override
+  String get upscalingShaderPreviewHint => 'جرّب الإعداد الحالي على لقطة أنمي.';
+
+  @override
+  String get videoUpscaling => 'تكبير الفيديو';
+
+  @override
+  String get previewMissingAnime4k =>
+      'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.';
+
+  @override
+  String get upscalingOriginal => 'بدون تحسين';
+
+  @override
+  String get upscalingSaveFailed => 'تعذّر حفظ الإعداد. حاول مرة أخرى.';
+
+  @override
+  String get upscalingPreviewUnavailable => 'تعذّر تحميل صورة المقارنة.';
+
+  @override
+  String get componentLicenses => 'تراخيص المكوّنات';
+
+  @override
+  String get componentLicenseUnavailable => 'تعذّر فتح نص الترخيص.';
 }

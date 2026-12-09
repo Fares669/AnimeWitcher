@@ -13,6 +13,7 @@ class SearchResultSection extends ConsumerStatefulWidget {
   final String providerName;
   final String providerId;
   final List<MultimediaItem> results;
+  final int? maxResults;
   final bool isLoadingMore;
   final FocusNode? firstCardFocusNode;
 
@@ -21,9 +22,10 @@ class SearchResultSection extends ConsumerStatefulWidget {
     required this.providerName,
     required this.providerId,
     required this.results,
+    this.maxResults,
     required this.isLoadingMore,
     this.firstCardFocusNode,
-  });
+  }) : assert(maxResults == null || maxResults >= 0);
 
   @override
   ConsumerState<SearchResultSection> createState() =>
@@ -48,21 +50,21 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
       focusNode: rIndex == 0 ? widget.firstCardFocusNode : null,
       onTap: () {
         if (item.contentType == MultimediaContentType.manga) {
-          MangaDetailsRoute(
-            $extra: MangaDetailsRouteExtra(item: item),
-          ).push<void>(context);
+          MangaDetailsRoute($extra: MangaDetailsRouteExtra(item: item))
+              .push<void>(context);
           return;
         }
-        DetailsRoute(
-          $extra: DetailsRouteExtra(item: item),
-        ).push<void>(context);
+        DetailsRoute($extra: DetailsRouteExtra(item: item)).push<void>(context);
       },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.results.isEmpty) {
+    final limit = widget.maxResults;
+    final length = widget.results.length;
+    final itemCount = limit == null || limit >= length ? length : limit;
+    if (itemCount == 0) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
 
@@ -102,7 +104,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
           ),
           delegate: SliverChildBuilderDelegate(
             (context, rIndex) {
-              if (rIndex >= widget.results.length) {
+              if (rIndex >= itemCount) {
                 return const RepaintBoundary(child: AnimePosterShimmer());
               }
               return _resultCard(
@@ -114,8 +116,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
             // MultimediaCard already owns a boundary; keep one for shimmers
             // above without adding a second boundary to every real card.
             addRepaintBoundaries: false,
-            childCount:
-                widget.results.length + (widget.isLoadingMore ? columns : 0),
+            childCount: itemCount + (widget.isLoadingMore ? columns : 0),
           ),
         ),
       );
@@ -135,9 +136,9 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
             // 200 (card) + 24 (spacing) = 224 snap stride.
             itemExtent: cardWidth + spacing,
             clipBehavior: Clip.none,
-            itemCount: widget.results.length + (widget.isLoadingMore ? 3 : 0),
+            itemCount: itemCount + (widget.isLoadingMore ? 3 : 0),
             itemBuilder: (context, rIndex) {
-              if (rIndex >= widget.results.length) {
+              if (rIndex >= itemCount) {
                 return Padding(
                   padding: const EdgeInsets.only(right: spacing),
                   child: const AnimePosterShimmer(),

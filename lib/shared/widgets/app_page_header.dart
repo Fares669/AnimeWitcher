@@ -51,10 +51,12 @@ PreferredSizeWidget buildDesktopArtworkBackBar(BuildContext context) {
 class AppProgressiveHeaderBackdrop extends StatefulWidget {
   const AppProgressiveHeaderBackdrop({
     super.key,
-    this.maxSigma = 12,
+    this.maxSigma = _defaultSigma,
     this.falloff = 1.2,
     this.foregroundColor,
   });
+
+  static const double _defaultSigma = 12;
 
   final double maxSigma;
   final double falloff;
@@ -199,6 +201,21 @@ class _ApproximateProgressiveBlur extends StatelessWidget {
   static const _edges = [0.0, 0.40, 0.60, 0.76, 0.88];
   static const _factors = [0.90, 0.61, 0.34, 0.13];
 
+  // Reuse the immutable default falloff values across headers, without
+  // retaining filters for arbitrary requested strengths.
+  static final _defaultFilters = [
+    for (final factor in _factors)
+      _blur(AppProgressiveHeaderBackdrop._defaultSigma * factor),
+  ];
+
+  static ui.ImageFilter _blur(double sigma) =>
+      ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+
+  ui.ImageFilter _filter(int band) =>
+      sigma == AppProgressiveHeaderBackdrop._defaultSigma
+      ? _defaultFilters[band]
+      : _blur(sigma * _factors[band]);
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
@@ -214,10 +231,7 @@ class _ApproximateProgressiveBlur extends StatelessWidget {
               bottom: height * (1 - _edges[i + 1]),
               child: ClipRect(
                 child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(
-                    sigmaX: sigma * _factors[i],
-                    sigmaY: sigma * _factors[i],
-                  ),
+                  filter: _filter(i),
                   child: const SizedBox.expand(),
                 ),
               ),

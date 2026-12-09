@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -11,6 +12,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:background_downloader/background_downloader.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/animewitcher_character_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
@@ -21,6 +23,9 @@ import 'package:animewitcher/features/details/presentation/download_launcher.dar
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_information_section.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_poster_grid.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_layout_widgets.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_card.dart';
 import 'package:animewitcher/features/details/presentation/widgets/episode_view_mode.dart';
@@ -31,21 +36,45 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/features/home/presentation/widgets/news_card.dart';
+import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
 
 final class _Storage extends MemoryStorageService {
+  int playPosition = 0;
+  int playPositionReads = 0;
+  int playDurationReads = 0;
+
   @override
   Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async =>
       const <String, Map<String, dynamic>>{};
 
   @override
   String? getString(String key) => settings[key] as String?;
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
 
   @override
   int getPosition(String url) => 0;
@@ -60,7 +89,10 @@ final class _Storage extends MemoryStorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) => 0;
+  }) {
+    playPositionReads++;
+    return playPosition;
+  }
 
   @override
   int getEpisodeDuration(
@@ -68,7 +100,10 @@ final class _Storage extends MemoryStorageService {
     String? mainUrl,
     int? season,
     int? episode,
-  }) => 0;
+  }) {
+    playDurationReads++;
+    return playPosition == 0 ? 0 : 90000;
+  }
 }
 
 final class _EmptyLibrary extends Library {
@@ -85,6 +120,29 @@ final class _EmptyLibrary extends Library {
     String? providerId,
     bool manga = false,
   }) => null;
+}
+
+final class _TargetPositionStorage extends _Storage {
+  _TargetPositionStorage(this.targetUrl);
+
+  final String targetUrl;
+  int targetReads = 0;
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    if (url == targetUrl) targetReads++;
+    return super.getEpisodePosition(
+      url,
+      mainUrl: mainUrl,
+      season: season,
+      episode: episode,
+    );
+  }
 }
 
 final class _EmptyDownloads extends DownloadsNotifier {
@@ -183,6 +241,7 @@ final class _ProjectionFiles extends DownloadedFiles {
 final class _ProjectionHistory extends WatchHistory {
   @override
   List<HistoryItem> build() => const [];
+  void publish(HistoryItem item) => state = [item];
 }
 
 final class _ProjectionSort extends EpisodeSortAscendingNotifier {
@@ -318,7 +377,1393 @@ Future<void> _tapProjection(WidgetTester tester, Finder button) async {
   await tester.pumpAndSettle();
 }
 
+final class _StableProgressDetails extends _ReadyDetailsController {
+  _StableProgressDetails(super.item);
+
+  @override
+  DetailsState build(String itemUrl) =>
+      super.build(itemUrl).copyWith(targetEpisode: item.episodes!.first);
+}
+
+final class _ExtraProjectionDetails extends _ReadyDetailsController {
+  _ExtraProjectionDetails(super.item, this.related, this.similar);
+
+  final List<MultimediaItem> related, similar;
+
+  @override
+  DetailsState build(String itemUrl) => super
+      .build(itemUrl)
+      .copyWith(
+        related: AsyncData(related),
+        recommendations: AsyncData(similar),
+      );
+
+  void publishTitle(String title, {List<String>? tags}) {
+    final updated = item.copyWith(title: title, tags: tags);
+    state = state.copyWith(item: updated, details: AsyncData(updated));
+  }
+
+  void publishRelated(List<MultimediaItem> rows) =>
+      state = state.copyWith(related: AsyncData(rows));
+}
+
+final class _DeferredExtraTabsDetails extends _ReadyDetailsController {
+  _DeferredExtraTabsDetails(super.item);
+
+  final requests = <String>[];
+
+  @override
+  Future<void> loadRecommendationsIfNeeded() async => requests.add('similar');
+
+  @override
+  Future<void> loadRelatedIfNeeded() async => requests.add('related');
+
+  @override
+  Future<void> loadCastIfNeeded() async => requests.add('cast');
+
+  void publish(DetailsState Function(DetailsState) update) {
+    state = update(state);
+  }
+}
+
+final class _OfflineTitleNewsAccount extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+final class _ReadyTitleNewsDetails extends _ReadyDetailsController {
+  _ReadyTitleNewsDetails(super.item);
+  @override
+  Future<LibraryMembership?>? prepareAnimePageRead(MultimediaItem item) => null;
+}
+
+final class _TitleNewsCall {
+  _TitleNewsCall(this.id, this.offset);
+
+  final String id;
+  final int offset;
+  final response = Completer<ProviderNewsPage>();
+
+  List<String> finish(
+    String edition,
+    int next, {
+    int count = 10,
+    bool more = true,
+  }) {
+    final titles = [
+      for (var index = 0; index < count; index++) '$edition $index',
+    ];
+    response.complete(
+      ProviderNewsPage(
+        items: [
+          for (var index = 0; index < count; index++)
+            NewsItem(
+              id: '$edition-$index',
+              animeId: id,
+              title: titles[index],
+              imageUrl: '',
+            ),
+        ],
+        nextOffset: next,
+        hasMore: more,
+      ),
+    );
+    return titles;
+  }
+
+  void fail() =>
+      response.completeError(StateError('offline same-title fixture'));
+}
+
+final class _TitleNewsProvider extends AnimeWitcherNativeProvider {
+  _TitleNewsProvider(Dio dio, _Storage storage)
+    : super(dio, SettingsRepository(storage));
+
+  final calls = <_TitleNewsCall>[];
+
+  @override
+  Future<ProviderNewsPage> getAnimeNewsPage(String animeId, {int offset = 0}) {
+    final call = _TitleNewsCall(animeId, offset);
+    calls.add(call);
+    if (calls.length == 1) {
+      call.finish('أخبار البداية', 10);
+    } else if (calls.length == 2) {
+      call.finish('أخبار التوسعة', 20);
+    }
+    return call.response.future;
+  }
+
+  // The actual ready Details page also mounts the adjacent franchise bar.
+  @override
+  Future<RelatedAnimePage> getRelatedPage(
+    String url, {
+    bool includeAll = false,
+  }) async => const RelatedAnimePage(items: <MultimediaItem>[]);
+
+  List<int> get offsets => [for (final call in calls) call.offset];
+}
+
+enum _TitleNewsRace {
+  refreshedThenLateSuccess,
+  refreshedThenLateFailure,
+  failedRefresh,
+  appendFirst,
+  dispose,
+  overlappingLateSuccess,
+  overlappingLateFailure;
+
+  bool get startsWhileOldHeld =>
+      this == overlappingLateSuccess || this == overlappingLateFailure;
+}
+
+final _titleNewsRoute = find.byType(NewsListScreen);
+Finder _titleNewsList() =>
+    find.descendant(of: _titleNewsRoute, matching: find.byType(ListView));
+
+Future<void> _titleNewsPumps(WidgetTester tester, [int count = 10]) async {
+  for (var i = 0; i < count; i++) {
+    await tester.pump(const Duration(milliseconds: 60));
+  }
+}
+
+ScrollPosition _titleNewsPosition(WidgetTester tester) =>
+    tester.widget<ListView>(_titleNewsList()).controller!.position;
+
+List<Widget> _titleNewsChildren(WidgetTester tester) {
+  final list = _titleNewsList();
+  final context = tester.element(list);
+  final children =
+      tester.widget<ListView>(list).childrenDelegate
+          as SliverChildBuilderDelegate;
+  return [
+    for (var index = 0; index < children.childCount!; index++)
+      if (children.builder(context, index) case final Widget child) child,
+  ];
+}
+
+List<String> _allTitleNews(WidgetTester tester) => [
+  for (final child in _titleNewsChildren(tester))
+    if (child case NewsCard(:final item)) item.title,
+];
+
+bool _titleNewsShowsAppendProgress(WidgetTester tester) =>
+    switch (_titleNewsChildren(tester).last) {
+      Padding(child: Center(child: CircularProgressIndicator())) => true,
+      _ => false,
+    };
+
+void _expectTitleNewsPayload(WidgetTester tester, List<String> titles) {
+  String expectedId(String title) {
+    final separator = title.lastIndexOf(' ');
+    return title.replaceRange(separator, separator + 1, '-');
+  }
+
+  expect(
+    [
+      for (final child in _titleNewsChildren(tester))
+        if (child case NewsCard(:final item))
+          (item.id, item.animeId, item.title, item.imageUrl),
+    ],
+    [
+      for (final title in titles)
+        (expectedId(title), 'title-news-fixture', title, ''),
+    ],
+  );
+}
+
+Future<void> _testTitleNewsOverlappingAppend(
+  WidgetTester tester,
+  _TitleNewsRace race,
+  _TitleNewsProvider news,
+  _TitleNewsCall older,
+  _TitleNewsCall refreshed,
+) async {
+  final fresh = refreshed.finish('نتائج التحديث', 10);
+  await _titleNewsPumps(tester);
+  _expectTitleNewsPayload(tester, fresh);
+  expect(news.offsets, [0, 10, 20, 0]);
+  expect(older.response.isCompleted, isFalse);
+  expect(_titleNewsShowsAppendProgress(tester), isFalse);
+
+  final scroll = _titleNewsPosition(tester);
+  scroll.jumpTo(scroll.maxScrollExtent);
+  await _titleNewsPumps(tester, 3);
+  expect(news.offsets, [0, 10, 20, 0, 10]);
+  expect(older.response.isCompleted, isFalse);
+  final newer = news.calls.last;
+  expect(newer.response.isCompleted, isFalse);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  // The spinner changes the sliver extent after the jump. Let its ordinary
+  // ballistic correction settle with both requests still deliberately held.
+  for (
+    var sample = 0;
+    sample < 30 && (scroll.isScrollingNotifier.value || scroll.outOfRange);
+    sample++
+  ) {
+    await _titleNewsPumps(tester, 1);
+  }
+  expect(scroll.isScrollingNotifier.value, isFalse);
+  expect(scroll.outOfRange, isFalse);
+  expect(older.response.isCompleted, isFalse);
+  expect(newer.response.isCompleted, isFalse);
+  expect(news.offsets, [0, 10, 20, 0, 10]);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  final scrollBeforeOld = (scroll.pixels, scroll.maxScrollExtent);
+
+  if (race == _TitleNewsRace.overlappingLateFailure) {
+    older.fail();
+  } else {
+    older.finish('صفحة من المؤشر السابق', 30, count: 3);
+  }
+  await _titleNewsPumps(tester, 3);
+  expect(newer.response.isCompleted, isFalse);
+  expect(_titleNewsPosition(tester), same(scroll));
+  expect((scroll.pixels, scroll.maxScrollExtent), scrollBeforeOld);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  _expectTitleNewsPayload(tester, fresh);
+
+  // Both ends of the scroll range are real triggers. Neither can start a
+  // duplicate while the current append still owns the loading slot.
+  scroll.jumpTo(0);
+  scroll.jumpTo(scroll.maxScrollExtent);
+  await _titleNewsPumps(tester, 2);
+  expect(news.offsets, [0, 10, 20, 0, 10]);
+  expect(_titleNewsShowsAppendProgress(tester), isTrue);
+  scroll.jumpTo(0);
+  final next = newer.finish('الصفحة الجديدة', 20, count: 3);
+  await tester.pumpAndSettle();
+  _expectTitleNewsPayload(tester, [...fresh, ...next]);
+  expect(_titleNewsShowsAppendProgress(tester), isFalse);
+
+  scroll.jumpTo(scroll.maxScrollExtent);
+  await _titleNewsPumps(tester, 3);
+  expect(news.offsets, [0, 10, 20, 0, 10, 20]);
+  expect(news.calls.last, isNot(same(older)));
+  final last = news.calls.last.finish('استمرار', 30, count: 1, more: false);
+  await tester.pumpAndSettle();
+  final titles = [...fresh, ...next, ...last];
+  _expectTitleNewsPayload(tester, titles);
+  expect(_titleNewsShowsAppendProgress(tester), isFalse);
+  expect(news.offsets, [0, 10, 20, 0, 10, 20]);
+  debugPrintSynchronously(
+    'AW_TITLE_NEWS_OVERLAP case=${race.name} old_held_at_fresh=true '
+    'append_owner_preserved=true scroll_preserved=true '
+    'offsets=${news.offsets.join(',')} shown=${titles.length}',
+  );
+  debugPrintSynchronously(
+    'AW_TITLE_NEWS_OVERLAP_TITLES case=${race.name} ${titles.join('|')}',
+  );
+}
+
 void main() {
+  const stock = bool.fromEnvironment('AW_DETAILS_TITLE_NEWS_STOCK');
+  for (final race in _TitleNewsRace.values) {
+    if (stock && race.startsWhileOldHeld) continue;
+    testWidgets('Details title News cursor race: ${race.name}', (tester) async {
+      tester.view
+        ..physicalSize = const Size(390, 844)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final storage = _Storage();
+      final unexpected = <String>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              unexpected.add(options.path);
+              handler.reject(DioException(requestOptions: options));
+            },
+          ),
+        );
+      addTearDown(() => dio.close(force: true));
+      final news = _TitleNewsProvider(dio, storage);
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: SecureTokenStorage(storage),
+        firestore: FirestoreRestClient(dio: dio),
+      );
+      final item = MultimediaItem(
+        title: 'عنوان الاختبار',
+        provider: animeWitcherNativeProviderId,
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+        url: 'https://animewitcher.com/watch/title-news-fixture',
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            detailsControllerProvider(item.url)
+                .overrideWith(() => _ReadyTitleNewsDetails(item)),
+            itemSourceProvider(animeWitcherNativeProviderId)
+                .overrideWithValue(news),
+            animeWitcherAccountServiceProvider.overrideWithValue(account),
+            animeWitcherAccountControllerProvider.overrideWith(
+              _OfflineTitleNewsAccount.new,
+            ),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: ThemeData.dark(),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final all = find.text('عرض الكل');
+      if (all.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          all,
+          330,
+          scrollable: _projectionScrollView(),
+          maxScrolls: 15,
+        );
+      }
+      await _tapProjection(tester, all);
+      expect(find.text('أخبار عنوان الاختبار'), findsOneWidget);
+      expect(_titleNewsRoute, findsOneWidget);
+      expect(news.offsets, [0, 10]);
+      final seed = _allTitleNews(tester);
+      expect(seed, [
+        for (var i = 0; i < 10; i++) 'أخبار البداية $i',
+        for (var i = 0; i < 10; i++) 'أخبار التوسعة $i',
+      ]);
+
+      var scroll = _titleNewsPosition(tester);
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await _titleNewsPumps(tester, 2);
+      expect(news.offsets, [0, 10, 20]);
+      final older = news.calls.last;
+      scroll.jumpTo(0);
+      await _titleNewsPumps(tester, 2);
+      await tester.dragFrom(const Offset(195, 170), const Offset(0, 360));
+      await _titleNewsPumps(tester);
+      expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      expect(news.offsets, [0, 10, 20, 0]);
+      final refreshed = news.calls.last;
+
+      if (race.startsWhileOldHeld) {
+        await _testTitleNewsOverlappingAppend(
+          tester,
+          race,
+          news,
+          older,
+          refreshed,
+        );
+      } else if (race == _TitleNewsRace.dispose) {
+        await tester.tap(
+          find
+              .descendant(
+                of: _titleNewsRoute,
+                matching: find.byType(AppBackButton),
+              )
+              .hitTestable(),
+        );
+        await _titleNewsPumps(tester);
+        expect(_titleNewsRoute, findsNothing);
+        refreshed.finish('مغلق تحديث', 10);
+        older.finish('مغلق قديم', 30);
+        await tester.pumpAndSettle();
+        expect(find.byType(DetailsScreen), findsOneWidget);
+        expect(news.offsets, [0, 10, 20, 0]);
+        debugPrintSynchronously(
+          'AW_TITLE_NEWS_DISPOSE stock=$stock offsets=${news.offsets.join(',')} '
+          'visible_route=${_titleNewsRoute.evaluate().isNotEmpty}',
+        );
+      } else {
+        const staleEdition = 'صفحة من المؤشر السابق';
+        const newEdition = 'نتائج التحديث';
+        List<String> stale = const [];
+        List<String> fresh = const [];
+        if (race == _TitleNewsRace.appendFirst) {
+          stale = older.finish(staleEdition, 30, count: 3);
+          await _titleNewsPumps(tester);
+          expect(_allTitleNews(tester), [...seed, ...stale]);
+          fresh = refreshed.finish(newEdition, 10);
+        } else if (race == _TitleNewsRace.failedRefresh) {
+          refreshed.fail();
+          await _titleNewsPumps(tester);
+          expect(_allTitleNews(tester), seed);
+          stale = older.finish(staleEdition, 30, count: 3);
+        } else {
+          fresh = refreshed.finish(newEdition, 10);
+          await _titleNewsPumps(tester);
+          expect(_allTitleNews(tester), fresh);
+          if (race == _TitleNewsRace.refreshedThenLateFailure) {
+            older.fail();
+          } else {
+            stale = older.finish(staleEdition, 30, count: 3);
+          }
+        }
+        await tester.pumpAndSettle();
+
+        final expectedBeforeNext = switch (race) {
+          _TitleNewsRace.failedRefresh => [...seed, ...stale],
+          _TitleNewsRace.refreshedThenLateSuccess when stock => [
+            ...fresh,
+            ...stale,
+          ],
+          _ => fresh,
+        };
+        expect(_allTitleNews(tester), expectedBeforeNext);
+        scroll = _titleNewsPosition(tester);
+        if (scroll.pixels != 0) scroll.jumpTo(0);
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await _titleNewsPumps(tester);
+
+        final expectedNext = switch (race) {
+          _TitleNewsRace.failedRefresh => 30,
+          _TitleNewsRace.refreshedThenLateSuccess when stock => 30,
+          _TitleNewsRace.refreshedThenLateFailure when stock => null,
+          _ => 10,
+        };
+        expect(news.offsets, [
+          0,
+          10,
+          20,
+          0,
+          if (expectedNext != null) expectedNext,
+        ]);
+        final shown = _allTitleNews(tester);
+        final actualNext = news.offsets.length > 4 ? news.offsets.last : null;
+        final staleCount = shown
+            .where((title) => title.startsWith(staleEdition))
+            .length;
+        debugPrintSynchronously(
+          'AW_TITLE_NEWS_CURSOR case=${race.name} stock=$stock '
+          'next=${actualNext ?? 'none'} shown=${shown.length} stale=$staleCount',
+        );
+        debugPrintSynchronously(
+          'AW_TITLE_NEWS_TITLES case=${race.name} ${shown.join('|')}',
+        );
+        if (expectedNext != null) {
+          final terminal = news.calls.last.finish(
+            'استمرار',
+            expectedNext + 10,
+            count: 1,
+            more: false,
+          );
+          await tester.pumpAndSettle();
+          expect(_allTitleNews(tester), [...expectedBeforeNext, ...terminal]);
+        }
+      }
+      expect(news.calls.map((call) => call.id).toSet(), {'title-news-fixture'});
+      expect(unexpected, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+  for (final wide in [false, true]) {
+    testWidgets(
+      'Deferred Details tabs isolate hero rebuilds on ${wide ? 'desktop' : 'phone'}',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(wide ? 1360 : 430, 1300));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final projection = _projectionItem();
+        final item = projection.copyWith(
+          provider: 'fixture.extension',
+          episodes: projection.episodes!.take(2).toList(),
+          tags: const ['Fantasy', 'Action'],
+        );
+        final details = _DeferredExtraTabsDetails(item);
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => details),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+          ],
+        );
+        addTearDown(container.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              theme: ThemeData.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: DetailsScreen(item: item),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final tabsFinder = find.byType(DetailsExtraTabs, skipOffstage: false);
+        final heroFinder = find.byType(DetailsDesktopHero, skipOffstage: false);
+        DetailsExtraTabs tabs() => tester.widget<DetailsExtraTabs>(tabsFinder);
+        DetailsDesktopHero hero() =>
+            tester.widget<DetailsDesktopHero>(heroFinder);
+        await _positionProjection(
+          tester,
+          find.descendant(
+            of: tabsFinder,
+            matching: find.text(animeWitcherSimilarTabLabel),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(details.requests, ['similar']);
+        final originalTabState = tester.state(tabsFinder);
+        final num headerWidth = tester.getSize(heroFinder).width;
+
+        final common = MultimediaItem(
+          url: 'https://extras.test/common',
+          title: 'عنوان مشترك',
+          posterUrl: '',
+        );
+        final similar = MultimediaItem(
+          url: 'https://extras.test/similar',
+          title: 'عنوان مشابه',
+          posterUrl: '',
+        );
+        final actor = Actor(name: 'شخصية الاختبار', role: 'MAIN');
+        var heroReplacements = 0;
+        var footerReplacements = 0;
+        Future<void> publish(DetailsState Function(DetailsState) update) async {
+          final previousHero = hero();
+          final previousTabs = tabs();
+          details.publish(update);
+          await tester.pump(const Duration(milliseconds: 16));
+          if (!identical(hero(), previousHero)) heroReplacements++;
+          if (!identical(tabs(), previousTabs)) footerReplacements++;
+          expect(tester.state(tabsFinder), same(originalTabState));
+          expect(tester.getSize(heroFinder).width, headerWidth);
+          expect(tester.takeException(), isNull);
+        }
+
+        await publish(
+          (state) => state.copyWith(recommendations: const AsyncLoading()),
+        );
+        expect(tabs().similar.isLoading, isTrue);
+        await publish(
+          (state) => state.copyWith(
+            recommendations: AsyncError(
+              StateError('fixture offline'),
+              StackTrace.empty,
+            ),
+          ),
+        );
+        expect(tabs().similar.hasError, isTrue);
+        await _tapProjection(tester, find.text('إعادة المحاولة'));
+        expect(details.requests, ['similar', 'similar']);
+        await publish(
+          (state) =>
+              state.copyWith(recommendations: AsyncData([common, similar])),
+        );
+        expect(tabs().similar.value, [common, similar]);
+        await publish((state) => state.copyWith(similarHasMore: true));
+        expect(tabs().similarHasMore, isTrue);
+
+        await _tapProjection(tester, find.text(animeWitcherRelatedTabLabel));
+        expect(details.requests, ['similar', 'similar', 'related']);
+        await publish((state) => state.copyWith(related: const AsyncLoading()));
+        expect(tabs().related.isLoading, isTrue);
+        await publish((state) => state.copyWith(related: AsyncData([common])));
+        expect(tabs().related.value, [common]);
+        expect(tabs().similar.value, [similar]);
+        DetailsPosterGrid visibleGrid(String prefix) =>
+            tester.widget<DetailsPosterGrid>(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is DetailsPosterGrid && widget.keyPrefix == prefix,
+              ),
+            );
+        expect(visibleGrid('related').items, [common]);
+        await publish((state) => state.copyWith(relatedHasMore: true));
+        expect(tabs().relatedHasMore, isTrue);
+
+        await _tapProjection(tester, find.text(animeWitcherCharactersTabLabel));
+        expect(details.requests, ['similar', 'similar', 'related', 'cast']);
+        await publish((state) => state.copyWith(cast: const AsyncLoading()));
+        expect(tabs().cast.isLoading, isTrue);
+        await publish((state) => state.copyWith(cast: AsyncData([actor])));
+        expect(tabs().cast.value, [actor]);
+        expect(find.text(actor.name), findsWidgets);
+        await _tapProjection(tester, find.text(animeWitcherSimilarTabLabel));
+        expect(visibleGrid('similar').items, [similar]);
+        expect(details.requests, ['similar', 'similar', 'related', 'cast']);
+
+        var previousHero = hero();
+        expect(find.byTooltip('العرض الدعائي'), findsNothing);
+        details.publish(
+          (state) => state.copyWith(
+            trailers: AsyncData([Trailer(url: 'https://extras.test/trailer')]),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(hero(), isNot(same(previousHero)));
+        expect(find.byTooltip('العرض الدعائي'), findsOneWidget);
+
+        previousHero = hero();
+        final updated = item.copyWith(title: 'عنوان محدث');
+        details.publish(
+          (state) => state.copyWith(item: updated, details: AsyncData(updated)),
+        );
+        await tester.pumpAndSettle();
+        expect(hero(), isNot(same(previousHero)));
+        expect(hero().displayItem.title, updated.title);
+        expect(tester.state(tabsFinder), same(originalTabState));
+        expect(tester.takeException(), isNull);
+
+        const stock = bool.fromEnvironment('AW_DETAILS09_STOCK');
+        print(
+          'DETAILS09_HERO ${wide ? 'desktop' : 'phone'} '
+          'hero=$heroReplacements footer=$footerReplacements',
+        );
+        print(
+          'DETAILS09_PARITY ${wide ? 'desktop' : 'phone'} '
+          'requests=${details.requests.join(',')} width=$headerWidth '
+          'title=${hero().displayItem.title} cast=${tabs().cast.value!.single.name} '
+          'similar=${tabs().similar.value!.single.title} '
+          'related=${tabs().related.value!.single.title}',
+        );
+        expect(heroReplacements, stock ? 9 : 0);
+        expect(footerReplacements, 9);
+      },
+    );
+  }
+
+  testWidgets(
+    'adjacent Anime range switches reuse proven distinct catalog URLs',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      const count = 1600;
+      final catalog = [
+        for (var i = 1; i <= count; i++)
+          Episode(
+            name: 'Episode $i',
+            url: '/episode/$i',
+            season: 1,
+            episode: i,
+            dubStatus: DubStatus.subbed,
+          ),
+      ];
+      final item = MultimediaItem(
+        title: 'Anime',
+        url: '/range-proof',
+        posterUrl: '',
+        provider: 'fixture.extension',
+        contentType: MultimediaContentType.anime,
+        episodes: catalog,
+      );
+      final details = _ProjectionDetails(item);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      episodeRangeIndex.value = 0;
+      episodeSearchQuery.value = '99';
+      final print = debugPrint;
+      var urls = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0218_RANGE_URL') urls++;
+      };
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              theme: ThemeData.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: DetailsDesktopEpisodeColumn(
+                    parentItem: item,
+                    itemUrl: item.url,
+                    isMovie: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_shownProjection(tester), [99]);
+        final cold = urls;
+        urls = 0;
+        for (var group = 1; group <= 8; group++) {
+          final chosen = group * 100 + 61;
+          episodeRangeIndex.value = group;
+          episodeSearchQuery.value = '$chosen';
+          await tester.pumpAndSettle();
+          expect(_shownProjection(tester), [chosen]);
+        }
+        if (const bool.fromEnvironment('AW_CYCLE0218_INSTRUMENTED')) {
+          const stock = bool.fromEnvironment('AW_CYCLE0218_STOCK');
+          expect(cold, stock ? 1700 : 1600);
+          expect(urls, stock ? 13600 : 0);
+          print(
+            'DETAILS0218 range URL checks cold=$cold, eight warm switches=$urls',
+          );
+        }
+      } finally {
+        debugPrint = print;
+      }
+      final withAlias = [
+        ...catalog.take(count - 1),
+        catalog.last.copyWith(url: catalog.first.url),
+      ];
+      details.publish(withAlias);
+      episodeRangeIndex.value = 0;
+      episodeSearchQuery.value = '1600';
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [1600]);
+    },
+  );
+
+  testWidgets(
+    'Details hero only normalizes genres when their snapshot changes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final tags = [
+        'أكشن / خيال',
+        'أكشن، دراما',
+        'Action',
+        'action',
+        for (var i = 1; i <= 8; i++) 'Genre $i | Other $i',
+      ];
+      final item = _projectionItem().copyWith(
+        provider: 'fixture.extension',
+        tags: tags,
+      );
+      final details = _ExtraProjectionDetails(item, const [], const []);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: ThemeData.dark(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('أكشن'), findsOneWidget);
+      expect(find.text('Action'), findsOneWidget);
+      expect(find.text('action'), findsNothing);
+      final print = debugPrint;
+      var tagReads = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0217_RAW_TAG') tagReads++;
+      };
+      try {
+        for (var i = 0; i < 8; i++) {
+          details.publishTitle('New heading $i');
+          await tester.pumpAndSettle();
+        }
+      } finally {
+        debugPrint = print;
+      }
+      if (const bool.fromEnvironment('AW_CYCLE0217_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0217_STOCK');
+        expect(tagReads, stock ? tags.length * 8 : 0);
+        debugPrint('DETAILS0217 unchanged genre tokenizations=$tagReads');
+      }
+      details.publishTitle('Revised genres', tags: const ['Short / Adventure']);
+      await tester.pumpAndSettle();
+      expect(find.text('أكشن'), findsNothing);
+      expect(find.text('Adventure'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Anime episode prefix edits reuse the previous exact matches', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(resetEpisodeBrowse);
+    addTearDown(() => episodeSearchQuery.value = '');
+    addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+    episodeSearchQuery.value = '١٢';
+    const count = 1600;
+    final item = MultimediaItem(
+      title: 'Search fixture',
+      url: '/long-catalog-search',
+      posterUrl: '',
+      provider: 'fixture.extension',
+      contentType: MultimediaContentType.anime,
+      episodes: [
+        for (var n = 1; n <= count; n++)
+          Episode(
+            name: n == 1500 ? 'Special Finale' : 'Episode $n',
+            url: '/episode/$n',
+            season: 1,
+            episode: n,
+            dubStatus: DubStatus.subbed,
+          ),
+      ],
+    );
+    final details = _ProjectionDetails(item);
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        detailsControllerProvider(item.url).overrideWith(() => details),
+        libraryProvider.overrideWith(_EmptyLibrary.new),
+        watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+        episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+        logicalDownloadStoreV2Provider.overrideWithValue(
+          InMemoryLogicalDownloadStoreV2(),
+        ),
+        downloadsProvider.overrideWith(_EmptyDownloads.new),
+        downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+        episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          theme: ThemeData.dark(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: DetailsDesktopEpisodeColumn(
+                parentItem: item,
+                itemUrl: item.url,
+                isMovie: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_shownProjection(tester).first, 12);
+    final original = debugPrint;
+    var matches = 0;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message == 'DETAILS0238_SEARCH_CHECK') matches++;
+    };
+    addTearDown(() => debugPrint = original);
+
+    Future<void> query(String text, List<int> visible) async {
+      episodeSearchQuery.value = text;
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), visible);
+    }
+
+    final hits123 = [123, for (var n = 1230; n <= 1239; n++) n];
+    await query('١٢٣', hits123);
+    await query('١٢٣٤', [1234]);
+    await query('1234', [1234]);
+    final before = matches;
+    debugPrint = original;
+    if (const bool.fromEnvironment('AW_CYCLE0238_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0238_STOCK');
+      debugPrint('DETAILS0238 three actual search edits checks=$before');
+      expect(before, stock ? count * 3 : 122);
+    }
+    await query('١٢٣', hits123);
+    await query('finale', [1500]);
+  });
+
+  for (final width in [1280.0, 730.0]) {
+    testWidgets('RTL episode typing preserves the playback toolbar at $width', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(Size(width, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      resetEpisodeBrowse();
+      episodeSearchQuery.value = '';
+      episodeViewMode.value = EpisodeViewMode.list;
+
+      final item = _projectionItem();
+      final target = item.episodes!.first;
+      final storage = _TargetPositionStorage(target.url);
+      final history = _ProjectionHistory();
+      final watch = _ProjectionWatch()
+        ..watched.add('https://example.test/sub/102');
+      final details = _StableProgressDetails(item);
+      final provider = detailsControllerProvider(item.url);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          provider.overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(() => history),
+          episodeWatchRepositoryProvider.overrideWithValue(watch),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: ThemeData.dark(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: DetailsDesktopEpisodeColumn(
+                  parentItem: item,
+                  itemUrl: item.url,
+                  isMovie: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pill = find.byType(DetailsHeroPlayPill);
+      final browse = find.byType(EpisodeBrowseBar);
+      expect(
+        find.descendant(of: pill, matching: find.textContaining('تشغيل')),
+        findsOneWidget,
+      );
+      expect(Directionality.of(tester.element(browse)), TextDirection.rtl);
+      await tester.tap(find.byTooltip('ابحث عن حلقة'));
+      await tester.pumpAndSettle();
+      final text = find.byType(TextField);
+      expect(text, findsOneWidget);
+      await tester.enterText(text, '١٢');
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [12]);
+      final focus = tester.widget<TextField>(text).focusNode;
+      expect(focus?.hasFocus, isTrue);
+      final pillRect = tester.getRect(pill);
+      final browseRect = tester.getRect(browse);
+
+      final oldHook = debugOnRebuildDirtyWidget;
+      var pillBuilds = 0;
+      var browseBuilds = 0;
+      storage.targetReads = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        oldHook?.call(element, builtOnce);
+        if (element.widget is DetailsHeroPlayPill) pillBuilds++;
+        if (element.widget is EpisodeBrowseBar) browseBuilds++;
+      };
+      final edits = <(String, List<int>)>[
+        ('٢١', [21]),
+        ('١٠٤', [104]),
+        ('٩٨', [98]),
+        ('٧٧٧', []),
+        ('١٠٢', [102]),
+      ];
+      try {
+        for (final (query, rows) in edits) {
+          await tester.enterText(text, query);
+          await tester.pumpAndSettle();
+          expect(episodeSearchQuery.value, query);
+          expect(_shownProjection(tester), rows);
+          expect(tester.widget<TextField>(text).focusNode, same(focus));
+          expect(focus?.hasFocus, isTrue);
+          expect(tester.getRect(pill), pillRect);
+          expect(tester.getRect(browse), browseRect);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = oldHook;
+      }
+
+      debugPrint(
+        'DETAILS_EPISODE_TOOLBAR width=${width.toInt()} '
+        'edits=${edits.length} resume_reads=${storage.targetReads} '
+        'pill_builds=$pillBuilds browse_builds=$browseBuilds '
+        'pill=$pillRect browse=$browseRect',
+      );
+      const stock = bool.fromEnvironment('AW_DETAILS_EPISODE_TOOLBAR_STOCK');
+      final expected = stock ? edits.length : 0;
+      expect(storage.targetReads, expected);
+      expect(pillBuilds, expected);
+      expect(browseBuilds, expected);
+
+      // The play pill still owns its live state even though typing no longer
+      // sends it through another resume lookup.
+      storage.playPosition = 45000;
+      history.publish(
+        HistoryItem(item: item, position: 45000, duration: 90000, timestamp: 1),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(provider).targetEpisode, same(target));
+      expect(storage.targetReads, greaterThan(expected));
+      expect(
+        find.descendant(of: pill, matching: find.textContaining('استئناف')),
+        findsOneWidget,
+      );
+      expect(_shownProjection(tester), [102]);
+
+      await tester.tap(_projectionKey('episode-range-menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(_projectionKey('episode-range-1'));
+      await tester.pumpAndSettle();
+      expect(episodeRangeIndex.value, 1);
+      expect(_shownProjection(tester), [102]);
+      await tester.tap(_projectionKey('episode-filter-unwatched'));
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), isEmpty);
+      await tester.tap(_projectionKey('episode-filter-all'));
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [102]);
+
+      await tester.tap(find.byTooltip('مسح'));
+      await tester.pumpAndSettle();
+      expect(text, findsNothing);
+      expect(episodeSearchQuery.value, isEmpty);
+      final beforeSort = _shownProjection(tester);
+      expect(beforeSort.length, greaterThan(1));
+      await tester.tap(_projectionKey('episode-sort-toggle'));
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), beforeSort.reversed.toList());
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'a large episode list classifies and filters language in one pass',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(resetEpisodeBrowse);
+      addTearDown(() => episodeSearchQuery.value = '');
+      addTearDown(() => episodeViewMode.value = EpisodeViewMode.list);
+      episodeRangeIndex.value = 0;
+      episodeSearchQuery.value = '1';
+      const count = 1600;
+      final item = MultimediaItem(
+        title: 'Anime',
+        url: '/long-language',
+        posterUrl: '',
+        provider: 'fixture.extension',
+        contentType: MultimediaContentType.anime,
+        episodes: [
+          for (var i = 1; i <= count; i++)
+            Episode(
+              name: 'Episode $i',
+              url: '/episode/$i',
+              season: 1,
+              episode: i,
+              dubStatus: i == count ? DubStatus.dubbed : DubStatus.subbed,
+            ),
+        ],
+      );
+      final details = _ProjectionDetails(item);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      final print = debugPrint;
+      var reads = 0;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0214_DUB_READ') reads++;
+      };
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              theme: ThemeData.dark(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: DetailsDesktopEpisodeColumn(
+                    parentItem: item,
+                    itemUrl: item.url,
+                    isMovie: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      } finally {
+        debugPrint = print;
+      }
+      expect(_shownProjection(tester), [
+        1,
+        for (var n = 10; n <= 19; n++) n,
+        100,
+      ]);
+      expect(find.text('دبلجة'), findsOneWidget);
+      if (const bool.fromEnvironment('AW_CYCLE0214_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0214_STOCK');
+        expect(reads, stock ? count * 2 + 1 : count);
+        debugPrint('DETAILS0214 dub status reads=$reads');
+      }
+      episodeSearchQuery.value = '';
+      await tester.pumpAndSettle();
+      final initial = _shownProjection(tester);
+      expect(initial, isNotEmpty);
+      expect(initial.first, 1);
+      expect(initial, isNot(contains(count)));
+      details.setDubStatus(DubStatus.dubbed);
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [count]);
+    },
+  );
+
+  testWidgets(
+    'Details reuses unchanged extra-tab identities on header updates',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final item = _projectionItem().copyWith(provider: 'fixture.extension');
+      MultimediaItem extra(String url) => MultimediaItem(
+        title: url,
+        url: 'https://extras.test/$url',
+        posterUrl: '',
+      );
+      final shared = extra('both');
+      final fallback = MultimediaItem(
+        url: '',
+        title: 'Label',
+        posterUrl: '',
+        provider: 'url:odd',
+        contentType: MultimediaContentType.anime,
+      );
+      final rawCollision = MultimediaItem(
+        url: 'odd|label||anime',
+        title: 'Legacy collision',
+        posterUrl: '',
+      );
+      final related = [
+        shared,
+        fallback,
+        for (var i = 0; i < 238; i++) extra('relation-$i'),
+      ];
+      final similar = [
+        shared,
+        rawCollision,
+        for (var i = 0; i < 238; i++) extra('similar-$i'),
+      ];
+      final details = _ExtraProjectionDetails(item, related, similar);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(_Storage()),
+          detailsControllerProvider(item.url).overrideWith(() => details),
+          libraryProvider.overrideWith(_EmptyLibrary.new),
+          watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+          episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+          downloadsProvider.overrideWith(_EmptyDownloads.new),
+          downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      var urlKeyCopies = 0;
+      final previousDebugPrint = debugPrint;
+      debugPrint = (message, {wrapWidth}) {
+        if (message == 'DETAILS0236_EXTRA_URL_KEY') urlKeyCopies++;
+      };
+      addTearDown(() => debugPrint = previousDebugPrint);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: ThemeData.dark(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final finder = find.byType(DetailsExtraTabs, skipOffstage: false);
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      final original = tester.widget<DetailsExtraTabs>(finder);
+      expect(original.related.value!.first, same(shared));
+      expect(original.related.value![1], same(fallback));
+      expect(original.similar.value!.contains(shared), isFalse);
+      expect(original.similar.value!.contains(rawCollision), isFalse);
+      debugPrint = previousDebugPrint;
+      if (const bool.fromEnvironment('AW_CYCLE0236_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0236_STOCK');
+        debugPrint(
+          'DETAILS0236 cold extra-tab prefixed URL keys=$urlKeyCopies',
+        );
+        expect(urlKeyCopies, stock ? 479 : 0);
+      }
+      var identities = 0;
+      final print = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0209_MEDIA_IDENTITY') identities++;
+      };
+      try {
+        for (var i = 1; i <= 8; i++) {
+          details.publishTitle('Heading $i');
+          await tester.pumpAndSettle();
+        }
+      } finally {
+        debugPrint = print;
+      }
+      final current = tester.widget<DetailsExtraTabs>(finder);
+      const stock = bool.fromEnvironment('AW_CYCLE0209_STOCK');
+      expect(identical(original.similar, current.similar), !stock);
+      expect(current.related.value!.first, same(shared));
+      expect(current.similar.value!.length, 238);
+      if (const bool.fromEnvironment('AW_CYCLE0209_INSTRUMENTED')) {
+        expect(identities, stock ? 480 * 8 : 0);
+        debugPrint('DETAILS0209 unchanged media identities=$identities');
+      }
+      details.publishRelated(related.skip(1).toList());
+      await tester.pumpAndSettle();
+      final latest = tester.widget<DetailsExtraTabs>(finder);
+      expect(latest.related.value!.contains(shared), isFalse);
+      expect(latest.similar.value!.first, same(shared));
+    },
+  );
+
+  testWidgets('Details play controls update when the target row is unchanged', (
+    tester,
+  ) async {
+    final item = _projectionItem();
+    final storage = _Storage();
+    final controller = _StableProgressDetails(item);
+    final history = _ProjectionHistory();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        detailsControllerProvider(item.url).overrideWith(() => controller),
+        watchHistoryProvider.overrideWith(() => history),
+      ],
+    );
+    addTearDown(container.dispose);
+    final provider = detailsControllerProvider(item.url);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              children: [
+                DetailsHeroPlayPill(
+                  item: item,
+                  details: item,
+                  itemUrl: item.url,
+                ),
+                DetailsActionButtons(
+                  item: item,
+                  details: item,
+                  itemUrl: item.url,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('تشغيل'), findsNWidgets(2));
+    final prior = container.read(provider);
+    storage.playPositionReads = 0;
+    storage.playDurationReads = 0;
+    for (var update = 1; update <= 8; update++) {
+      history.publish(
+        HistoryItem(item: item, position: 0, duration: 0, timestamp: update),
+      );
+      await tester.pump();
+      expect(find.textContaining('تشغيل'), findsNWidgets(2));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+    print(
+      'DETAILS0227 history position=${storage.playPositionReads}, duration=${storage.playDurationReads}',
+    );
+    const stock = bool.fromEnvironment('AW_CYCLE0227_STOCK');
+    expect(storage.playPositionReads, stock ? 24 : 16);
+    expect(storage.playDurationReads, stock ? 8 : 0);
+    storage.playPosition = 45000;
+    history.publish(
+      HistoryItem(item: item, position: 45000, duration: 90000, timestamp: 1),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(provider), same(prior));
+    expect(find.textContaining('استئناف'), findsNWidgets(2));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+  });
+
   for (final wide in [false, true]) {
     testWidgets(
       'Details isolates other series downloads on ${wide ? 'desktop' : 'phone'}',
@@ -900,6 +2345,24 @@ void main() {
       await tester.tap(find.text('افتح التفاصيل'));
       await tester.pumpAndSettle();
       await _tapProjection(tester, _projectionKey('details-episodes-toggle'));
+      final ranges = tester
+          .widget<EpisodeBrowseBar>(find.byType(EpisodeBrowseBar))
+          .ranges!;
+      expect(ranges, hasLength(12));
+      expect(ranges.map(episodeRangeLabel), [
+        for (var start = 1; start <= 1200; start += 100) '$start–${start + 99}',
+      ]);
+      // The same real Details route supplies either a detached range index
+      // containing every episode reference or one borrowed view index.
+      if (!kIsWeb) {
+        final usesView = ranges.runtimeType.toString() == '_EpisodeRangeViews';
+        final extraSlots = usesView
+            ? 0
+            : ranges.fold<int>(0, (sum, range) => sum + range.length);
+        debugPrint('DETAILS08_RANGE_STORAGE extraEpisodeSlots=$extraSlots');
+        const stock = bool.fromEnvironment('AW_DETAILS08_STOCK');
+        expect(extraSlots, stock ? 1200 : 0);
+      }
       await _tapProjection(tester, _projectionKey('episode-range-menu'));
       // The menu shows up to the visible options; reveal range 8 if needed.
       final range = _projectionKey('episode-range-8');
@@ -935,6 +2398,12 @@ void main() {
       expect(work, List<int>.filled(5, 0));
 
       await _tapProjection(tester, _projectionKey('episode-filter-unwatched'));
+      expect(_shownProjection(tester), [891]);
+      await tester.enterText(field, '٨٨٨');
+      await tester.pumpAndSettle();
+      expect(_shownProjection(tester), [888]);
+      await tester.enterText(field, '٨٩١');
+      await tester.pumpAndSettle();
       expect(_shownProjection(tester), [891]);
       watch.watched.add('https://example.test/long/891');
       container.read(episodeWatchRevisionProvider.notifier).bump();
@@ -1052,9 +2521,10 @@ void main() {
         provider: animeWitcherNativeProviderId,
         episodes: [episode],
       );
+      final storage = _Storage();
       final container = ProviderContainer(
         overrides: [
-          storageServiceProvider.overrideWithValue(_Storage()),
+          storageServiceProvider.overrideWithValue(storage),
           downloadsProvider.overrideWith(_EmptyDownloads.new),
           logicalDownloadStoreV2Provider.overrideWithValue(
             InMemoryLogicalDownloadStoreV2(),
@@ -1065,7 +2535,26 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      for (final scale in [1.0, 1.5, 2.0]) {
+      final controller = container.read(
+        detailsControllerProvider(item.url).notifier,
+      );
+      final defaultTheme = ThemeData.dark();
+      double? originalHeight;
+      for (final (scale, bodySize) in <(double, double?)>[
+        (1.0, null),
+        (1.0, 32),
+        (1.5, null),
+        (2.0, null),
+      ]) {
+        final theme = bodySize == null
+            ? defaultTheme
+            : defaultTheme.copyWith(
+                textTheme: defaultTheme.textTheme.copyWith(
+                  bodySmall: defaultTheme.textTheme.bodySmall?.copyWith(
+                    fontSize: bodySize,
+                  ),
+                ),
+              );
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
@@ -1073,7 +2562,7 @@ void main() {
               locale: const Locale('ar'),
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
-              theme: ThemeData.dark(),
+              theme: theme,
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context)
                     .copyWith(textScaler: TextScaler.linear(scale)),
@@ -1094,6 +2583,64 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.chat_bubble_outline_rounded), findsOneWidget);
         expect(tester.takeException(), isNull, reason: 'text scale $scale');
+        final rail = find.byType(PagedRail);
+        expect(rail, findsOneWidget);
+        double height() => tester.getSize(rail).height;
+        final expectedHeight = EpisodeCard.railHeight(
+          tester.element(rail),
+          width: 300,
+        );
+        expect(height(), expectedHeight);
+        if (bodySize != null) expect(height(), greaterThan(originalHeight!));
+
+        if (originalHeight == null) {
+          originalHeight = height();
+          var measurements = 0;
+          final originalDebugPrint = debugPrint;
+          debugPrint = (message, {wrapWidth}) {
+            if (message == 'DETAILS0249_RAIL_TEXT_LAYOUT') measurements++;
+          };
+          try {
+            for (var index = 0; index < 8; index++) {
+              controller.toggleSort();
+              await tester.pumpAndSettle();
+              expect(
+                storage.settings[episodeSortAscendingSettingKey],
+                index.isOdd,
+              );
+              expect(height(), originalHeight);
+            }
+            const instrumented = bool.fromEnvironment(
+              'AW_CYCLE0249_INSTRUMENTED',
+            );
+            const stock = bool.fromEnvironment('AW_CYCLE0249_STOCK');
+            if (instrumented) {
+              originalDebugPrint(
+                'DETAILS0249 steady rail TextPainter layouts=$measurements',
+              );
+              expect(measurements, stock ? 16 : 0);
+            }
+
+            measurements = 0;
+            await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+              SystemChannels.system.name,
+              SystemChannels.system.codec.encodeMessage({
+                'type': 'fontsChange',
+              }),
+              (_) {},
+            );
+            await tester.pumpAndSettle();
+            expect(height(), originalHeight);
+            if (instrumented) {
+              originalDebugPrint(
+                'DETAILS0249 fontsChange rail TextPainter layouts=$measurements',
+              );
+              if (!stock) expect(measurements, 2);
+            }
+          } finally {
+            debugPrint = originalDebugPrint;
+          }
+        }
         final thumbnail = find.descendant(
           of: find.byType(EpisodeCard),
           matching: find.byType(CachedNetworkImage),

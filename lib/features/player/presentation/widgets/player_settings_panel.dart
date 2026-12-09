@@ -4,6 +4,10 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 
+import '../../data/adaptive_line_source.dart';
+import '../playback_settings_speed_labels.dart';
+import '../upscaling_labels.dart';
+
 /// The desktop player's settings panel: one ⚙ button opens it above the
 /// bar, and the picture and speed choices live in it as tabs instead of as a
 /// row of separate buttons.
@@ -25,9 +29,15 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.speed,
     required this.maxSpeed,
     required this.onSpeed,
+    this.adaptiveLines,
+    this.onAdaptiveLines,
     this.qualityLabel,
     this.loadQualityChoices,
   });
+
+  /// Independent line enhancement can still be selected with Anime4K Off.
+  final AdaptiveLines? adaptiveLines;
+  final ValueChanged<AdaptiveLines>? onAdaptiveLines;
 
   final bool showAnime4k;
   final Anime4kMode anime4kMode;
@@ -173,16 +183,24 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   /// The source projection, fetched once per opening of the panel.
   Future<_QualitySources>? _qualityFuture;
+  ({
+    List<PlayerPanelChoice> choices,
+    Color accent,
+    double maxHeight,
+    Widget body,
+  })?
+  _qualityRows;
   StreamSourceLanguage? _sourceLanguage;
   StreamSourceAudioType? _sourceAudioType;
 
   List<_Tab> get _tabs => [
-    if (widget.showAnime4k || widget.showResize || widget.qualityLabel != null)
+    if (widget.showAnime4k ||
+        widget.showResize ||
+        widget.qualityLabel != null ||
+        widget.adaptiveLines != null)
       _Tab.picture,
     if (widget.showSpeed) _Tab.speed,
   ];
-
-  static const List<double> _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
   void _selectSourceLanguage(StreamSourceLanguage language) {
     setState(() {
@@ -195,7 +213,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     setState(() => _sourceAudioType = audioType);
   }
 
-  void _back() => setState(() => _sub = _Sub.none);
+  void _back() => setState(() {
+    _sub = _Sub.none;
+    _qualityRows = null;
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -269,7 +290,21 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                                   )
                                 : mode.label,
                             accent: accent,
+                            exposeSelection: true,
                             onSelected: widget.onAnime4kMode,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (widget.adaptiveLines case final level?) ...[
+                          _RowLabel(adaptiveLineTitle(context)),
+                          _Chips<AdaptiveLines>(
+                            values: AdaptiveLines.values,
+                            selected: level,
+                            label: (option) => option.label(context),
+                            accent: accent,
+                            exposeSelection: true,
+                            onSelected: (option) =>
+                                widget.onAdaptiveLines?.call(option),
                           ),
                           const SizedBox(height: 12),
                         ],
@@ -303,12 +338,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                       _Tab.speed => [
                         _Chips<double>(
                           values: [
-                            for (final speed in _speeds)
+                            for (final speed in playerSettingsSpeeds)
                               if (speed <= widget.maxSpeed + 0.001) speed,
                           ],
                           selected: widget.speed,
-                          label: (speed) =>
-                              '${speed.toStringAsFixed(2).replaceAll(RegExp(r'0+$'), '').replaceAll(RegExp(r'\.$'), '')}x',
+                          label: playerSettingsSpeedLabel,
                           accent: accent,
                           onSelected: widget.onSpeed,
                         ),
@@ -473,20 +507,32 @@ extension on _PlayerSettingsPanelState {
               ),
             ),
           ),
-        _choiceItems(visible, accent),
+        _choiceItems(visible, accent, retainQualityRows: true),
       ],
     );
   }
 
-  Widget _choiceItems(List<PlayerPanelChoice> list, Color accent) {
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        // A phone on its side is short: the list scrolls within it.
-        maxHeight: (MediaQuery.sizeOf(context).height * 0.4).clamp(
-          120.0,
-          260.0,
-        ),
-      ),
+  Widget _choiceItems(
+    List<PlayerPanelChoice> list,
+    Color accent, {
+    bool retainQualityRows = false,
+  }) {
+    // A phone on its side is short: the list scrolls within it.
+    final maxHeight = (MediaQuery.sizeOf(context).height * 0.4)
+        .clamp(120.0, 260.0)
+        .toDouble();
+    // Only the grouped, app-owned completed snapshot is reused. Keep one
+    // current list with the same focusable rows and callbacks.
+    final previous = retainQualityRows ? _qualityRows : null;
+    if (previous != null &&
+        identical(previous.choices, list) &&
+        previous.accent == accent &&
+        previous.maxHeight == maxHeight) {
+      return previous.body;
+    }
+
+    final body = ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -551,6 +597,15 @@ extension on _PlayerSettingsPanelState {
         ),
       ),
     );
+    if (retainQualityRows) {
+      _qualityRows = (
+        choices: list,
+        accent: accent,
+        maxHeight: maxHeight,
+        body: body,
+      );
+    }
+    return body;
   }
 }
 
@@ -676,6 +731,7 @@ class _Chips<T> extends StatelessWidget {
     required this.label,
     required this.accent,
     required this.onSelected,
+    this.exposeSelection = false,
   });
 
   final List<T> values;
@@ -683,37 +739,50 @@ class _Chips<T> extends StatelessWidget {
   final String Function(T value) label;
   final Color accent;
   final ValueChanged<T> onSelected;
+  final bool exposeSelection;
 
   @override
   Widget build(BuildContext context) {
     return Wrap(
       spacing: 6,
       runSpacing: 6,
-      children: [
-        for (final value in values)
-          InkWell(
-            onTap: () => onSelected(value),
-            borderRadius: BorderRadius.circular(99),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: value == selected
-                    ? accent
-                    : Colors.white.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(99),
-              ),
-              child: Text(
-                label(value),
-                style: TextStyle(
-                  color: value == selected ? Colors.black : Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
+      children: [for (final value in values) _chip(context, value)],
+    );
+  }
+
+  Widget _chip(BuildContext context, T value) {
+    final active = value == selected;
+    final labelFont = Theme.of(context).textTheme.labelLarge;
+    final chip = InkWell(
+      onTap: () => onSelected(value),
+      borderRadius: BorderRadius.circular(99),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? accent : Colors.white.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(99),
+        ),
+        child: Text(
+          label(value),
+          style: TextStyle(
+            color: active ? Colors.black : Colors.white,
+            fontFamily: labelFont?.fontFamily,
+            fontFamilyFallback: labelFont?.fontFamilyFallback,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
           ),
-      ],
+        ),
+      ),
+    );
+    if (!exposeSelection) return chip;
+    return Semantics(
+      key: ValueKey(value),
+      container: true,
+      button: true,
+      inMutuallyExclusiveGroup: true,
+      selected: active,
+      child: chip,
     );
   }
 }

@@ -1,0 +1,150 @@
+name: Anime4K integration checks
+
+on:
+  push:
+    branches: [feature/cunny-upscaling]
+  # Keep the integration gate active after the feature branch is retired.
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/anime4k-checks.yml'
+      - 'analysis_options.yaml'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'l10n.yaml'
+      - 'lib/l10n/**'
+      - 'lib/core/storage/settings_repository.dart'
+      - 'lib/core/storage/storage_service.dart'
+      - 'lib/features/player/**'
+      - 'lib/features/settings/**'
+      - 'assets/anime4k-preview/**'
+      - 'assets/images/anime4k_sample.jpg'
+      - 'shaders/preview_lanczos.frag'
+      - 'native/anime4k_metal/**'
+      - 'ios/**'
+      - 'macos/**'
+      - 'packages/media_kit*/**'
+      - 'third_party/mpv/**'
+      - 'scripts/*anime4k*'
+      - 'scripts/*media_kit*'
+      - 'scripts/fixtures/**'
+      - 'scripts/test_frame_publication_patches.rb'
+      - 'scripts/test_source_grid_patches.rb'
+      - 'scripts/windows_mpv.py'
+      - 'test/features/player/**'
+      - 'test/features/settings/presentation/**'
+      - 'test/support/media_kit_native_open_check.dart.template'
+      - 'tool/video_quality_bench/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: anime4k-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Install Linux test prerequisites
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang pkg-config libgtk-3-dev libx11-dev libxi-dev ruby ffmpeg
+      - name: Resolve dependencies and generate sources
+        id: generate
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Verify Anime4K sample and benchmark guards
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/anime4k-python"
+          "$RUNNER_TEMP/anime4k-python/bin/pip" install numpy Pillow scipy
+          OPENBLAS_NUM_THREADS=1 "$RUNNER_TEMP/anime4k-python/bin/python" -m unittest discover -s tool/video_quality_bench -p 'test_*.py' -v
+          unzip -p assets/anime4k-preview/Anime4K_v4.0.zip Anime4K_Restore_CNN_S.glsl | cmp - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl
+      - name: Analyze
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+      - name: Test players and settings
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player test/features/settings/presentation
+
+  build:
+    name: Build ${{ matrix.platform }} (not published)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: macos-latest
+            extra: --no-codesign
+          - platform: macos
+            runner: macos-latest
+            extra: ''
+          - platform: apk
+            runner: ubuntu-latest
+            extra: ''
+          - platform: windows
+            runner: windows-2022
+            extra: ''
+          - platform: linux
+            runner: ubuntu-latest
+            extra: ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+          pub-cache: ${{ matrix.platform != 'ios' && matrix.platform != 'macos' }}
+      - name: Install Linux build prerequisites
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev
+      - name: Cache Android Gradle dependencies
+        if: matrix.platform == 'apk'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-anime4k-gradle-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle*') }}
+          restore-keys: |
+            ${{ runner.os }}-anime4k-gradle-
+      - name: Resolve dependencies and generate sources
+        id: generate
+        shell: bash
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Prepare media_kit Apple headers
+        id: apple_headers
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: bash scripts/prepare_media_kit_ios_headers.sh "${{ matrix.platform }}"
+      - name: Syntax and pod-patch checks on the real locked plugin
+        if: matrix.platform == 'macos'
+        run: |
+          ruby scripts/test_anime4k_mpv_pacing_patch.rb
+          ruby scripts/test_anime4k_source_grid_patch.rb "${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/media_kit_video-2.0.1"
+      - name: Compile native Anime4K Metal and validate when a device is exposed
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: bash scripts/test_anime4k_metal.sh --allow-no-device
+      - name: Build Flutter application
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' && ((matrix.platform != 'ios' && matrix.platform != 'macos') || steps.apple_headers.outcome == 'success') }}
+        shell: bash
+        run: flutter build ${{ matrix.platform }} --debug --no-pub ${{ matrix.extra }} --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key

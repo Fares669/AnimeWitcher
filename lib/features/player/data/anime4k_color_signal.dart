@@ -51,6 +51,44 @@ Anime4kColorSignal classifyAnime4kColorSignal({
   return Anime4kColorSignal.unknown;
 }
 
+/// The Apple MediaKit IOSurface is BGRA8, not the decoder surface. Restore
+/// BEFORE that conversion in mpv for high-depth/unknown/alpha sources. Average
+/// bits per pixel is not component depth (an ordinary NV12 frame is 12 bpp).
+bool anime4kCanRestoreOnBgra8({
+  String? pixelFormat,
+  String? hwPixelFormat,
+  String? alpha,
+}) {
+  final mode = _normalizeAnime4kColorValue(alpha);
+  if (mode.isNotEmpty && mode != 'no' && mode != 'none' && mode != 'null') {
+    return false;
+  }
+  final hw = _normalizeAnime4kColorValue(hwPixelFormat);
+  final format = hw.isEmpty || hw == 'null' || hw == 'no'
+      ? _normalizeAnime4kColorValue(pixelFormat)
+      : hw;
+  return const <String>{
+    'nv12',
+    'nv21',
+    'yuv420p',
+    'yuv422p',
+    'yuv444p',
+    'yuvj420p',
+    'yuvj422p',
+    'yuvj444p',
+    'uyvy422',
+    'yuyv422',
+    'rgb24',
+    'bgr24',
+    'rgb0',
+    'bgr0',
+    '0rgb',
+    '0bgr',
+    'gbrp',
+    'gray',
+  }.contains(format);
+}
+
 /// Waits briefly for mpv to publish usable color metadata after a new file is
 /// opened.
 ///
@@ -85,4 +123,19 @@ Future<Anime4kColorSignal> waitForAnime4kColorSignal({
 
 String _normalizeAnime4kColorValue(String? value) {
   return value?.trim().toLowerCase().replaceAll('_', '-') ?? '';
+}
+
+/// Read the other color property only when transfer alone cannot prove HDR.
+Future<Anime4kColorSignal> probeAnime4kColorSignal(
+  Future<String?> Function(String name) readProperty,
+) async {
+  final transfer = await readProperty('video-params/gamma');
+  final transferSignal = classifyAnime4kColorSignal(transfer: transfer);
+  if (transferSignal == Anime4kColorSignal.hdr) return transferSignal;
+
+  // scRGB still overrides a recognized SDR or unknown transfer.
+  final colorSystem = await readProperty('video-params/colormatrix');
+  return _normalizeAnime4kColorValue(colorSystem) == 'scrgb'
+      ? Anime4kColorSignal.hdr
+      : transferSignal;
 }

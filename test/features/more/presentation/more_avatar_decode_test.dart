@@ -44,6 +44,12 @@ final class _SelectedImage extends PlatformFile {
   bool wasRead = false;
 
   @override
+  int lengthSync() => bytes.length;
+
+  @override
+  Uri get uri => Uri.parse('file:///fixture-avatar.png');
+
+  @override
   Future<Uint8List> readAsBytes() async {
     wasRead = true;
     return bytes;

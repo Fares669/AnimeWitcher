@@ -1,0 +1,9 @@
+# iOS green/purple tint even with upscaling Off
+
+In the pinned [Darwin v0.7.3 package](https://github.com/media-kit/libmpv-darwin-build/blob/v0.7.3/nix/packages/mk-pkg-mpv/default.nix), the [mpv 0.36.0 iOS hardware texture mapper](https://github.com/mpv-player/mpv/blob/v0.36.0/video/out/opengl/hwdec_ios.m) uses OpenGL ES luminance-alpha for VideoToolbox two-channel chroma. Its raw sample is (Cb, Cb, Cb, Cr). In the [OpenGL renderer](https://github.com/mpv-player/mpv/blob/v0.36.0/video/out/gpu/video.c), non-bilinear cscale renders a chroma intermediate without applying the source's luminance-alpha swizzle, then drops unused components. Combining the intermediate yields (Cb, Cb), whereas the original path directly reads (Cb, Cr) from .ra. This is before shaders and BGRA publication and explains why choosing Off does not fix it. macOS uses the distinct IOSurface/CGL mapper.
+
+On 45,116 flat colored samples of a private before/after scene, modeling Cr←Cb under BT.709 gave a mean RGB residual of 1.29 / 255, compared with 21.69 / 255 without a transform. This is signal evidence in addition to the pinned source path; it is not an on-device verification of the corrected build. The private images are not distributed.
+
+Restore the pinned iOS **live GPU chroma** option (cscale=bilinear), with no video-size filter, tone map, decoder, network weights, user shaders, or Metal changes. scale/dscale remain Lanczos; offline/preview and other platforms keep their previous options. Do not remove the compatibility exception until an updated pinned mapper is proven to preserve distinct Cb and Cr through real iPhone playback.
+
+Acceptance: with Anime4K and adaptive lines Off, compare the same full frame before/after; also exercise multiple sources and seek/pause/resume. On a calibrated chart, test independent positive/negative Cb and Cr and neutral patches, not just natural hues or a monochrome frame.

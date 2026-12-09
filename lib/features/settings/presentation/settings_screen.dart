@@ -41,20 +41,16 @@ import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
 import 'widgets/anime4k_dialog.dart';
 
-/// Turns Anime4K on or off from its row. Turning it on with no shaders yet
-/// opens the dialog, which is where they are downloaded; turning it on with
-/// no model chosen picks A, the general-purpose one.
 Future<void> _setAnime4k(BuildContext context, WidgetRef ref, bool on) async {
   final notifier = ref.read(playerSettingsProvider.notifier);
   final settings =
       ref.read(playerSettingsProvider).asData?.value ?? const PlayerSettings();
-  await notifier.setAnime4kEnabled(on);
-  if (!on) return;
-  if (settings.anime4kMode == Anime4kMode.off) {
+  if (on && settings.anime4kMode == Anime4kMode.off) {
     await notifier.setAnime4kMode(Anime4kMode.a);
   }
-  if (settings.anime4kShaderDirectory.trim().isEmpty && context.mounted) {
-    showAnime4kDialog(context, ref);
+  await notifier.setAnime4kEnabled(on);
+  if (on && settings.anime4kShaderDirectory.trim().isEmpty && context.mounted) {
+    await showAnime4kDialog(context);
   }
 }
 
@@ -185,7 +181,6 @@ class _SettingsSectionView extends ConsumerWidget {
       );
       final activeCatalog = sectionRef.watch(activeProviderProvider);
       final installedProviders = sectionRef.watch(extensionManagerProvider);
-      final latestEpisodes = sectionRef.watch(latestEpisodesSettingsProvider);
       return SettingsGroup(
         title: SettingsSection.general.title(context),
         children: [
@@ -250,20 +245,30 @@ class _SettingsSectionView extends ConsumerWidget {
               .map((source) {
                 final id = source.packageName;
                 final active = id == activeCatalog?.packageName;
-                final enabled = active || latestEpisodes.contains(id);
                 Future<void> toggle(bool value) => ref
                     .read(latestEpisodesSettingsProvider.notifier)
                     .setEnabled(id, value);
-                return SettingsTile(
-                  key: ValueKey('settings-latest-episodes-$id'),
-                  icon: Icons.new_releases_outlined,
-                  title: 'أحدث الحلقات (${source.name})',
-                  subtitle: active ? 'المصدر النشط' : null,
-                  trailing: Switch(
-                    value: enabled,
-                    onChanged: active ? null : toggle,
-                  ),
-                  onTap: active ? null : () => toggle(!enabled),
+                return Consumer(
+                  builder: (context, rowRef, _) {
+                    final enabled =
+                        active ||
+                        rowRef.watch(
+                          latestEpisodesSettingsProvider.select(
+                            (enabledIds) => enabledIds.contains(id),
+                          ),
+                        );
+                    return SettingsTile(
+                      key: ValueKey('settings-latest-episodes-$id'),
+                      icon: Icons.new_releases_outlined,
+                      title: 'أحدث الحلقات (${source.name})',
+                      subtitle: active ? 'المصدر النشط' : null,
+                      trailing: Switch(
+                        value: enabled,
+                        onChanged: active ? null : toggle,
+                      ),
+                      onTap: active ? null : () => toggle(!enabled),
+                    );
+                  },
                 );
               }),
           SettingsTile(
@@ -598,14 +603,13 @@ class _SettingsSectionView extends ConsumerWidget {
                 .read(playerSettingsProvider.notifier)
                 .setPrefetchNextEpisode(!playerSettings.prefetchNextEpisode),
           ),
-          // Native media_kit/libmpv platforms can run Anime4K through
-          // mpv's GPU shader stage. The adaptive backend is rejected at playback.
           if (Platform.isWindows ||
               Platform.isMacOS ||
               Platform.isLinux ||
               Platform.isAndroid ||
               Platform.isIOS)
             SettingsTile(
+              key: const ValueKey('anime4k-settings'),
               icon: Icons.auto_awesome_rounded,
               title: 'Anime4K',
               subtitle: appText(
@@ -619,7 +623,7 @@ class _SettingsSectionView extends ConsumerWidget {
                 value: playerSettings.anime4kEnabled,
                 onChanged: (on) => _setAnime4k(routeContext, ref, on),
               ),
-              onTap: () => showAnime4kDialog(routeContext, ref),
+              onTap: () => showAnime4kDialog(routeContext),
               below: !playerSettings.anime4kEnabled
                   ? null
                   : SettingsChoices<Anime4kMode>(
@@ -892,6 +896,13 @@ class _SettingsSectionView extends ConsumerWidget {
               Uri.parse('https://t.me/AnimeWitcherUpdates'),
               mode: LaunchMode.externalApplication,
             ),
+          ),
+          SettingsTile(
+            key: const ValueKey('component-licenses-settings'),
+            icon: Icons.description_outlined,
+            title: l10n.componentLicenses,
+            subtitle: 'Anime4K',
+            onTap: () => showComponentLicenses(routeContext),
           ),
           SettingsTile(
             icon: Icons.info_outline_rounded,

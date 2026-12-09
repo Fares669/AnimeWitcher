@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -17,7 +20,10 @@ import 'package:animewitcher/features/player/presentation/widgets/skip_segment_o
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/l10n/generated/app_localizations_ar.dart';
+import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
@@ -34,6 +40,7 @@ class _Settings extends PlayerSettingsNotifier {
     double? subtitleSize,
     String? preferredPlayer,
     bool? showPlaybackSpeed,
+    bool? showAnime4kButton,
     int? seekDuration,
   }) {
     state = AsyncData(
@@ -41,9 +48,25 @@ class _Settings extends PlayerSettingsNotifier {
         subtitleSize: subtitleSize,
         preferredPlayer: preferredPlayer,
         showPlaybackSpeed: showPlaybackSpeed,
+        showAnime4kButton: showAnime4kButton,
         seekDuration: seekDuration,
       ),
     );
+  }
+
+  @override
+  Future<void> setAnime4kEnabled(bool value) async {
+    state = AsyncData(state.requireValue.copyWith(anime4kEnabled: value));
+  }
+
+  @override
+  Future<void> setAdaptiveLines(AdaptiveLines value) async {
+    state = AsyncData(state.requireValue.copyWith(adaptiveLines: value));
+  }
+
+  @override
+  Future<void> setAnime4kMode(Anime4kMode mode) async {
+    state = AsyncData(state.requireValue.copyWith(anime4kMode: mode));
   }
 
   @override
@@ -103,9 +126,24 @@ class _Controller extends PlayerController {
     uiPhase: const PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
   );
 
+  void publishSegments(List<SkipSegment> segments) {
+    state = state.copyWith(skipSegments: segments);
+  }
+
   void publishSource(StreamResult source) {
     state = state.copyWith(currentStream: source, streams: [source]);
   }
+
+  void publishNextEpisode(bool visible, int number) {
+    state = state.copyWith(
+      showNextEpisodeOverlay: visible,
+      nextEpisodeTitle: 'Upcoming chapter $number',
+      nextEpisodeNumber: number,
+      nextEpisodeRuntime: 1400 + number,
+    );
+  }
+
+  void publishTitle(String title) => state = state.copyWith(playerTitle: title);
 
   void publishSubtitleInventory(List<SubtitleFile> subtitles) {
     state = state.copyWith(externalSubtitles: subtitles);
@@ -223,10 +261,109 @@ class _FixtureMediaKit extends mk.PlatformPlayer {
   }
 }
 
+class _ReadCountMediaKit extends _FixtureMediaKit {
+  int? _reads;
+
+  int get reads => _reads ?? 0;
+  set reads(int value) => _reads = value;
+
+  @override
+  mk.PlayerState get state {
+    _reads = reads + 1;
+    return super.state;
+  }
+
+  @override
+  set state(mk.PlayerState value) => super.state = value;
+
+  // Native metadata callbacks consume the stored pair, not the event scalar.
+  void reportDimensions(int width, int height, {required bool widthEvent}) {
+    super.state = super.state.copyWith(width: width, height: height);
+    if (widthEvent) {
+      widthController.add(width);
+    } else {
+      heightController.add(height);
+    }
+  }
+}
+
+class _CountChromeTranslations extends AppLocalizationsAr {
+  int fullscreenReads = 0;
+
+  @override
+  String get fullscreen {
+    fullscreenReads++;
+    return super.fullscreen;
+  }
+}
+
+class _ChromeTranslationsDelegate extends LocalizationsDelegate<AppLocalizations> {
+  const _ChromeTranslationsDelegate(this.translations);
+  final AppLocalizations translations;
+
+  @override
+  bool isSupported(Locale locale) => locale.languageCode == 'ar';
+
+  @override
+  Future<AppLocalizations> load(Locale locale) async => translations;
+
+  @override
+  bool shouldReload(covariant _ChromeTranslationsDelegate old) =>
+      !identical(old.translations, translations);
+}
+
+class _CountedSegments extends ListBase<SkipSegment> {
+  _CountedSegments(this.rows);
+  final List<SkipSegment> rows;
+  int reads = 0;
+
+  @override
+  int get length => rows.length;
+
+  @override
+  set length(int _) => throw UnsupportedError('Segment snapshot');
+
+  @override
+  SkipSegment operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, SkipSegment value) =>
+      throw UnsupportedError('Segment snapshot');
+}
+
+class _ReadCountVideoProperty<T> extends vv.VideoControllerProperty<T> {
+  _ReadCountVideoProperty(super.value);
+  int reads = 0;
+
+  @override
+  T get value {
+    reads++;
+    return super.value;
+  }
+}
+
 // This verifies the vendored controller's Dart listeners/handoff, not an
 // Android ExoPlayer or Apple AVPlayer device.
 class _FixtureVideoView extends vv.VideoController {
   _FixtureVideoView() : super.create();
+
+  @override
+  final _ReadCountVideoProperty<vv.VideoControllerMediaInfo?> mediaInfo =
+      _ReadCountVideoProperty<vv.VideoControllerMediaInfo?>(null);
+
+  @override
+  final _ReadCountVideoProperty<Size> videoSize =
+      _ReadCountVideoProperty<Size>(Size.zero);
+
+  void setDimensions(Size size, int rotation) {
+    // ignore: invalid_use_of_protected_member
+    videoSize.value = size;
+    // ignore: invalid_use_of_protected_member
+    orientation.value = rotation;
+  }
 
   void tick(int ms, {int? durationMs}) {
     if (durationMs != null) {
@@ -244,6 +381,17 @@ class _FixtureVideoView extends vv.VideoController {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _OrientationRecorder extends PlayerPlatformService {
+  _OrientationRecorder() : super(nativePip: false);
+
+  final sizes = <(int?, int?)>[];
+
+  @override
+  void updateOrientation(int? width, int? height) {
+    sizes.add((width, height));
+  }
 }
 
 void _mockVolume(WidgetTester tester) {
@@ -264,18 +412,43 @@ Future<void> _mount(
   vv.VideoController? videoView,
   GlobalKey? paintBoundaryKey,
   VoidCallback? onBack,
+  ValueChanged<bool>? onVisibilityChanged,
+  FocusNode? rootFocus,
   bool tv = false,
+  PlayerPlatformService? platformService,
+  LocalizationsDelegate<AppLocalizations>? translations,
+  ValueNotifier<Color>? previewAccent,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
     child: AnimeWitcherPlayerControls(
       player: player,
       videoViewController: videoView,
-      platformService: PlayerPlatformService(nativePip: false),
+      platformService: platformService ?? PlayerPlatformService(nativePip: false),
       title: 'Offline fixture',
       onBackPointer: onBack ?? () {},
+      onVisibilityChanged: onVisibilityChanged,
+      onRequestRootFocus: rootFocus?.requestFocus,
     ),
   );
+  final surface = paintBoundaryKey == null
+      ? controls
+      : RepaintBoundary(key: paintBoundaryKey, child: controls);
+  final themedSurface = previewAccent == null
+      ? surface
+      : ValueListenableBuilder<Color>(
+          valueListenable: previewAccent,
+          child: surface,
+          builder: (context, accent, child) {
+            final theme = Theme.of(context);
+            return Theme(
+              data: theme.copyWith(
+                colorScheme: theme.colorScheme.copyWith(primary: accent),
+              ),
+              child: child!,
+            );
+          },
+        );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -288,12 +461,15 @@ Future<void> _mount(
       ],
       child: MaterialApp(
         theme: ThemeData(splashFactory: InkRipple.splashFactory),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: [
+          ?translations,
+          ...AppLocalizations.localizationsDelegates,
+        ],
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: paintBoundaryKey == null
-              ? controls
-              : RepaintBoundary(key: paintBoundaryKey, child: controls),
+          body: rootFocus == null
+              ? themedSurface
+              : Focus(focusNode: rootFocus, child: themedSurface),
         ),
       ),
     ),
@@ -345,6 +521,707 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  testWidgets('TV scrub repeat commits its last target at the same deadline', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..tick(21030, durationMs: 120000);
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller();
+    final focus = FocusNode(debugLabel: 'fixture TV scrubber');
+    var seekStarts = 0;
+    var seekEnds = 0;
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerControllerProvider.overrideWith(() => controller),
+            playerSettingsProvider.overrideWith(_Settings.new),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: PlayerProgressBar(
+                player: player,
+                isTv: true,
+                focusNode: focus,
+                onSeekStart: () => seekStarts++,
+                onSeekEnd: () => seekEnds++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      final allocations = <Duration>[];
+      await runZoned(
+        () async {
+          for (var i = 0; i < 8; i++) {
+            await tester.sendKeyEvent(
+              i.isEven
+                  ? LogicalKeyboardKey.arrowRight
+                  : LogicalKeyboardKey.arrowLeft,
+            );
+            await tester.pump();
+            if (i < 7) await tester.pump(const Duration(milliseconds: 40));
+          }
+          expect(find.text('0:21 / 2:00'), findsOneWidget);
+          expect((seekStarts, seekEnds), (1, 0));
+          await tester.pump(const Duration(milliseconds: 499));
+          expect(controller.seeks, isEmpty);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(controller.seeks, [const Duration(milliseconds: 21030)]);
+          expect((seekStarts, seekEnds), (1, 1));
+          expect(focus.hasPrimaryFocus, isTrue);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            if (delay == const Duration(milliseconds: 500) ||
+                delay == const Duration(milliseconds: 280)) {
+              allocations.add(delay);
+            }
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+      debugPrintSynchronously(
+        'PLAYBACK0885_DPAD_TIMERS ${allocations.length} allocations=$allocations',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(controller.seeks, hasLength(1));
+      expect((seekStarts, seekEnds), (2, 1));
+      expect(allocations, [
+        const Duration(milliseconds: 500),
+        const Duration(milliseconds: 280),
+      ]);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      focus.dispose();
+      await player.dispose();
+    }
+  });
+
+
+  testWidgets(
+    'landscape picture panel changes adaptive lines while Anime4K is off',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = mk.Player(platformPlayer: _FixtureMediaKit());
+      try {
+        await _mount(tester, player, _Controller());
+        await tester.tapAt(const Offset(160, 154));
+        await tester.pumpAndSettle();
+        final controls = find.byType(AnimeWitcherPlayerControls);
+        final prefs = ProviderScope.containerOf(tester.element(controls));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('playerSettingsButton')),
+        );
+        await tester.pumpAndSettle();
+        final panel = find.byType(PlayerSettingsPanel);
+        Finder chip(AdaptiveLines level) =>
+            find.descendant(of: panel, matching: find.byKey(ValueKey(level)));
+        final strong = chip(AdaptiveLines.strong);
+        await tester.ensureVisible(strong);
+        await tester.tap(strong);
+        await tester.pumpAndSettle();
+        final actual = prefs.read(playerSettingsProvider).requireValue;
+        expect(actual.anime4kEnabled, isFalse);
+        expect(actual.adaptiveLines, AdaptiveLines.strong);
+        expect(tester.widget<Semantics>(strong).properties.selected, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'Anime4K keeps its in-player modes visible and re-enables from Off',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(844, 390));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = mk.Player(platformPlayer: _FixtureMediaKit());
+      try {
+        await _mount(tester, player, _Controller());
+        await tester.tapAt(const Offset(160, 154));
+        await tester.pumpAndSettle();
+        final controls = find.byType(AnimeWitcherPlayerControls);
+        final prefs = ProviderScope.containerOf(tester.element(controls));
+        final settings = prefs.read(playerSettingsProvider.notifier);
+        await settings.setAnime4kMode(Anime4kMode.aa);
+        await settings.setAnime4kEnabled(true);
+        await tester.pumpAndSettle();
+        final settingsButton = find.byKey(
+          const ValueKey<String>('playerSettingsButton'),
+        );
+        await tester.tap(settingsButton);
+        await tester.pumpAndSettle();
+
+        Finder chip(Anime4kMode mode) => find.byKey(ValueKey(mode));
+        bool? selected(Anime4kMode mode) =>
+            tester.widget<Semantics>(chip(mode)).properties.selected;
+        final off = chip(Anime4kMode.off);
+        expect(selected(Anime4kMode.aa), isTrue);
+        await tester.ensureVisible(off);
+        await tester.tap(off);
+        await tester.pumpAndSettle();
+        final disabled = prefs.read(playerSettingsProvider).requireValue;
+        expect(disabled.anime4kEnabled, isFalse);
+        expect(disabled.anime4kMode, Anime4kMode.aa);
+        expect(selected(Anime4kMode.off), isTrue);
+        expect(selected(Anime4kMode.aa), isFalse);
+
+        await tester.tapAt(const Offset(40, 154));
+        await tester.pumpAndSettle();
+        expect(find.byType(PlayerSettingsPanel), findsNothing);
+        await tester.tap(settingsButton);
+        await tester.pumpAndSettle();
+        expect(selected(Anime4kMode.off), isTrue);
+
+        final edits = <(bool, Anime4kMode)>[];
+        final observer = prefs.listen(playerSettingsProvider, (_, next) {
+          final value = next.requireValue;
+          edits.add((value.anime4kEnabled, value.anime4kMode));
+        });
+        await tester.ensureVisible(chip(Anime4kMode.b));
+        await tester.tap(chip(Anime4kMode.b));
+        await tester.pumpAndSettle();
+        expect(edits, [(false, Anime4kMode.b), (true, Anime4kMode.b)]);
+        observer.close();
+        expect(selected(Anime4kMode.b), isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    },
+  );
+
+  testWidgets('TV restores the Anime4K remote shortcut without moving the transport controls', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..tick(3723000, durationMs: 7322000);
+    final player = mk.Player(platformPlayer: source);
+    final visibility = <bool>[];
+    final shortcut = find.byKey(const ValueKey<String>('playerAnime4kButton'));
+    final top = find.byType(PlayerTopBar);
+    final bottom = find.byType(PlayerBottomBar);
+    final sheet = find.text('ANIME4K');
+    try {
+      await _mount(
+        tester,
+        player,
+        _Controller(),
+        tv: true,
+        onVisibilityChanged: visibility.add,
+      );
+      final settings = ProviderScope.containerOf(tester.element(top))
+          .read(playerSettingsProvider.notifier) as _Settings;
+      List<Rect> bounds() => [
+        for (final widget in tester.widget<PlayerBottomBar>(bottom).leading)
+          tester.getRect(find.descendant(of: bottom, matching: find.byWidget(widget))),
+      ];
+      final oldBounds = bounds();
+      expect(oldBounds, isNotEmpty);
+      expect(find.descendant(of: top, matching: shortcut), findsNothing);
+      expect(find.descendant(of: bottom, matching: shortcut), findsOneWidget);
+      settings.change(showAnime4kButton: false);
+      await tester.pumpAndSettle();
+      expect(shortcut, findsNothing);
+      expect(bounds(), oldBounds);
+      settings.change(showAnime4kButton: true);
+      await tester.pumpAndSettle();
+      expect(find.text('1:02:03 / 2:02:02'), findsOneWidget);
+      final icon = find.descendant(of: shortcut, matching: find.byType(Icon));
+      final shortcutFocus = Focus.of(tester.element(icon.last));
+      shortcutFocus.requestFocus();
+      await tester.pump();
+      expect(shortcutFocus.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(sheet, findsOneWidget);
+      expect(find.text('تُترك الصورة كما هي من المصدر.'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      expect(visibility.last, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(shortcutFocus.hasPrimaryFocus, isTrue);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('hour-long labels preserve elapsed, remaining, and changed runtime', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()
+      ..tick(3723000, durationMs: 7322000);
+    final player = mk.Player(platformPlayer: source);
+    try {
+      await _mount(tester, player, _Controller(), tv: true);
+      expect(find.text('1:02:03 / 2:02:02'), findsOneWidget);
+      await tester.tap(find.text('1:02:03 / 2:02:02'));
+      await tester.pump();
+      expect(find.text('-59:59 / 2:02:02'), findsOneWidget);
+      source.tick(3728000);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('-59:54 / 2:02:02'), findsOneWidget);
+      source.tick(3728000, durationMs: 7324000);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('-59:56 / 2:02:04'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+
+  testWidgets('timeline seconds replace text but not its tap and hover controls', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..tick(3000, durationMs: 120000);
+    final player = mk.Player(platformPlayer: source);
+    try {
+      await _mount(tester, player, _Controller(), tv: true);
+      GestureDetector tapFor(int second) {
+        final label = find.text('0:${second.toString().padLeft(2, '0')} / 2:00');
+        GestureDetector? tap;
+        tester.element(label).visitAncestorElements((element) {
+          final widget = element.widget;
+          if (widget is GestureDetector && widget.onTap != null) {
+            tap = widget;
+            return false;
+          }
+          return true;
+        });
+        return tap!;
+      }
+
+      var previous = tapFor(3);
+      var replacements = 0;
+      for (var i = 4; i <= 23; i++) {
+        source.tick(i * 1000);
+        await tester.idle();
+        await tester.pump();
+        final next = tapFor(i);
+        if (!identical(previous, next)) replacements++;
+        previous = next;
+      }
+      debugPrintSynchronously('PLAYBACK0897_TIME_TAP_REPLACEMENTS $replacements');
+      await tester.tap(find.text('0:23 / 2:00'));
+      await tester.pump();
+      expect(find.text('-1:37 / 2:00'), findsOneWidget);
+      expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('steady header does not rebuild during playback setting updates', (
+    tester,
+  ) async {
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    final controller = _Controller();
+    var backs = 0;
+    try {
+      await _mount(tester, player, controller, onBack: () => backs++);
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      final top = find.byType(PlayerTopBar);
+      final settings = ProviderScope.containerOf(tester.element(controls))
+          .read(playerSettingsProvider.notifier) as _Settings;
+      var before = tester.widget<PlayerTopBar>(top);
+      final focus = before.backFocusNode!;
+      var replacements = 0;
+      for (var i = 0; i < 20; i++) {
+        settings.change(seekDuration: 14 + i);
+        await tester.pump();
+        final current = tester.widget<PlayerTopBar>(top);
+        expect(current.backFocusNode, same(focus));
+        if (!identical(before, current)) replacements++;
+        before = current;
+      }
+      debugPrintSynchronously('PLAYBACK0921_HEADER_REPLACEMENTS $replacements');
+      expect(find.text('Offline fixture'), findsOneWidget);
+      final tooltip = MaterialLocalizations.of(tester.element(top)).backButtonTooltip;
+      await tester.tap(find.byTooltip(tooltip).hitTestable());
+      await tester.pump();
+      expect(backs, 1);
+      controller.publishTitle('A changed playback heading');
+      await tester.pump();
+      expect(tester.widget<PlayerTopBar>(top), isNot(same(before)));
+      expect(find.text('A changed playback heading'), findsOneWidget);
+      expect(tester.widget<PlayerTopBar>(top).backFocusNode, same(focus));
+      expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('MediaKit dimensions share one state snapshot per event', (
+    tester,
+  ) async {
+    final source = _ReadCountMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final orientation = _OrientationRecorder();
+    try {
+      await _mount(tester, player, _Controller(), platformService: orientation);
+      orientation.sizes.clear();
+      source.reads = 0;
+      for (var index = 0; index < 20; index++) {
+        source.reportDimensions(
+          1600 + index,
+          900 + index,
+          widthEvent: index.isEven,
+        );
+        await tester.idle();
+        await tester.pump();
+      }
+      final reads = source.reads;
+      debugPrintSynchronously('PLAYBACK0912_MEDIAKIT_SIZE_READS $reads');
+      expect(orientation.sizes, [
+        for (var index = 0; index < 20; index++) (1600 + index, 900 + index),
+      ]);
+      source.reportDimensions(720, 1280, widthEvent: true);
+      await tester.idle();
+      await tester.pump();
+      expect(orientation.sizes.last, (720, 1280));
+      expect(reads, 20);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('compact chrome does not construct hidden TV action buttons', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller();
+    final strings = _CountChromeTranslations();
+    try {
+      await _mount(
+        tester,
+        player,
+        controller,
+        translations: _ChromeTranslationsDelegate(strings),
+      );
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      expect(AppLocalizations.of(tester.element(controls)), same(strings));
+      expect(find.byTooltip(strings.fullscreen), findsOneWidget);
+      strings.fullscreenReads = 0;
+      for (var i = 0; i < 20; i++) {
+        controller.publishTitle('Action row preview $i');
+        await tester.pump();
+      }
+      final reads = strings.fullscreenReads;
+      debugPrintSynchronously('PLAYBACK0913_FULLSCREEN_LABEL_CALLS $reads');
+      expect(find.text('Action row preview 19'), findsOneWidget);
+      expect(find.byTooltip(strings.fullscreen), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('playerSettingsButton')), findsOneWidget);
+      expect(reads, 20);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('native metadata hands the read dimensions to orientation', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final video = _FixtureVideoView()
+      ..setDimensions(const Size(1920, 1080), 1)
+      ..tick(6000, durationMs: 120000);
+    final orientation = _OrientationRecorder();
+    try {
+      await _mount(
+        tester,
+        player,
+        _Controller(initialVideoView: true),
+        videoView: video,
+        platformService: orientation,
+      );
+      video.videoSize.reads = 0;
+      orientation.sizes.clear();
+      for (var i = 1; i <= 20; i++) {
+        video.tick(6000, durationMs: 120000 + i);
+        await tester.idle();
+        await tester.pump();
+      }
+      final reads = video.videoSize.reads;
+      debugPrintSynchronously('PLAYBACK0898_NATIVE_SIZE_READS $reads');
+      expect(orientation.sizes, List.filled(20, (1080, 1920)));
+      video.setDimensions(const Size(1600, 900), 0);
+      await tester.idle();
+      await tester.pump();
+      expect(orientation.sizes.last, (1600, 900));
+      expect(reads, 20);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      video.dispose();
+      await player.dispose();
+    }
+  });
+
+  testWidgets('suppressed touch buffering surface does not rebuild', (
+    tester,
+  ) async {
+    final controller = _Controller();
+    final container = ProviderContainer(overrides: [
+      playerControllerProvider.overrideWith(() => controller),
+    ]);
+    final keepAlive = container.listen(playerControllerProvider, (_, _) {});
+    Future<void> mount(bool shown, bool touch) => tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: PlayerBufferingIndicator(isVisible: shown, isTouch: touch),
+          ),
+        ),
+      ),
+    );
+    const buffering = PlaybackUiPhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
+    const idle = PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle);
+    final spinner = find.byType(CircularProgressIndicator);
+    final oldBuildHook = debugOnRebuildDirtyWidget;
+    try {
+      await mount(true, true);
+      await tester.pumpAndSettle();
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        oldBuildHook?.call(element, built);
+        if (element.widget is Consumer &&
+            element.findAncestorWidgetOfExactType<PlayerBufferingIndicator>() != null) {
+          rebuilds++;
+        }
+      };
+      for (var i = 0; i < 13; i++) {
+        controller.phase(i.isEven ? buffering : idle);
+        await tester.idle();
+        await tester.pump();
+        expect(spinner, findsNothing);
+      }
+      debugOnRebuildDirtyWidget = oldBuildHook;
+      debugPrintSynchronously('PLAYBACK0899_SUPPRESSED_BUFFER_REBUILDS $rebuilds');
+      await mount(false, true);
+      expect(spinner, findsOneWidget);
+      await mount(true, false);
+      expect(spinner, findsOneWidget);
+      controller.phase(idle);
+      await tester.pump();
+      expect(spinner, findsNothing);
+      expect(rebuilds, 0);
+    } finally {
+      debugOnRebuildDirtyWidget = oldBuildHook;
+      await tester.pumpWidget(const SizedBox.shrink());
+      keepAlive.close();
+      container.dispose();
+    }
+  });
+
+
+  testWidgets('hidden next episode metadata does not rebuild player chrome', (
+    tester,
+  ) async {
+    final native = _FixtureMediaKit()..setPlaying(false);
+    final player = mk.Player(platformPlayer: native);
+    final controller = _Controller();
+    final oldBuildHook = debugOnRebuildDirtyWidget;
+    try {
+      await _mount(tester, player, controller);
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        oldBuildHook?.call(element, built);
+        if (element.widget is AnimeWitcherPlayerControls) rebuilds++;
+      };
+      for (var i = 1; i <= 20; i++) {
+        controller.publishNextEpisode(false, i);
+        await tester.pump();
+      }
+      debugPrintSynchronously('PLAYBACK0902_HIDDEN_NEXT_CHROME_REBUILDS $rebuilds');
+      final beforeReveal = rebuilds;
+      expect(find.text('Upcoming chapter 20'), findsNothing);
+      controller.publishNextEpisode(true, 20);
+      await tester.pumpAndSettle();
+      expect(find.text('Upcoming chapter 20'), findsOneWidget);
+      controller.publishNextEpisode(true, 21);
+      await tester.pumpAndSettle();
+      expect(find.text('Upcoming chapter 21'), findsOneWidget);
+      controller.publishNextEpisode(false, 21);
+      await tester.pump();
+      expect(find.text('Upcoming chapter 21'), findsNothing);
+      expect(beforeReveal, 0);
+    } finally {
+      debugOnRebuildDirtyWidget = oldBuildHook;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('unchanged playing samples do not rebuild player chrome', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..setPlaying(true);
+    final player = mk.Player(platformPlayer: source);
+    final previous = debugOnRebuildDirtyWidget;
+    try {
+      await _mount(tester, player, _Controller());
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        previous?.call(element, built);
+        if (element.widget is AnimeWitcherPlayerControls) rebuilds++;
+      };
+      for (var i = 0; i < 15; i++) {
+        source.setPlaying(true);
+        await tester.idle();
+        await tester.pump();
+      }
+      debugPrint('PLAYBACK0883_CHROME_REBUILDS $rebuilds');
+      expect(rebuilds, 0);
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      expect(rebuilds, 1);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('skip prompts update without rebuilding player chrome', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller(
+      segments: [
+        SkipSegment(startTime: 2, endTime: 4, type: SkipType.intro),
+        SkipSegment(startTime: 5, endTime: 6, type: SkipType.recap),
+      ],
+    );
+    try {
+      await _mount(tester, player, controller);
+      final previousHook = debugOnRebuildDirtyWidget;
+      var chromeBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previousHook?.call(element, builtOnce);
+        if (element.widget is AnimeWitcherPlayerControls) chromeBuilds++;
+      };
+      try {
+        for (final (ms, type) in [
+          (2000, SkipType.intro),
+          (4000, null),
+          (5000, SkipType.recap),
+          (6000, null),
+        ]) {
+          source.tick(ms);
+          await tester.idle();
+          await tester.pumpAndSettle();
+          final button = find.byType(SkipPill);
+          if (type == null) {
+            expect(button, findsNothing);
+          } else {
+            expect(
+              tester.widget<SkipPill>(button).key,
+              ValueKey('skip_${type.name}'),
+            );
+          }
+        }
+        debugPrint('PLAYBACK0840_CHROME_BUILDS $chromeBuilds');
+        expect(chromeBuilds, 0);
+      } finally {
+        debugOnRebuildDirtyWidget = previousHook;
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('only the transport that shows buffering rebuilds for it', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller();
+    const desktopKey = Key('desktop-transport');
+    const touchKey = Key('touch-transport');
+    Finder inside(Key key, Type type) =>
+        find.descendant(of: find.byKey(key), matching: find.byType(type));
+    final desktopButton = inside(desktopKey, CustomButton);
+    final touchSpinner = inside(touchKey, CircularProgressIndicator);
+
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [playerControllerProvider.overrideWith(() => controller)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Row(
+                children: [
+                  PlayerPlayPauseButton(
+                    key: desktopKey,
+                    player: player,
+                    showBufferingSpinner: false,
+                  ),
+                  PlayerPlayPauseButton(key: touchKey, player: player),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      Widget previous = tester.widget(desktopButton);
+      var desktopRebuilds = 0;
+      for (var index = 0; index < 20; index++) {
+        final buffering = index.isEven;
+        controller.phase(
+          PlaybackUiPhase(
+            kind: buffering
+                ? PlaybackUiPhaseKind.bufferingRuntime
+                : PlaybackUiPhaseKind.idle,
+          ),
+        );
+        await tester.pump();
+        expect(touchSpinner, buffering ? findsOneWidget : findsNothing);
+        expect(inside(desktopKey, CircularProgressIndicator), findsNothing);
+        final current = tester.widget(desktopButton);
+        if (!identical(current, previous)) desktopRebuilds++;
+        previous = current;
+      }
+      debugPrint('METRIC playback_desktop_buffer_rebuilds=$desktopRebuilds');
+      expect(desktopRebuilds, 0);
+
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      expect(tester.widget(desktopButton), isNot(same(previous)));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('settled hidden MediaKit clock does not schedule seek UI', (
     tester,
   ) async {
@@ -422,6 +1299,428 @@ void main() {
       await player.dispose();
     }
   });
+
+  testWidgets('manual OSD dismissal does not publish an idle timeout', (
+    tester,
+  ) async {
+    final native = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: native);
+    ProviderSubscription<PlayerGestureState>? watch;
+    try {
+      await _mount(tester, player, _Controller());
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AnimeWitcherPlayerControls)),
+      );
+      final gestures = container.read(playerGestureHandlerProvider.notifier);
+      bool shown() => container.read(playerGestureHandlerProvider).showOSD;
+      var hiddenEchoes = 0;
+      var transitions = 0;
+      watch = container.listen(playerGestureHandlerProvider, (previous, next) {
+        if (previous?.showOSD == false && !next.showOSD) hiddenEchoes++;
+        if (previous?.showOSD != next.showOSD) transitions++;
+      });
+
+      for (var i = 0; i < 24; i++) {
+        if (i.isEven) {
+          gestures.syncDeviceVolume(.45);
+        } else {
+          gestures.showToast('Playback notice', Icons.info_outline);
+        }
+        await tester.pump();
+        expect(shown(), isTrue);
+        if (i.isOdd) expect(find.text('Playback notice'), findsOneWidget);
+        await tester.tapAt(i.isEven ? _showPoint : _hidePoint);
+        await tester.pump();
+        expect(shown(), isFalse);
+        expect(find.text('Playback notice'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 2200));
+        await tester.pumpAndSettle();
+        expect(shown(), isFalse);
+      }
+      debugPrintSynchronously(
+        'PLAYBACK_RESUME05_OSD_HIDDEN_ECHOES $hiddenEchoes transitions=$transitions',
+      );
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME05_BASELINE');
+      expect(hiddenEchoes, stock ? 24 : 0);
+      expect(transitions, 48);
+      watch.close();
+      watch = null;
+
+      // A new volume rail still lasts one second, and a new toast lasts two.
+      gestures.syncDeviceVolume(.65);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 950));
+      expect(shown(), isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(shown(), isFalse);
+      gestures.showToast('New playback notice', Icons.info_outline);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1950));
+      expect(find.text('New playback notice'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('New playback notice'), findsNothing);
+    } finally {
+      watch?.close();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('desktop hover extends chrome inactivity and restores root focus', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit()..setPlaying(true);
+    final player = mk.Player(platformPlayer: source);
+    final visibility = <bool>[];
+    final root = FocusNode(debugLabel: 'Player keyboard root');
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    try {
+      await _mount(
+        tester,
+        player,
+        _Controller(),
+        onVisibilityChanged: visibility.add,
+        rootFocus: root,
+      );
+      await pointer.addPointer(location: _showPoint);
+      await tester.pump();
+      for (var i = 1; i <= 180; i++) {
+        await pointer.moveTo(_showPoint + Offset(i.isEven ? 1 : 0, 0));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(visibility.last, isTrue);
+      await tester.pump(const Duration(milliseconds: 2989));
+      expect(visibility.last, isTrue);
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pump();
+      expect(visibility, [true, false]);
+      expect(root.hasPrimaryFocus, isTrue);
+
+      await pointer.moveTo(_showPoint + const Offset(2, 0));
+      await tester.pump();
+      expect(visibility.last, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      final before = visibility.length;
+      await tester.pump(const Duration(seconds: 4));
+      expect(visibility, hasLength(before));
+      debugPrint('PLAYBACK0865_MOUSE_TIMEOUT_FOCUS_CLEANUP');
+    } finally {
+      await pointer.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+      root.dispose();
+      await player.dispose();
+    }
+  });
+
+  testWidgets('moving within a seek tooltip second keeps its text', (
+    tester,
+  ) async {
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    try {
+      await _mount(tester, player, _Controller());
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      final track = tester.getRect(_seekTrack);
+      final start = Offset(track.left + track.width * .30, track.center.dy);
+      await pointer.addPointer(location: start);
+      await pointer.moveTo(start + const Offset(.1, 0));
+      await tester.pump();
+      final label = find.descendant(of: _seekBar, matching: find.text('0:05'));
+      expect(label, findsOneWidget);
+      var previous = tester.widget<Text>(label);
+      var replacements = 0;
+      double? firstX;
+      for (var i = 1; i <= 20; i++) {
+        await pointer.moveTo(start + Offset(i * .15, 0));
+        await tester.pump();
+        final update = tester.widget<Text>(label);
+        firstX ??= tester.getCenter(label).dx;
+        if (!identical(previous, update)) replacements++;
+        previous = update;
+      }
+      debugPrintSynchronously('PLAYBACK0929_TOOLTIP_LABEL_REPLACEMENTS $replacements');
+      expect(tester.getCenter(label).dx, greaterThan(firstX!));
+      await pointer.moveTo(
+        Offset(track.left + track.width * .75, track.center.dy),
+      );
+      await tester.pump();
+      expect(label, findsNothing);
+      expect(find.descendant(of: _seekBar, matching: find.text('0:13')), findsOneWidget);
+      await pointer.removePointer();
+      await tester.pump();
+      expect(find.descendant(of: _seekBar, matching: find.text('0:13')), findsNothing);
+      expect(replacements, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('same-x mouse hover does not rebuild the scrubber', (
+    tester,
+  ) async {
+    final player = mk.Player(platformPlayer: _FixtureMediaKit());
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    final previous = debugOnRebuildDirtyWidget;
+    try {
+      await _mount(tester, player, _Controller());
+      await tester.tapAt(_showPoint);
+      await tester.pumpAndSettle();
+      final center = tester.getRect(_seekTrack).center;
+      await pointer.addPointer(location: center);
+      await pointer.moveTo(center + const Offset(0, -6));
+      await tester.pump();
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, built) {
+        previous?.call(element, built);
+        if (element.widget.runtimeType.toString() == '_SeekBar') rebuilds++;
+      };
+      for (var i = 0; i < 10; i++) {
+        await pointer.moveTo(center + Offset(0, i - 4.0));
+        await tester.pump();
+      }
+      debugPrint('PLAYBACK0868_VERTICAL_HOVER_REBUILDS $rebuilds');
+      expect(rebuilds, 0);
+      await pointer.moveTo(center + const Offset(3, 0));
+      await tester.pump();
+      expect(rebuilds, 1);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+      await pointer.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  testWidgets('video view clock does not reread duration on position ticks', (
+    tester,
+  ) async {
+    final mediaKit = mk.Player(platformPlayer: _FixtureMediaKit());
+    final videoView = _FixtureVideoView()..tick(3000, durationMs: 120000);
+    try {
+      await _mount(
+        tester,
+        mediaKit,
+        _Controller(initialVideoView: true),
+        videoView: videoView,
+      );
+      await tester.tapAt(_showPoint);
+      await tester.pumpAndSettle();
+      expect(find.text('0:03 / 2:00'), findsOneWidget);
+      videoView.mediaInfo.reads = 0;
+      for (var i = 1; i <= 30; i++) {
+        videoView.tick(3000 + i * 40);
+        await tester.idle();
+        await tester.pump();
+      }
+      expect(find.text('0:04 / 2:00'), findsOneWidget);
+      debugPrint('PLAYBACK0861_DURATION_READS ${videoView.mediaInfo.reads}');
+      expect(videoView.mediaInfo.reads, 0);
+      videoView.tick(4300, durationMs: 121000);
+      await tester.idle();
+      await tester.pump();
+      expect(find.text('0:04 / 2:01'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      videoView.dispose();
+      await mediaKit.dispose();
+    }
+  });
+
+  testWidgets('scrubber hover reuses unchanged segment geometry', (tester) async {
+    final source = _FixtureMediaKit()..tick(3000, durationMs: 120000);
+    final player = mk.Player(platformPlayer: source);
+    final segments = _CountedSegments([
+      SkipSegment(startTime: 9, endTime: 17, type: SkipType.intro),
+      SkipSegment(startTime: 29, endTime: 37, type: SkipType.recap),
+      SkipSegment(startTime: 98, endTime: 119, type: SkipType.outro),
+    ]);
+    final controller = _Controller(segments: segments);
+    final pointer = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    try {
+      await _mount(tester, player, controller);
+      await tester.tapAt(_showPoint);
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(_seekTrack);
+      await pointer.addPointer(location: rect.center);
+      await tester.pump();
+      segments.reads = 0;
+      for (var i = 1; i <= 10; i++) {
+        await pointer.moveTo(Offset(rect.left + rect.width * i / 12, rect.center.dy));
+        await tester.pump();
+      }
+      debugPrint('PLAYBACK0862_HOVER_SEGMENT_READS ${segments.reads}');
+      expect(segments.reads, 0);
+      final replacement = _CountedSegments([
+        SkipSegment(startTime: 19, endTime: 27, type: SkipType.intro),
+      ]);
+      controller.publishSegments(replacement);
+      await tester.pump();
+      expect(replacement.reads, greaterThan(0));
+      expect(tester.getRect(_seekTrack), rect);
+    } finally {
+      await pointer.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
+  for (final segmented in [false, true]) {
+    testWidgets('seek hover reuses static layers segmented=$segmented', (
+      tester,
+    ) async {
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME09_BASELINE');
+      final source = _FixtureMediaKit()
+        ..tick(3000, durationMs: 120000, bufferMs: 42000);
+      final player = mk.Player(platformPlayer: source);
+      final controller = _Controller(
+        segments: segmented
+            ? [
+                SkipSegment(startTime: 15, endTime: 27, type: SkipType.intro),
+                SkipSegment(
+                  startTime: 31.5,
+                  endTime: 35.8,
+                  type: SkipType.recap,
+                ),
+                SkipSegment(startTime: 100, endTime: 120, type: SkipType.outro),
+              ]
+            : const [],
+      );
+      final pointer = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      final key = GlobalKey();
+      final accent = ValueNotifier(Colors.indigo);
+      final hashes = <String>[];
+      List<Widget> trackLayers() => tester
+          .widget<Stack>(
+            find.descendant(of: _seekBar, matching: find.byType(Stack)),
+          )
+          .children
+          .where((layer) => layer is Positioned && layer.width != null)
+          .toList();
+      int replacements(List<Widget> previous, List<Widget> next) {
+        expect(next.length, previous.length);
+        return [
+          for (var i = 0; i < next.length; i++)
+            if (!identical(previous[i], next[i])) next[i],
+        ].length;
+      }
+
+      Future<void> capture() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        final image = boundary.toImageSync();
+        try {
+          final data = (await tester.runAsync(
+            () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+          ))!;
+          hashes.add(
+            sha256
+                .convert(
+                  data.buffer.asUint8List(
+                    data.offsetInBytes,
+                    data.lengthInBytes,
+                  ),
+                )
+                .toString(),
+          );
+        } finally {
+          image.dispose();
+        }
+      }
+
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          paintBoundaryKey: key,
+          previewAccent: accent,
+        );
+        final controls = find.byType(AnimeWitcherPlayerControls);
+        tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+        await tester.pumpAndSettle();
+        final track = tester.getRect(_seekTrack);
+        Offset at(double ratio) =>
+            Offset(track.left + track.width * ratio, track.center.dy);
+        await pointer.addPointer(location: at(.39));
+        await pointer.moveTo(at(.40));
+        await tester.pumpAndSettle();
+        expect(find.text('0:48'), findsOneWidget);
+        await capture();
+
+        final expectedLayers = segmented ? 18 : 3;
+        var previous = trackLayers();
+        expect(previous.length, expectedLayers);
+        var replaced = 0;
+        for (var i = 1; i <= 24; i++) {
+          await pointer.moveTo(at(.40 + i * .004));
+          await tester.pump();
+          final next = trackLayers();
+          replaced += replacements(previous, next);
+          previous = next;
+        }
+        expect(find.text('0:59'), findsOneWidget);
+        expect(replaced, stock ? expectedLayers * 24 : 0);
+        await capture();
+        expect(hashes[1], isNot(hashes[0]));
+
+        // Reused clips must still paint a changing played/buffered extent.
+        source.tick(28000, bufferMs: 83000);
+        await tester.pumpAndSettle();
+        expect(find.text('0:28 / 2:00'), findsOneWidget);
+        await capture();
+        expect(hashes[2], isNot(hashes[1]));
+
+        // Crossing into another segment updates its animated height. A single
+        // interval stays reused until the pointer actually leaves the track.
+        await pointer.moveTo(at(.18));
+        await tester.pumpAndSettle();
+        expect(find.text('0:21'), findsOneWidget);
+        final crossed = replacements(previous, trackLayers());
+        expect(crossed, segmented || stock ? expectedLayers : 0);
+        previous = trackLayers();
+        await capture();
+
+        accent.value = Colors.orange;
+        await tester.pumpAndSettle();
+        expect(replacements(previous, trackLayers()), expectedLayers);
+        final fill = find.descendant(
+          of: _seekBar,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is ColoredBox && widget.color == Colors.orange,
+          ),
+        );
+        expect(fill, findsWidgets);
+        previous = trackLayers();
+        await capture();
+
+        await pointer.removePointer();
+        await tester.pumpAndSettle();
+        expect(find.text('0:21'), findsNothing);
+        final exited = replacements(previous, trackLayers());
+        expect(exited, expectedLayers);
+        await tester.tapAt(at(.35));
+        await tester.pumpAndSettle();
+        expect(controller.seeks.single.inMilliseconds, closeTo(42000, 3));
+        expect(tester.getRect(_seekTrack), track);
+        expect(tester.takeException(), isNull);
+        await capture();
+        debugPrint(
+          'PLAYBACK_RESUME09 segmented=$segmented replaced=$replaced '
+          'crossed=$crossed exited=$exited rgba=${hashes.join(',')}',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        accent.dispose();
+        await player.dispose();
+      }
+    });
+  }
 
   testWidgets('hidden VideoView clock catches up and switches to MediaKit', (
     tester,
@@ -856,6 +2155,74 @@ void main() {
     }
   });
 
+  testWidgets('paused metadata reuses its exact trailing show deadline', (
+    tester,
+  ) async {
+    final source = _FixtureMediaKit();
+    final player = mk.Player(platformPlayer: source);
+    final controller = _Controller(
+      multimediaItem: MultimediaItem(
+        title: 'Paused synopsis fixture',
+        url: 'local:pause',
+        posterUrl: '',
+      ),
+    );
+    final scrim = find.byType(PlayerMetadataScrim);
+    final title = find.descendant(
+      of: scrim,
+      matching: find.text('Paused synopsis fixture'),
+    );
+    try {
+      await _mount(tester, player, controller);
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      expect(title, findsNothing);
+      final state = tester.state<PlayerMetadataScrimState>(scrim);
+      final allocations = <Duration>[];
+      await runZoned(
+        () async {
+          for (var i = 0; i < 20; i++) {
+            await tester.pump(const Duration(milliseconds: 10));
+            state.resetSchedule();
+          }
+          await tester.pump(const Duration(milliseconds: 7999));
+          expect(title, findsNothing);
+          await tester.pump(const Duration(milliseconds: 1));
+          await tester.pumpAndSettle();
+          expect(title, findsOneWidget);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            if (delay == const Duration(seconds: 8) ||
+                delay == const Duration(milliseconds: 200)) {
+              allocations.add(delay);
+            }
+            return parent.createTimer(zone, delay, callback);
+          },
+        ),
+      );
+      // The initial real pause happened outside the recording zone, so
+      // count only the repeated resets. Candidate rearm may belong to the
+      // original timer's zone, not the zone issuing resetSchedule.
+      final fullDelay = allocations.where((d) => d.inSeconds == 8).length;
+      debugPrintSynchronously('PLAYBACK0914_SCRIM_FULL_TIMERS $fullDelay');
+      source.setPlaying(true);
+      await tester.idle();
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      source.setPlaying(false);
+      await tester.idle();
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 9));
+      expect(fullDelay, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    }
+  });
+
   testWidgets('paused player metadata reuses rendered content', (tester) async {
     final source = _FixtureMediaKit();
     final player = mk.Player(platformPlayer: source);
@@ -943,6 +2310,12 @@ void main() {
       final settings = ProviderScope.containerOf(
         tester.element(controls),
       ).read(playerSettingsProvider.notifier) as _Settings;
+      final animationFinder = find.descendant(
+        of: scrim,
+        matching: find.byType(AnimatedBuilder),
+      ).first;
+      final wrappers = Set<Listenable>.identity()
+        ..add(tester.widget<AnimatedBuilder>(animationFinder).listenable);
       final replacements = [0, 0, 0];
       for (var i = 1; i <= 8; i++) {
         final before = [for (final probe in probes) tester.widget(probe)];
@@ -951,6 +2324,7 @@ void main() {
         await controller.setPlaybackSpeed(1 + i / 10);
         await tester.pump(const Duration(milliseconds: 16));
         expect(identical(oldScrim, tester.widget(scrim)), isFalse);
+        wrappers.add(tester.widget<AnimatedBuilder>(animationFinder).listenable);
         for (var j = 0; j < probes.length; j++) {
           if (!identical(before[j], tester.widget(probes[j]))) {
             replacements[j]++;
@@ -960,6 +2334,8 @@ void main() {
       }
       hashes.add(await shot());
       expect(hashes.last, hashes.first);
+      debugPrint('PLAYBACK0879_SCRIM_ANIMATION_WRAPPERS ${wrappers.length}');
+      expect(wrappers, hasLength(1));
       expect(replacements, [0, 0, 0]);
 
       // The item owns a mutable tag list: even an in-place edit must refresh.
@@ -1017,6 +2393,7 @@ void main() {
   testWidgets('position and buffer invalidate only their played track parts', (
     tester,
   ) async {
+    const stock = bool.fromEnvironment('PLAYBACK_RESUME09_BASELINE');
     final source = _FixtureMediaKit()
       ..tick(3000, durationMs: 120000, bufferMs: 42000);
     final player = mk.Player(platformPlayer: source);
@@ -1041,8 +2418,10 @@ void main() {
       final theme = Theme.of(tester.element(_seekBar)).colorScheme;
 
       Future<({int played, int buffered, int thumb, int frames})> measure(
-        void Function(int) tick,
-      ) async {
+        void Function(int) tick, {
+        List<int>? bufferedCounts,
+        List<String>? frameHashes,
+      }) async {
         final played = <RenderClipRRect>[];
         final buffered = <RenderClipRRect>[];
         final clips = find.descendant(
@@ -1085,12 +2464,33 @@ void main() {
           tick(i);
           await tester.idle();
           playedDirty += played.where((part) => part.debugNeedsPaint).length;
-          bufferedDirty += buffered
-              .where((part) => part.debugNeedsPaint)
-              .length;
+          final dirtyBufferClips =
+              buffered.where((part) => part.debugNeedsPaint).length;
+          bufferedDirty += dirtyBufferClips;
+          bufferedCounts?.add(dirtyBufferClips);
           if (playheadOffset.debugNeedsPaint) thumbDirty++;
           if (tester.binding.hasScheduledFrame) frames++;
           await tester.pump();
+          if (frameHashes != null) {
+            final shot = boundary.toImageSync();
+            try {
+              final bytes = (await tester.runAsync(
+                () => shot.toByteData(format: ui.ImageByteFormat.rawRgba),
+              ))!;
+              frameHashes.add(
+                sha256
+                    .convert(
+                      bytes.buffer.asUint8List(
+                        bytes.offsetInBytes,
+                        bytes.lengthInBytes,
+                      ),
+                    )
+                    .toString(),
+              );
+            } finally {
+              shot.dispose();
+            }
+          }
         }
         return (
           played: playedDirty,
@@ -1151,9 +2551,15 @@ void main() {
       expect(controller.seeks, isEmpty);
 
       // Buffer progress keeps invalidating only its own track during a scrub.
+      final heldBufferCounts = <int>[];
+      final heldBufferHashes = <String>[];
       final scrubBufferWork = await measure(
         (i) => source.tick(46080, bufferMs: 70000 + i * 50),
+        bufferedCounts: heldBufferCounts,
+        frameHashes: heldBufferHashes,
       );
+      expect(heldBufferHashes, hasLength(18));
+      expect(heldBufferHashes.first, isNot(heldBufferHashes.last));
       expect(tester.widget<Text>(labels).data, heldLabel);
       await drag.up();
       await tester.pumpAndSettle();
@@ -1170,14 +2576,183 @@ void main() {
       expect(positionWork, (played: 22, buffered: 0, thumb: 18, frames: 18));
       expect(bufferWork, (played: 0, buffered: 18, thumb: 0, frames: 18));
       expect(scrubWork, (played: 0, buffered: 0, thumb: 0, frames: 0));
-      // After rebuilding for a held scrub, a clip may conservatively
-      // initialize on its first sample before stable widths are suppressed.
-      expect(scrubBufferWork, (played: 0, buffered: 23, thumb: 0, frames: 18));
+      // Stock recreates the clip widgets but retains their RenderObjects.
+      // Their cold clippers conservatively invalidate all six parts on the
+      // first sample. Reuse preserves known widths, so only the moving clip
+      // is dirty for every sample; every changing buffer frame still paints.
+      expect(heldBufferCounts, [stock ? 6 : 1, ...List.filled(17, 1)]);
+      expect(
+        scrubBufferWork,
+        (played: 0, buffered: stock ? 23 : 18, thumb: 0, frames: 18),
+      );
+      debugPrint(
+        'PLAYBACK_RESUME09_HELD buffered=${heldBufferCounts.join(',')} '
+        'rgba=${heldBufferHashes.join(',')}',
+      );
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
     }
   });
+
+  for (final videoView in [false, true]) {
+    final backend = videoView ? 'VideoView' : 'MediaKit';
+    testWidgets('empty buffer fills stay idle and recover on $backend', (
+      tester,
+    ) async {
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME08_BASELINE');
+      final source = _FixtureMediaKit()..tick(1000, durationMs: 0, bufferMs: 0);
+      final player = mk.Player(platformPlayer: source);
+      final native = videoView ? (_FixtureVideoView()..tick(1000)) : null;
+      final controller = _Controller(initialVideoView: videoView);
+      final key = GlobalKey();
+      final hashes = <String>[];
+
+      final bufferClip = find.descendant(
+        of: _seekBar,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is ClipRRect &&
+              widget.clipper.runtimeType.toString() == '_TimelineClipper' &&
+              (widget.child! as ColoredBox).color ==
+                  Colors.white.withValues(alpha: .25),
+        ),
+      );
+      double bufferFraction() {
+        final size = tester.getSize(bufferClip);
+        final clipper = tester.widget<ClipRRect>(bufferClip).clipper!;
+        return clipper.getClip(size).width / size.width;
+      }
+
+      ValueNotifier<Duration>? signal() {
+        // The public fields on this private geometry expose the real clock
+        // notifier without adding a production-only test seam.
+        final dynamic bar = tester.widget(_seekBar);
+        final signals =
+            bar.signals
+                as ({
+                  ValueListenable<Duration> position,
+                  ValueListenable<Duration>? buffer,
+                });
+        return signals.buffer as ValueNotifier<Duration>?;
+      }
+
+      bool listening(ValueNotifier<Duration>? notifier) {
+        // ignore: invalid_use_of_protected_member
+        return notifier?.hasListeners ?? false;
+      }
+
+      Future<void> capture() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        final image = boundary.toImageSync();
+        try {
+          final bytes = (await tester.runAsync(
+            () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+          ))!;
+          hashes.add(
+            sha256
+                .convert(
+                  bytes.buffer.asUint8List(
+                    bytes.offsetInBytes,
+                    bytes.lengthInBytes,
+                  ),
+                )
+                .toString(),
+          );
+        } finally {
+          image.dispose();
+        }
+      }
+
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          videoView: native,
+          paintBoundaryKey: key,
+        );
+        await tester.tapAt(_showPoint);
+        await tester.pumpAndSettle();
+        expect(find.text('0:01 / 0:00'), findsOneWidget);
+        final idleSignal = signal();
+        expect(idleSignal == null, videoView && !stock);
+        expect(listening(idleSignal), stock);
+        expect(bufferFraction(), 0);
+        await capture();
+
+        final eventsBefore = source.bufferEvents.deliveries;
+        for (var i = 1; i <= 24; i++) {
+          source.tick(1000, bufferMs: i * 175);
+          await tester.idle();
+          expect(tester.binding.hasScheduledFrame, isFalse);
+          await tester.pump();
+        }
+        expect(
+          source.bufferEvents.deliveries - eventsBefore,
+          videoView ? 0 : 24,
+        );
+        expect(
+          idleSignal?.value,
+          videoView
+              ? (stock ? Duration.zero : null)
+              : const Duration(milliseconds: 4200),
+        );
+        await capture();
+        expect(hashes[1], hashes[0]);
+
+        // Opening a VOD timeline without a new backend buffer event must
+        // recover the most recent snapshot and start repainting normally.
+        if (native != null) {
+          native.tick(1000, durationMs: 12000);
+        } else {
+          source.tick(1000, durationMs: 12000);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('0:01 / 0:12'), findsOneWidget);
+        expect(identical(signal(), idleSignal), isTrue);
+        expect(listening(signal()), !videoView || stock);
+        expect(bufferFraction(), closeTo(videoView ? 0 : .35, 1e-9));
+        await capture();
+        final smallControlBefore = source.bufferEvents.deliveries;
+        source.tick(1000, bufferMs: 6000);
+        await tester.idle();
+        await tester.pump();
+        expect(
+          source.bufferEvents.deliveries - smallControlBefore,
+          videoView ? 0 : 1,
+        );
+        expect(bufferFraction(), closeTo(videoView ? 0 : .5, 1e-9));
+        await capture();
+        expect(hashes[3] == hashes[2], videoView);
+
+        // A later engine duration reset detaches the useless listeners,
+        // without discarding the last MediaKit progress or the seek surface.
+        if (native != null) {
+          native.tick(1000, durationMs: 0);
+        } else {
+          source.tick(1000, durationMs: 0);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('0:01 / 0:00'), findsOneWidget);
+        expect(listening(signal()), stock);
+        expect(bufferFraction(), 0);
+        await capture();
+        expect(hashes[4], hashes[0]);
+        expect(controller.seeks, isEmpty);
+        expect(tester.takeException(), isNull);
+        debugPrint(
+          'PLAYBACK_RESUME08 $backend notifier=${idleSignal != null} '
+          'idleListening=$stock rgba=${hashes.join(',')}',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
 
   for (final useVideoView in [false, true]) {
     final backend = useVideoView ? 'VideoView' : 'MediaKit';
@@ -1322,6 +2897,60 @@ void main() {
         expect(find.text('0:46 / 2:01'), findsOneWidget);
         expect(skipFocus.hasFocus, isFalse);
         hashes.add(await shot());
+
+        // The native engine can keep reporting wall-clock samples after the seek
+        // track has reached its current duration. Within the same text second, no
+        // playhead, fill, or readout pixels change until the clock re-enters range.
+        const lowerBound = 0;
+        const upperBound = 121000;
+        final thumb = tester.renderObject<RenderBox>(
+          find.descendant(
+            of: _seekBar,
+            matching: find.byWidgetPredicate(
+              (widget) => widget.runtimeType.toString() == '_PlayheadOffset',
+            ),
+          ),
+        );
+        final endpointFrames = <(int, int)>[];
+        for (final (endpoint, delta, label, retreat) in [
+          (lowerBound, -24, '0:00 / 2:01', 600),
+          (upperBound, 24, '2:01 / 2:01', upperBound - 420),
+        ]) {
+          tick(endpoint);
+          await tester.idle();
+          await tester.pumpAndSettle();
+          expect(find.text(label), findsOneWidget);
+          final unchangedFrame = await shot();
+          var thumbDirty = 0;
+          var scheduled = 0;
+          for (var i = 1; i <= 18; i++) {
+            expect(thumb.debugNeedsPaint, isFalse);
+            expect(tester.binding.hasScheduledFrame, isFalse);
+            tick(endpoint + i * delta);
+            await tester.idle();
+            if (thumb.debugNeedsPaint) thumbDirty++;
+            if (tester.binding.hasScheduledFrame) scheduled++;
+            await tester.pump();
+          }
+          expect(find.text(label), findsOneWidget);
+          expect(await shot(), unchangedFrame);
+          endpointFrames.add((thumbDirty, scheduled));
+
+          tick(retreat);
+          await tester.idle();
+          expect(thumb.debugNeedsPaint, isTrue);
+          await tester.pumpAndSettle();
+          expect(await shot(), isNot(unchangedFrame));
+        }
+        const stock = bool.fromEnvironment('PLAYBACK_RESUME02_BASELINE');
+        debugPrintSynchronously(
+          'PLAYBACK_RESUME02 $backend endpointFrames=$endpointFrames',
+        );
+        expect(endpointFrames, List.filled(2, stock ? (18, 18) : (0, 0)));
+        // Restore the normal seek fixture state before its tap/back assertions.
+        tick(46017, bufferMs: 72781);
+        await tester.idle();
+        await tester.pumpAndSettle();
 
         final track = tester.getRect(_seekTrack);
         await tester.tapAt(

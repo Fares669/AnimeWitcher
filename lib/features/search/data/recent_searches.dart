@@ -31,18 +31,25 @@ List<String> withRecentSearch(
   List<String> existing,
   String query, {
   int max = recentSearchesMax,
-}) {
-  final trimmed = query.trim();
+}) => _prependTrimmedRecent(existing, query.trim(), max);
+
+List<String> _prependTrimmedRecent(
+  List<String> existing,
+  String trimmed,
+  int max,
+) {
   if (trimmed.isEmpty) return existing;
   if (max <= 0) return const <String>[];
 
   final folded = trimmed.toLowerCase();
-  final kept = <String>[
-    trimmed,
-    for (final entry in existing)
-      if (entry.trim().toLowerCase() != folded) entry,
-  ];
-  return kept.length <= max ? kept : kept.sublist(0, max);
+  final kept = <String>[trimmed];
+  if (max == 1) return kept;
+  for (final entry in existing) {
+    if (entry.trim().toLowerCase() == folded) continue;
+    kept.add(entry);
+    if (kept.length == max) break;
+  }
+  return kept;
 }
 
 /// The list with [query] taken out, matched the same way it was added.
@@ -97,7 +104,14 @@ class RecentSearches extends _$RecentSearches {
   }
 
   /// Records a search that was actually run.
-  void record(String query) => _write(withRecentSearch(state, query));
+  void record(String query) {
+    final current = state;
+    final trimmed = query.trim();
+    // Published history is trimmed and case-insensitively unique. The
+    // newest exact title cannot have an equivalent elsewhere in this state.
+    if (current.isNotEmpty && current.first == trimmed) return;
+    _write(_prependTrimmedRecent(current, trimmed, recentSearchesMax));
+  }
 
   /// Forgets one entry — the x beside it.
   void remove(String query) => _write(withoutRecentSearch(state, query));

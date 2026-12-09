@@ -19,6 +19,38 @@ void main() {
     expect(await File(p.join(title.path, 'arrived.txt')).readAsString(), 'keep');
   });
 
+  test('live protection still runs after checking existing owned ancestors', () async {
+    final root = await Directory.systemTemp.createTemp('aw-cleanup-guard-');
+    addTearDown(() => root.delete(recursive: true));
+    final title = Directory(p.join(root.path, 'Title'));
+    await title.create();
+    final checked = <String>[];
+
+    await deleteSeriesFolderIfNoVideosRemain(
+      File(p.join(title.path, 'missing season', 'episode.mp4')),
+      appDownloadRoots: [root.path],
+      isProtected: (path) {
+        checked.add(path);
+        return true;
+      },
+    );
+    expect(checked, [title.path]);
+    expect(await title.exists(), isTrue);
+
+    // Simulate a current writer arriving after the read-only worker checks.
+    final arrived = File(p.join(title.path, 'live.part'));
+    await deleteSeriesFolderIfNoVideosRemain(
+      File(p.join(title.path, 'episode.mp4')),
+      appDownloadRoots: [root.path],
+      isProtected: (path) {
+        expect(path, title.path);
+        arrived.writeAsStringSync('current bytes');
+        return false;
+      },
+    );
+    expect(await arrived.readAsString(), 'current bytes');
+  });
+
   test('series cleanup does not remove unknown empty child directories', () async {
     final sandbox = await Directory.systemTemp.createTemp('aw-cleanup-user-folder-');
     addTearDown(() => sandbox.delete(recursive: true));

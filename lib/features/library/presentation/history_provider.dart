@@ -6,10 +6,10 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/anime3rb_account_service.dart';
 import 'package:animewitcher/core/extensions/providers/anime3rb_provider.dart';
 
-import '../../../../core/storage/history_repository.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/storage/history_repository.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
 
-export '../../../../core/storage/history_repository.dart' show HistoryItem;
+export '../../../core/storage/history_repository.dart' show HistoryItem;
 
 part 'history_provider.g.dart';
 

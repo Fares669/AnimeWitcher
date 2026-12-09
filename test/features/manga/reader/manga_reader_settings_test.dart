@@ -174,6 +174,23 @@ void main() {
     );
   });
 
+  test('spread boundaries are sorted and deduplicated', () {
+    expect(
+      mangaReaderPageSpreads(
+        pageCount: 9,
+        singleFirst: false,
+        sectionStarts: [7, -1, 4, 4, 0, 9, 15],
+      ),
+      const <List<int>>[
+        <int>[0, 1],
+        <int>[2, 3],
+        <int>[4, 5],
+        <int>[6],
+        <int>[7, 8],
+      ],
+    );
+  });
+
   test('Mangayomi double-page page labels show the active spread', () {
     expect(
       mangaReaderPageLabel(

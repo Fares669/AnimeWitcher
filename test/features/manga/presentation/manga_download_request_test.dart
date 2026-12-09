@@ -13,6 +13,7 @@ import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:animewitcher/features/manga/presentation/manga_details_state.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/download_v2/download_v2_test_support.dart';
@@ -34,35 +35,235 @@ void main() {
   tearDown(() {
     PathProviderPlatform.instance = originalPathProvider;
   });
+
+  test('Manga batch plans each chapter without scanning the full inventory', () async {
+    const count = 12;
+    final root = await Directory.systemTemp.createTemp(
+      'aw-manga-scoped-batch-',
+    );
+    PathProviderPlatform.instance = _FakePathProviderPlatform(root.path);
+    final worker = DownloadPersistenceWorker.forDirectory(root.path);
+    addTearDown(() async {
+      await worker.close();
+      await root.delete(recursive: true);
+    });
+    final manga = MultimediaItem(
+      title: 'New title',
+      url: '/manga',
+      posterUrl: '',
+      contentType: MultimediaContentType.manga,
+      provider: 'animewitcher.native',
+      syncData: const {'mangaId': 'm1'},
+    );
+    final store = _ObservedRecordStore();
+    final paths = <DownloadLogicalId, String>{};
+    final chapters = <MangaChapter>[];
+    Future<LogicalDownloadRecordV2> seed(
+      String chapterId, {
+      bool hidden = false,
+    }) async {
+      final chapter = MangaChapter(
+        id: chapterId,
+        mangaId: 'm1',
+        url: '/chapter/$chapterId',
+        name: 'Chapter $chapterId',
+      );
+      final id = logicalDownloadIdForMangaChapter(
+        mangaId: 'm1',
+        chapterId: chapterId,
+      );
+      final destination = Directory(
+        p.join(root.path, 'manga', 'Old title', chapterId),
+      );
+      await MangaChapterManifestV2(
+        version: 1,
+        mangaId: 'm1',
+        chapterId: chapterId,
+        pageCount: 1,
+        completedIndexes: {0},
+        isComplete: true,
+      ).writeTo(destination);
+      await File(p.join(destination.path, '0001.webp')).writeAsBytes([1, 2, 3]);
+      final record = LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: id,
+        mediaKind: DownloadMediaKind.mangaChapter,
+        mediaId: 'm1',
+        unitKey: chapterId,
+        variantKey: 'pages',
+        generation: 1,
+        taskId: taskIdForGeneration(id, 1),
+        intent: DownloadUserIntent.active,
+        destinationPath: destination.path,
+        sourceDescriptor: {'hidden': hidden},
+        completedAtMillis: 1,
+        updatedAtMillis: 1,
+      );
+      await store.put(record);
+      if (!hidden) {
+        paths[id] = (destination.path);
+        chapters.add(chapter);
+      }
+      return record;
+    }
+
+    for (var i = 0; i < count; i++) await seed('c$i');
+    final foreign = await seed('other-account', hidden: true);
+    final storage = MemoryStorageService(downloadPersistenceWorker: worker);
+    var loggedInToOtherAccount = false;
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: _MissingChapterGateway(),
+      sourceResolver: StaticSourceResolverV2(),
+      sourceAllowed: (row) => row['hidden'] != true || loggedInToOtherAccount,
+    );
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        downloadManagerV2Provider.overrideWithValue(manager),
+        mangaDetailsControllerProvider(manga.url)
+            .overrideWith(() => _ReadyMangaController(manga)),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await manager.dispose();
+    });
+    container.listen(mangaDetailsControllerProvider(manga.url), (_, _) {});
+    await manager.initialize();
+    final failures = await container
+        .read(mangaDetailsControllerProvider(manga.url).notifier)
+        .downloadChapters(chapters);
+    expect(failures, 0);
+    for (final entry in paths.entries) {
+      expect((await store.get(entry.key))?.destinationPath, entry.value);
+      expect(
+        (await storage.getDownloadMetadata(entry.key.value))?['filePath'],
+        entry.value,
+      );
+      expect(await File(p.join(entry.value, '0001.webp')).readAsBytes(), [
+        1,
+        2,
+        3,
+      ]);
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0204_STOCK');
+    expect(store.inventoryReads, stock ? count : 0);
+    expect(store.pointReads, stock ? 0 : count);
+    if (const bool.fromEnvironment('AW_CYCLE0204_INSTRUMENTED')) {
+      debugPrint(
+        'DETAILS0204 planning calls all=${store.inventoryReads}, get=${store.pointReads}',
+      );
+    }
+
+    Future<LogicalDownloadRecordV2?> lookup(DownloadLogicalId id) async {
+      if (stock)
+        return (await manager.records.first)
+            .where((record) => record.logicalId == id)
+            .firstOrNull;
+      // Allows the exact old package to compile the same test.
+      return await (manager as dynamic).accessibleRecord(id)
+          as LogicalDownloadRecordV2?;
+    }
+
+    expect(await lookup(foreign.logicalId), isNull);
+    loggedInToOtherAccount = true;
+    expect(
+      (await lookup(foreign.logicalId))?.destinationPath,
+      foreign.destinationPath,
+    );
+    expect(await lookup(const DownloadLogicalId('missing')), isNull);
+  });
+
   test('existing completed hashed chapter keeps its stored path in refreshed metadata', () async {
     final root = await Directory.systemTemp.createTemp('aw-manga-stored-path-');
     PathProviderPlatform.instance = _FakePathProviderPlatform(root.path);
     final worker = DownloadPersistenceWorker.forDirectory(root.path);
-    addTearDown(() async { await worker.close(); await root.delete(recursive: true); });
-    final manga = MultimediaItem(title: 'Renamed title', url: '/manga', posterUrl: '',
-      contentType: MultimediaContentType.manga, provider: 'animewitcher.native', syncData: const {'mangaId': 'm1'});
-    const chapter = MangaChapter(id: '357', mangaId: 'm1', url: '/chapter', name: 'Chapter 357', number: 357);
-    final id = logicalDownloadIdForMangaChapter(mangaId: 'm1', chapterId: '357');
-    final oldPath = p.join(root.path, 'manga', 'Old title', 'الفصل 357-124733e7da94');
-    await MangaChapterManifestV2(version: 1, mangaId: 'm1', chapterId: '357',
-      pageCount: 1, completedIndexes: {0}, isComplete: true).writeTo(Directory(oldPath));
+    addTearDown(() async {
+      await worker.close();
+      await root.delete(recursive: true);
+    });
+    final manga = MultimediaItem(
+      title: 'Renamed title',
+      url: '/manga',
+      posterUrl: '',
+      contentType: MultimediaContentType.manga,
+      provider: 'animewitcher.native',
+      syncData: const {'mangaId': 'm1'},
+    );
+    const chapter = MangaChapter(
+      id: '357',
+      mangaId: 'm1',
+      url: '/chapter',
+      name: 'Chapter 357',
+      number: 357,
+    );
+    final id = logicalDownloadIdForMangaChapter(
+      mangaId: 'm1',
+      chapterId: '357',
+    );
+    final oldPath = p.join(
+      root.path,
+      'manga',
+      'Old title',
+      'الفصل 357-124733e7da94',
+    );
+    await MangaChapterManifestV2(
+      version: 1,
+      mangaId: 'm1',
+      chapterId: '357',
+      pageCount: 1,
+      completedIndexes: {0},
+      isComplete: true,
+    ).writeTo(Directory(oldPath));
     await File(p.join(oldPath, '0001.webp')).writeAsBytes([1, 2, 3]);
     final store = InMemoryLogicalDownloadStoreV2();
-    await store.put(LogicalDownloadRecordV2(schemaVersion: kLogicalDownloadSchemaVersionV2,
-      logicalId: id, mediaKind: DownloadMediaKind.mangaChapter, mediaId: 'm1', unitKey: '357', variantKey: 'pages',
-      generation: 1, taskId: taskIdForGeneration(id, 1), intent: DownloadUserIntent.active,
-      destinationPath: oldPath, sourceDescriptor: const {}, completedAtMillis: 1, updatedAtMillis: 1));
+    await store.put(
+      LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: id,
+        mediaKind: DownloadMediaKind.mangaChapter,
+        mediaId: 'm1',
+        unitKey: '357',
+        variantKey: 'pages',
+        generation: 1,
+        taskId: taskIdForGeneration(id, 1),
+        intent: DownloadUserIntent.active,
+        destinationPath: oldPath,
+        sourceDescriptor: const {},
+        completedAtMillis: 1,
+        updatedAtMillis: 1,
+      ),
+    );
     final storage = MemoryStorageService(downloadPersistenceWorker: worker);
-    await storage.saveDownloadMetadata(id.value, manga, trackingUrl: chapter.url,
-      filePath: oldPath, logicalId: id.value);
-    final manager = DownloadManagerV2(store: store, gateway: _MissingChapterGateway(), sourceResolver: StaticSourceResolverV2());
-    final container = ProviderContainer(overrides: [
-      storageServiceProvider.overrideWithValue(storage), downloadManagerV2Provider.overrideWithValue(manager),
-      mangaDetailsControllerProvider(manga.url).overrideWith(() => _ReadyMangaController(manga)),
-    ]);
-    addTearDown(() async { container.dispose(); await manager.dispose(); });
+    await storage.saveDownloadMetadata(
+      id.value,
+      manga,
+      trackingUrl: chapter.url,
+      filePath: oldPath,
+      logicalId: id.value,
+    );
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: _MissingChapterGateway(),
+      sourceResolver: StaticSourceResolverV2(),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        downloadManagerV2Provider.overrideWithValue(manager),
+        mangaDetailsControllerProvider(manga.url)
+            .overrideWith(() => _ReadyMangaController(manga)),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await manager.dispose();
+    });
     container.listen(mangaDetailsControllerProvider(manga.url), (_, _) {});
-    await container.read(mangaDetailsControllerProvider(manga.url).notifier).downloadChapter(chapter);
+    await container
+        .read(mangaDetailsControllerProvider(manga.url).notifier)
+        .downloadChapter(chapter);
     expect((await store.get(id))!.destinationPath, oldPath);
     expect((await storage.getDownloadMetadata(id.value))!['filePath'], oldPath);
     expect(await File(p.join(oldPath, '0001.webp')).readAsBytes(), [1, 2, 3]);
@@ -325,6 +526,42 @@ final class _ReadyMangaController extends MangaDetailsController {
 
   @override
   MangaDetailsState build(String itemUrl) => MangaDetailsState(item: manga);
+}
+
+final class _ObservedRecordStore implements LogicalDownloadStoreV2 {
+  final delegate = InMemoryLogicalDownloadStoreV2();
+  int inventoryReads = 0;
+  int pointReads = 0;
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> all() {
+    if (StackTrace.current.toString().contains('DownloadManagerV2.records')) {
+      inventoryReads++;
+    }
+    return delegate.all();
+  }
+
+  @override
+  Future<LogicalDownloadRecordV2?> get(DownloadLogicalId id) {
+    if (StackTrace.current.toString().contains(
+      'DownloadManagerV2.accessibleRecord',
+    )) {
+      pointReads++;
+    }
+    return delegate.get(id);
+  }
+
+  @override
+  Future<void> put(LogicalDownloadRecordV2 record) => delegate.put(record);
+
+  @override
+  Future<void> remove(DownloadLogicalId id) => delegate.remove(id);
+
+  @override
+  Future<LogicalDownloadRecordV2?> mutate(
+    DownloadLogicalId id,
+    LogicalDownloadRecordV2? Function(LogicalDownloadRecordV2?) change,
+  ) => delegate.mutate(id, change);
 }
 
 final class _MissingChapterGateway implements BackgroundDownloaderGateway {

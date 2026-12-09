@@ -1,6 +1,31 @@
+import 'dart:collection';
+
 import 'package:animewitcher/features/skip/data/native_episode_opening.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _CountedBoundaries extends ListBase<double> {
+  _CountedBoundaries(this.source);
+
+  final List<double> source;
+  int reads = 0;
+
+  @override
+  int get length => source.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Chapter boundary snapshot');
+
+  @override
+  double operator [](int index) {
+    reads++;
+    return source[index];
+  }
+
+  @override
+  void operator []=(int index, double value) =>
+      throw UnsupportedError('Chapter boundary snapshot');
+}
 
 void main() {
   final op = SkipSegment(type: SkipType.intro, startTime: 31, endTime: 121);
@@ -22,6 +47,46 @@ void main() {
       ),
       same(fallback),
     );
+  });
+
+  test('duplicate start chapters search for a native end only once', () {
+    final fallback = [ed];
+    final boundaries = _CountedBoundaries([
+      0,
+      30.5,
+      30.7,
+      31,
+      31.1,
+      31.5,
+      31.7,
+      for (var i = 0; i < 17; i++) 45.0 + i * 10,
+    ]);
+    const intro = (start: 31, end: 121);
+    expect(
+      withNativeEpisodeOpening(
+        intro: intro,
+        fileDurationSec: 1440,
+        fallback: fallback,
+        chapterBoundaries: boundaries,
+      ),
+      same(fallback),
+    );
+    final reads = boundaries.reads;
+    print('PLAYBACK0923_NATIVE_CHAPTER_READS $reads');
+
+    final unsorted = _CountedBoundaries([121.8, double.nan, 0, 900, 31.1]);
+    final matched = withNativeEpisodeOpening(
+      intro: intro,
+      fileDurationSec: 1440,
+      fallback: fallback,
+      chapterBoundaries: unsorted,
+    );
+    expect(matched.first.type, SkipType.intro);
+    expect(matched.first.startTime, 31);
+    expect(matched.first.endTime, 121);
+    expect(matched.first.allowAutoSkip, isTrue);
+    expect(matched.last, same(ed));
+    expect(reads, boundaries.length);
   });
 
   test('unlabelled values are not guessed, even for plausible millisecond magnitudes', () {

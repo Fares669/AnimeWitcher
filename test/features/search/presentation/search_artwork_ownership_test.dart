@@ -57,7 +57,11 @@ class _Paths extends PathProviderPlatform {
 }
 
 class _ObservedImage extends OneFrameImageStreamCompleter {
-  _ObservedImage(super.image);
+  _ObservedImage(ui.Image image)
+    : frame = image.clone(),
+      super(SynchronousFuture<ImageInfo>(ImageInfo(image: image)));
+
+  final ui.Image frame;
   int attachmentCount = 0;
 
   @override
@@ -79,9 +83,8 @@ Future<_ObservedImage> _seed(String url, int width, Color colour) async {
   final picture = recorder.endRecording();
   final image = picture.toImageSync(2, 3);
   picture.dispose();
-  final stream = _ObservedImage(
-    SynchronousFuture<ImageInfo>(ImageInfo(image: image)),
-  );
+  final stream = _ObservedImage(image);
+  addTearDown(stream.frame.dispose);
   PaintingBinding.instance.imageCache.putIfAbsent(key, () => stream);
   return stream;
 }
@@ -95,6 +98,9 @@ class _DelayedArtwork implements ArtworkFallbackService {
 
   @override
   bool hasResolvedTitle(String title) => false;
+
+  @override
+  String? cachedTitleResolution(String title) => null;
 
   @override
   Future<String?> posterForTitle(String title) {
@@ -236,11 +242,33 @@ Finder _topText(String text) =>
 Finder get _topPoster =>
     find.descendant(of: _top, matching: find.byType(FallbackPosterImage));
 
-Finder get _topImage =>
-    find.descendant(of: _top, matching: find.byType(CachedNetworkImage));
+CachedNetworkImageProvider? _networkSource(ImageProvider<Object> provider) {
+  final source = provider is ResizeImage ? provider.imageProvider : provider;
+  return source is CachedNetworkImageProvider ? source : null;
+}
 
-String _topUrl(WidgetTester tester) =>
-    tester.widget<CachedNetworkImage>(_topImage).imageUrl;
+// Observe the actual Image and its decoded frame. Instant Search uses
+// OctoImage on the native disk path and CachedNetworkImage elsewhere.
+Finder get _topImage => find.descendant(
+  of: _topPoster,
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Image && _networkSource(widget.image) != null,
+  ),
+);
+
+String? _topUrl(WidgetTester tester) {
+  final images = tester.widgetList<Image>(_topImage);
+  return images.length == 1 ? _networkSource(images.single.image)?.url : null;
+}
+
+bool _topShows(WidgetTester tester, String url, _ObservedImage expected) {
+  if (_topUrl(tester) != url) return false;
+  final painted = tester.widgetList<RawImage>(
+    find.descendant(of: _topImage, matching: find.byType(RawImage)),
+  );
+  return painted.length == 1 &&
+      (painted.single.image?.isCloneOf(expected.frame) ?? false);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -271,7 +299,7 @@ void main() {
     // or decoder: we measure visible image stream attachment and wrong-picture
     // adoption, not wall time. The 40px secondary row has its own resize key.
     final stale = await _seed(_seriesArtwork, 180, const Color(0xffcc0000));
-    await _seed(_movieArtwork, 180, const Color(0xff00cc00));
+    final movie = await _seed(_movieArtwork, 180, const Color(0xff00cc00));
     await _seed(_movieArtwork, 100, const Color(0xff00cc00));
     final source = _Catalog();
     final artwork = _DelayedArtwork();
@@ -304,22 +332,20 @@ void main() {
     );
 
     expect(tester.element(top), same(topTileElement));
-    final topImage = find.descendant(
-      of: top,
-      matching: find.byType(CachedNetworkImage),
-    );
-    String current() => tester.widget<CachedNetworkImage>(topImage).imageUrl;
     artwork.pending[_movieName]!.complete(_movieArtwork);
     await pumpUntil(
       tester,
-      () => topImage.evaluate().isNotEmpty && current() == _movieArtwork,
-      'current movie artwork installed before old completion',
+      () => _topShows(tester, _movieArtwork, movie),
+      'current movie artwork decoded before old completion',
     );
     final before = stale.attachmentCount;
     artwork.pending[_seriesName]!.complete(_seriesArtwork);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 150));
-    final observedAfterLateReply = (current(), stale.attachmentCount - before);
+    final observedAfterLateReply = (
+      _topShows(tester, _movieArtwork, movie),
+      stale.attachmentCount - before,
+    );
 
     await tester.tap(find.byKey(const ValueKey('search-instant-open')));
     await tester.pump(const Duration(milliseconds: 400));
@@ -333,11 +359,10 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
-    // Verify navigation and release the actual route before the intentional
-    // stock red, so the control tests inherit no active widgets or lookups.
+    // Assert the observed frame after checking the actual navigation route.
     expect(
       observedAfterLateReply,
-      (_movieArtwork, 0),
+      (true, 0),
       reason: 'late series artwork must not attach while the movies tab is displayed',
     );
   });
@@ -366,7 +391,7 @@ void main() {
     artwork.pending[sharedName]!.complete(sharedUrl);
     await pumpUntil(
       tester,
-      () => _topImage.evaluate().isNotEmpty && _topUrl(tester) == sharedUrl,
+      () => _topShows(tester, sharedUrl, shared),
       'current shared image loaded before changing tabs',
     );
     await tester.pump(const Duration(milliseconds: 160));
@@ -383,7 +408,7 @@ void main() {
     expect(tester.state(_topPoster), same(owner));
     expect(artwork.lookups.length, lookups);
     expect(shared.attachmentCount, attachments);
-    expect(_topUrl(tester), sharedUrl);
+    expect(_topShows(tester, sharedUrl, shared), isTrue);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -17,6 +19,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_information_section.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_row.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -31,6 +34,7 @@ import 'package:animewitcher/features/manga/reader/manga_reader_cover_provider.d
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -69,6 +73,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
 
   List<MangaChapter>? _replacementChapters;
   int detailsCalls = 0;
+  String description = 'Manga description';
   int chaptersCalls = 0;
   bool detailsFinished = false;
   bool chaptersStartedBeforeDetailsFinished = false;
@@ -121,7 +126,7 @@ final class _MangaProvider extends AnimeWitcherProvider {
       title: 'Solo Leveling',
       url: url,
       posterUrl: '',
-      description: 'Manga description',
+      description: description,
       contentType: MultimediaContentType.manga,
       provider: packageName,
       catalogType: 'مانهوا',
@@ -172,6 +177,9 @@ final class _MangaDetailsEmptyCoverNotifier
     extends MangaReaderCustomCoversNotifier {
   @override
   Map<String, String> build() => const <String, String>{};
+
+  void publish(String url, String cover) =>
+      state = cover.isEmpty ? const {} : {url: cover};
 }
 
 final class _MangaDetailsReadingStorage extends StorageService {
@@ -179,10 +187,13 @@ final class _MangaDetailsReadingStorage extends StorageService {
   final Map<String, Object?> playerSettings = <String, Object?>{};
 
   int readingLookups = 0;
+  Set<String> watchedProgressKeys = const {};
+  int watchedProgressLookups = 0;
 
   @override
   String? getString(String key) {
     if (key.startsWith('manga_progress:')) readingLookups++;
+    if (watchedProgressKeys.contains(key)) watchedProgressLookups++;
     return values[key];
   }
 
@@ -406,7 +417,21 @@ Widget _app(
   _MangaDetailsReadingStorage? readingStorage,
   _MangaDetailsDownloadFeed? downloadFeed,
   ValueChanged<MangaChapter>? onOpenChapter,
-}) => ProviderScope(
+  Locale locale = const Locale('ar'),
+  double? textScale,
+  ValueNotifier<int>? rebuild,
+  _MangaDetailsEmptyCoverNotifier? covers,
+}) {
+  final item = MultimediaItem(
+    title: 'Solo Leveling',
+    url: 'https://animewitcher.com/manga/m1',
+    posterUrl: '',
+    contentType: MultimediaContentType.manga,
+    provider: provider.packageName,
+    syncData: const <String, String>{'mangaId': 'm1', 'awScore': '9.2'},
+  );
+  Widget screen() => MangaDetailsScreen(onOpenChapter: onOpenChapter, item: item);
+  return ProviderScope(
   overrides: [
     extensionManagerProvider.overrideWith(() => _Manager(provider)),
     if (account != null) ...[
@@ -423,7 +448,7 @@ Widget _app(
       _MangaDetailsReaderSettingsNotifier.new,
     ),
     mangaReaderCustomCoversProvider.overrideWith(
-      _MangaDetailsEmptyCoverNotifier.new,
+      () => covers ?? _MangaDetailsEmptyCoverNotifier(),
     ),
     if (readingStorage == null || progressRepository != null)
       mangaReadingRepositoryProvider.overrideWithValue(
@@ -432,22 +457,31 @@ Widget _app(
       ),
   ],
   child: MaterialApp(
-    locale: const Locale('ar'),
+    locale: locale,
+    builder: textScale == null
+        ? null
+        : (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: child!,
+          ),
     localizationsDelegates: AppLocalizations.localizationsDelegates,
-    supportedLocales: AppLocalizations.supportedLocales,
-    home: MangaDetailsScreen(
-      onOpenChapter: onOpenChapter,
-      item: MultimediaItem(
-        title: 'Solo Leveling',
-        url: 'https://animewitcher.com/manga/m1',
-        posterUrl: '',
-        contentType: MultimediaContentType.manga,
-        provider: provider.packageName,
-        syncData: const <String, String>{'mangaId': 'm1', 'awScore': '9.2'},
-      ),
-    ),
+    supportedLocales: [
+      ...AppLocalizations.supportedLocales,
+      // The app ships Arabic only; let this fixture exercise an Arabic
+      // region change without pretending an English delegate exists.
+      if (locale.countryCode != null) locale,
+    ],
+    home: rebuild == null
+        ? screen()
+        : ValueListenableBuilder<int>(
+            valueListenable: rebuild,
+            builder: (_, _, _) => screen(),
+          ),
   ),
 );
+}
 
 Future<void> _pumpUntil(
   WidgetTester tester,
@@ -722,20 +756,37 @@ void main() {
             .position
             .pixels;
 
-        counter.statuses = 0;
-        counter.aliasReads = 0;
-        for (var tick = 0; tick < ticks; tick++) {
-          feed.publishRows([
-            ...standingRows,
-            _TrackedChapterDownload(
-              counter: counter,
-              taskId: 'tick-$tick',
-              kind: DownloadMediaKind.videoEpisode,
-              status: TaskStatus.running,
-              url: 'episode://unrelated',
-            ),
-          ]);
-          await tester.pump(const Duration(milliseconds: 90));
+        var copiedReferences = 0;
+        final originalDebugPrint = debugPrint;
+        debugPrint = (message, {wrapWidth}) {
+          const prefix = 'DETAILS0244_PROJECTED=';
+          if (message != null && message.startsWith(prefix)) {
+            copiedReferences += int.parse(message.substring(prefix.length));
+          }
+        };
+        try {
+          counter.statuses = 0;
+          counter.aliasReads = 0;
+          for (var tick = 0; tick < ticks; tick++) {
+            feed.publishRows([
+              ...standingRows,
+              _TrackedChapterDownload(
+                counter: counter,
+                taskId: 'tick-$tick',
+                kind: DownloadMediaKind.videoEpisode,
+                status: TaskStatus.running,
+                url: 'episode://unrelated',
+              ),
+            ]);
+            await tester.pump(const Duration(milliseconds: 90));
+          }
+        } finally {
+          debugPrint = originalDebugPrint;
+        }
+        if (const bool.fromEnvironment('AW_CYCLE0244_INSTRUMENTED')) {
+          const stock = bool.fromEnvironment('AW_CYCLE0244_STOCK');
+          debugPrint('DETAILS0244 video ticks copied references=$copiedReferences');
+          expect(copiedReferences, stock ? ticks * 195 : 0);
         }
         // These transport ticks change only the unrelated video row. The
         // installed Manga aliases should not have to be read or parsed again.
@@ -1093,6 +1144,180 @@ void main() {
     expect(source.chaptersCalls, 2);
   });
 
+  testWidgets('Manga Details reuses civil date labels for mounted revisions', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    MangaChapter chapter(int index, DateTime? publishedAt) => MangaChapter(
+      id: 'day-$index',
+      mangaId: 'm1',
+      url: 'chapter://day-$index',
+      name: 'Dated chapter $index',
+      number: index.toDouble(),
+      publishedAt: publishedAt,
+    );
+    final chapters = [
+      chapter(1, DateTime.utc(2026, 12, 1, 2)),
+      chapter(2, DateTime(2026, 12, 1, 23, 59)),
+      chapter(3, DateTime.utc(-1, 2, 3)),
+      chapter(4, null),
+    ];
+    final source = _MangaProvider().._replacementChapters = chapters;
+    final storage = _MangaDetailsReadingStorage();
+    final downloads = _MangaDetailsDownloadFeed();
+    Widget route({Locale locale = const Locale('ar'), double? scale}) => _app(
+      source,
+      readingStorage: storage,
+      downloadFeed: downloads,
+      locale: locale,
+      textScale: scale,
+    );
+    await tester.pumpWidget(route());
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final readPill = find.byKey(const ValueKey('manga-read-pill'));
+    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(readPill), alignment: .15);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('2026-12-01'), findsNWidgets(2));
+    expect(find.text('00-1-02-03'), findsOneWidget);
+    expect(find.byType(MangaChapterRow), findsNWidgets(4));
+    final scope = ProviderScope.containerOf(tester.element(readPill));
+    final revision = scope.read(mangaReadingRevisionProvider.notifier);
+    var formats = 0;
+    final oldDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0251_FORMAT_DAY') formats++;
+    };
+    try {
+      for (var i = 0; i < 8; i++) {
+        revision.bump();
+        await tester.pump();
+        expect(find.text('2026-12-01'), findsNWidgets(2));
+      }
+    } finally {
+      debugPrint = oldDebugPrint;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0251_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0251_STOCK');
+      debugPrint('DETAILS0251 steady day formats=$formats');
+      expect(formats, stock ? 24 : 0);
+    }
+
+    const regionalArabic = Locale('ar', 'JO');
+    await tester.pumpWidget(route(locale: regionalArabic, scale: 1.2));
+    await tester.pumpAndSettle();
+    expect(find.text('2026-12-01'), findsNWidgets(2));
+    expect(find.text('00-1-02-03'), findsOneWidget);
+    final row = find.byKey(const ValueKey('manga-chapter-row-day-1'));
+    final now = tester.element(row);
+    expect(Localizations.localeOf(now), regionalArabic);
+    expect(MediaQuery.textScalerOf(now).scale(10), 12);
+
+    source._replacementChapters = [
+      chapter(1, DateTime.utc(2030, 4, 7, 23)),
+      ...chapters.skip(1),
+    ];
+    await scope
+        .read(
+          mangaDetailsControllerProvider('https://animewitcher.com/manga/m1')
+              .notifier,
+        )
+        .loadChaptersOnDemand(forceReload: true);
+    await tester.pumpAndSettle();
+    expect(find.text('2030-04-07'), findsOneWidget);
+    expect(find.text('2026-12-01'), findsOneWidget);
+    expect(find.text('00-1-02-03'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Manga resume skips loading cloud-completed local progress', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final source = _MangaProvider(chapterCount: 1600);
+    final storage = _MangaDetailsReadingStorage();
+    final account = _MembershipAccount(storage);
+    final opened = <String>[];
+    const completed = 1200;
+    for (var i = 1; i <= completed; i++) {
+      account._cloudRead.add('$i');
+    }
+    final prefix = md5.convert(utf8.encode('m1'));
+    storage.watchedProgressKeys = {
+      for (final id in account._cloudRead)
+        'manga_progress:$prefix:${md5.convert(utf8.encode(id))}',
+    };
+
+    await tester.pumpWidget(
+      _app(
+        source,
+        readingStorage: storage,
+        account: account,
+        onOpenChapter: (chapter) => opened.add(chapter.id),
+      ),
+    );
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final readPill = find.byKey(const ValueKey('manga-read-pill'));
+    await _pumpUntil(tester, () => readPill.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(readPill), alignment: .25);
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.text('اقرأ · الفصل 1201'), findsOneWidget);
+    final routeScope = ProviderScope.containerOf(tester.element(readPill));
+    final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
+
+    const revisions = 8;
+    storage.watchedProgressLookups = 0;
+    for (var i = 0; i < revisions; i++) {
+      revision.bump();
+      await tester.pump();
+      expect(find.text('اقرأ · الفصل 1201'), findsOneWidget);
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0243_STOCK');
+    debugPrint(
+      'DETAILS0243 cloud-completed local reads='
+      '${storage.watchedProgressLookups}',
+    );
+    // Mounted chapter rows still legitimately inspect their own progress.
+    // They add only a viewport's worth of reads, not another catalog scan.
+    final resumeReads = stock ? completed * revisions : 0;
+    expect(
+      storage.watchedProgressLookups - resumeReads,
+      inInclusiveRange(0, 30 * revisions),
+    );
+
+    await tester.tap(readPill.hitTestable());
+    await tester.pump();
+    expect(opened, ['1201']);
+    expect(source.chaptersCalls, 1);
+
+    account._signedIn = false;
+    routeScope.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pump();
+    expect(find.text('ابدأ القراءة'), findsOneWidget);
+    await routeScope
+        .read(mangaReadingRepositoryProvider)
+        .save(
+          const MangaReadingProgress(
+            mangaId: 'm1',
+            chapterId: '1',
+            pageIndex: 2,
+            pageCount: 12,
+            updatedAt: 1,
+          ),
+        );
+    await tester.pump();
+    expect(find.text('تابع · الفصل 1'), findsOneWidget);
+  });
+
   testWidgets('Manga Details keeps reading work scoped to reading changes', (
     tester,
   ) async {
@@ -1166,6 +1391,27 @@ void main() {
         );
     await tester.pump();
     expect(find.text('تابع · الفصل 1'), findsOneWidget);
+
+    var orderProofs = 0;
+    final originalDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0233_RESUME_ORDER') orderProofs++;
+    };
+    try {
+      final revision = routeScope.read(mangaReadingRevisionProvider.notifier);
+      for (var i = 0; i < 8; i++) {
+        revision.bump();
+        await tester.pump();
+        expect(find.text('تابع · الفصل 1'), findsOneWidget);
+      }
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0233_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0233_STOCK');
+      debugPrint('DETAILS0233 repeated resume reading-order proofs=$orderProofs');
+      expect(orderProofs, stock ? 8 : 0);
+    }
     await tester.tap(readPill.hitTestable());
     await tester.pump();
     expect(opened, ['1']);
@@ -1341,6 +1587,93 @@ void main() {
     },
   );
 
+  testWidgets('Manga Details shares current pages across fraction and bar', (
+    tester,
+  ) async {
+    _usePhoneWindow(tester);
+    final source = _MangaProvider();
+    final storage = _MangaDetailsReadingStorage();
+    final downloads = _MangaDetailsDownloadFeed();
+    await tester.pumpWidget(
+      _app(source, readingStorage: storage, downloadFeed: downloads),
+    );
+    await _pumpUntil(tester, () => source.detailsFinished);
+    final toggle = find.byKey(const ValueKey('manga-chapters-toggle'));
+    await Scrollable.ensureVisible(tester.element(toggle), alignment: .25);
+    await tester.pump();
+    await tester.tap(toggle.hitTestable());
+    final row = find.byKey(const ValueKey('manga-chapter-row-12.5'));
+    await _pumpUntil(tester, () => row.evaluate().isNotEmpty);
+    await Scrollable.ensureVisible(tester.element(row), alignment: .2);
+    await tester.pump(const Duration(milliseconds: 300));
+    final scope = ProviderScope.containerOf(tester.element(row));
+    final repository = scope.read(mangaReadingRepositoryProvider);
+
+    Future<void> publish(int index, {int count = 16, bool read = false}) =>
+        repository.save(MangaReadingProgress(
+          mangaId: 'm1',
+          chapterId: '12.5',
+          pageIndex: index,
+          pageCount: count,
+          updatedAt: index,
+          isRead: read,
+        ));
+
+    final bar = find.descendant(
+      of: row,
+      matching: find.byKey(
+        const ValueKey<String>('manga-chapter-current-progress'),
+      ),
+    );
+    String renderedChapter() => tester
+        .widgetList<Text>(find.descendant(of: row, matching: find.byType(Text)))
+        .singleWhere((text) => text.textSpan != null)
+        .textSpan!
+        .toPlainText();
+
+    await publish(0);
+    await tester.pump();
+    var pageReads = 0;
+    final oldDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0253_ROW_PAGES_READ') pageReads++;
+    };
+    try {
+      for (var index = 1; index <= 8; index++) {
+        await publish(index);
+        await tester.pump();
+        expect(renderedChapter(), endsWith(' • ${index + 1}/16'));
+        expect(
+          tester.widget<LinearProgressIndicator>(bar).value,
+          (index + 1) / 16,
+        );
+      }
+    } finally {
+      debugPrint = oldDebugPrint;
+    }
+    if (const bool.fromEnvironment('AW_CYCLE0253_INSTRUMENTED')) {
+      const stock = bool.fromEnvironment('AW_CYCLE0253_STOCK');
+      debugPrint('DETAILS0253 mounted page-count reads=$pageReads');
+      expect(pageReads, stock ? 64 : 8);
+    }
+
+    // The fraction is hidden once the final page is reached, but the bar
+    // keeps its full value until the chapter is actually marked read.
+    await publish(15);
+    await tester.pump();
+    expect(renderedChapter(), 'الفصل 12.5');
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 1);
+    await publish(15, read: true);
+    await tester.pump();
+    expect(renderedChapter(), 'الفصل 12.5');
+    expect(bar, findsNothing);
+    await publish(0, count: 0);
+    await tester.pump();
+    expect(renderedChapter(), 'الفصل 12.5');
+    expect(bar, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   test('completed chapter opens the same local directory as Downloads', () {
     final source = File(
       'lib/features/manga/presentation/manga_details_screen.dart',
@@ -1425,6 +1758,61 @@ void main() {
     // NotificationService keeps the success toast alive for one second.
     // Let that timer expire so this widget test does not leak a pending timer.
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('custom cover projection follows the actual manga and cover changes', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('DETAILS_MEASURE_0252_BASELINE');
+    const mangaUrl = 'https://animewitcher.com/manga/m1';
+    const cover1 = 'https://examples.test/manga-1.webp';
+    const cover2 = 'https://examples.test/manga-2.webp';
+    final provider = _MangaProvider();
+    final covers = _MangaDetailsEmptyCoverNotifier();
+    final rebuild = ValueNotifier<int>(0);
+    addTearDown(rebuild.dispose);
+    _usePhoneWindow(tester);
+    await tester.pumpWidget(_app(provider, rebuild: rebuild, covers: covers));
+    await _pumpUntil(tester, () => find.text('Manga description').evaluate().isNotEmpty);
+    final state = tester.state(find.byType(MangaDetailsScreen));
+    final container = ProviderScope.containerOf(tester.element(find.byType(MangaDetailsScreen)));
+    MultimediaItem info() => tester.widget<MangaInformationSection>(
+      find.byType(MangaInformationSection),
+    ).item;
+
+    covers.publish(mangaUrl, '  $cover1  ');
+    await tester.pump();
+    expect(info().posterUrl, cover1);
+    expect(info().fullPosterUrl, cover1);
+    final seen = HashSet<MultimediaItem>.identity()..add(info());
+    for (var i = 0; i < 8; i++) {
+      rebuild.value++;
+      await tester.pump();
+      expect(tester.state(find.byType(MangaDetailsScreen)), same(state));
+      expect(info().posterUrl, cover1);
+      seen.add(info());
+    }
+    debugPrint('DETAILS0252 COVER_ITEMS ${seen.length}');
+    expect(seen.length, baseline ? 9 : 1);
+    covers.publish(mangaUrl, cover2);
+    await tester.pump();
+    expect(info().posterUrl, cover2);
+    expect(info().fullPosterUrl, cover2);
+    final old = info();
+
+    provider.description = 'Updated authoritative description';
+    unawaited(container.read(mangaDetailsControllerProvider(mangaUrl).notifier).retry());
+    await _pumpUntil(tester,
+      () => find.text('Updated authoritative description').evaluate().isNotEmpty);
+    expect(info(), isNot(same(old)));
+    expect(info().posterUrl, cover2);
+
+    covers.publish(mangaUrl, '');
+    await tester.pump();
+    expect(info().posterUrl, isNot(cover2));
+    expect(info().fullPosterUrl, isNot(cover2));
+    expect(info().description, 'Updated authoritative description');
+    expect(tester.takeException(), isNull);
   });
 
   test('manga details uses the reader custom cover override', () {
@@ -1718,6 +2106,40 @@ void main() {
       );
       final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
       expect(scaffold.bottomNavigationBar, isNotNull);
+
+      final addable = find
+          .byWidgetPredicate(
+            (widget) => widget is MangaChapterRow && !widget.selected,
+          )
+          .hitTestable();
+      final candidateKey = tester.widget<MangaChapterRow>(addable.first).key!;
+      final candidate = find.byKey(candidateKey);
+      var pageBuilds = 0;
+      var rowBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is MangaDetailsScreen) pageBuilds++;
+        if (element.widget is MangaChapterRow) rowBuilds++;
+      };
+      try {
+        for (var i = 0; i < 8; i++) {
+          expect(candidate.hitTestable(), findsOneWidget);
+          await tester.tap(candidate.hitTestable());
+          await tester.pumpAndSettle();
+          expect(find.text('تم تحديد ${i.isEven ? 2 : 1}'), findsOneWidget);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = null;
+      }
+      debugPrint(
+        'DETAILS0234 manga page rebuilds during eight selection updates=$pageBuilds',
+      );
+      const stock = bool.fromEnvironment('AW_CYCLE0234_STOCK');
+      expect(pageBuilds, stock ? 8 : 0);
+      if (const bool.fromEnvironment('AW_CYCLE0239_INSTRUMENTED')) {
+        const before = bool.fromEnvironment('AW_CYCLE0239_STOCK');
+        debugPrint('DETAILS0239 mounted Manga row builds=$rowBuilds');
+        expect(rowBuilds, before ? greaterThan(8) : 8);
+      }
 
       await tester.drag(page, const Offset(0, -400));
       await tester.pumpAndSettle();

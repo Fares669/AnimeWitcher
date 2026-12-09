@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:octo_image/octo_image.dart';
 
+import '../../../core/network/queued_poster_image_provider.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/multimedia_card.dart';
@@ -32,6 +33,24 @@ class CharacterPortraitImage extends StatelessWidget {
   final double standardWidth;
   final ui.FilterQuality filterQuality;
 
+  // Desktop landscape uses the fixed reference grid padding and spacing.
+  // Cache only its last logical track width, not DPR or slot constraints.
+  static double? _desktopWidth;
+  static double _desktopCardWidth = 0;
+
+  static double _desktopCardWidthFor(double width) {
+    if (_desktopWidth == width) return _desktopCardWidth;
+    const padding = ResponsiveBreakpoints.desktopReferenceHorizontalPadding;
+    const spacing = ResponsiveBreakpoints.desktopReferenceSpacing;
+    final innerWidth = width - 2 * padding;
+    final columns = ResponsiveBreakpoints.desktopLandscapeColumnsFor(
+      innerWidth,
+      spacing: spacing,
+    );
+    _desktopWidth = width;
+    return _desktopCardWidth = (innerWidth - (columns - 1) * spacing) / columns;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (url.isEmpty) return ThumbnailErrorPlaceholder(label: name);
@@ -39,7 +58,13 @@ class CharacterPortraitImage extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: highQualityArtwork,
       builder: (context, highQuality, _) {
-        final source = CachedNetworkImageProvider(url);
+        // The native route only shows a shimmer, never byte progress.
+        final source = kIsWeb || defaultTargetPlatform == TargetPlatform.windows
+            ? CachedNetworkImageProvider(url)
+            : QueuedPosterImageProvider.defaultCacheDisk(
+                url,
+                reportProgress: false,
+              );
         Widget buildImage(
           ImageProvider<Object> provider, {
           int? standardDecodeWidth,
@@ -70,28 +95,30 @@ class CharacterPortraitImage extends StatelessWidget {
         // can give a card more room than the hero on wide displays, so using
         // only each slot's own size would decode the same file twice.
         final view = MediaQuery.maybeSizeOf(context);
-        final columns = view == null
-            ? null
-            : ResponsiveBreakpoints.isDesktopLandscape(context)
-            ? ResponsiveBreakpoints.desktopLandscapeColumnsForViewport(context)
-            : ResponsiveBreakpoints.isHandsetLandscape(context)
-            ? ResponsiveBreakpoints.handsetLandscapeAnimeColumns
-            : ResponsiveBreakpoints.isHandset(context)
-            ? MultimediaCardLayout.handsetPortraitGridColumns
-            : null;
         final double maxCardWidth;
-        if (view != null && columns != null) {
-          final padding = MultimediaCardLayout.catalogGridHorizontalPadding(
-            context,
-          );
-          final spacing = MultimediaCardLayout.catalogGridCrossAxisSpacing(
-            context,
-            fallback: 12,
-          );
-          maxCardWidth =
-              (view.width - 2 * padding - (columns - 1) * spacing) / columns;
-        } else {
+        if (view == null) {
           maxCardWidth = 0;
+        } else if (ResponsiveBreakpoints.isDesktopLandscape(context)) {
+          maxCardWidth = _desktopCardWidthFor(view.width);
+        } else {
+          final columns = ResponsiveBreakpoints.isHandsetLandscape(context)
+              ? ResponsiveBreakpoints.handsetLandscapeAnimeColumns
+              : ResponsiveBreakpoints.isHandset(context)
+              ? MultimediaCardLayout.handsetPortraitGridColumns
+              : null;
+          if (columns == null) {
+            maxCardWidth = 0;
+          } else {
+            final padding = MultimediaCardLayout.catalogGridHorizontalPadding(
+              context,
+            );
+            final spacing = MultimediaCardLayout.catalogGridCrossAxisSpacing(
+              context,
+              fallback: 12,
+            );
+            maxCardWidth =
+                (view.width - 2 * padding - (columns - 1) * spacing) / columns;
+          }
         }
         final sharedWidth = math.max(168.0, maxCardWidth);
         final sharedHeight = math.max(

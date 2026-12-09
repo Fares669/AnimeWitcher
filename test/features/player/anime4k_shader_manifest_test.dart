@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_shader_manifest.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,9 @@ void main() {
       final manifest = await cache.load(_folder.path);
 
       expect(manifest.names, <String>['a.glsl', 'z.glsl']);
+      final names = manifest.names;
+      expect(manifest.names, same(names));
+      expect(() => names.add('other.glsl'), throwsUnsupportedError);
       expect(manifest.entries, hasLength(2));
       expect(manifest.entries.first.name, 'a.glsl');
       expect(manifest.entries.first.size, a.lengthSync());
@@ -40,6 +44,22 @@ void main() {
         sha256.convert(a.readAsBytesSync()).toString(),
       );
       expect(manifest.entries.last.size, z.lengthSync());
+    });
+
+    test('the normalized filename inventory is immutable and shared', () async {
+      _write('one.glsl', '// one');
+      _write('  two.glsl', '// two');
+      final cache = Anime4kShaderManifestCache();
+      final manifest = await cache.load(_folder.path);
+      final names = manifest.normalizedNames;
+      expect(names, {'one.glsl', 'two.glsl'});
+      expect(manifest.normalizedNames, same(names));
+      expect(() => names.add('other.glsl'), throwsUnsupportedError);
+      expect((await cache.load(_folder.path)).normalizedNames, same(names));
+      _write('three.glsl', '// three');
+      final changed = await cache.load(_folder.path);
+      expect(changed.normalizedNames, {'one.glsl', 'two.glsl', 'three.glsl'});
+      expect(changed.normalizedNames, isNot(same(names)));
     });
 
     test('reuses an unchanged directory manifest', () async {
@@ -82,6 +102,47 @@ void main() {
       expect(identical(withoutOne, withTwo), isFalse);
     });
 
+    test(
+      'reuses ordered chains only within their exact shader manifest',
+      () async {
+        final source = _write(
+          'Anime4K_Restore_CNN_M.glsl',
+          '// initial shader',
+        );
+        _write('Anime4K_Clamp_Highlights.glsl', '// clamp');
+        final cache = Anime4kShaderManifestCache();
+        final first = await cache.load(_folder.path);
+        for (final mode in Anime4kMode.values) {
+          for (final quality in Anime4kQuality.values) {
+            final baseline = resolveAnime4kChainFromNames(
+              mode: mode,
+              quality: quality,
+              present: first.normalizedNames,
+            );
+            final memoized = first.resolveChain(mode, quality);
+            expect(memoized.files, baseline.files);
+            expect(memoized.missing, baseline.missing);
+            expect(memoized.hash, first.pipelineHash(baseline.files));
+            expect(
+              first.resolveChain(mode, quality).files,
+              same(memoized.files),
+            );
+            expect(
+              () => memoized.files.add('fake.glsl'),
+              throwsUnsupportedError,
+            );
+          }
+        }
+        final before = first.resolveChain(Anime4kMode.a, Anime4kQuality.m);
+        expect(before.hash, isNotEmpty);
+        source.writeAsStringSync('// a changed shader with different bytes');
+        final changed = await cache.load(_folder.path);
+        final after = changed.resolveChain(Anime4kMode.a, Anime4kQuality.m);
+        expect(after.files, before.files);
+        expect(after.hash, isNot(before.hash));
+      },
+    );
+
     test('pipeline hash is stable but intentionally order-sensitive', () async {
       _write('a.glsl', '// alpha');
       _write('b.glsl', '// beta');
@@ -113,6 +174,24 @@ void main() {
       expect((await cache.load(missing)).isEmpty, isTrue);
       expect((await cache.load('')).isEmpty, isTrue);
       expect((await cache.load('   ')).isEmpty, isTrue);
+    });
+
+
+    test('ordinary files and no-longer-directories do not leave a warm manifest', () async {
+      final shader = _write('one.glsl', '// one');
+      final cache = Anime4kShaderManifestCache();
+      expect((await cache.load(shader.path)).isEmpty, isTrue);
+      final original = await cache.load(_folder.path);
+      expect(original.names, ['one.glsl']);
+      expect(await cache.load(_folder.path), same(original));
+      _folder.deleteSync(recursive: true);
+      expect((await cache.load(_folder.path)).isEmpty, isTrue);
+      final nonFolder = File(_folder.path)..writeAsStringSync('not a folder');
+      try {
+        expect((await cache.load(_folder.path)).isEmpty, isTrue);
+      } finally {
+        nonFolder.deleteSync();
+      }
     });
 
     test('explicit invalidation forces a rebuild', () async {

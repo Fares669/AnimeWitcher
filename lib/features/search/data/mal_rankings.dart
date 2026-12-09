@@ -48,9 +48,7 @@ List<int> malIdsFromJikanList(Object? body) {
   if (body is! Map) return const <int>[];
   final data = body['data'];
   if (data is! List) return const <int>[];
-  return _distinctIds(
-    data.map((entry) => entry is Map ? entry['mal_id'] : null),
-  );
+  return _distinctIds(data, 'mal_id');
 }
 
 /// The MyAnimeList ids in an AniList `Page.media` response, in its order.
@@ -61,14 +59,14 @@ List<int> malIdsFromAniListPage(Object? body) {
   final page = data is Map ? data['Page'] : null;
   final media = page is Map ? page['media'] : null;
   if (media is! List) return const <int>[];
-  return _distinctIds(
-    media.map((entry) => entry is Map ? entry['idMal'] : null),
-  );
+  return _distinctIds(media, 'idMal');
 }
 
-List<int> _distinctIds(Iterable<Object?> raw) {
+List<int> _distinctIds(List<Object?> raw, String key) {
   final ids = <int>[];
-  for (final id in raw) {
+  for (final entry in raw) {
+    if (entry is! Map) continue;
+    final id = entry[key];
     final value = id is int ? id : int.tryParse('${id ?? ''}');
     if (value != null && value > 0 && !ids.contains(value)) ids.add(value);
   }
@@ -163,16 +161,19 @@ final homeMalRankingPageProvider =
     FutureProvider.family<ProviderMediaPage, MalRanking>((ref, ranking) async {
       final active = ref.watch(activeProviderProvider);
       if (active is! AnimeWitcherNativeProvider) {
-        return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
+        return const ProviderMediaPage(
+          items: [],
+          nextOffset: 0,
+          hasMore: false,
+        );
       }
       final storage = ref.read(storageServiceProvider);
       // Older snapshots did not preserve the source cursor after sparse pages.
       final key = 'mal_ranking_anilist_10_page_${ranking.name}';
-      var kept = _readKeptPage(storage, key);
-      if (malArtworkUnreachable.value &&
-          kept?.items.any((item) => isMalArtworkUrl(item.posterUrl)) == true) {
-        kept = null;
-      }
+      // Capture the same offline snapshot and artwork policy when the request
+      // starts, but leave JSON parsing and card allocation off the online path.
+      final keptJson = _readKeptPageJson(storage, key);
+      final blocksMalArtwork = malArtworkUnreachable.value;
 
       try {
         var offset = 0;
@@ -196,9 +197,31 @@ final homeMalRankingPageProvider =
           offset = page.nextOffset;
         }
       } catch (_) {
-        if (kept != null) return kept;
+        final kept = _decodeKeptPage(keptJson);
+        if (kept != null &&
+            (!blocksMalArtwork ||
+                !kept.items.any((item) => isMalArtworkUrl(item.posterUrl)))) {
+          return kept;
+        }
       }
       return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
+    });
+
+/// Keep the capped preview with its source cursor. Home may rebuild for
+/// news, history or window changes without receiving a new ranking page.
+final homeMalRankingSeedProvider = Provider.autoDispose
+    .family<
+      ({ProviderMediaPage page, List<MultimediaItem> items})?,
+      MalRanking
+    >((ref, ranking) {
+      final page = ref.watch(
+        homeMalRankingPageProvider(ranking).select((result) => result.value),
+      );
+      if (page == null || (page.items.isEmpty && !page.hasMore)) return null;
+      return (
+        page: page,
+        items: page.items.take(malRankingPageSize).toList(growable: false),
+      );
     });
 
 /// List compatibility for the numbered row on the search page.
@@ -208,10 +231,17 @@ final malRankingProvider =
           (await ref.watch(homeMalRankingPageProvider(ranking).future)).items,
     );
 
-ProviderMediaPage? _readKeptPage(StorageService storage, String key) {
+String? _readKeptPageJson(StorageService storage, String key) {
   try {
-    final raw = storage.getString(key);
-    if (raw == null || raw.isEmpty) return null;
+    return storage.getString(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+ProviderMediaPage? _decodeKeptPage(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  try {
     final decoded = jsonDecode(raw);
     final items = decoded is Map ? decoded['items'] : null;
     if (items is! List ||
@@ -259,7 +289,9 @@ final malTopTenProvider = FutureProvider<List<MultimediaItem>>((ref) async {
       final more = await loadMalRankingPage(ref, MalRanking.airing, offset);
       offset = more.nextOffset;
       for (final item in more.items) {
-        if (seen.add(item.url)) items.add(item);
+        if (!seen.add(item.url)) continue;
+        items.add(item);
+        if (items.length == 10) break;
       }
       if (!more.hasMore) break;
     }

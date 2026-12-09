@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -120,7 +121,70 @@ Future<void> _back(WidgetTester tester) async {
   expect(find.byType(NewsListScreen, skipOffstage: false), findsNothing);
 }
 
+class _CountedNewsRows extends ListBase<NewsItem> {
+  _CountedNewsRows(this.rows);
+
+  final List<NewsItem> rows;
+  int reads = 0;
+  @override
+  int get length => rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only provider list');
+
+  @override
+  NewsItem operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, NewsItem value) =>
+      throw UnsupportedError('read-only provider list');
+}
+
 void main() {
+  testWidgets(
+    'a retired News callback cannot add rows into the replacement source',
+    (tester) async {
+      final old = _Source();
+      final live = _Source();
+      final selection = ValueNotifier<_Load>(old.load);
+      await _mount(tester, selection);
+      await _open(tester);
+      expect(old.keys, [(0, 20)]);
+      selection.value = live.load;
+      await tester.pump();
+      await _pull(tester);
+      expect(live.keys, [(0, 20)]);
+      live.calls.single.finish('current edition', count: 1, nextOffset: 20);
+      await _pump(tester);
+      expect(find.text('current edition 0'), findsOneWidget);
+
+      final stale = _CountedNewsRows([
+        for (var index = 0; index < 20; index++)
+          NewsItem(
+            id: 'obsolete-$index',
+            title: 'old edition $index',
+            imageUrl: '',
+          ),
+      ]);
+      old.calls.single.response.complete(
+        ProviderNewsPage(items: stale, nextOffset: 30, hasMore: false),
+      );
+      await tester.pumpAndSettle();
+      final leaked = find.text('old edition 0').evaluate().isNotEmpty;
+      debugPrint(
+        'NAV0762 retired_news_rows=${stale.reads} old_visible=$leaked old_requests=${old.calls.length} new_requests=${live.calls.length}',
+      );
+      expect(stale.reads, 0);
+      expect(leaked, isFalse);
+      expect(find.text('current edition 0'), findsOneWidget);
+      expect(old.keys, [(0, 20)]);
+      expect(live.keys, [(0, 20)]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('settled shared error retries fresh, and pending route is local', (
     tester,
   ) async {

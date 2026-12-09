@@ -1,4 +1,6 @@
 import '../../../core/utils/artwork_quality.dart';
+
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,10 +10,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/utils/account_profile_avatar.dart';
+import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
+import 'account_cropped_cover_preview.dart';
 import 'account_image_crop_screen.dart';
+import 'account_image_input.dart';
 import 'account_ui_helpers.dart';
 
 class AnimeWitcherProfileEditScreen extends ConsumerStatefulWidget {
@@ -31,9 +36,14 @@ class _AnimeWitcherProfileEditScreenState
   late final TextEditingController _countryController;
   late final TextEditingController _birthYearController;
   Uint8List? _avatarBytes;
+  AccountProfileAvatar? _localAvatarProvider;
+  double? _localAvatarDevicePixelRatio;
+  Object? _currentLocalAvatarKey;
+  final _retiredLocalAvatars = <Object, Timer>{};
   Uint8List? _coverBytes;
   bool _saving = false;
   bool _preparingImage = false;
+  AccountImageReadCancellation? _readingImage;
 
   @override
   void initState() {
@@ -48,6 +58,14 @@ class _AnimeWitcherProfileEditScreenState
 
   @override
   void dispose() {
+    _readingImage?.cancel();
+    for (final entry in _retiredLocalAvatars.entries) {
+      entry.value.cancel();
+      imageCache.evict(entry.key);
+    }
+    _retiredLocalAvatars.clear();
+    final current = _currentLocalAvatarKey;
+    if (current != null) imageCache.evict(current);
     _nameController.dispose();
     _bioController.dispose();
     _countryController.dispose();
@@ -155,28 +173,26 @@ class _AnimeWitcherProfileEditScreenState
     final coverUrl = widget.profile.coverUrl?.trim() ?? '';
     final avatarUrl = widget.profile.photoUrl?.trim() ?? '';
     final ImageProvider<Object>? avatarImage = _avatarBytes != null
-        ? AccountProfileAvatar(MemoryImage(_avatarBytes!))
+        ? _localAvatarImage(context, _avatarBytes!)
         : avatarUrl.isEmpty
         ? null
         : AccountProfileAvatar(NetworkImage(avatarUrl));
 
     Widget cover;
     if (_coverBytes != null) {
-      cover = Image.memory(
-        _coverBytes!,
-        fit: BoxFit.cover,
-        width: double.infinity,
-        height: double.infinity,
-      );
+      cover = AccountCroppedCoverPreview(_coverBytes!);
     } else if (coverUrl.isNotEmpty) {
       cover = ArtworkDecode(
         paintedWidth: MediaQuery.sizeOf(context).width,
-        builder: (context, decodeWidth) => Image.network(
-          coverUrl,
+        builder: (context, decodeWidth) => Image(
+          image: ResizeImage.resizeIfNeeded(
+            decodeWidth,
+            null,
+            accountProfileCover(widget.profile.uid, coverUrl),
+          ),
           fit: BoxFit.cover,
           width: double.infinity,
           height: double.infinity,
-          cacheWidth: decodeWidth,
           errorBuilder: (_, _, _) => _coverPlaceholder(colors),
         ),
       );
@@ -279,6 +295,41 @@ class _AnimeWitcherProfileEditScreenState
     );
   }
 
+  AccountProfileAvatar _localAvatarImage(
+    BuildContext context,
+    Uint8List bytes,
+  ) {
+    final cached = _localAvatarProvider;
+    final source = cached?.source;
+    final sameBytes = source is MemoryImage && identical(source.bytes, bytes);
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    if (sameBytes && dpr == _localAvatarDevicePixelRatio) return cached!;
+
+    final image = sameBytes
+        ? cached!
+        : AccountProfileAvatar(MemoryImage(bytes));
+    _localAvatarProvider = image;
+    _localAvatarDevicePixelRatio = dpr;
+    // A MemoryImage key is configuration-independent; only the wrapper's
+    // density can change the private key that this editor needs to retire.
+    unawaited(
+      image.obtainKey(ImageConfiguration(devicePixelRatio: dpr)).then((key) {
+        if (!mounted) return;
+        final previous = _currentLocalAvatarKey;
+        if (previous == key) return;
+        _retiredLocalAvatars.remove(key)?.cancel();
+        _currentLocalAvatarKey = key;
+        if (previous == null) return;
+        // CircleAvatar can still paint its old foreground during the tween.
+        _retiredLocalAvatars[previous] = Timer(kThemeChangeDuration * 2, () {
+          _retiredLocalAvatars.remove(previous);
+          imageCache.evict(previous);
+        });
+      }),
+    );
+    return image;
+  }
+
   Widget _coverPlaceholder(ColorScheme colors) {
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -330,23 +381,20 @@ class _AnimeWitcherProfileEditScreenState
   }
 
   Future<void> _pickImage(AnimeWitcherProfileImageKind kind) async {
+    // The disabled controls become visible on the next frame. Before then,
+    // a second callback must not open another system picker.
+    if (_preparingImage || _saving) return;
     setState(() => _preparingImage = true);
     try {
       final selection = await FilePicker.pickFile(type: FileType.image);
-      if (selection == null) return;
-      final raw = await selection.readAsBytes();
-      if (raw.isEmpty) {
-        throw const AnimeWitcherAccountException(
-          'invalid-image',
-          'The selected image could not be read.',
-        );
-      }
-      if (raw.length > 20 * 1024 * 1024) {
-        throw const AnimeWitcherAccountException(
-          'image-too-large',
-          'Choose an image smaller than 20 MB.',
-        );
-      }
+      if (selection == null || !mounted) return;
+      final reader = AccountImageReadCancellation();
+      _readingImage = reader;
+      final raw = await readAnimeWitcherAccountImage(
+        selection,
+        cancellation: reader,
+      );
+      _readingImage = null;
       if (!mounted) return;
       final prepared = await showAnimeWitcherAccountImageCropper(
         context,
@@ -383,6 +431,7 @@ class _AnimeWitcherProfileEditScreenState
         );
       }
     } finally {
+      _readingImage = null;
       if (mounted) setState(() => _preparingImage = false);
     }
   }
@@ -451,10 +500,8 @@ class _AnimeWitcherChangeEmailScreenState
           icon: Icons.mark_email_read_rounded,
           text: appText(
             context,
-            english:
-                'Enter your current password. We will send a verification link to the new address, then sign you out.',
-            arabic:
-                'أدخل كلمة المرور الحالية. سنرسل رابط تحقق إلى البريد الجديد ثم نسجل خروجك.',
+            english: 'Enter your current password. We will send a verification link to the new address, then sign you out.',
+            arabic: 'أدخل كلمة المرور الحالية. سنرسل رابط تحقق إلى البريد الجديد ثم نسجل خروجك.',
           ),
         ),
         const SizedBox(height: LayoutConstants.spacingLg),
@@ -620,9 +667,8 @@ class _AnimeWitcherChangePasswordScreenState
             english: 'Use at least 6 characters.',
             arabic: 'استخدم 6 أحرف على الأقل.',
           ),
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: LayoutConstants.spacingLg),
         FilledButton.icon(

@@ -38,6 +38,7 @@ class DetailsExtraTabs extends StatefulWidget {
   final AsyncValue<List<MultimediaItem>> related;
   final bool relatedHasMore;
   final bool similarHasMore;
+  /// Published cast snapshot; replace its list when the cast changes.
   final AsyncValue<List<Actor>> cast;
   final ValueChanged<int> onTabBecameVisible;
   final void Function(MultimediaItem item) onAnimeTap;
@@ -59,6 +60,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   late final TabController _tabController;
   final Set<int> _visited = <int>{};
   ScrollPosition? _scrollPosition;
+  ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
+  ({bool main, bool supporting, double width, double height})? _characterHeight;
+  bool _listeningForFontChanges = false;
 
   @override
   void initState() {
@@ -77,6 +81,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // The title measurement registers its inherited dependencies on this
+    // State's context, so theme, locale, direction and scaling invalidate it.
+    _characterHeight = null;
     final position = Scrollable.maybeOf(context)?.position;
     if (identical(position, _scrollPosition)) return;
     _scrollPosition?.removeListener(_handleScroll);
@@ -85,7 +92,18 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }
 
   @override
+  void didUpdateWidget(covariant DetailsExtraTabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.cast.asData?.value, widget.cast.asData?.value)) {
+      _characterRoles = null;
+    }
+  }
+
+  @override
   void dispose() {
+    if (_listeningForFontChanges) {
+      PaintingBinding.instance.systemFonts.removeListener(_handleFontChange);
+    }
     _scrollPosition?.removeListener(_handleScroll);
     _tabController
       ..removeListener(_handleTabTick)
@@ -94,6 +112,13 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }
 
   void _handleScroll() => _notifySimilarIfOnScreen();
+
+  void _handleFontChange() {
+    _characterHeight = null;
+    if (_tabController.index == detailsExtraCharactersTabIndex) {
+      setState(() {});
+    }
+  }
 
   void _handleTabTick() {
     if (_tabController.indexIsChanging) return;
@@ -122,21 +147,56 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   /// Size the shared [TabBarView] to the taller tab so characters never get
   /// their own vertical scroll inside the details page.
   double _charactersTabBodyHeight(
-    BuildContext context,
     double gridHeight, {
     required double maxWidth,
   }) {
     final cast = widget.cast.asData?.value;
     if (cast == null || cast.isEmpty) return gridHeight;
-    final hasMain = DetailsCharacterRails.mainCast(cast).isNotEmpty;
-    final hasSupporting = DetailsCharacterRails.supportingCast(cast).isNotEmpty;
-    if (!hasMain && !hasSupporting) return gridHeight;
-    return detailsCharacterRailsHeight(
-      context,
-      hasMain: hasMain,
-      hasSupporting: hasSupporting,
+    // A sequence containing only one role may be long. Classify the
+    // published cast once, independently of layout changes.
+    var roles = _characterRoles;
+    if (roles == null || !identical(roles.cast, cast)) {
+      var main = false;
+      var supporting = false;
+      for (final actor in cast) {
+        if (DetailsCharacterRails.isMainCast(actor)) {
+          main = true;
+        } else {
+          supporting = true;
+        }
+        if (main && supporting) break;
+      }
+      roles = (cast: cast, main: main, supporting: supporting);
+      _characterRoles = roles;
+    }
+    final cached = _characterHeight;
+    if (cached != null &&
+        cached.main == roles.main &&
+        cached.supporting == roles.supporting &&
+        cached.width == maxWidth) {
+      return cached.height;
+    }
+
+    // Nothing between this State and its LayoutBuilder changes the inherited
+    // text settings. Listen on the State so a new dependency invalidates the
+    // one measured height without re-reading text settings on each update.
+    final height = detailsCharacterRailsHeight(
+      this.context,
+      hasMain: roles.main,
+      hasSupporting: roles.supporting,
       maxWidth: maxWidth,
     );
+    _characterHeight = (
+      main: roles.main,
+      supporting: roles.supporting,
+      width: maxWidth,
+      height: height,
+    );
+    if (!_listeningForFontChanges) {
+      PaintingBinding.instance.systemFonts.addListener(_handleFontChange);
+      _listeningForFontChanges = true;
+    }
+    return height;
   }
 
   @override
@@ -180,7 +240,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
         // it looked like it should.
         final bodyHeight =
             _tabController.index == detailsExtraCharactersTabIndex
-            ? _charactersTabBodyHeight(context, gridHeight, maxWidth: bodyWidth)
+            ? _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth)
             : gridHeight;
         return Directionality(
           textDirection: TextDirection.rtl,

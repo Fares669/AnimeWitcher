@@ -25,7 +25,12 @@ NewsItem _item(String id, {String? title}) {
   return NewsItem(id: id, title: title ?? 'خبر $id', imageUrl: '');
 }
 
-Widget _app(Size size, List<NewsItem> items) {
+Widget _app(
+  Size size,
+  List<NewsItem> items, {
+  String title = 'الأخبار',
+  Color? titleColor,
+}) {
   return ProviderScope(
     overrides: [activeProviderProvider.overrideWithValue(_NativeSelection())],
     child: MediaQuery(
@@ -38,10 +43,12 @@ Widget _app(Size size, List<NewsItem> items) {
           brightness: Brightness.dark,
           fontFamily: 'NotoSansArabic',
           scaffoldBackgroundColor: Colors.black,
+          appBarTheme: AppBarThemeData(foregroundColor: titleColor),
         ),
         home: RepaintBoundary(
           key: const ValueKey('news-landscape-shot'),
           child: NewsListScreen(
+            title: title,
             initialItems: items,
             loadPage: (offset, limit) async => const ProviderNewsPage(
               items: <NewsItem>[],
@@ -151,5 +158,54 @@ void main() {
     final first = tester.getRect(find.text('خبر 1'));
     final second = tester.getRect(find.text('خبر 2'));
     expect(second.top, greaterThan(first.bottom - 1));
+  });
+
+  testWidgets('news header follows changed route title and theme', (
+    tester,
+  ) async {
+    const phone = Size(390, 844);
+    await tester.binding.setSurfaceSize(phone);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final items = [_item('1'), _item('2')];
+
+    Future<void> update(Size size, String title, Color color) async {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpWidget(
+        _app(size, items, title: title, titleColor: color),
+      );
+      await tester.pumpAndSettle();
+      final header = find.descendant(
+        of: find.byType(NewsListScreen),
+        matching: find.byType(AppPageAppBar),
+      );
+      final titleFinder = find.descendant(
+        of: header,
+        matching: find.text(title),
+      );
+      expect(tester.widget<Text>(titleFinder).style!.color, color);
+      expect(
+        tester
+            .widget<AppProgressiveHeaderBackdrop>(
+              find.descendant(
+                of: header,
+                matching: find.byType(AppProgressiveHeaderBackdrop),
+              ),
+            )
+            .foregroundColor,
+        color,
+      );
+    }
+
+    await update(phone, 'الأخبار', Colors.white);
+    final route = tester.state(find.byType(NewsListScreen));
+    await update(const Size(844, 390), 'الأخبار', Colors.black);
+    expect(find.byType(GridView), findsOneWidget);
+    expect(tester.state(find.byType(NewsListScreen)), same(route));
+
+    await update(phone, 'أخبار الأنمي', Colors.black);
+    expect(find.text('الأخبار'), findsNothing);
+    expect(find.byType(ListView), findsOneWidget);
+    expect(tester.state(find.byType(NewsListScreen)), same(route));
+    expect(tester.takeException(), isNull);
   });
 }

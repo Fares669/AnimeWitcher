@@ -147,6 +147,7 @@ class _FakeNativeAccount extends AnimeWitcherAccountService {
   Completer<void>? countGate;
   Completer<void>? saveWriteGate;
   List<MultimediaItem>? nextAnimePage;
+  int remainingAnimeCount = 0;
   bool failMangaSave = false;
 
   @override
@@ -180,14 +181,17 @@ class _FakeNativeAccount extends AnimeWitcherAccountService {
     final list = List<MultimediaItem>.of(
       cursor == null ? source[category]! : next!,
     );
-    final total = source[category]!.length + (next?.length ?? 0);
+    final total = source[category]!.length + (next?.length ?? 0) +
+        (manga ? 0 : remainingAnimeCount);
     if (pageGate != null) {
       await pageGate!.future;
     }
     return AnimeWitcherLibraryPage(
       items: list,
       total: total,
-      nextCursor: cursor == null && next != null ? _FakeLibraryCursor() : null,
+      nextCursor: next != null && (cursor == null || remainingAnimeCount > 0)
+          ? _FakeLibraryCursor()
+          : null,
     );
   }
 
@@ -268,7 +272,122 @@ MultimediaItem _manga(String id) => MultimediaItem(
   contentType: MultimediaContentType.manga,
 );
 
+final class _CountedShelfItem extends MultimediaItem {
+  _CountedShelfItem(int index)
+    : super(
+        title: 'Visible shelf title $index',
+        url: 'https://www.animewitcher.com/watch/visible-$index?source=library',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+
+  int identityReads = 0;
+
+  @override
+  String get url {
+    identityReads++;
+    return super.url;
+  }
+}
+
 void main() {
+  test('Native move scans loaded destination identities only once', () async {
+    final storage = _InMemoryLibraryStorage();
+    final account = _FakeNativeAccount(storage);
+    final moved = _anime('visible-new', title: 'عنوان منقول');
+    const before = LibraryCategory.planToWatch;
+    const after = LibraryCategory.watching;
+    const kind = LibraryMediaKind.anime;
+    final destination = [
+      for (var index = 0; index < 90; index++) _CountedShelfItem(index),
+    ];
+    await storage.addToLibrary(moved, category: before.storageKey);
+    account.remoteAnime[before] = [moved];
+    account.remoteAnime[after] = destination.take(30).toList();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+      ],
+    );
+    addTearDown(container.dispose);
+    final library = container.read(libraryProvider.notifier);
+    await library.refreshVisibleFromServer(category: before, mediaKind: kind);
+    account.nextAnimePage = destination.skip(30).toList();
+    await library.refreshVisibleFromServer(category: after, mediaKind: kind);
+    await library.loadNextPage(category: after, mediaKind: kind);
+    final previous = library.itemsForCategory(kind, after);
+    expect(previous, orderedEquals(destination));
+    for (final row in destination) {
+      row.identityReads = 0;
+    }
+    final save = Completer<void>();
+    account.saveWriteGate = save;
+    addTearDown(() {
+      if (!save.isCompleted) save.complete();
+    });
+    await library.addItem(moved, category: after);
+    final identityReads = destination.fold<int>(
+      0,
+      (total, row) => total + row.identityReads,
+    );
+    print(
+      'NAV0783 native_destination_rows=${destination.length} identity_reads=$identityReads',
+    );
+    expect(library.itemsForCategory(kind, before), isEmpty);
+    expect(
+      library.itemsForCategory(kind, after),
+      orderedEquals([moved, ...destination]),
+    );
+    expect(previous, orderedEquals(destination));
+    expect(library.categoryCount(kind, before), 0);
+    expect(library.categoryCount(kind, after), 91);
+    save.complete();
+  });
+
+  test(
+    'Native visible snapshot survives read-only updates, not page edits',
+    () async {
+      final storage = _InMemoryLibraryStorage();
+      final account = _FakeNativeAccount(storage);
+      const category = LibraryCategory.planToWatch;
+      const kind = LibraryMediaKind.anime;
+      final original = _anime('snapshot');
+      account.remoteAnime[category] = [original];
+
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+        ],
+      );
+      addTearDown(container.dispose);
+      final library = container.read(libraryProvider.notifier);
+      await library.refreshVisibleFromServer(
+        category: category,
+        mediaKind: kind,
+      );
+      final first = library.itemsForCategory(kind, category);
+      expect(first, [original]);
+
+      for (var index = 0; index < 20; index++) {
+        library.refresh(category: category, mediaKind: kind);
+        expect(library.itemsForCategory(kind, category), same(first));
+      }
+
+      final renamed = _anime('snapshot', title: 'Updated');
+      account.remoteAnime[category] = [renamed];
+      await library.refreshVisibleFromServer(
+        category: category,
+        mediaKind: kind,
+      );
+      final second = library.itemsForCategory(kind, category);
+      expect(second, [renamed]);
+      expect(first, [original]);
+      expect(() => second[0] = original, throwsUnsupportedError);
+    },
+  );
+
   test('Native: moving anime updates both shelves, counts, and cached counts immediately', () async {
     final storage = _InMemoryLibraryStorage();
     final account = _FakeNativeAccount(storage);
@@ -479,6 +598,38 @@ void main() {
     await notifier.refreshVisibleFromServer(category: shelf, mediaKind: kind);
     expect(notifier.itemsForCategory(kind, shelf), isEmpty);
     expect(account.remoteAnime[LibraryCategory.favorite], [show]);
+  });
+
+  test('Native: loaded shelf membership survives pagination and removal', () async {
+    final storage = _InMemoryLibraryStorage();
+    const shelf = LibraryCategory.continueLater;
+    const kind = LibraryMediaKind.anime;
+    final account = _FakeNativeAccount(storage)
+      ..remainingAnimeCount = 40
+      ..nextAnimePage = [for (var i = 30; i < 60; i++) _anime('membership-$i')];
+    account.remoteAnime[shelf] = [
+      for (var i = 0; i < 30; i++) _anime('membership-$i'),
+    ];
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+      ],
+    );
+    addTearDown(container.dispose);
+    final notifier = container.read(libraryProvider.notifier);
+    await notifier.refreshVisibleFromServer(category: shelf, mediaKind: kind);
+    await notifier.loadNextPage(mediaKind: kind, category: shelf);
+    expect(notifier.itemsForCategory(kind, shelf), hasLength(60));
+
+    final url = _anime('membership-59').url;
+    final alias = url.replaceFirst('animewitcher.com', 'www.animewitcher.com');
+    expect(notifier.itemCategory(alias), shelf);
+    expect(notifier.itemCategory(_anime('not-loaded').url), isNull);
+
+    await notifier.clearItemCategory(url);
+    expect(notifier.itemCategory(alias), isNull);
+    expect(notifier.itemCategory(_anime('membership-58').url), shelf);
   });
 
   test(

@@ -8,6 +8,7 @@ import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/main.dart';
 import 'package:animewitcher/shared/widgets/loading_indicator.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -54,6 +55,32 @@ class _Storage extends MemoryStorageService {
     unreachable = value;
     probedAt = DateTime.now();
     writesFinished++;
+  }
+}
+
+class _WindowStartupStorage extends _Storage {
+  _WindowStartupStorage() : super(probedAt: DateTime.now());
+
+  @override
+  bool isAlwaysOnTop() => true;
+}
+
+class _CountedArtworkStorage extends _Storage {
+  _CountedArtworkStorage() : super(probedAt: DateTime.now());
+
+  int dateReads = 0;
+  int reachabilityReads = 0;
+
+  @override
+  DateTime? malArtworkProbedAt() {
+    dateReads++;
+    return super.malArtworkProbedAt();
+  }
+
+  @override
+  bool isMalArtworkUnreachable() {
+    reachabilityReads++;
+    return super.isMalArtworkUnreachable();
   }
 }
 
@@ -194,6 +221,144 @@ Future<int> _firstArtwork(WidgetTester tester, [String? url]) async {
 }
 
 void main() {
+  testWidgets('optional desktop window mode does not delay app startup', (
+    tester,
+  ) async {
+    final applied = <bool>[];
+    final windowMode = Completer<void>();
+    await tester.pumpWidget(
+      AppRoot.test(
+        _WindowStartupStorage(),
+        ({required timeout}) async => false,
+        const Text('Desktop app ready', textDirection: TextDirection.ltr),
+        setupAlwaysOnTop: (value) {
+          applied.add(value);
+          return windowMode.future;
+        },
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    final ready = find.text('Desktop app ready').evaluate().isNotEmpty;
+    debugPrint(
+      'NAV0714 desktop_app_visible_at_100ms=$ready window_mode_requests=${applied.length}',
+    );
+    expect(applied, [true]);
+    expect(ready, isTrue);
+    windowMode.complete();
+    await tester.pump();
+    expect(find.text('Desktop app ready'), findsOneWidget);
+    expect(applied, [true]);
+  });
+
+  testWidgets('an unavailable optional desktop mode still shows the app', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      AppRoot.test(
+        _WindowStartupStorage(),
+        ({required timeout}) async => false,
+        const Text('Desktop app unaffected', textDirection: TextDirection.ltr),
+        setupAlwaysOnTop: (_) async =>
+            throw StateError('window hint unavailable'),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Desktop app unaffected'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('warm startup reads the stored artwork decision only once', (
+    tester,
+  ) async {
+    final storage = _CountedArtworkStorage();
+    var probes = 0;
+    await tester.pumpWidget(
+      AppRoot.test(
+        storage,
+        ({required timeout}) async {
+          probes++;
+          return false;
+        },
+        const Text('Ready from warm startup', textDirection: TextDirection.ltr),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Ready from warm startup'), findsOneWidget);
+    expect(probes, 0);
+    debugPrint(
+      'NAV0708 timestamp_reads=${storage.dateReads} '
+      'reachability_reads=${storage.reachabilityReads} probes=$probes',
+    );
+    expect(storage.dateReads, 1);
+    expect(storage.reachabilityReads, 1);
+  });
+
+  testWidgets('optional display configuration cannot hold the first UI', (
+    tester,
+  ) async {
+    final display = Completer<void>();
+    final clock = tester.binding.clock;
+    final start = clock.now();
+    var displayRequests = 0;
+    await tester.pumpWidget(
+      AppRoot.test(
+        _Storage(
+          initDelay: const Duration(milliseconds: 100),
+          probedAt: DateTime.now(),
+        ),
+        _Probe().call,
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Text('Ready app'),
+        ),
+        setupDisplay: () {
+          displayRequests++;
+          return display.future;
+        },
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    final early = find.text('Ready app').evaluate().isNotEmpty;
+    final earlyMs = clock.now().difference(start).inMilliseconds;
+    expect(displayRequests, 1);
+    expect(display.isCompleted, isFalse);
+
+    await tester.pump(const Duration(milliseconds: 650));
+    display.complete();
+    await tester.pump();
+    final afterMs = clock.now().difference(start).inMilliseconds;
+    expect(find.text('Ready app'), findsOneWidget);
+    debugPrint(
+      'NAV0678 display_resolved_ms=$afterMs '
+      'first_app_frame_ms=${early ? earlyMs : afterMs}',
+    );
+    expect(early, isTrue);
+  });
+
+  testWidgets('a rejected optional display request leaves startup usable', (
+    tester,
+  ) async {
+    final display = Completer<void>();
+    await tester.pumpWidget(
+      AppRoot.test(
+        _Storage(probedAt: DateTime.now()),
+        _Probe().call,
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Text('Ready app'),
+        ),
+        setupDisplay: () => display.future,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Ready app'), findsOneWidget);
+    display.completeError(StateError('display channel fixture'));
+    await tester.pump();
+    expect(find.text('Ready app'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   tearDown(() {
     seedMalArtworkReachability(false);
     applyArtworkFallbackEnabled(false);

@@ -10,6 +10,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/network/dio_client_provider.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
@@ -18,7 +19,6 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
-import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
@@ -82,6 +82,12 @@ final class _Source extends AnimeWitcherNativeProvider {
       );
 
   final loads = <Completer<Map<String, List<MultimediaItem>>>>[];
+  final rankingItems = <int, MultimediaItem>{};
+
+  @override
+  Future<List<MultimediaItem>> getAnimesByMalIds(List<int> malIds) async => [
+    for (final id in malIds) ?rankingItems[id],
+  ];
 
   @override
   Future<Map<String, List<MultimediaItem>>> getHome() {
@@ -248,6 +254,66 @@ void main() {
     });
     final started = <MalRanking>[];
     final rankPosterReads = <MalRanking, int>{};
+    for (final ranking in [
+      MalRanking.airing,
+      MalRanking.top,
+      MalRanking.popular,
+    ]) {
+      storage.settings['mal_ranking_anilist_10_page_${ranking.name}'] =
+          jsonEncode({
+            'items': [
+              for (var i = 0; i < 10; i++)
+                _card(
+                  'ترتيب محفوظ ${ranking.name} $i',
+                  'cached-${ranking.name}-$i',
+                ).toJson(),
+            ],
+            'nextOffset': 20,
+            'hasMore': false,
+          });
+      for (var i = 0; i < 10; i++) {
+        source.rankingItems[ranking.index * 10 + i + 1] = _RankCard(
+          ranking,
+          i,
+          () {
+            rankPosterReads.update(ranking, (n) => n + 1, ifAbsent: () => 1);
+          },
+        );
+      }
+    }
+    final rankingsDio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.uri.host, 'graphql.anilist.co');
+            final data = options.data as Map<String, dynamic>;
+            final variables = data['variables'] as Map<String, dynamic>;
+            final ranking = switch (variables['sort']) {
+              ['TRENDING_DESC'] => MalRanking.airing,
+              ['SCORE_DESC'] => MalRanking.top,
+              ['POPULARITY_DESC'] => MalRanking.popular,
+              _ => throw StateError('Unexpected ranking sort'),
+            };
+            started.add(ranking);
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                data: {
+                  'data': {
+                    'Page': {
+                      'pageInfo': {'hasNextPage': true},
+                      'media': [
+                        for (var i = 0; i < 10; i++)
+                          {'idMal': ranking.index * 10 + i + 1},
+                      ],
+                    },
+                  },
+                },
+              ),
+            );
+          },
+        ),
+      );
     final navigated = <MultimediaItem>[];
     final router = GoRouter(
       routes: [
@@ -272,23 +338,7 @@ void main() {
         continueWatchingProvider.overrideWith(_History.new),
         animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
-        homeMalRankingPageProvider.overrideWith((ref, ranking) async {
-          started.add(ranking);
-          return ProviderMediaPage(
-            items: [
-              for (var i = 0; i < 10; i++)
-                _RankCard(ranking, i, () {
-                  rankPosterReads.update(
-                    ranking,
-                    (n) => n + 1,
-                    ifAbsent: () => 1,
-                  );
-                }),
-            ],
-            nextOffset: 10,
-            hasMore: true,
-          );
-        }),
+        dioClientProvider.overrideWithValue(rankingsDio),
       ],
     );
     addTearDown(container.dispose);
@@ -344,7 +394,9 @@ void main() {
     // its cache. Do not warm deeper rails merely because their data is ready.
     for (final rank in [MalRanking.top, MalRanking.popular]) {
       expect(hidden, contains(rank));
-      expect(rankPosterReads[rank] ?? 0, 0);
+      // The real ranking provider persists the ten fresh entries. Before a
+      // hidden rail mounts, its poster URLs are read only for serialization.
+      expect(rankPosterReads[rank] ?? 0, 10);
       expect(
         initialRankRequests.any((url) => url.startsWith('/rank-${rank.name}-')),
         isFalse,

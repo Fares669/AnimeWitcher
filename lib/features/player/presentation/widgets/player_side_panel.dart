@@ -23,6 +23,7 @@ import '../../../library/presentation/download_delete_confirmation.dart';
 import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/downloads_provider.dart';
 
+import '../player_episode_rows.dart';
 import '../player_controller.dart';
 import '../../../details/presentation/details_controller.dart';
 import '../../../details/presentation/playback_launcher.dart';
@@ -81,34 +82,57 @@ void _showPendingEpisodeDownloadProgress(
   String logicalId,
 ) {
   final taskId = download.id;
+  final parentKey = parentItem.url.trim();
+  final episodeKey = episode.url.trim();
   showDialog<void>(
     context: context,
     builder: (dialogContext) => Consumer(
       builder: (context, ref, _) {
-        final downloads =
-            ref.watch(downloadsProvider).value ?? const <DownloadItem>[];
-        final current = downloads.firstWhereOrNull(
-          (item) =>
-              item.id == taskId &&
-              item.mediaKind == DownloadMediaKind.videoEpisode &&
-              item.logicalId?.trim() == logicalId &&
-              sameDownloadProvider(item.item, parentItem) &&
-              item.item.url.trim() == parentItem.url.trim() &&
-              (item.trackingUrl.trim() == episode.url.trim() ||
-                  item.episode?.url.trim() == episode.url.trim()) &&
-              item.status != TaskStatus.complete &&
-              item.status != TaskStatus.canceled,
+        final current = ref.watch(
+          downloadsProvider.select((snapshot) {
+            final row = snapshot.value?.firstWhereOrNull(
+              (item) =>
+                  item.id == taskId &&
+                  item.mediaKind == DownloadMediaKind.videoEpisode &&
+                  item.logicalId?.trim() == logicalId &&
+                  sameDownloadProvider(item.item, parentItem) &&
+                  item.item.url.trim() == parentKey &&
+                  (item.trackingUrl.trim() == episodeKey ||
+                      item.episode?.url.trim() == episodeKey) &&
+                  item.status != TaskStatus.complete &&
+                  item.status != TaskStatus.canceled,
+            );
+            return row == null
+                ? null
+                : (
+                    progress: row.progress,
+                    status: row.status,
+                    totalSize: row.totalBytes ?? -1,
+                  );
+          }),
         );
-        final observed = ref.watch(downloadProgressProvider)[logicalId];
+        final observed = ref.watch(
+          downloadProgressProvider.select((progress) {
+            final row = progress[logicalId];
+            if (row == null || row.taskId != taskId) return null;
+            return (
+              progress: row.progress,
+              status: row.status,
+              totalSize: row.totalSize,
+              completedPages: row.completedPages,
+              totalPages: row.totalPages,
+            );
+          }),
+        );
         final snapshot = current == null
             ? null
-            : observed?.taskId == taskId
-            ? observed
             : DownloadProgressData(
                 taskId: taskId,
-                progress: current.progress,
-                status: current.status,
-                totalSize: current.totalBytes ?? -1,
+                progress: observed?.progress ?? current.progress,
+                status: observed?.status ?? current.status,
+                totalSize: observed?.totalSize ?? current.totalSize,
+                completedPages: observed?.completedPages,
+                totalPages: observed?.totalPages,
               );
 
         // The V2 task can exist before its first progress projection. Supply
@@ -363,6 +387,7 @@ class _PanelSurface extends StatelessWidget {
 class PlayerEpisodesPanel extends ConsumerStatefulWidget {
   final MultimediaItem item;
   final bool isTv;
+  final bool isVisible;
   final VoidCallback onClose;
 
   const PlayerEpisodesPanel({
@@ -370,6 +395,7 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
     required this.item,
     required this.onClose,
     this.isTv = false,
+    this.isVisible = true,
   });
 
   @override
@@ -379,6 +405,78 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
 
 class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   final FocusNode _anchorNode = FocusNode(debugLabel: 'episodes_panel_anchor');
+
+  ({
+    List<Episode> catalogue,
+    String? currentUrl,
+    bool isSeries,
+    bool ascending,
+    DubStatus variant,
+    List<Object> rows,
+    int anchorIndex,
+  })?
+  _rowLayout;
+
+  ({List<Object> rows, int anchorIndex}) _episodeRowLayout({
+    required List<Episode> catalogue,
+    required String? currentUrl,
+    required bool isSeries,
+    required bool ascending,
+  }) {
+    // Watch/history updates may rebuild mounted cards without changing the
+    // catalogue, its ordering or the current episode used as the focus anchor.
+    final previous = _rowLayout;
+    final sameCatalogue =
+        previous != null &&
+        identical(previous.catalogue, catalogue) &&
+        previous.isSeries == isSeries &&
+        previous.ascending == ascending;
+    if (sameCatalogue && previous.currentUrl == currentUrl) {
+      return (rows: previous.rows, anchorIndex: previous.anchorIndex);
+    }
+
+    final variant = isSeries
+        ? catalogue.firstWhereOrNull((e) => e.url == currentUrl)?.dubStatus ??
+              DubStatus.none
+        : DubStatus.none;
+    if (sameCatalogue && previous.variant == variant) {
+      // Changing the active row within this dub only moves the anchor, not
+      // any data in the sorted and grouped descriptors.
+      final anchorIndex = previous.rows.indexWhere(
+        (row) => row is Episode && row.url == currentUrl,
+      );
+      _rowLayout = (
+        catalogue: catalogue,
+        currentUrl: currentUrl,
+        isSeries: isSeries,
+        ascending: ascending,
+        variant: variant,
+        rows: previous.rows,
+        anchorIndex: anchorIndex,
+      );
+      return (rows: previous.rows, anchorIndex: anchorIndex);
+    }
+
+    final visible = variant == DubStatus.none
+        ? catalogue
+        : catalogue.where((e) => e.dubStatus == variant);
+    final episodes = episodesInDisplayOrder(visible, ascending: ascending);
+    // Descriptors only; the sliver still creates cards and history lazily.
+    final rows = buildPlayerEpisodeRows(episodes);
+    final anchorIndex = rows.indexWhere(
+      (row) => row is Episode && row.url == currentUrl,
+    );
+    _rowLayout = (
+      catalogue: catalogue,
+      currentUrl: currentUrl,
+      isSeries: isSeries,
+      ascending: ascending,
+      variant: variant,
+      rows: rows,
+      anchorIndex: anchorIndex,
+    );
+    return (rows: rows, anchorIndex: anchorIndex);
+  }
 
   @override
   void initState() {
@@ -427,75 +525,49 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     final currentUrl =
         ref.watch(playerControllerProvider.select((s) => s.activeEpisodeUrl)) ??
         ref.read(playerControllerProvider.notifier).currentEpisodeUrl;
-    var episodes = widget.item.episodes ?? const <Episode>[];
-    final currentEpisode = episodes.firstWhereOrNull(
-      (e) => e.url == currentUrl,
-    );
-    final isSeries =
-        widget.item.contentType == MultimediaContentType.series ||
-        widget.item.contentType == MultimediaContentType.anime;
-    if (isSeries &&
-        currentEpisode != null &&
-        currentEpisode.dubStatus != DubStatus.none) {
-      episodes = episodes
-          .where((e) => e.dubStatus == currentEpisode.dubStatus)
-          .toList();
-    }
-    episodes = episodesInDisplayOrder(
-      episodes,
+    final (:rows, :anchorIndex) = _episodeRowLayout(
+      catalogue: widget.item.episodes ?? const <Episode>[],
+      currentUrl: currentUrl,
+      isSeries:
+          widget.item.contentType == MultimediaContentType.series ||
+          widget.item.contentType == MultimediaContentType.anime,
       ascending: ref.watch(
         detailsControllerProvider(detailsControllerKey(widget.item))
             .select((state) => state.isAscending),
       ),
     );
     final historyRepo = ref.read(historyRepositoryProvider);
-    ref.watch(episodeWatchRevisionProvider);
-    ref.watch(accountDataRevisionProvider);
-    final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
-
-    final bySeason = episodes.groupListsBy((episode) => episode.season);
-    final seasons = bySeason.keys.toList()..sort();
-    final multiSeason = seasons.length > 1;
-
-    // Keep only the row descriptors here. Creating every card eagerly
-    // projected watch history for the full catalogue at every revision,
-    // even when only its first few rows could be laid out by the scroll view.
-    final rows = <Object>[];
-    for (final season in seasons) {
-      if (multiSeason) rows.add(season);
-      rows.addAll(bySeason[season]!);
+    // The closed shell keeps this element for scroll/focus continuity, but
+    // should not project history again until those rows can be seen.
+    if (widget.isVisible) {
+      ref.watch(episodeWatchRevisionProvider);
+      ref.watch(accountDataRevisionProvider);
     }
-    final anchorIndex = rows.indexWhere(
-      (row) => row is Episode && row.url == currentUrl,
-    );
+    final episodeWatchRepo = widget.isVisible
+        ? ref.watch(episodeWatchRepositoryProvider)
+        : ref.read(episodeWatchRepositoryProvider);
 
     Widget buildRow(BuildContext _, int index) {
       final row = rows[index];
       if (row is int) return _PanelSubheader(title: l10n.seasonWithNumber(row));
       final ep = row as Episode;
-      final pos = historyPositionForItem(
-        historyRepo,
-        widget.item,
-        episodeUrl: ep.url,
-        season: ep.season,
-        episode: ep.episode,
-      );
-      final dur = historyDurationForItem(
-        historyRepo,
-        widget.item,
-        episodeUrl: ep.url,
-        season: ep.season,
-        episode: ep.episode,
-      );
       final isWatched = episodeIsWatchedFor(episodeWatchRepo, widget.item, ep);
+      var progress = 1.0;
+      if (!isWatched) {
+        final (:position, :duration) = historyRepo.getEpisodeTimeline(
+          ep.url,
+          mainUrl: widget.item.url,
+          season: ep.season,
+          episode: ep.episode,
+        );
+        progress = duration > 0 ? (position / duration).clamp(0.0, 1.0) : 0.0;
+      }
       return _EpisodeRow(
         parentItem: widget.item,
         episode: ep,
         isCurrent: ep.url == currentUrl,
         isWatched: isWatched,
-        progress: isWatched
-            ? 1.0
-            : (dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0),
+        progress: progress,
         isTv: widget.isTv,
         focusNode: index == anchorIndex ? _anchorNode : null,
         onTap: () async {
@@ -563,7 +635,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
           ),
           const Divider(color: HotstarPlayerStyle.divider, height: 1),
           Expanded(
-            child: episodes.isEmpty
+            child: rows.isEmpty
                 ? _EmptyHint(text: l10n.noEpisodesFound)
                 : _OptionList(itemCount: rows.length, itemBuilder: buildRow),
           ),
@@ -661,7 +733,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     required bool isDownloaded,
     required bool isDownloading,
     required double downloadProgress,
-    required DownloadProgressData? progressData,
+    required TaskStatus? progressStatus,
     required VoidCallback onPressed,
   }) {
     if (isDownloaded && !isDownloading) {
@@ -679,7 +751,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
         onPressed: onPressed,
         child: Padding(
           padding: const EdgeInsets.all(4),
-          child: progressData?.status == TaskStatus.paused
+          child: progressStatus == TaskStatus.paused
               ? Icon(
                   Icons.pause_rounded,
                   size: 16,
@@ -715,61 +787,72 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   @override
   Widget build(BuildContext context) {
     final ep = widget.episode;
-    final downloads =
-        ref.watch(downloadsProvider).value ?? const <DownloadItem>[];
-    final completedDownload = completedEpisodeDownload(
-      downloads,
-      widget.parentItem,
-      ep,
-    );
-    final activeDownload = _activeEpisodeDownload(
-      downloads,
-      ep.url,
-      widget.parentItem,
+    final parentItem = widget.parentItem;
+    // The paint selector and the completion listener both inspect the same
+    // provider update. Share their active-row lookup for that exact snapshot
+    // without losing the listener's synchronous active→inactive edge.
+    AsyncValue<List<DownloadItem>>? activeSnapshot;
+    DownloadItem? activeForSnapshot;
+    DownloadItem? findActive(AsyncValue<List<DownloadItem>> snapshot) {
+      if (!identical(activeSnapshot, snapshot)) {
+        activeForSnapshot = _activeEpisodeDownload(
+          snapshot.value ?? const <DownloadItem>[],
+          ep.url,
+          parentItem,
+        );
+        activeSnapshot = snapshot;
+      }
+      return activeForSnapshot;
+    }
+
+    final (completedDownload, activeDownload, progressKey) = ref.watch(
+      downloadsProvider.select((snapshot) {
+        final downloads = snapshot.value ?? const <DownloadItem>[];
+        final completed = completedEpisodeDownload(downloads, parentItem, ep);
+        final active = findActive(snapshot);
+        final logicalId = active?.logicalId?.trim();
+        if (active == null || (logicalId != null && logicalId.isNotEmpty)) {
+          return (completed, active, logicalId);
+        }
+
+        final episodeUrl = ep.url.trim();
+        final parentUrl = parentItem.url.trim();
+        final aliasConflicts = downloads.any(
+          (item) =>
+              item.mediaKind == DownloadMediaKind.videoEpisode &&
+              (item.trackingUrl.trim() == episodeUrl ||
+                  item.episode?.url.trim() == episodeUrl) &&
+              (!sameDownloadProvider(item.item, parentItem) ||
+                  item.item.url.trim() != parentUrl),
+        );
+        return (completed, active, aliasConflicts ? null : ep.url);
+      }),
     );
     final isDownloading = activeDownload != null;
-    final progressMap = ref.watch(downloadProgressProvider);
     final logicalId = activeDownload?.logicalId?.trim();
-    final legacyAliasConflicts = downloads.any(
-      (item) =>
-          item.mediaKind == DownloadMediaKind.videoEpisode &&
-          (item.trackingUrl.trim() == ep.url.trim() ||
-              item.episode?.url.trim() == ep.url.trim()) &&
-          (!sameDownloadProvider(item.item, widget.parentItem) ||
-              item.item.url.trim() != widget.parentItem.url.trim()),
-    );
-    final candidateProgress = logicalId != null && logicalId.isNotEmpty
-        ? progressMap[logicalId]
-        : legacyAliasConflicts
+    final selectedProgress = progressKey == null || activeDownload == null
         ? null
-        : progressMap[ep.url];
-    final progressData = candidateProgress?.taskId == activeDownload?.id
-        ? candidateProgress
-        : null;
+        : ref.watch(
+            downloadProgressProvider.select((progress) {
+              final row = progress[progressKey];
+              if (row == null || row.taskId != activeDownload.id) return null;
+              return (progress: row.progress, status: row.status);
+            }),
+          );
     final downloadProgress =
-        progressData?.progress ?? activeDownload?.progress ?? 0.0;
+        selectedProgress?.progress ?? activeDownload?.progress ?? 0.0;
+    final fileKey = downloadedFileKey(parentItem, episode: ep);
     final downloadedFile = ref.watch(
-      downloadedFilesProvider,
-    )[downloadedFileKey(widget.parentItem, episode: ep)];
-    ref.listen(downloadsProvider, (previous, next) {
-      final wasDownloading =
-          _activeEpisodeDownload(
-            previous?.value ?? const <DownloadItem>[],
-            ep.url,
-            widget.parentItem,
-          ) !=
-          null;
-      final isStillDownloading =
-          _activeEpisodeDownload(
-            next.value ?? const <DownloadItem>[],
-            ep.url,
-            widget.parentItem,
-          ) !=
-          null;
-      if (wasDownloading && !isStillDownloading) {
-        _queueDownloadedFileCheck();
-      }
-    });
+      downloadedFilesProvider.select((files) => files[fileKey]),
+    );
+    ref.listen(
+      downloadsProvider.select((snapshot) => findActive(snapshot) != null),
+      (wasDownloading, isStillDownloading) {
+        if (wasDownloading == true && !isStillDownloading) {
+          _queueDownloadedFileCheck();
+        }
+      },
+    );
 
     void triggerDownload() {
       if (_deletingDownload) return;
@@ -791,7 +874,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
             ep,
             logicalId,
           );
-        } else if (progressData != null) {
+        } else if (selectedProgress != null) {
           DownloadProgressDialog.show(
             context,
             _playerEpisodeDownloadTitle(widget.parentItem, ep),
@@ -928,7 +1011,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                               downloadedFile != null,
                           isDownloading: isDownloading,
                           downloadProgress: downloadProgress,
-                          progressData: progressData,
+                          progressStatus: selectedProgress?.status,
                           onPressed: triggerDownload,
                         ),
                       ),

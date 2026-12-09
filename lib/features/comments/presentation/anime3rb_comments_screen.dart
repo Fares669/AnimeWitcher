@@ -32,7 +32,8 @@ class Anime3rbCommentsScreen extends ConsumerStatefulWidget {
       _Anime3rbCommentsScreenState();
 }
 
-class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen> {
+class _Anime3rbCommentsScreenState
+    extends ConsumerState<Anime3rbCommentsScreen> {
   final TextEditingController _composerController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
@@ -128,11 +129,8 @@ class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen>
             limit: 20,
           );
       if (!mounted) return;
-      final existingIds = {for (final c in _comments) c.uuid};
       setState(() {
-        for (final item in page.items) {
-          if (existingIds.add(item.uuid)) _comments.add(item);
-        }
+        _appendTopLevelPage(page.items);
         _nextCursor = page.nextCursor;
         _hasMore = page.hasMore && page.nextCursor != null;
         _loadingMore = false;
@@ -141,6 +139,28 @@ class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen>
       if (!mounted) return;
       setState(() => _loadingMore = false);
       ref.read(notificationServiceProvider).showError(error.toString());
+    }
+  }
+
+  void _appendTopLevelPage(List<Anime3rbComment> incoming) {
+    if (incoming.isEmpty) return;
+    if (_comments.length < incoming.length * 4) {
+      final existingIds = {for (final comment in _comments) comment.uuid};
+      for (final item in incoming) {
+        if (existingIds.add(item.uuid)) _comments.add(item);
+      }
+      return;
+    }
+
+    // Keep scratch space bounded by this page rather than the whole thread.
+    // An already-visible comment still wins, otherwise the first duplicate
+    // in the incoming page wins and the server order stays unchanged.
+    final unseenIds = {for (final item in incoming) item.uuid};
+    for (final comment in _comments) {
+      if (unseenIds.remove(comment.uuid) && unseenIds.isEmpty) return;
+    }
+    for (final item in incoming) {
+      if (unseenIds.remove(item.uuid)) _comments.add(item);
     }
   }
 
@@ -268,8 +288,7 @@ class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen>
         }
         _repliesByParent[uuid] = existing;
         _repliesCursorByParent[uuid] = page.nextCursor;
-        _repliesHasMoreByParent[uuid] =
-            page.hasMore && page.nextCursor != null;
+        _repliesHasMoreByParent[uuid] = page.hasMore && page.nextCursor != null;
       });
     } catch (error) {
       if (!mounted) return;
@@ -585,10 +604,7 @@ class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen>
             children: [
               const Icon(Icons.cloud_off_rounded, size: 40),
               const SizedBox(height: 10),
-              const Text(
-                'تعذر تحميل التعليقات.',
-                textAlign: TextAlign.center,
-              ),
+              const Text('تعذر تحميل التعليقات.', textAlign: TextAlign.center),
               const SizedBox(height: 10),
               FilledButton.tonalIcon(
                 onPressed: _loadInitial,
@@ -679,9 +695,8 @@ class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen>
               const SizedBox(width: 8),
               Text(
                 'تم إيقاف التعليقات على هذا المحتوى.',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: colors.onSurfaceVariant),
               ),
             ],
           ),
@@ -760,9 +775,8 @@ class _Anime3rbCommentsScreenState extends ConsumerState<Anime3rbCommentsScreen>
                       child: Text(
                         'سجّل الدخول إلى Anime3rb لإضافة تعليق.',
                         textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
+                        style: Theme.of(context).textTheme.bodyMedium
+                            ?.copyWith(color: colors.onSurfaceVariant),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1044,9 +1058,8 @@ class _Anime3rbReactionButton extends StatelessWidget {
               const SizedBox(width: 5),
               Text(
                 '$count',
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyMedium?.copyWith(color: foreground),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: foreground),
               ),
             ],
           ),
@@ -1161,7 +1174,9 @@ class _Anime3rbDetailsCommentsPreviewState
                     margin: const EdgeInsets.only(bottom: 8),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
+                      color: colors.surfaceContainerHighest.withValues(
+                        alpha: 0.35,
+                      ),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: colors.outlineVariant.withValues(alpha: 0.35),
@@ -1175,7 +1190,9 @@ class _Anime3rbDetailsCommentsPreviewState
                             Expanded(
                               child: Text(
                                 comment.author.name,
-                                style: const TextStyle(fontWeight: FontWeight.w700),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                             if (comment.createdAt != null)

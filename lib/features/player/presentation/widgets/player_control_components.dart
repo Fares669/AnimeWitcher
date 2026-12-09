@@ -7,14 +7,7 @@ import '../../../../shared/widgets/custom_widgets.dart';
 import 'hotstar_player_style.dart';
 import 'player_key_activation.dart';
 
-/// Formats the raw duration. Callers choose whether to normalize its sign.
-String formatPlayerDuration(Duration duration) {
-  final hours = duration.inHours;
-  final minutes = duration.inMinutes.remainder(60);
-  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
-  if (hours > 0) return '$hours:${minutes.toString().padLeft(2, '0')}:$seconds';
-  return '$minutes:$seconds';
-}
+export '../playback_timeline_labels.dart' show formatPlayerDuration;
 
 /// A ±N second seek glyph: lucide's rotate arrows with the configured
 /// duration inside them, the way Harbor draws its seek buttons.
@@ -121,6 +114,7 @@ class PlayerTopBar extends StatelessWidget {
   final VoidCallback? onBack;
   final bool isTv;
   final FocusNode? backFocusNode;
+  final Widget? trailing;
 
   const PlayerTopBar({
     super.key,
@@ -129,6 +123,7 @@ class PlayerTopBar extends StatelessWidget {
     this.onBack,
     this.isTv = false,
     this.backFocusNode,
+    this.trailing,
   });
 
   @override
@@ -191,6 +186,7 @@ class PlayerTopBar extends StatelessWidget {
                   ],
                 ),
               ),
+              ?trailing,
             ],
           ),
         ),
@@ -318,8 +314,17 @@ class PlayerBottomBar extends StatelessWidget {
                   child: Row(mainAxisSize: MainAxisSize.min, children: actions),
                 ),
               )
+            else if (isTv)
+              // Keep transport geometry and D-pad traversal. Constrain only
+              // the trailing group on narrow TV viewports, without scrolling.
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+                ),
+              )
             else ...[
-              // TV/desktop: fixed right-aligned group (D-pad nav).
               const Spacer(),
               ...actions,
             ],

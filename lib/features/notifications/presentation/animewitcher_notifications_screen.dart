@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -37,7 +38,9 @@ class _NotificationsState
   final _pending = <String>{};
   List<AnimeWitcherNotification> _items = [];
   FirestoreDocument? _cursor;
+  CancelToken? _pageRead;
   bool _loading = true;
+  bool _initialLoadScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = false;
   Object? _error;
@@ -49,15 +52,32 @@ class _NotificationsState
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    _scheduleInitialLoad();
+  }
+
+  void _scheduleInitialLoad() {
+    // Authentication can publish multiple owners before the next frame.
+    // Clear each retired owner's rows immediately, but fetch only the
+    // owner still current when this callback runs.
+    if (_initialLoadScheduled) return;
+    _initialLoadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initialLoadScheduled = false;
       if (mounted) _load();
     });
   }
 
   @override
   void dispose() {
+    _cancelPageRead();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _cancelPageRead() {
+    final retired = _pageRead;
+    _pageRead = null;
+    retired?.cancel('Inbox page read retired');
   }
 
   bool _current(int generation, String? accountId) =>
@@ -80,6 +100,7 @@ class _NotificationsState
       return;
     }
     final generation = more ? _generation.current : _generation.begin();
+    _cancelPageRead();
     final accountId = _accountId;
     setState(() {
       _error = null;
@@ -98,10 +119,20 @@ class _NotificationsState
       setState(() => _loading = false);
       return;
     }
+    final request = CancelToken();
+    _pageRead = request;
     try {
-      final page = await ref
-          .read(animeWitcherAccountServiceProvider)
-          .loadNotifications(cursor: more ? _cursor : null);
+      final AnimeWitcherNotificationPage page;
+      try {
+        page = await ref
+            .read(animeWitcherAccountServiceProvider)
+            .loadNotifications(
+              cursor: more ? _cursor : null,
+              cancelToken: request,
+            );
+      } finally {
+        if (identical(_pageRead, request)) _pageRead = null;
+      }
       if (!_current(generation, accountId)) return;
       setState(() {
         if (more) {
@@ -195,15 +226,16 @@ class _NotificationsState
         }
         await service.markNotificationClicked(item.path);
         if (!_current(generation, accountId)) return;
-        setState(
-          () => _items = _items
-              .map(
-                (value) => value.path == item.path
-                    ? value.copyWith(clicked: true)
-                    : value,
-              )
-              .toList(),
-        );
+        setState(() {
+          // This growable list belongs to the current inbox route. Update
+          // matching rows without copying every notification on each click.
+          for (var index = 0; index < _items.length; index++) {
+            final value = _items[index];
+            if (value.path == item.path && !value.clicked) {
+              _items[index] = value.copyWith(clicked: true);
+            }
+          }
+        });
         if (target != null) {
           await navigator.push<void>(
             MaterialPageRoute<void>(
@@ -245,14 +277,22 @@ class _NotificationsState
       if (previous != next) {
         // Clear private rows immediately; fetch the replacement account next frame.
         _generation.begin();
+        _cancelPageRead();
         _pending.clear();
         _items = [];
         _loading = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _load();
-        });
+        _scheduleInitialLoad();
       }
     });
+    // A filled, completed inbox only needs its trailing space. Leave status
+    // and paging rows in the delegate when they can display actual content.
+    final hasStatusRow =
+        account == null ||
+        _items.isEmpty ||
+        _loading ||
+        _loadingMore ||
+        _error != null ||
+        _hasMore;
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
@@ -276,9 +316,9 @@ class _NotificationsState
               16,
               appPageHeaderContentTopInset(context) + 16,
               16,
-              32,
+              hasStatusRow ? 32 : 56,
             ),
-            itemCount: _items.length + 1,
+            itemCount: _items.length + (hasStatusRow ? 1 : 0),
             itemBuilder: (context, index) {
               if (index < _items.length) return _row(_items[index]);
               if (account == null && !_loading) {

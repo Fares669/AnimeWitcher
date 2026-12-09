@@ -217,6 +217,9 @@ class EpisodeWatchRepository {
 
   bool? getExplicitState(String mainUrl, Episode episode) {
     final states = _readStates();
+    // Before any explicit watch marks exist, neither digest can match.
+    // Cloud and history fallback still run in isWatched.
+    if (states.isEmpty) return null;
     final current = _visibleState(states[_episodeKey(episode)]);
     if (current != null) return current.watched;
 

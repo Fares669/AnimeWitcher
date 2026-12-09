@@ -22,10 +22,19 @@ class VideoControllerImplementation extends VideoController {
 
   StreamSubscription? _eventSubscription;
   String? _source;
+  ({String method, Map<String, Object> arguments})? _pendingOpen;
+  bool _creatingNative = false;
   var _seeking = false;
   var _position = 0;
 
-  VideoControllerImplementation() : super.create() {
+  VideoControllerImplementation({bool deferNativeCreation = false})
+    : super.create() {
+    if (!deferNativeCreation) _startNativeCreation();
+  }
+
+  void _startNativeCreation() {
+    if (disposed || _id != null || _creatingNative) return;
+    _creatingNative = true;
     if (kDebugMode && !_detectorStarted) {
       _detectorStarted = true;
       final receivePort = ReceivePort();
@@ -38,13 +47,10 @@ class VideoControllerImplementation extends VideoController {
         debugName: 'Video_view restart detector',
       );
     }
-    _methodChannel.invokeMethod('create').then((value) {
+    unawaited(_methodChannel.invokeMethod<Object?>('create').then<void>((value) {
+      _creatingNative = false;
       if (value is! Map) {
-        if (!disposed) {
-          _source = null;
-          loading.value = false;
-          error.value = 'unsupported';
-        }
+        _failNativeCreation();
       } else if (disposed) {
         _methodChannel.invokeMethod('dispose', value['id']);
       } else {
@@ -94,19 +100,20 @@ class VideoControllerImplementation extends VideoController {
                     }
                   }
                 } else if (eventName == 'position') {
-                  if (mediaInfo.value != null) {
+                  final info = mediaInfo.value;
+                  if (info != null) {
                     final rawValue = (e['value'] as num).toInt();
                     final rawDuration = e['duration'];
+                    var targetDuration = info.duration;
                     if (rawDuration is num) {
                       final nextDuration = rawDuration.toInt();
-                      if (nextDuration >= 0 &&
-                          nextDuration != mediaInfo.value!.duration) {
-                        mediaInfo.value = mediaInfo.value!.copyWith(
-                          duration: nextDuration,
-                        );
+                      if (nextDuration >= 0 && nextDuration != targetDuration) {
+                        mediaInfo.value = info.copyWith(duration: nextDuration);
+                        // Preserve the notifier's observable snapshot after
+                        // a write; the unchanged playback path needs no reread.
+                        targetDuration = mediaInfo.value?.duration ?? 0;
                       }
                     }
-                    final targetDuration = mediaInfo.value?.duration ?? 0;
 
                     position.value =
                         (targetDuration > 0 && rawValue > targetDuration)
@@ -152,8 +159,10 @@ class VideoControllerImplementation extends VideoController {
                 }
               }
             });
-        if (_source != null) {
-          open(_source!);
+        final pending = _pendingOpen;
+        _pendingOpen = null;
+        if (pending != null) {
+          _dispatchNativeOpen(pending);
           if (_position > 0) {
             seekTo(_position);
           }
@@ -187,7 +196,17 @@ class VideoControllerImplementation extends VideoController {
           _setKeepScreenOn();
         }
       }
-    });
+    }, onError: (Object _, StackTrace _) => _failNativeCreation()));
+  }
+
+  void _failNativeCreation() {
+    _creatingNative = false;
+    if (disposed) return;
+    _source = null;
+    _pendingOpen = null;
+    _position = 0;
+    loading.value = false;
+    error.value = 'unsupported';
   }
 
   @override
@@ -198,6 +217,7 @@ class VideoControllerImplementation extends VideoController {
       // event arrives between super.dispose() and the cancel call it would
       // try to write to already-disposed notifiers.
       _eventSubscription?.cancel();
+      _pendingOpen = null;
       super.dispose();
       if (_id != null) {
         _methodChannel.invokeMethod('dispose', _id);
@@ -209,6 +229,8 @@ class VideoControllerImplementation extends VideoController {
   close() {
     if (!disposed) {
       _source = null;
+      _pendingOpen = null;
+      _position = 0;
       if (_id != null && (playbackState.value != .closed || loading.value)) {
         _methodChannel.invokeMethod('close', _id);
         _close();
@@ -218,48 +240,77 @@ class VideoControllerImplementation extends VideoController {
   }
 
   @override
-  open(source, {Map<String, String>? headers, String? drmKey, String? drmKid}) {
-    if (!disposed) {
-      _source = source;
-      if (_id != null) {
-        error.value = null;
-        _close();
-        _methodChannel.invokeMethod('open', {
-          'id': _id,
-          'value': source,
-          if (headers != null && headers.isNotEmpty) 'headers': headers,
-          ...drmKey == null ? const {} : {'drmKey': drmKey},
-          ...drmKid == null ? const {} : {'drmKid': drmKid},
-        });
-      }
-      loading.value = true;
-    }
-  }
+  void open(
+    String source, {
+    Map<String, String>? headers,
+    String? drmKey,
+    String? drmKid,
+  }) => _openNative(
+    'open',
+    source,
+    headers: headers,
+    drmKey: drmKey,
+    drmKid: drmKid,
+  );
 
   @override
-  openWithSubtitles(
-    source, {
+  void openWithSubtitles(
+    String source, {
+    Map<String, String>? headers,
+    List<SubtitleTrackConfig>? subtitles,
+    String? drmKey,
+    String? drmKid,
+  }) => _openNative(
+    'openWithSubtitles',
+    source,
+    headers: headers,
+    subtitles: subtitles ?? const [],
+    drmKey: drmKey,
+    drmKid: drmKid,
+  );
+
+  void _openNative(
+    String method,
+    String source, {
     Map<String, String>? headers,
     List<SubtitleTrackConfig>? subtitles,
     String? drmKey,
     String? drmKid,
   }) {
-    if (!disposed) {
-      _source = source;
-      if (_id != null) {
-        error.value = null;
-        _close();
-        _methodChannel.invokeMethod('openWithSubtitles', {
-          'id': _id,
-          'value': source,
-          if (headers != null && headers.isNotEmpty) 'headers': headers,
-          ...drmKey == null ? const {} : {'drmKey': drmKey},
-          ...drmKid == null ? const {} : {'drmKid': drmKid},
-          'subtitles': subtitles?.map((s) => s.toMap()).toList() ?? [],
-        });
-      }
+    if (disposed) return;
+    _source = source;
+    final request = (
+      method: method,
+      arguments: <String, Object>{
+        'value': source,
+        if (headers != null && headers.isNotEmpty) 'headers': Map.of(headers),
+        if (drmKey != null) 'drmKey': drmKey,
+        if (drmKid != null) 'drmKid': drmKid,
+        if (subtitles != null)
+          'subtitles': subtitles.map((subtitle) => subtitle.toMap()).toList(),
+      },
+    );
+    if (_id == null) {
+      // The first open can precede the native ID. Keep the latest request's
+      // complete options, not just its URL.
+      _pendingOpen = request;
       loading.value = true;
+      _startNativeCreation();
+      return;
     }
+    _dispatchNativeOpen(request);
+  }
+
+  void _dispatchNativeOpen(
+    ({String method, Map<String, Object> arguments}) request,
+  ) {
+    error.value = null;
+    _close();
+    _methodChannel.invokeMethod(request.method, {
+      'id': _id,
+      ...request.arguments,
+    });
+    loading.value = true;
   }
 
   @override
@@ -304,7 +355,9 @@ class VideoControllerImplementation extends VideoController {
       if (_id == null) {
         _position = position;
         return true;
-      } else if (mediaInfo.value == null) {
+      }
+      final info = mediaInfo.value;
+      if (info == null) {
         if (loading.value && position > 30) {
           _methodChannel.invokeMethod('seekTo', {
             'id': _id,
@@ -313,28 +366,31 @@ class VideoControllerImplementation extends VideoController {
           });
           return true;
         }
-      } else if (mediaInfo.value!.duration > 0) {
-        if (position < 0) {
-          position = 0;
-        } else if (position > mediaInfo.value!.duration) {
-          position = mediaInfo.value!.duration;
+      } else {
+        final duration = info.duration;
+        if (duration > 0) {
+          if (position < 0) {
+            position = 0;
+          } else if (position > duration) {
+            position = duration;
+          }
+          _methodChannel.invokeMethod('seekTo', {
+            'id': _id,
+            'position': position,
+            'fast': fast,
+          });
+          loading.value = true;
+          _seeking = true;
+          return true;
         }
-        _methodChannel.invokeMethod('seekTo', {
-          'id': _id,
-          'position': position,
-          'fast': fast,
-        });
-        loading.value = true;
-        _seeking = true;
-        return true;
       }
     }
     return false;
   }
 
   @override
-  setVolume(value) {
-    if (!disposed) {
+  bool setVolume(double value) {
+    if (!disposed && value.isFinite) {
       if (value < 0) {
         value = 0;
       } else if (value > 1) {
@@ -516,10 +572,24 @@ class VideoControllerImplementation extends VideoController {
     'value': maxBitRate.value,
   });
 
-  void _setVolume() => _methodChannel.invokeMethod('setVolume', {
-    'id': _id,
-    'value': volume.value,
-  });
+  void _setVolume() {
+    // The creation callback already applies a non-default pending gain.
+    // Never invoke a native setter with a null player ID: the native method
+    // can run before create completes, notably during a system-volume swipe.
+    final id = _id;
+    if (disposed || id == null) return;
+    unawaited(
+      _methodChannel
+          .invokeMethod<void>('setVolume', {'id': id, 'value': volume.value})
+          .catchError((Object error) {
+            // The engine may have been torn down before the reply. A failed
+            // engine-only adjustment must not escape the gesture callback.
+            if (kDebugMode && !disposed) {
+              debugPrint('VideoView volume update failed: $error');
+            }
+          }),
+    );
+  }
 
   void _setSpeed() => _methodChannel.invokeMethod('setSpeed', {
     'id': _id,

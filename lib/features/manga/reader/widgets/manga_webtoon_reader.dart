@@ -1,5 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/rendering.dart'
+    show
+        MatrixUtils,
+        RenderAbstractViewport,
+        RenderBox,
+        RenderObject,
+        ScrollCacheExtent;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -8,21 +16,12 @@ import '../manga_reader_settings.dart';
 import 'manga_page_image.dart';
 import 'manga_reader_load_scheduler.dart';
 import 'manga_reader_page_loading.dart';
+import 'manga_reader_retention_window.dart';
+import 'manga_reader_settled_pages.dart';
 import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
 import 'manga_continuous_zoom_surface.dart';
-
-/// One row of the webtoon stream: a page spread, or a between-chapters
-/// divider at a seam of a connected chapter stream.
-class _WebtoonItem {
-  const _WebtoonItem.spread(this.indices) : divider = null;
-  const _WebtoonItem.dividerItem(this.divider) : indices = null;
-
-  final List<int>? indices;
-  final Widget? divider;
-
-  bool get isDivider => divider != null;
-}
+import 'manga_webtoon_double_layout.dart';
 
 class MangaWebtoonReader extends StatefulWidget {
   const MangaWebtoonReader({
@@ -52,7 +51,8 @@ class MangaWebtoonReader extends StatefulWidget {
   final VoidCallback? onDoubleTap;
 
   /// Dividers inserted into the stream, keyed by the page index they
-  /// precede — the seams of a connected chapter stream.
+  /// precede — the seams of a connected chapter stream. Supply a new map
+  /// when the divider positions or widgets change.
   final Map<int, Widget> sectionDividers;
 
   @override
@@ -61,18 +61,28 @@ class MangaWebtoonReader extends StatefulWidget {
 
 class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     with MangaReaderTrailingAdvance<MangaWebtoonReader> {
+  ({int pageCount, Map<int, Widget> dividers, List<int> rows, int start})?
+  _singlePageDividerProjection;
   final GlobalKey _centerKey = GlobalKey();
   final _visiblePages = MangaReaderVisiblePages();
   bool _visibilityUpdateScheduled = false;
   late int _lastReported;
+  late final MangaReaderRetentionWindow _tileWindow;
   late final int _sessionInitialPage;
-  final Set<int> _settledPages = <int>{};
+  final _settledPages = MangaReaderSettledPages();
   late final ScrollController _controller =
       widget.controller ?? ScrollController();
   late final bool _ownsController = widget.controller == null;
   MangaReaderLoadBatchController? _loadBatches;
   MangaReaderLoadBatchController? _deferredLoadBatchUpdate;
-  bool _replayingSettledLoads = false;
+  ({int pageCount, bool singleFirst, Map<int, Widget> dividers})?
+  _doublePageKey;
+  ({MangaWebtoonDoubleLayout rows, int start})? _doublePageProjection;
+
+  // Keep the viewport, both pages of a spread, and a margin larger than
+  // the preload window warm. Layout states still live for the chapter.
+  int get _configuredTileRadius =>
+      8 + widget.settings.pagePreloadAmount.clamp(1, 20);
 
   @override
   ScrollController get trailingScrollController => _controller;
@@ -84,42 +94,60 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   VoidCallback? get trailingAdvanceCallback => widget.onTrailingAdvance;
 
   /// Double-page spreads must honor the first page and chapter boundaries.
-  List<_WebtoonItem> get _doublePageItems {
-    final items = <_WebtoonItem>[];
-    for (final spread in mangaReaderPageSpreads(
+  ({MangaWebtoonDoubleLayout rows, int start}) get _doublePageLayout {
+    final key = (
       pageCount: widget.pages.length,
       singleFirst: widget.settings.doublePageSingleFirstPage,
-      sectionStarts: widget.sectionDividers.keys,
-    )) {
-      final divider = widget.sectionDividers[spread.first];
-      if (divider != null) items.add(_WebtoonItem.dividerItem(divider));
-      items.add(_WebtoonItem.spread(spread));
-    }
-    return items;
+      dividers: widget.sectionDividers,
+    );
+    final cached = _doublePageProjection;
+    if (cached != null && _doublePageKey == key) return cached;
+    _doublePageKey = key;
+    final rows = MangaWebtoonDoubleLayout(
+      pageCount: key.pageCount,
+      singleFirst: key.singleFirst,
+      dividerPages: key.dividers.keys,
+    );
+    return _doublePageProjection = (
+      rows: rows,
+      start: rows.rowForPage(_startPage),
+    );
   }
 
   /// Only chapter dividers need entries in single-page mode. Each seam's
   /// row is its page index plus the number of earlier dividers.
-  List<int> _singlePageDividerRows(Map<int, Widget> dividers) {
-    if (dividers.isEmpty) return const <int>[];
+  ({List<int> rows, int start}) _singlePageLayout(Map<int, Widget> dividers) {
+    if (dividers.isEmpty) {
+      _singlePageDividerProjection = null;
+      return (rows: const <int>[], start: _startPage);
+    }
+    final cached = _singlePageDividerProjection;
+    final pageCount = widget.pages.length;
+    if (cached != null &&
+        cached.pageCount == pageCount &&
+        identical(cached.dividers, dividers)) {
+      return (rows: cached.rows, start: cached.start);
+    }
     final rows =
         dividers.keys
             .where((page) => page >= 0 && page < widget.pages.length)
             .toList()
           ..sort();
+    // Count original seam pages at or before the resume target while
+    // projecting them. Every later build already has the center row.
+    final startPage = _startPage;
+    var start = startPage;
     for (var index = 0; index < rows.length; index++) {
+      if (rows[index] <= startPage) start++;
       rows[index] += index;
     }
-    return rows;
-  }
-
-  int _singlePageStartRow(List<int> dividerRows) {
-    var row = _startPage;
-    for (final divider in dividerRows) {
-      if (divider > row) break;
-      row++;
-    }
-    return row;
+    _singlePageDividerProjection = (
+      pageCount: pageCount,
+      dividers: dividers,
+      rows: rows,
+      start: start,
+    );
+    return (rows: rows, start: start);
   }
 
   // Find how many dividers precede the row, which is its displacement
@@ -138,16 +166,6 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     return lo;
   }
 
-  /// The item the session starts on: the spread holding the start page.
-  int _startItemIndex(List<_WebtoonItem> items) {
-    final page = _startPage;
-    for (var index = 0; index < items.length; index++) {
-      final indices = items[index].indices;
-      if (indices != null && indices.contains(page)) return index;
-    }
-    return 0;
-  }
-
   int get _startPage => widget.pages.isEmpty
       ? 0
       : _sessionInitialPage.clamp(0, widget.pages.length - 1).toInt();
@@ -159,6 +177,10 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         ? 0
         : widget.initialPage.clamp(0, widget.pages.length - 1).toInt();
     _lastReported = _startPage;
+    _tileWindow = MangaReaderRetentionWindow(
+      _lastReported,
+      _configuredTileRadius,
+    );
     _resetLoadBatches();
     checkTrailingProximitySoon();
   }
@@ -167,33 +189,24 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     _deferredLoadBatchUpdate = null;
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
-    _loadBatches = MangaReaderLoadBatchController(
+    final batches = MangaReaderLoadBatchController(
       pageCount: widget.pages.length,
       initialPage: _sessionInitialPage,
       batchSize: widget.settings.pagePreloadAmount,
-    )..addListener(_onLoadBatchChanged);
+    );
 
-    // Re-seed a rebuilt scheduler with pages already completed in this reader
-    // session so a settings rebuild can never relock or stall them.
-    final settled = _settledPages.toList()..sort();
-    _replayingSettledLoads = true;
-    try {
-      for (final pageIndex in settled) {
-        _loadBatches?.markSettled(pageIndex);
-      }
-    } finally {
-      _replayingSettledLoads = false;
+    // A rebuild is already pending. Re-seed the scheduler before attaching
+    // the listener, then check the updated tail once instead of once per batch.
+    final admittedBeforeReplay = batches.admittedPageCount;
+    _settledPages.visitAscending(batches.markSettled);
+    _loadBatches = batches..addListener(_onLoadBatchChanged);
+    if (batches.admittedPageCount != admittedBeforeReplay) {
+      checkTrailingProximitySoon();
     }
   }
 
   void _onLoadBatchChanged() {
     if (!mounted) return;
-    // A reset already has a build pending. Keep checking the tail as
-    // settled pages are replayed, without scheduling another rebuild.
-    if (_replayingSettledLoads) {
-      checkTrailingProximitySoon();
-      return;
-    }
     if (SchedulerBinding.instance.schedulerPhase !=
         SchedulerPhase.persistentCallbacks) {
       setState(() {});
@@ -223,6 +236,16 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   @override
   void didUpdateWidget(covariant MangaWebtoonReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_configuredTileRadius != _tileWindow.radius) {
+      _tileWindow.move(_lastReported, _configuredTileRadius);
+    }
+    if (widget.doublePage || widget.pages.isEmpty) {
+      _singlePageDividerProjection = null;
+    }
+    if (!widget.doublePage || widget.pages.isEmpty) {
+      _doublePageKey = null;
+      _doublePageProjection = null;
+    }
     if (oldWidget.pages.length != widget.pages.length ||
         oldWidget.settings.pagePreloadAmount !=
             widget.settings.pagePreloadAmount) {
@@ -239,19 +262,74 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     super.dispose();
   }
 
-  void _visibilityChanged(int pageIndex, VisibilityInfo info) {
-    _visiblePages.record(pageIndex, info.visibleFraction);
+  void _visibilityChanged(
+    BuildContext rowContext,
+    int pageIndex,
+    int? secondPage,
+    VisibilityInfo info,
+  ) {
+    if (!mounted) return;
+    if (widget.pageBuilder == null) {
+      final visible = info.visibleFraction > 0;
+      void update(int index) {
+        if (!visible ||
+            (index < widget.pages.length &&
+                widget.pages[index].imageUrl.startsWith('file:'))) {
+          _tileWindow.setVisible(index, info.key, visible);
+        }
+      }
+
+      update(pageIndex);
+      if (secondPage != null) update(secondPage);
+    }
+    _visiblePages.record(
+      pageIndex,
+      info.visibleFraction,
+      currentFraction: () => _rowViewportFraction(rowContext),
+    );
     if (_visibilityUpdateScheduled) return;
     _visibilityUpdateScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // VisibilityDetector delivers a batch together, often after the last
+    // frame of a scroll. Coalesce that batch without waiting for a frame
+    // that may not be scheduled until the reader moves again.
+    scheduleMicrotask(() {
       _visibilityUpdateScheduled = false;
       if (!mounted || _visiblePages.isEmpty) return;
-      _visiblePages.advanceRound();
-      final bestIndex = _visiblePages.mostVisiblePage;
+      final bestIndex = _visiblePages.advanceRoundAndPick();
       if (bestIndex == null || bestIndex == _lastReported) return;
       _lastReported = bestIndex;
+      _tileWindow.move(bestIndex, _tileWindow.radius);
       widget.onPageChanged(bestIndex);
     });
+  }
+
+  double _rowViewportFraction(BuildContext context) {
+    if (!context.mounted) return 0;
+    final row = context.findRenderObject();
+    if (row is! RenderBox || !row.attached || !row.hasSize) return 0;
+    final viewport = RenderAbstractViewport.maybeOf(row);
+    if (viewport is! RenderBox) return 0;
+    final viewportBox = viewport as RenderBox;
+    if (!viewportBox.hasSize) return 0;
+
+    // Lazy slivers keep decoded rows alive after scrolling away. A row can
+    // still have a mounted context and an old visibility sample while it
+    // is no longer painted, and the detector need not emit a zero for it.
+    RenderObject current = row;
+    while (!identical(current, viewport)) {
+      final parent = current.parent;
+      if (parent == null || !parent.paintsChild(current)) return 0;
+      current = parent;
+    }
+    final bounds = MatrixUtils.transformRect(
+      row.getTransformTo(viewport),
+      row.paintBounds,
+    );
+    if (bounds.isEmpty || !bounds.isFinite) return 0;
+    final visible = bounds.intersect(Offset.zero & viewportBox.size);
+    return visible.isEmpty
+        ? 0
+        : (visible.width * visible.height) / (bounds.width * bounds.height);
   }
 
   Widget _pageContent(BuildContext context, int index) {
@@ -264,28 +342,48 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         !batches.canLoad(index)) {
       return const MangaReaderPageLoadingPlaceholder();
     }
-    return MangaPageImage(
+    Widget image(bool retain) => MangaPageImage(
       page: page,
       settings: widget.settings,
+      retainDecodedTiles: retain,
+      suspendDistantLocalGif: true,
       onLoadSettled: () {
         _settledPages.add(index);
         _loadBatches?.markSettled(index);
       },
     );
+    // Only retire explicit offline files. A remote image can lose its
+    // transient cache file while its row remains mounted.
+    if (!page.imageUrl.startsWith('file:')) return image(true);
+    return MangaReaderRetainedPage(
+      window: _tileWindow,
+      page: index,
+      builder: image,
+    );
   }
 
-  Widget _spread(BuildContext context, List<int> indices) {
-    final primaryIndex = indices.first;
-    Widget child = indices.length == 1
-        ? _pageContent(context, primaryIndex)
+  Widget _spread(BuildContext context, int first, int? second) {
+    final child = second == null
+        ? _pageContent(context, first)
         : Row(
             key: const ValueKey<String>('manga-reader-webtoon-double-page'),
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              for (final index in indices)
-                Expanded(child: _pageContent(context, index)),
+              Expanded(child: _pageContent(context, first)),
+              Expanded(child: _pageContent(context, second)),
             ],
           );
+    return _row(
+      first,
+      second == null
+          ? 'manga-webtoon-$first-$first'
+          : 'manga-webtoon-$first-$first-$second',
+      child,
+      secondPage: second,
+    );
+  }
+
+  Widget _row(int primaryIndex, String key, Widget child, {int? secondPage}) {
     if (widget.settings.showPageGaps) {
       child = Padding(
         key: const ValueKey('manga-reader-page-gap'),
@@ -293,21 +391,24 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         child: child,
       );
     }
+    BuildContext? rowContext;
     return KeepAlive(
       keepAlive: true,
       child: VisibilityDetector(
-        key: ValueKey<String>(
-          'manga-webtoon-$primaryIndex-${indices.join('-')}',
+        key: ValueKey<String>(key),
+        onVisibilityChanged: (info) {
+          final context = rowContext;
+          if (context == null) return;
+          _visibilityChanged(context, primaryIndex, secondPage, info);
+        },
+        child: Builder(
+          builder: (context) {
+            rowContext = context;
+            return child;
+          },
         ),
-        onVisibilityChanged: (info) => _visibilityChanged(primaryIndex, info),
-        child: child,
       ),
     );
-  }
-
-  Widget _item(BuildContext context, _WebtoonItem item) {
-    if (item.isDivider) return item.divider!;
-    return _spread(context, item.indices!);
   }
 
   @override
@@ -316,24 +417,33 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
 
     // A single-page stream stays lazy after another chapter joins it:
     // a seam adds one row, not a descriptor for every page in the stream.
-    final items = widget.doublePage ? _doublePageItems : null;
+    final doubleLayout = widget.doublePage ? _doublePageLayout : null;
     final dividers = widget.sectionDividers;
-    final dividerRows = items == null
-        ? _singlePageDividerRows(dividers)
-        : const <int>[];
-    final start = items == null
-        ? _singlePageStartRow(dividerRows)
-        : _startItemIndex(items);
-    final itemCount = items?.length ?? widget.pages.length + dividerRows.length;
+    final singleLayout = doubleLayout == null
+        ? _singlePageLayout(dividers)
+        : null;
+    final dividerRows = singleLayout?.rows ?? const <int>[];
+    final start = doubleLayout?.start ?? singleLayout!.start;
+    final itemCount =
+        doubleLayout?.rows.rowCount ?? widget.pages.length + dividerRows.length;
 
     Widget buildRow(BuildContext context, int index) {
-      if (items != null) return _item(context, items[index]);
+      if (doubleLayout != null) {
+        final row = doubleLayout.rows.rowAt(index);
+        return row.divider
+            ? dividers[row.first]!
+            : _spread(context, row.first, row.second);
+      }
       final offset = _dividersBeforeRow(dividerRows, index);
       final page = index - offset;
       if (offset < dividerRows.length && dividerRows[offset] == index) {
         return dividers[page]!;
       }
-      return _spread(context, <int>[page]);
+      return _row(
+        page,
+        'manga-webtoon-$page-$page',
+        _pageContent(context, page),
+      );
     }
 
     final viewport = MediaQuery.sizeOf(context);

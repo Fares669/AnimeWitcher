@@ -16,13 +16,16 @@ part 'downloaded_file_provider.g.dart';
 String downloadedFileKey(MultimediaItem item, {Episode? episode}) {
   final url = episode?.url ?? item.url;
   final scope = downloadProviderScopeV2(item.provider);
-  return scope == null ? url : jsonEncode([scope, url]);
+  return downloadedFileKeyInScope(url, providerScope: scope);
 }
+
+String downloadedFileKeyInScope(String url, {required String? providerScope}) =>
+    providerScope == null ? url : jsonEncode([providerScope, url]);
 
 /// Tracks completed files from V2 logical records only.
 @Riverpod(keepAlive: true)
 class DownloadedFiles extends _$DownloadedFiles {
-  final _pendingChecks = <String, _FileCheck>{};
+  var _pendingChecks = <String, _FileCheck>{};
   final _latestChecks = <String, _FileCheck>{};
   int _generation = 0;
 
@@ -73,26 +76,34 @@ class DownloadedFiles extends _$DownloadedFiles {
     final verifier = ref.read(downloadIntegrityVerifierV2Provider);
     final records = sharedRecords ?? await store.all();
 
-    File? resolved;
-    final matching =
-        records
-            .where(
-              (record) =>
-                  record.mediaKind == DownloadMediaKind.videoEpisode &&
-                  record.completedAtMillis != null &&
-                  record.unitKey.trim() == unitKey &&
-                  downloadProviderScopeV2(
-                        record.sourceDescriptor['providerId']?.toString(),
-                      ) ==
-                      downloadProviderScopeV2(providerId) &&
-                  (selected != null
-                      ? record.logicalId.value == selected
-                      : true),
-            )
-            .toList(growable: false)
-          ..sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+    late final requestedScope = downloadProviderScopeV2(providerId);
+    String? lastProvider;
+    String? lastScope;
+    var haveScope = false;
+    bool sameProvider(String? other) {
+      // Identical raw IDs are necessarily equivalent, no digest needed.
+      if (other == providerId) return true;
+      if (!haveScope || lastProvider != other) {
+        haveScope = true;
+        lastProvider = other;
+        lastScope = downloadProviderScopeV2(other);
+      }
+      return lastScope == requestedScope;
+    }
 
-    for (final record in matching) {
+    final matching = records
+        .where(
+          (record) =>
+              record.mediaKind == DownloadMediaKind.videoEpisode &&
+              record.completedAtMillis != null &&
+              record.unitKey.trim() == unitKey &&
+              (selected == null || record.logicalId.value == selected) &&
+              sameProvider(record.sourceDescriptor['providerId']?.toString()),
+        )
+        .toList(growable: false);
+    if (matching.isEmpty) return null;
+
+    Future<File?> verifiedFile(LogicalDownloadRecordV2 record) async {
       // completedAtMillis is a logical claim, not sufficient byte evidence.
       // Re-check the final artifact through the same V2 integrity authority
       // before returning it to playback.
@@ -100,16 +111,26 @@ class DownloadedFiles extends _$DownloadedFiles {
         record.destinationPath,
       );
       final file = File(path);
-      if ((await verifier.verify(
+      final result = await verifier.verify(
         file,
         expectedBytes: record.expectedBytes,
-      )).isValid) {
-        resolved = file;
-        break;
-      }
+      );
+      return result.isValid ? file : null;
     }
 
-    return resolved;
+    final newest = _uniqueNewestFileIndex(matching);
+    if (newest != null) {
+      final file = await verifiedFile(matching[newest]);
+      if (file != null || matching.length == 1) return file;
+    }
+    // A tie or invalid newest file falls back to the exact previous order.
+    // In the latter case the unique newest record occupies index zero.
+    matching.sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+    for (var index = newest == null ? 0 : 1; index < matching.length; index++) {
+      final file = await verifiedFile(matching[index]);
+      if (file != null) return file;
+    }
+    return null;
   }
 
   Future<void> checkFile(MultimediaItem item, {Episode? episode}) {
@@ -132,8 +153,10 @@ class DownloadedFiles extends _$DownloadedFiles {
 
   Future<void> _flushChecks() async {
     if (_pendingChecks.isEmpty) return;
-    final batch = Map.of(_pendingChecks);
-    _pendingChecks.clear();
+    // Transfer the owned map before awaiting the store; new checks go to
+    // their own batch. No queued entries need to be copied.
+    final batch = _pendingChecks;
+    _pendingChecks = <String, _FileCheck>{};
     final resolved = <String, File?>{};
     try {
       if (!ref.mounted) return;
@@ -188,6 +211,23 @@ class DownloadedFiles extends _$DownloadedFiles {
   }
 }
 
+int? _uniqueNewestFileIndex(List<LogicalDownloadRecordV2> matching) {
+  var newest = 0;
+  var timestamp = matching.first.updatedAtMillis;
+  var tied = false;
+  for (var i = 1; i < matching.length; i++) {
+    final current = matching[i].updatedAtMillis;
+    if (current > timestamp) {
+      newest = i;
+      timestamp = current;
+      tied = false;
+    } else if (current == timestamp) {
+      tied = true;
+    }
+  }
+  return tied ? null : newest;
+}
+
 // The snapshot and index exist only for this flush. Provider coercion and
 // variant choice remain in the original resolver, after selecting a unit.
 Map<String, List<LogicalDownloadRecordV2>>? _indexBatchCandidates(
@@ -208,10 +248,9 @@ Map<String, List<LogicalDownloadRecordV2>>? _indexBatchCandidates(
     final unit = record.unitKey.trim();
     if (requested.contains(unit)) (buckets[unit] ??= []).add(record);
   }
-  return Map.unmodifiable({
-    for (final entry in buckets.entries)
-      entry.key: List<LogicalDownloadRecordV2>.unmodifiable(entry.value),
-  });
+  // Private to this flush; resolvers only read these buckets and materialize
+  // a separate list when choosing a variant.
+  return buckets;
 }
 
 class _FileCheck {

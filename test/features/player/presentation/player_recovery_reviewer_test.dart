@@ -8,12 +8,16 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/anime_data_source_settings_provider.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
+import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/presentation/player_controller.dart' as enhanced;
+import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/player/presentation/player_teardown.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
@@ -23,6 +27,7 @@ import 'package:animewitcher/features/skip/data/intro_db_service.dart';
 import 'package:animewitcher/features/skip/data/skip_segment_cache.dart';
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,7 +37,44 @@ import 'package:media_kit/media_kit.dart' as media;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
+class _ReadCountEpisode extends Episode {
+  _ReadCountEpisode(
+    String url, {
+    String? poster,
+    int episode = 0,
+    int season = 0,
+  }) : super(
+         name: 'Local active episode',
+         url: url,
+         posterUrl: poster,
+         episode: episode,
+         season: season,
+       );
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
+class _ReadCountStream extends StreamResult {
+  _ReadCountStream(String url) : super(url: url, source: 'Fixture');
+
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
 class _Player extends Fake implements media.Player {
+  final formats = StreamController<media.VideoParams>.broadcast(sync: true);
+  final ends = StreamController<bool>.broadcast(sync: true);
+  final plays = StreamController<bool>.broadcast(sync: true);
   final positions = StreamController<Duration>.broadcast(sync: true);
   final durations = StreamController<Duration>.broadcast(sync: true);
   final errors = StreamController<String>.broadcast(sync: true);
@@ -42,8 +84,10 @@ class _Player extends Fake implements media.Player {
   Duration? nextMediaDuration;
   Duration? staleDurationBeforeReset;
   final opened = <String>[];
+  final openingHeaders = <Map<String, String>?>[];
   Completer<void>? pendingPause;
   Completer<void>? pendingOpen;
+  void Function(String)? beforeOpen;
   _ReadinessNative? native;
   final seeks = <Duration>[];
   final openEnteredSignal = Completer<void>();
@@ -51,21 +95,31 @@ class _Player extends Fake implements media.Player {
   final seekSignal = Completer<void>();
   bool settleSeek = true;
   media.PlayerState value = const media.PlayerState();
+  int stateReads = 0;
 
   @override
-  media.PlayerState get state => value;
+  media.PlayerState get state {
+    stateReads++;
+    return value;
+  }
   @override
   media.PlayerStream get stream => _Streams(
     positions.stream,
     durations.stream,
     errors.stream,
     buffers.stream,
+    formats.stream,
+    ends.stream,
+    plays.stream,
   );
   @override
   media.PlatformPlayer? get platform => native;
   @override
   Future<void> open(media.Playable playable, {bool play = true}) async {
-    opened.add((playable as media.Media).uri);
+    final mediaFile = playable as media.Media;
+    opened.add(mediaFile.uri);
+    openingHeaders.add(mediaFile.httpHeaders);
+    beforeOpen?.call(mediaFile.uri);
     await native?.open(playable, play: play);
     if (!openEnteredSignal.isCompleted) openEnteredSignal.complete();
     await pendingOpen?.future;
@@ -111,6 +165,9 @@ class _Player extends Fake implements media.Player {
   }
 
   Future<void> close() async {
+    await formats.close();
+    await ends.close();
+    await plays.close();
     await positions.close();
     await durations.close();
     await errors.close();
@@ -129,6 +186,8 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
   bool playEntered = false;
   int propertyWrites = 0;
   final properties = <String, String>{};
+  final cacheWrites = <String>[];
+  final hardwareWrites = <String>[];
   Completer<void>? pendingProperties;
 
   @override
@@ -152,6 +211,8 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
   }) async {
     propertyWrites++;
     properties[property] = value;
+    if (property == 'cache') cacheWrites.add(value);
+    if (property == 'hwdec') hardwareWrites.add(value);
     if (!firstPropertyWrite.isCompleted) firstPropertyWrite.complete();
     await pendingProperties?.future;
   }
@@ -184,16 +245,52 @@ class _ReadinessNative extends Fake implements media.NativePlayer {
       });
 }
 
+class _ShaderProbeNative extends _ReadinessNative {
+  final reads = <String>[];
+  final shaderWrites = <String>[];
+  bool shadersAccepted = true;
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async {
+    if (property == 'glsl-shaders') shaderWrites.add(value);
+    await super.setProperty(
+      property,
+      value,
+      waitForInitialization: waitForInitialization,
+    );
+  }
+
+  @override
+  Future<String> getProperty(
+    String property, {
+    bool waitForInitialization = true,
+  }) async {
+    reads.add(property);
+    return switch (property) {
+      'current-vo' => 'gpu',
+      'gpu-dumb-mode' => 'no',
+      'glsl-shaders' => shadersAccepted ? (properties[property] ?? '') : '',
+      _ => '',
+    };
+  }
+}
+
 class _Streams extends Fake implements media.PlayerStream {
-  _Streams(this.position, this.duration, this.error, this.buffering);
+  _Streams(this.position, this.duration, this.error, this.buffering, this.videoParams, this.completed, this.playing);
+  @override
+  final Stream<media.VideoParams> videoParams;
   @override
   final Stream<Duration> position;
   @override
   final Stream<Duration> duration;
   @override
-  Stream<bool> get playing => const Stream.empty();
+  final Stream<bool> playing;
   @override
-  Stream<bool> get completed => const Stream.empty();
+  final Stream<bool> completed;
   @override
   final Stream<bool> buffering;
   @override
@@ -294,6 +391,19 @@ class _Settings extends PlayerSettingsNotifier {
   Future<PlayerSettings> build() async => const PlayerSettings();
 
   @override
+  Future<void> setAnime4kEnabled(bool value) async {
+    state = AsyncData(state.requireValue.copyWith(anime4kEnabled: value));
+  }
+
+  void useShaderFixture(String directory) {
+    state = AsyncData(state.requireValue.copyWith(
+      anime4kEnabled: true,
+      anime4kMode: Anime4kMode.a,
+      anime4kShaderDirectory: directory,
+    ));
+  }
+
+  @override
   Future<void> setPrefetchNextEpisode(bool val) async {
     state = AsyncData(state.requireValue.copyWith(prefetchNextEpisode: val));
   }
@@ -383,6 +493,19 @@ class _SkipCache extends Fake implements SkipSegmentCache {
 
 class _HistoryRepository extends Fake implements HistoryRepository {
   int position = 0;
+  final removedContinueItems = <String>[];
+  String? savedStreamUrl;
+
+  @override
+  String? getLastStreamUrl(String url) => savedStreamUrl;
+
+  @override
+  List<HistoryItem> getContinueWatching() => const [];
+
+  @override
+  Future<void> removeContinueWatching(String url) async {
+    removedContinueItems.add(url);
+  }
   @override
   int getEpisodePosition(
     String url, {
@@ -392,6 +515,15 @@ class _HistoryRepository extends Fake implements HistoryRepository {
   }) => position;
   @override
   int getPosition(String url) => position;
+}
+
+class _EpisodeWatch extends Fake implements EpisodeWatchRepository {
+  final marked = <(String, Episode, bool)>[];
+
+  @override
+  Future<void> setWatched(String item, Episode episode, bool watched) async {
+    marked.add((item, episode, watched));
+  }
 }
 
 class _Account extends Fake implements AnimeWitcherAccountService {
@@ -436,6 +568,7 @@ typedef _ProgressRow = ({
 
 class _CheckpointProbe {
   bool hold = false;
+  List<HistoryItem> initial = const [];
   final requests = <_ProgressRow>[];
   final finished = <_ProgressRow>[];
   final waits = <Completer<void>>[];
@@ -460,7 +593,7 @@ class _ContinueWatching extends ContinueWatchingNotifier {
   _ContinueWatching(this.probe);
   final _CheckpointProbe probe;
   @override
-  List<HistoryItem> build() => const [];
+  List<HistoryItem> build() => probe.initial;
   @override
   Future<void> saveProgress(
     MultimediaItem item,
@@ -638,6 +771,7 @@ void main() {
   late _Player player;
   late _Account account;
   late _HistoryRepository history;
+  late _EpisodeWatch episodeWatch;
   late _CheckpointProbe checkpointProbe;
   late _SettingsRepository settings;
   late _AniSkip aniSkip;
@@ -663,6 +797,7 @@ void main() {
     player = _Player();
     account = _Account();
     history = _HistoryRepository();
+    episodeWatch = _EpisodeWatch();
     checkpointProbe = _CheckpointProbe();
     settings = _SettingsRepository();
     aniSkip = _AniSkip();
@@ -680,6 +815,7 @@ void main() {
         animeIdMappingsProvider.overrideWithValue(_SkipMappings()),
         skipSegmentCacheProvider.overrideWithValue(skipCache),
         historyRepositoryProvider.overrideWithValue(history),
+        episodeWatchRepositoryProvider.overrideWithValue(episodeWatch),
         animeWitcherAccountServiceProvider.overrideWithValue(account),
         watchHistoryProvider.overrideWith(_History.new),
         continueWatchingProvider.overrideWith(
@@ -758,6 +894,611 @@ void main() {
       selectedSource: selected,
     );
   }
+
+  for (final incomplete in [false, true]) {
+    test('catalogue merges offline posters only when needed (incomplete=$incomplete)', () async {
+      const oldPoster = 'https://image.test/saved.png';
+      const newPoster = 'https://image.test/current.png';
+      final saved = [
+        for (var i = 0; i < 1000; i++)
+          _ReadCountEpisode('catalogue:$i', poster: oldPoster),
+      ];
+      final fetched = [
+        for (var i = 0; i < 999; i++)
+          Episode(
+            name: 'Provider episode $i',
+            url: 'catalogue:$i',
+            posterUrl: incomplete && i == 0 ? null : newPoster,
+          ),
+      ];
+      const url = 'https://video.test/local-fixture.mp4';
+      await controller.init(
+        player: player,
+        item: _item(saved),
+        videoUrl: url,
+        episode: Episode(name: 'Current episode', url: 'catalogue:0'),
+        selectedSource: const StreamResult(url: url, source: 'Fixture'),
+      );
+      catalog.artwork.single.complete(const []);
+      await flush();
+      for (final previous in saved) { previous.urlReads = 0; }
+      catalog.episodes.single.complete(fetched);
+      await flush();
+      final result = controller.currentState.episodes;
+      expect(result, hasLength(1000));
+      expect(result.last, same(saved.last));
+      expect(result.first.posterUrl, incomplete ? oldPoster : newPoster);
+      expect(result[1], same(fetched[1]));
+      final reads = saved.fold<int>(0, (total, previous) => total + previous.urlReads);
+      debugPrint('PLAYBACK0875_SAVED_URL_READS incomplete=$incomplete $reads');
+      expect(reads, incomplete ? 2000 : 1000);
+    });
+  }
+
+  test('catalogue reconciliation reads the active progress URL once', () async {
+    const activeUrl = 'catalogue:active';
+    final active = _ReadCountEpisode(activeUrl);
+    await controller.init(
+      player: player,
+      item: _item([active]),
+      videoUrl: 'https://video.test/local-fixture.mp4',
+      episode: active,
+      selectedSource: const StreamResult(
+        url: 'https://video.test/local-fixture.mp4',
+        source: 'Local fixture',
+      ),
+    );
+    catalog.artwork.single.complete(const []);
+    await flush();
+    final remote = [
+      for (var i = 0; i < 1199; i++)
+        Episode(name: 'Counter fixture $i', url: 'catalogue:$i'),
+      Episode(name: 'Refreshed active episode', url: activeUrl),
+    ];
+    active.urlReads = 0;
+    catalog.episodes.single.complete(remote);
+    await flush();
+    expect(controller.currentEpisode, same(remote.last));
+    debugPrint('PLAYBACK0870_PROGRESS_URL_READS ${active.urlReads}');
+    expect(active.urlReads, lessThanOrEqualTo(4));
+    expect(controller.currentState.episodes, hasLength(1200));
+  });
+
+  testWidgets('repeated buffering indications publish one visible phase', (
+    tester,
+  ) async {
+    final phases = <PlaybackUiPhase>[];
+    final listener = container.listen(playerControllerProvider, (previous, next) {
+      if (next.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime &&
+          !identical(previous?.uiPhase, next.uiPhase)) {
+        phases.add(next.uiPhase);
+      }
+    });
+    try {
+      const url = 'https://video.test/local-fixture.mp4';
+      await controller.init(
+        player: player,
+        item: _item([], type: MultimediaContentType.movie),
+        videoUrl: url,
+        selectedSource: const StreamResult(url: url, source: 'Local fixture'),
+      );
+      player.advance(const Duration(seconds: 1));
+      expect(controller.currentState.uiPhase.isIdle, isTrue);
+      for (var i = 0; i < 12; i++) {
+        player.buffers.add(true);
+        await tester.pump(const Duration(milliseconds: 401));
+      }
+      debugPrint('PLAYBACK0874_BUFFER_PHASE_PUBLISHES ${phases.length}');
+      expect(phases, hasLength(1));
+      expect(phases.single.fullscreenBlocking, isFalse);
+      player.buffers.add(false);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.currentState.uiPhase.isIdle, isTrue);
+    } finally {
+      listener.close();
+      controller.disposeController(player: player);
+    }
+  });
+
+  for (final bookmark in ['unrelated', 'matching', 'series override']) {
+    test('offline playback picks the same saved source ($bookmark)', () async {
+      final folder = await testDirectory.createTemp('startup-source-');
+      final paths = [
+        for (var i = 0; i < 2; i++)
+          (File('${folder.path}/video-$i.mp4')..writeAsBytesSync([
+            0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109,
+            0, 0, 0, 0, 105, 115, 111, 109, 109, 112, 52, 50,
+          ])).path,
+      ];
+      final row = _episode(1);
+      final show = _item([row]);
+      checkpointProbe.initial = [
+        HistoryItem(
+          item: bookmark == 'unrelated' ? _item([], url: 'unrelated') : show,
+          position: 0,
+          duration: 0,
+          lastStreamUrl: paths[1],
+          timestamp: 0,
+        ),
+      ];
+      if (bookmark == 'series override') history.savedStreamUrl = paths[0];
+      await controller.init(
+        player: player,
+        item: show,
+        videoUrl: row.url,
+        episode: row,
+        sourceResolution: Future.value([
+          for (var i = 0; i < paths.length; i++)
+            StreamResult(url: paths[i], source: 'Local ${i + 1}'),
+        ]),
+      );
+      expect(player.opened, [paths[bookmark == 'matching' ? 1 : 0]]);
+      controller.disposeController(player: player);
+      await flush();
+    });
+  }
+
+  for (final shape in ['dense', 'sparse', 'duplicate', 'duplicate no-op']) {
+    test(
+      'playback source status preserves $shape catalogue publication',
+      () async {
+        final folder = await testDirectory.createTemp('attempt-orders-');
+        final path =
+            (File('${folder.path}/video.mp4')..writeAsBytesSync([
+                  0,
+                  0,
+                  0,
+                  24,
+                  102,
+                  116,
+                  121,
+                  112,
+                  105,
+                  115,
+                  111,
+                  109,
+                  0,
+                  0,
+                  0,
+                  0,
+                  105,
+                  115,
+                  111,
+                  109,
+                  109,
+                  112,
+                  52,
+                  50,
+                ]))
+                .path;
+        final episode = _episode(1);
+        await controller.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: episode.url,
+          episode: episode,
+          sourceResolution: Future.value([
+            for (var index = 0; index < 32; index++)
+              StreamResult(url: path, source: 'Local fixture $index'),
+          ]),
+        );
+        expect(player.opened, [path]);
+        expect(controller.currentState.currentStreamIndex, 0);
+        final attempts = controller.currentState.sourceAttempts;
+        expect(
+          attempts.map((entry) => entry.index),
+          List.generate(32, (i) => i),
+        );
+        expect(attempts.map((entry) => entry.status), [
+          for (var index = 0; index < 32; index++)
+            index < 3
+                ? SourceAttemptStatus.trying
+                : SourceAttemptStatus.pending,
+        ]);
+        final alternative = switch (shape) {
+          'sparse' => [attempts[4], attempts[0], attempts[3]],
+          'duplicate' => [attempts[4], attempts[0], attempts[0], attempts[3]],
+          'duplicate no-op' => [
+            attempts[0].copyWith(status: SourceAttemptStatus.playing),
+            attempts[4],
+            attempts[0],
+          ],
+          _ => attempts,
+        };
+        if (!identical(alternative, attempts)) {
+          controller.state = controller.currentState.copyWith(
+            sourceAttempts: alternative,
+          );
+        }
+
+        final publications = <List<SourceAttemptEntry>>[];
+        final watch = container.listen(playerControllerProvider, (prior, next) {
+          if (!identical(prior?.sourceAttempts, next.sourceAttempts)) {
+            publications.add(next.sourceAttempts);
+          }
+        });
+        try {
+          player.advance(const Duration(seconds: 1));
+          expect(controller.hasConfirmedPlaybackFrame, isTrue);
+          expect(controller.currentState.uiPhase.isIdle, isTrue);
+          final current = controller.currentState.sourceAttempts;
+          if (shape == 'duplicate no-op') {
+            // Legacy short-circuit: the indexed entry is already playing.
+            expect(current, same(alternative));
+            expect(publications, isEmpty);
+          } else {
+            expect(
+              current.map((entry) => entry.index),
+              alternative.map((e) => e.index),
+            );
+            expect(publications, hasLength(1));
+            expect(publications.single, same(current));
+            for (var index = 0; index < alternative.length; index++) {
+              final before = alternative[index];
+              if (before.index == 0) {
+                expect(before.status, SourceAttemptStatus.trying);
+                expect(current[index].status, SourceAttemptStatus.playing);
+              } else {
+                expect(current[index], same(before));
+              }
+            }
+          }
+          player.advance(const Duration(seconds: 2));
+          expect(controller.currentState.sourceAttempts, same(current));
+        } finally {
+          watch.close();
+          controller.disposeController(player: player);
+          await flush();
+        }
+      },
+    );
+  }
+
+  test('a failed manual source reverts without rescanning the catalogue', () async {
+    await startSource();
+    const heldPosition = Duration(seconds: 75);
+    player.value = player.value.copyWith(
+      position: heldPosition,
+      duration: const Duration(minutes: 24),
+    );
+    final original = controller.currentState.currentStream!;
+    const failing = StreamResult(
+      url: 'https://video.test/broken-mirror.mp4',
+      source: 'Manual mirror',
+    );
+    final mirrors = [
+      for (var i = 0; i < 48; i++)
+        _ReadCountStream('https://video.test/fixture-$i.mp4'),
+    ];
+    controller.state = controller.currentState.copyWith(
+      streams: [...mirrors, original, failing],
+      currentStreamIndex: mirrors.length,
+    );
+    var normalReads = 0;
+    player.beforeOpen = (url) {
+      if (url != failing.url) return;
+      for (final mirror in mirrors) {
+        normalReads += mirror.urlReads;
+        mirror.urlReads = 0;
+      }
+      throw StateError('Local fake rejects the selected mirror');
+    };
+    try {
+      expect(await controller.switchToSource(failing), isTrue);
+      await flush();
+      final revertReads = mirrors.fold(0, (sum, row) => sum + row.urlReads);
+      expect(normalReads, 48);
+      expect(player.opened, [original.url, failing.url, original.url]);
+      expect(player.seeks, [heldPosition]);
+      expect(player.value.position, heldPosition);
+      expect(player.value.playing, isTrue);
+      expect(controller.currentState.currentStream, same(original));
+      expect(controller.currentState.currentStreamIndex, mirrors.length + 1);
+      expect(controller.currentState.errorMessage, isNull);
+      debugPrint('PLAYBACK0934_REVERT_CATALOGUE_READS $revertReads');
+      expect(
+        revertReads,
+        const bool.fromEnvironment('AW0934_STOCK') ? 48 : 0,
+      );
+    } finally {
+      controller.disposeController(player: player);
+      await flush();
+    }
+  });
+
+  test('source discovery publishes fetching phase once while provider waits', () async {
+    final pending = Completer<List<StreamResult>>();
+    catalog.pendingStreams = pending;
+    final observed = <PlayerState>[];
+    final listener = container.listen(playerControllerProvider, (_, next) {
+      if (next.uiPhase.kind == PlaybackUiPhaseKind.fetchingSources) {
+        observed.add(next);
+      }
+    });
+    addTearDown(listener.close);
+    final startup = controller.init(
+      player: player,
+      item: _item([], type: MultimediaContentType.movie),
+      videoUrl: 'https://video.test/search/fixture',
+    );
+    await flush();
+    final calls = catalog.streamCalls;
+    final visible = controller.currentState.uiPhase;
+    final publishes = observed.length;
+    pending.complete(const []);
+    await startup;
+    expect(calls, 1);
+    expect(visible.kind, PlaybackUiPhaseKind.fetchingSources);
+    debugPrint('PLAYBACK0866_FETCHING_PHASE_PUBLISHES $publishes');
+    expect(publishes, 1);
+    expect(player.opened, isEmpty);
+  });
+
+  for (final local in [false, true]) {
+    test(
+      'paused Anime4K toggles without seek/reopen (${local ? 'downloaded' : 'streaming'})',
+      () async {
+        final native = _ShaderProbeNative()..renderer.complete();
+        player.native = native;
+        player.value = player.value.copyWith(
+          videoParams: const media.VideoParams(
+            w: 1920,
+            h: 1080,
+            dw: 1920,
+            dh: 1080,
+            rotate: 0,
+            gamma: 'bt.1886',
+            pixelformat: 'yuv420p',
+            colormatrix: 'bt.709',
+            colorlevels: 'tv',
+          ),
+        );
+        final ctrl = container.read(enhanced.playerControllerProvider.notifier);
+        final url = local
+            ? '/saved/anime4k-test.mp4'
+            : 'https://video.test/anime4k.mp4';
+        final episode = _episode(1);
+        await ctrl.init(
+          player: player,
+          item: _item([episode]),
+          videoUrl: url,
+          episode: episode,
+          selectedSource: local
+              ? null
+              : StreamResult(url: url, source: 'Test source'),
+        );
+        addTearDown(() => ctrl.disposeController(player: player));
+        player.advance(const Duration(seconds: 9));
+        await ctrl.pause();
+        final prefs =
+            container.read(playerSettingsProvider.notifier) as _Settings;
+        final shaderFolder = await testDirectory.createTemp('paused-anime4k-');
+        addTearDown(() => shaderFolder.delete(recursive: true));
+        for (final name in [
+          'Anime4K_Clamp_Highlights.glsl',
+          'Anime4K_Restore_CNN_M.glsl',
+          'Anime4K_Upscale_CNN_x2_M.glsl',
+          'Anime4K_Upscale_CNN_x2_S.glsl',
+        ]) {
+          File('${shaderFolder.path}/$name')
+              .writeAsStringSync('// deterministic shim, not executed');
+        }
+        final held = player.state.position;
+        final initialSeeks = List.of(player.seeks);
+        final initialOpens = List.of(player.opened);
+        prefs.useShaderFixture(shaderFolder.path);
+        await ctrl.applyAnime4kShaders();
+        expect(
+          native.shaderWrites.last,
+          contains('Anime4K_Restore_CNN_M.glsl'),
+        );
+        await prefs.setAnime4kEnabled(false);
+        await ctrl.applyAnime4kShaders();
+        expect(native.shaderWrites.last, '');
+        await prefs.setAnime4kEnabled(true);
+        await ctrl.applyAnime4kShaders();
+        expect(
+          native.shaderWrites.last,
+          contains('Anime4K_Restore_CNN_M.glsl'),
+        );
+        expect(player.state.playing, isFalse);
+        expect(player.state.position, held);
+        expect(player.seeks, initialSeeks);
+        expect(player.opened, initialOpens);
+      },
+    );
+  }
+
+  test('clearing an inactive shader pipeline skips acceptance reads', () async {
+    final native = _ShaderProbeNative()..renderer.complete();
+    player.native = native;
+    const url = 'https://video.test/local-fixture.mp4';
+    await controller.init(
+      player: player,
+      item: _item([], type: MultimediaContentType.movie),
+      videoUrl: url,
+      selectedSource: const StreamResult(url: url, source: 'offline'),
+    );
+    await flush();
+    native.reads.clear();
+    native.shaderWrites.clear();
+    for (var i = 0; i < 12; i++) {
+      await controller.applyAnime4kShaders();
+    }
+    final clearReads = native.reads.length;
+    expect(native.shaderWrites, List.filled(12, ''));
+    debugPrint('PLAYBACK0910_EMPTY_SHADER_READS $clearReads');
+
+    final shaderFolder = await testDirectory.createTemp('shader-apply-');
+    for (final name in [
+      'Anime4K_Clamp_Highlights.glsl',
+      'Anime4K_Restore_CNN_M.glsl',
+      'Anime4K_Upscale_CNN_x2_M.glsl',
+      'Anime4K_Upscale_CNN_x2_S.glsl',
+    ]) {
+      File('${shaderFolder.path}/$name')
+          .writeAsStringSync('// deterministic shim, not executed');
+    }
+    final fixture = await const Anime4kShaderLibrary().pipeline(
+      mode: Anime4kMode.a,
+      quality: Anime4kQuality.m,
+      directory: shaderFolder.path,
+    );
+    expect(fixture.files, hasLength(4));
+    (container.read(playerSettingsProvider.notifier) as _Settings)
+        .useShaderFixture(shaderFolder.path);
+    native.reads.clear();
+    native.shaderWrites.clear();
+    await controller.applyAnime4kShaders();
+    expect(native.shaderWrites, [fixture.value]);
+    expect(native.reads, ['current-vo', 'glsl-shaders', 'gpu-dumb-mode']);
+
+    native.shadersAccepted = false;
+    native.reads.clear();
+    await controller.applyAnime4kShaders();
+    expect(native.reads, ['current-vo', 'glsl-shaders']);
+    expect(player.opened, [url]);
+    expect(clearReads, 0);
+  });
+
+  for (final live in [false, true]) {
+    test('native cache config writes one setting per open (live=$live)', () async {
+      final native = _ReadinessNative()..renderer.complete();
+      player.native = native;
+      final url = live
+          ? 'https://video.test/live/fixture.m3u8'
+          : 'https://video.test/movie.mp4';
+      await controller.init(
+        player: player,
+        item: _item(
+          [],
+          type: live
+              ? MultimediaContentType.livestream
+              : MultimediaContentType.movie,
+        ),
+        videoUrl: url,
+        selectedSource: StreamResult(url: url, source: 'Selected'),
+      );
+      expect(player.opened, [url]);
+      expect(native.properties['cache'], 'yes');
+      expect(native.properties['cache-secs'], live ? '8' : '180');
+      expect(native.properties['network-timeout'], '30');
+      debugPrint(
+        'PLAYBACK0838_CACHE_WRITES live=$live count=${native.cacheWrites.length}',
+      );
+      expect(native.cacheWrites, ['yes']);
+    });
+  }
+
+  for (final live in [false, true]) {
+    test('native hardware decode is configured once (live=$live)', () async {
+      final native = _ReadinessNative()..renderer.complete();
+      player.native = native;
+      final url = live
+          ? 'https://video.test/live/fixture.m3u8'
+          : 'https://video.test/movie.mp4';
+      await controller.init(
+        player: player,
+        item: _item(
+          [],
+          type: live
+              ? MultimediaContentType.livestream
+              : MultimediaContentType.movie,
+        ),
+        videoUrl: url,
+        selectedSource: StreamResult(url: url, source: 'Selected'),
+      );
+      expect(player.opened, [url]);
+      final expected = live || Platform.isWindows ? 'auto-safe' : 'auto';
+      expect(native.properties['hwdec'], expected);
+      debugPrint('PLAYBACK0860_HWDEC live=$live ${native.hardwareWrites.length}');
+      expect(native.hardwareWrites, [expected]);
+    });
+  }
+
+  for (final changed in [false, true]) {
+    test('artwork only notifies playback for real changes (changed=$changed)', () async {
+      const originalPoster = 'https://artwork.test/original.png';
+      const changedPoster = 'https://artwork.test/different.png';
+      final first = _episode(1, poster: originalPoster);
+      await startSource(episodes: [first, _episode(2)]);
+      catalog.episodes.single.complete(const []);
+      await flush();
+      final previous = controller.currentState;
+      final states = <PlayerState>[];
+      final observer = container.listen(
+        playerControllerProvider,
+        (_, next) => states.add(next),
+      );
+      addTearDown(observer.close);
+      catalog.artwork.single.complete([
+        _episode(1, poster: changed ? changedPoster : originalPoster),
+      ]);
+      await flush();
+      final current = controller.currentState;
+      expect(
+        current.episodes.first.posterUrl,
+        changed ? changedPoster : originalPoster,
+      );
+      if (changed) {
+        expect(current.episodes, isNot(same(previous.episodes)));
+      } else {
+        expect(current.episodes, same(previous.episodes));
+      }
+      debugPrint(
+        'PLAYBACK0843_ARTWORK_STATE_PUBLICATIONS changed=$changed count=${states.length}',
+      );
+      expect(states, hasLength(changed ? 1 : 0));
+    });
+  }
+
+  test('non-HLS playback sends unchanged headers without proxying', () async {
+    const url = 'https://video.test/fixture.mp4';
+    const headers = {
+      'Cookie': 'fixture=yes',
+      'Referer': 'https://ref.test/fixture',
+      'User-Agent': 'FixturePlayer',
+      'X-Example': 'fixture',
+    };
+    await controller.init(
+      player: player,
+      item: _item([], type: MultimediaContentType.movie),
+      videoUrl: url,
+      selectedSource: StreamResult(
+        url: url,
+        source: 'Selected',
+        headers: headers,
+      ),
+    );
+    expect(player.opened, [url]);
+    expect(player.openingHeaders, [headers]);
+  });
+
+  test('adaptive buffering still activates on the second VOD stall', () async {
+    await startSource();
+    player.reportDuration(const Duration(minutes: 24));
+    final transitions = <bool>[];
+    final observer = container.listen(
+      playerControllerProvider.select(
+        (state) => state.isAdaptiveBufferingActive,
+      ),
+      (_, next) => transitions.add(next),
+    );
+    addTearDown(observer.close);
+    void stall() {
+      player.buffers.add(true);
+      player.buffers.add(false);
+    }
+
+    stall();
+    expect(controller.currentState.isAdaptiveBufferingActive, isFalse);
+    stall();
+    expect(controller.currentState.isAdaptiveBufferingActive, isTrue);
+    for (var i = 0; i < 120; i++) {
+      stall();
+    }
+    expect(transitions, [true]);
+  });
 
   test(
     'skip cache is immediate and fast duration selects the shown segment',
@@ -961,6 +1702,63 @@ void main() {
         skipLibrary == null,
     timeout: const Timeout(Duration(seconds: 25)),
   );
+
+  test('bookmark save reads one MediaKit timeline snapshot', () async {
+    await startSource();
+    checkpointProbe.hold = true;
+    player.stateReads = 0;
+    for (var i = 0; i < 10; i++) {
+      player.value = player.value.copyWith(
+        position: Duration(milliseconds: 8100 + i * 100),
+        duration: const Duration(minutes: 24),
+      );
+      controller.saveProgress();
+    }
+    final reads = player.stateReads;
+    debugPrint('PLAYBACK0920_BOOKMARK_ENGINE_READS $reads');
+    expect(checkpointProbe.requests.map((row) => row.position), [
+      for (var i = 0; i < 10; i++) 8100 + i * 100,
+    ]);
+    expect(checkpointProbe.requests.map((row) => row.duration), List.filled(10, 1440000));
+    checkpointProbe.finish();
+    await flush();
+    expect(reads, 10);
+  });
+
+  test('repeated completions share the in-flight next bookmark', () async {
+    final first = _episode(1);
+    final next = _episode(2);
+    await startSource(episodes: [first, next]);
+    checkpointProbe.hold = true;
+    player.value = player.value.copyWith(
+      position: const Duration(minutes: 23),
+      duration: const Duration(minutes: 24),
+    );
+    for (var i = 0; i < 10; i++) {
+      controller.saveProgress();
+    }
+    final duplicated = checkpointProbe.requests.length;
+    debugPrint('PLAYBACK0916_COMPLETION_BOOKMARKS $duplicated');
+    expect(episodeWatch.marked, [('anime-a', first, true)]);
+    expect(checkpointProbe.requests, everyElement((
+      position: 0,
+      duration: 0,
+      episodeUrl: next.url,
+      streamUrl: null,
+    )));
+    checkpointProbe.finish();
+    await flush();
+    controller.saveProgress();
+    expect(checkpointProbe.requests.length, duplicated + 1);
+    checkpointProbe.finish();
+    await flush();
+    container.read(accountDataRevisionProvider.notifier).bump();
+    controller.saveProgress();
+    expect(checkpointProbe.requests.length, duplicated + 2);
+    checkpointProbe.finish();
+    await flush();
+    expect(duplicated, 1);
+  });
 
   test('close coalesces only the matching in-flight checkpoint', () async {
     await startSource();
@@ -1342,6 +2140,27 @@ void main() {
     expect(controller.currentState.showNextEpisodeOverlay, isFalse);
   });
 
+  test('a warmed adjacent episode stays ready through tail clock samples', () async {
+    final first = _episode(1);
+    final next = _ReadCountEpisode('episode-2', season: 1, episode: 2);
+    await startSource(episodes: [first, next]);
+    player.value = player.value.copyWith(duration: const Duration(minutes: 24));
+    player.advance(const Duration(seconds: 1425));
+    await flush();
+    expect(catalog.streamUrls, ['episode-2']);
+    expect(controller.currentState.showNextEpisodeOverlay, isTrue);
+    next.urlReads = 0;
+    for (var i = 1; i <= 20; i++) {
+      player.advance(Duration(milliseconds: 1425000 + i * 10));
+    }
+    await flush();
+    final reads = next.urlReads;
+    debugPrint('PLAYBACK0915_WARM_NEXT_URL_READS $reads');
+    expect(catalog.streamUrls, ['episode-2']);
+    expect(controller.currentState.nextEpisodeTitle, next.name);
+    expect(reads, 0);
+  });
+
   test('an end-window warm follows enabled and skip-filler settings', () async {
     final settings = container.read(playerSettingsProvider.notifier);
     await settings.setPrefetchNextEpisode(false);
@@ -1382,6 +2201,7 @@ void main() {
       player.advance(const Duration(seconds: 1425));
       await flush();
       expect(controller.currentState.showNextEpisodeOverlay, isFalse);
+      expect(history.removedContinueItems, ['anime-a']);
 
       catalog.episodes.single.complete([first, next]);
       await flush();

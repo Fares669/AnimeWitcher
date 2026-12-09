@@ -19,10 +19,10 @@ dependencies:
     sdk: flutter
   flutter_web_plugins:
     sdk: flutter
-  async_value_notifier: any
+  async_value_notifier: ^1.1.0
 
 dev_dependencies:
-  flutter_lints: any
+  flutter_lints: ^6.0.0
 
 flutter:
   plugin:

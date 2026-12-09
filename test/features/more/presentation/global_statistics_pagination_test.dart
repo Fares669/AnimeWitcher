@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -166,7 +167,119 @@ Future<void> _mount(
   );
 }
 
+class _CountedRankingRows extends ListBase<MultimediaItem> {
+  _CountedRankingRows(this.rows);
+  final List<MultimediaItem> rows;
+  int reads = 0;
+  @override
+  int get length => rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only provider rows');
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return rows[index];
+  }
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only provider rows');
+}
+
+final class _CountedRankingItem extends MultimediaItem {
+  _CountedRankingItem(int index)
+    : super(
+        title: 'bounded ranking $index',
+        url: 'bounded/$index',
+        posterUrl: '',
+      );
+
+  int reads = 0;
+
+  @override
+  String get url {
+    reads++;
+    return super.url;
+  }
+}
+
 void main() {
+  testWidgets('an empty final ranking page does not rescan visible identities', (
+    tester,
+  ) async {
+    final provider = _RankingProvider();
+    await _mount(tester, const Size(390, 844), provider);
+    final rows = [
+      for (var index = 0; index < 24; index++) _CountedRankingItem(index),
+    ];
+    _finish(provider.requests.single, rows, more: true);
+    await _frames(tester);
+    final scroll = _position(tester);
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await _frames(tester, 2);
+    expect(provider.requests.map((request) => request.offset), [0, 24]);
+    for (final row in rows) {
+      row.reads = 0;
+    }
+    _finish(provider.requests.last, const [], more: false);
+    await tester.idle();
+    final reads = rows.fold<int>(0, (total, row) => total + row.reads);
+    await _frames(tester);
+    expect(_delegate(tester).estimatedChildCount, rows.length);
+    expect(_title(tester, 0), rows.first.title);
+    expect(_title(tester, 23), rows.last.title);
+    expect(provider.requests, hasLength(2));
+    debugPrint(
+      'NAV0773 terminal_ranking_key_reads=$reads rows=${rows.length} requests=${provider.requests.length}',
+    );
+    const stock = bool.fromEnvironment('NAV_BATCH21_STOCK');
+    expect(reads, stock ? 24 : 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('pulling ranking page zero retires the earlier append', (
+    tester,
+  ) async {
+    final provider = _RankingProvider();
+    await _mount(tester, const Size(390, 844), provider);
+    final first = provider.requests.single;
+    _finish(first, [
+      for (var index = 0; index < 24; index++) _row('before reload $index'),
+    ], more: true);
+    await _frames(tester);
+    final scroll = _position(tester);
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await _frames(tester, 2);
+    final pending = provider.requests.last;
+    expect(pending.offset, 24);
+
+    scroll.jumpTo(0);
+    await _frames(tester, 2);
+    await tester.dragFrom(const Offset(195, 245), const Offset(0, 365));
+    await _frames(tester);
+    final reload = provider.requests.last;
+    expect((reload.ranking, reload.offset), (AnimeWitcherGlobalRanking.all, 0));
+    expect(reload, isNot(same(first)));
+    _finish(reload, [_row('authoritative new ranking')], more: false);
+    await _frames(tester);
+    expect(_title(tester, 0), 'authoritative new ranking');
+
+    final stale = _CountedRankingRows([
+      for (var index = 0; index < 24; index++) _row('old append $index'),
+    ]);
+    _finish(pending, stale, more: false);
+    await _frames(tester);
+    final rows = _delegate(tester).estimatedChildCount;
+    debugPrint(
+      'NAV0754 retired_ranking_reads=${stale.reads} final_rows=$rows requests=${provider.requests.length}',
+    );
+    expect(stale.reads, 0);
+    expect(rows, 1);
+    expect(_title(tester, 0), 'authoritative new ranking');
+    expect(provider.requests.map((request) => request.offset), [0, 24, 0]);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final size in [const Size(390, 844), const Size(1260, 900)]) {
     testWidgets(
       'Arabic ranking appends 24 pages without reordering at ${size.width}',

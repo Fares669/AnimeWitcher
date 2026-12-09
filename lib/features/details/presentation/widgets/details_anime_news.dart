@@ -60,6 +60,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
 
   ScrollPosition? _position;
   ProviderNewsPage? _preview;
+  NewsSection? _visibleRail;
   Object? _request;
   bool _checkScheduled = false;
 
@@ -69,15 +70,19 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     final position = Scrollable.maybeOf(context)?.position;
     if (identical(_position, position)) return;
     _position?.removeListener(_scheduleVisibilityCheck);
-    _position = position?..addListener(_scheduleVisibilityCheck);
+    _position = position;
+    if (_request == null) _position?.addListener(_scheduleVisibilityCheck);
   }
 
   @override
   void didUpdateWidget(covariant DetailsAnimeNewsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.animeId != widget.animeId) {
+      final needsListener = _request != null;
       _request = null;
       _preview = null;
+      _visibleRail = null;
+      if (needsListener) _position?.addListener(_scheduleVisibilityCheck);
     }
   }
 
@@ -99,8 +104,22 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     });
   }
 
+  bool _sameNewsPayload(NewsItem? previous, NewsItem current) =>
+      identical(previous, current) ||
+      (previous != null &&
+          previous.runtimeType == NewsItem &&
+          current.runtimeType == NewsItem &&
+          previous.title == current.title &&
+          previous.imageUrl == current.imageUrl &&
+          previous.newsUrl == current.newsUrl &&
+          previous.animeId == current.animeId &&
+          previous.docRef == current.docRef &&
+          previous.publishedAt == current.publishedAt);
+
   Future<void> _loadPreview() async {
     final token = _request = Object();
+    // Visibility matters only until the first request for this anime.
+    _position?.removeListener(_scheduleVisibilityCheck);
     final load = widget.loadPage;
     final articles = <String, NewsItem>{};
     var offset = 0;
@@ -118,17 +137,29 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
         );
       }
       if (!mounted || !identical(_request, token)) return;
+      var visibleChanged = false;
       for (final article in page.items) {
+        final previous = articles[article.id];
+        if (!visibleChanged && !_sameNewsPayload(previous, article)) {
+          visibleChanged = true;
+        }
+        // View All receives the latest article objects and cursor, even when
+        // repeated equivalent records did not force the visible rail to build.
         articles[article.id] = article;
       }
       final canContinue = page.hasMore && page.nextOffset > offset;
-      setState(() {
-        _preview = ProviderNewsPage(
-          items: articles.values.toList(growable: false),
-          nextOffset: page.nextOffset,
-          hasMore: canContinue,
-        );
-      });
+      // This loop only continues while View All is still hidden. Empty
+      // pages or equivalent copies can advance the cursor without republishing.
+      if (_preview == null || visibleChanged) {
+        setState(() {
+          _visibleRail = null;
+          _preview = ProviderNewsPage(
+            items: articles.values.toList(growable: false),
+            nextOffset: page.nextOffset,
+            hasMore: canContinue,
+          );
+        });
+      }
       // A full page (or a server continuation hint) is not proof of an
       // eleventh distinct story. Keep the first page visible while checking,
       // then reuse every checked article and its cursor in the full list.
@@ -148,6 +179,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           initialItems: preview.items,
           initialNextOffset: preview.nextOffset,
           initialHasMore: preview.hasMore,
+          refreshReplacesPagination: true,
           loadPage: (offset, _) => load(offset),
           onOpen: openNewsUrl,
         ),
@@ -166,7 +198,9 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     }
     if (preview.items.isEmpty) return const SizedBox.shrink();
     final hasOverflow = preview.items.length > _previewLimit;
-    return NewsSection(
+    // Heading metadata can replace the parent widget without changing any
+    // rail input. The View All callback still reads the latest route title.
+    return _visibleRail ??= NewsSection(
       title: 'أخبار الأنمي',
       showTitleAccent: false,
       items: hasOverflow

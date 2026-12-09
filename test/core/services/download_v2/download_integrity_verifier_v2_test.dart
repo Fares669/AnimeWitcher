@@ -84,6 +84,37 @@ void main() {
     },
   );
 
+  test('startup rejects a directory in place of a video', () async {
+    final path = '${temp.path}/not-a-video.mp4';
+    await Directory(path).create();
+    final startup = verifier.startupSession();
+    addTearDown(startup.close);
+
+    final result = await startup.verify(File(path));
+    expect(result.reason, 'missing');
+  });
+
+  test(
+    'startup follows the current symlink target',
+    () async {
+      final path = '${temp.path}/alias.mp4';
+      final target = await File('${temp.path}/video.mp4').writeAsString('abc');
+      await Link(path).create(target.path);
+      final startup = verifier.startupSession();
+      addTearDown(startup.close);
+
+      expect((await startup.verify(File(path), expectedBytes: 3)).bytes, 3);
+      await target.delete();
+      expect(
+        (await startup.verify(File(path), expectedBytes: 3)).reason,
+        'missing',
+      );
+    },
+    skip: Platform.isWindows
+        ? 'Windows symlinks may require privileges'
+        : false,
+  );
+
   test('new-transfer opt-in accepts tiny and arbitrary binary files', () async {
     final file = File('${temp.path}/video.html');
     for (final bytes in <List<int>>[

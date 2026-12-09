@@ -26,7 +26,9 @@ end
 require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
 require_relative '../scripts/anime4k_media_kit_patch'
 require_relative '../scripts/anime4k_mpv_pacing_patch'
+require_relative '../scripts/anime4k_paused_redraw_patch'
 require_relative '../scripts/anime4k_metal_capi_install'
+require_relative '../scripts/anime4k_source_grid_patch'
 require_relative '../scripts/media_kit_apple_frameworks'
 
 flutter_ios_podfile_setup
@@ -65,73 +67,28 @@ pre_install do |_installer|
     plugin_root: anime4k_plugin_root,
     platform: :ios
   )
+  patch_anime4k_paused_redraw(
+    plugin_root: anime4k_plugin_root,
+    platform: :ios
+  )
   install_anime4k_metal_capi(
     plugin_root: anime4k_plugin_root,
     native_dir: anime4k_native_dir,
     platform: :ios
   )
-end
-
-
-def patch_background_downloader_chunk_updates
-  plugin_file = File.expand_path(
-    File.join(
-      '.symlinks', 'plugins', 'background_downloader', 'ios',
-      'background_downloader', 'Sources', 'background_downloader',
-      'ParallelDownloader.swift'
-    ),
-    __dir__
+  patch_anime4k_source_grid(
+    plugin_root: anime4k_plugin_root,
+    platform: :ios
   )
-  unless File.exist?(plugin_file)
-    raise "[AnimeWitcher] background_downloader ParallelDownloader.swift not found: #{plugin_file}"
-  end
-
-  source = File.read(plugin_file)
-  marker = 'AnimeWitcherBackgroundDownloaderChunkUpdate'
-  return if source.include?(marker)
-
-  status_needle = "    func chunkStatusUpdate(chunkTaskId: String, status: TaskStatus, taskException: TaskException?, responseBody: String?) {\n        // Confirm chunk is part of this parent task\n        guard let chunk = chunks.first(where: { $0.task.taskId == chunkTaskId }) else { return }\n"
-  status_instrumentation = <<~'SWIFT'
-        NotificationCenter.default.post(
-            name: Notification.Name("AnimeWitcherBackgroundDownloaderChunkUpdate"),
-            object: nil,
-            userInfo: [
-                "parentTaskId": parentTask.taskId,
-                "chunkTaskId": chunkTaskId,
-                "status": status.rawValue
-            ]
-        )
-  SWIFT
-  unless source.include?(status_needle)
-    raise '[AnimeWitcher] background_downloader chunkStatusUpdate marker changed; update the integration patch'
-  end
-  source.sub!(status_needle, status_needle + status_instrumentation)
-
-  progress_needle = "    func chunkProgressUpdate(chunkTaskId: String, progress: Double) {\n        guard let chunk = chunks.first(where: { $0.task.taskId == chunkTaskId }) else {\n            return  // chunk is not part of this parent task\n        }\n"
-  progress_instrumentation = <<~'SWIFT'
-        if progress >= 0 && progress <= 1 {
-            NotificationCenter.default.post(
-                name: Notification.Name("AnimeWitcherBackgroundDownloaderChunkUpdate"),
-                object: nil,
-                userInfo: [
-                    "parentTaskId": parentTask.taskId,
-                    "chunkTaskId": chunkTaskId,
-                    "progress": progress
-                ]
-            )
-        }
-  SWIFT
-  unless source.include?(progress_needle)
-    raise '[AnimeWitcher] background_downloader chunkProgressUpdate marker changed; update the integration patch'
-  end
-  source.sub!(progress_needle, progress_needle + progress_instrumentation)
-
-  File.write(plugin_file, source)
-  Pod::UI.puts '[AnimeWitcher] Enabled real ParallelDownloadTask child progress telemetry'
 end
+
+
+require_relative 'downloader_chunk_updates_patch'
 
 post_install do |installer|
-  patch_background_downloader_chunk_updates
+  patch_background_downloader_chunk_updates(File.expand_path(
+    '.symlinks/plugins/background_downloader/ios/background_downloader/Sources/background_downloader', __dir__
+  ))
   require_relative 'downloader_resume_patch'
   patch_background_downloader_resumable_failures(File.expand_path(
     '.symlinks/plugins/background_downloader/ios/background_downloader/Sources/background_downloader', __dir__

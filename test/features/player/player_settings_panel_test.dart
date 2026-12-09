@@ -68,8 +68,10 @@ void main() {
     await pump(tester, onSpeed: (s) => speed = s);
     await tester.tap(find.text('السرعة'));
     await tester.pumpAndSettle();
-    expect(find.text('1.5x'), findsOneWidget);
-    expect(find.text('2x'), findsOneWidget);
+    final labels = ['0.5x', '0.75x', '1x', '1.25x', '1.5x', '1.75x', '2x'];
+    for (final label in labels) {
+      expect(find.text(label), findsOneWidget);
+    }
     await tester.tap(find.text('1.25x'));
     expect(speed, 1.25);
   });

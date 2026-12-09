@@ -83,6 +83,28 @@ abstract interface class DownloadTransportHandle {
   Future<bool> cancel();
 }
 
+typedef DownloadTransportLiveMetricsV2 = ({
+  DownloadTransportStatus status,
+  Duration timeRemaining,
+});
+
+abstract interface class _LiveMetricDownloadHandle {
+  DownloadTransportLiveMetricsV2 get liveMetrics;
+}
+
+extension DownloadTransportLiveMetrics on DownloadTransportHandle {
+  /// Only read status/ETA when aggregating attached page workers. Custom
+  /// transports still get the same one live snapshot read as before.
+  DownloadTransportLiveMetricsV2 get liveMetrics {
+    final handle = this;
+    if (handle is _LiveMetricDownloadHandle) {
+      return (handle as _LiveMetricDownloadHandle).liveMetrics;
+    }
+    final snapshot = current;
+    return (status: snapshot.status, timeRemaining: snapshot.timeRemaining);
+  }
+}
+
 /// The coordinator accepted a pause, but its recovery checkpoint could not be
 /// validated/persisted. Keep the user's paused intent even though no safely
 /// settled paused snapshot was published; resume must retry the checkpoint.
@@ -156,6 +178,29 @@ const String kDownloadV2SilentPackageGroup = 'downloads_v2_silent';
 const String kDownloadV2DurableParallelGroup = 'downloads_v2_ranges';
 const _nativeControlAckTimeoutV2 = Duration(seconds: 5);
 
+({String? parentId, Object? generation}) _nativeRangeIdentity(Object? metadata) {
+  if (metadata is! Map) return (parentId: null, generation: null);
+  final value = metadata['parentTaskId'];
+  final parent = value is String ? value.trim() : '';
+  return (
+    parentId: parent.isEmpty ? null : parent,
+    generation: metadata['attemptGeneration'],
+  );
+}
+
+({String? parentId, Object? generation})? _nativeRangeRetryIdentity(Task task) {
+  try {
+    return _nativeRangeIdentity(jsonDecode(task.metaData));
+  } catch (_) {
+    // Preserve the legacy read order for non-JSON whitespace: a trimmed
+    // valid app parent reaches the strict raw decoder and still fails closed.
+    if (downloadInternalParentTaskId(task)?.startsWith('aw_v2_') == true) {
+      rethrow;
+    }
+    return null;
+  }
+}
+
 /// The supported iOS hook captures headers synchronously before the package's
 /// failed callback, whose wire format omits them. Resolve inside coordinator
 /// serialization, before any retry or generation change.
@@ -169,10 +214,10 @@ Future<TaskStatusUpdate> resolveNativeRangeFailureV2(
     return update;
   }
   final task = update.task;
-  final parent = downloadInternalParentTaskId(task);
+  final identity = _nativeRangeRetryIdentity(task);
+  final parent = identity?.parentId;
   if (parent == null || !parent.startsWith('aw_v2_')) return update;
-  final metadata = jsonDecode(task.metaData);
-  final generation = metadata is Map ? metadata['attemptGeneration'] : null;
+  final generation = identity?.generation;
   if (generation is! int || generation <= 0 ||
       !RegExp('^${RegExp.escape(parent)}\\.part\\.[0-9]+\$').hasMatch(task.taskId)) {
     throw StateError('Invalid retry metadata identity');
@@ -216,9 +261,7 @@ Future<bool> claimNativeRangeForDartV2(
   bool forceAvailableForTesting = false,
 }) async {
   if (!forceAvailableForTesting && !Platform.isIOS) return true;
-  final parentId = downloadInternalParentTaskId(task);
-  final metadata = jsonDecode(task.metaData);
-  final generation = metadata is Map ? metadata['attemptGeneration'] : null;
+  final (:parentId, :generation) = _nativeRangeIdentity(jsonDecode(task.metaData));
   if (task.group != kPersistentDownloadChunkGroup ||
       parentId == null ||
       !parentId.startsWith('aw_v2_') ||
@@ -269,25 +312,6 @@ Future<void> withdrawNativeRangeParentV2(
 }
 
 
-/// Selects package child records owned by one durable V2 range parent.
-///
-/// Child transport state is private to the gateway and must be removed once a
-/// parent is terminal so background_downloader does not rehydrate stale
-/// part transfers on later launches.
-List<String> durableChildTaskIdsForParentV2(
-  Iterable<TaskRecord> records,
-  String parentTaskId,
-) {
-  final ids = <String>[
-    for (final record in records)
-      if (record.task.group == kPersistentDownloadChunkGroup &&
-          downloadInternalParentTaskId(record.task) == parentTaskId)
-        record.taskId,
-  ];
-  ids.sort();
-  return ids;
-}
-
 ({DownloadLogicalId logicalId, int generation, int? pageIndex})?
 _mangaParentIdentity(String taskId) {
   final parent = parseDownloadTaskIdentityV2(taskId);
@@ -313,16 +337,23 @@ List<String> mangaChildTaskIdsForParentV2(
       continue;
     }
     final id = record.taskId;
-    if (!id.startsWith(prefix)) continue;
-    final child = parseDownloadTaskIdentityV2(id);
-    if (child != null &&
-        child.pageIndex != null &&
-        child.logicalId == parent.logicalId &&
-        child.generation == parent.generation) {
+    if (id.startsWith(prefix) &&
+        _hasPositiveMangaPageSuffix(id, prefix.length)) {
       ids.add(id);
     }
   }
   return ids..sort();
+}
+
+// The complete logical ID and generation were verified in the parent and
+// matched as an exact prefix. Only the decimal page token remains to check.
+bool _hasPositiveMangaPageSuffix(String id, int start) {
+  if (id.length - start < 4) return false;
+  for (var index = start; index < id.length; index++) {
+    final digit = id.codeUnitAt(index) - 0x30;
+    if (digit < 0 || digit > 9) return false;
+  }
+  return (int.tryParse(id.substring(start)) ?? 0) > 0;
 }
 
 Future<void> configurePackageNotificationsV2(
@@ -367,23 +398,36 @@ Future<void> configurePackageNotificationsV2(
 Set<String> activeDurablePartTaskIdsV2({
   required Iterable<Task> packageTasks,
   required Iterable<Task> pausedTasks,
+}) => _durablePartInventory(
+  packageTasks: packageTasks,
+  pausedTasks: pausedTasks,
+).activeIds;
+
+({Set<String> activeIds, int pausedDurableCount}) _durablePartInventory({
+  required Iterable<Task> packageTasks,
+  required Iterable<Task> pausedTasks,
 }) {
   final pausedOccurrences = <String, int>{};
   for (final task in pausedTasks) {
     pausedOccurrences.update(task.taskId, (count) => count + 1, ifAbsent: () => 1);
   }
   final active = <String>{};
+  var pausedDurableCount = 0;
   for (final task in packageTasks) {
     if (task.group != kPersistentDownloadChunkGroup) continue;
-    final paused = pausedOccurrences[task.taskId] ?? 0;
-    if (paused > 0) {
-      // allTasks concatenates stored paused rows and independently live native tasks.
-      pausedOccurrences[task.taskId] = paused - 1;
-    } else {
-      active.add(task.taskId);
+    final paused = pausedOccurrences[task.taskId];
+    if (paused != null) {
+      // The diagnostic count includes live duplicates of known paused IDs.
+      pausedDurableCount++;
+      if (paused > 0) {
+        // allTasks concatenates stored paused rows and independently live native tasks.
+        pausedOccurrences[task.taskId] = paused - 1;
+        continue;
+      }
     }
+    active.add(task.taskId);
   }
-  return active;
+  return (activeIds: active, pausedDurableCount: pausedDurableCount);
 }
 
 final class PackageBackgroundDownloaderGateway
@@ -498,7 +542,9 @@ final class PackageBackgroundDownloaderGateway
       const Duration(milliseconds: 250),
       onTimeout: () {},
     );
-    await _recordStartupInventory();
+    if (_diagnostics.isTransportRecordingEnabled) {
+      await _recordStartupInventory();
+    }
   }
 
   void _acceptDurableUpdate(TaskUpdate update) {
@@ -632,7 +678,7 @@ final class PackageBackgroundDownloaderGateway
     await initialize();
     final cached = _mangaHandles[parentTaskId];
     if (cached != null) return cached;
-    final records = await _downloader.database.allRecords();
+    final records = await _mangaChildCandidates(parentTaskId);
     final children = <DownloadTransportHandle>[];
     for (final id in mangaChildTaskIdsForParentV2(records, parentTaskId)) {
       final handle = await attach(id);
@@ -833,6 +879,7 @@ final class PackageBackgroundDownloaderGateway
     final evidence = await discoverParallelManifestRecoveryEvidence(
       roots,
       manifestFileResolver: privateParallelManifestFileV2,
+      exactParentTaskId: exactTaskId,
     );
     for (final checkpoint in evidence) {
       final parent = checkpoint.parentTask;
@@ -856,15 +903,21 @@ final class PackageBackgroundDownloaderGateway
     final records = await _downloader.database.allRecords();
     final packageTasks = await _downloader.allTasks(allGroups: true);
     // ignore: invalid_use_of_visible_for_testing_member
-    final pausedTasks = await _downloader.database.storage
-        .retrieveAllPausedTasks();
-    var resumeDataCount = 0;
-    for (final task in pausedTasks) {
-      // ignore: invalid_use_of_visible_for_testing_member
-      if (await _downloader.database.storage.retrieveResumeData(task.taskId) !=
-          null) {
-        resumeDataCount++;
+    final storage = _downloader.database.storage;
+    // ignore: invalid_use_of_visible_for_testing_member
+    final pausedTasks = await storage.retrieveAllPausedTasks();
+    final int resumeDataCount;
+    if (storage is DownloadPersistentStorageV2) {
+      resumeDataCount = await storage.countResumeDataForTasks(
+        pausedTasks.map((task) => task.taskId),
+      );
+    } else {
+      var count = 0;
+      for (final task in pausedTasks) {
+        // ignore: invalid_use_of_visible_for_testing_member
+        if (await storage.retrieveResumeData(task.taskId) != null) count++;
       }
+      resumeDataCount = count;
     }
     final activeDurable = activeDurablePartTaskIdsV2(
       packageTasks: packageTasks,
@@ -899,25 +952,23 @@ final class PackageBackgroundDownloaderGateway
     await _downloader.database.deleteRecordWithId(taskId);
   }
 
-  Future<List<TaskRecord>> _durableTrackingRecords(String parentTaskId) {
-    // Database.allRecords(group:) reads every task file before filtering.
-    // Keep unrelated task files out of the cleanup hot path when we own the
-    // serialized store; injected/legacy stores keep the default full read.
-    // ignore: invalid_use_of_visible_for_testing_member
-    final storage = _downloader.database.storage;
-    return storage is DownloadPersistentStorageV2
-        ? storage.retrieveDurableChildRecords(parentTaskId)
-        : _downloader.database.allRecords(group: kPersistentDownloadChunkGroup);
-  }
-
   Future<void> _ensureDurableTrackingSettled(String parentTaskId) async {
     final parent = await _downloader.database.recordForId(parentTaskId);
     var durable = _durableHandles.containsKey(parentTaskId) ||
         parent?.task.group == kDownloadV2DurableParallelGroup ||
         _pendingDurableStarts.keys.any((id) => id.startsWith('$parentTaskId.part.'));
     if (!durable) {
-      final records = await _durableTrackingRecords(parentTaskId);
-      durable = durableChildTaskIdsForParentV2(records, parentTaskId).isNotEmpty;
+      // Only ownership presence matters here. Cleanup still reads a fresh
+      // full list after the native writer fence has been established.
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
+      durable = storage is DownloadPersistentStorageV2
+          ? await storage.hasDurableChildRecord(parentTaskId)
+          : (await _downloader.database.allRecords(
+                  group: kPersistentDownloadChunkGroup,
+                )).any((record) => isDurableChildRecordForParentV2(
+                  record, parentTaskId,
+                ));
     }
     // Already-cleaned ordinary tracking must stay locally idempotent; its
     // logical completed artifact remains independently verified by the manager.
@@ -929,22 +980,36 @@ final class PackageBackgroundDownloaderGateway
     }
   }
 
+  Future<List<TaskRecord>> _mangaChildCandidates(String parentTaskId) {
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
+    return storage is DownloadPersistentStorageV2
+        ? storage.retrieveMangaChildCandidates(parentTaskId)
+        : _downloader.database.allRecords();
+  }
+
   Future<void> _cleanupMangaChildTracking(String parentTaskId) async {
     // The selector accepts only exact generated Manga parents, never video
     // parents or page task IDs; there cannot be work for any other identity.
     if (_mangaParentIdentity(parentTaskId) == null) return;
-    final records = await _downloader.database.allRecords();
+    final records = await _mangaChildCandidates(parentTaskId);
     final ids = mangaChildTaskIdsForParentV2(records, parentTaskId);
     if (ids.isEmpty) return;
-    // Paused recovery rows are not active native writers.
-    // ignore: invalid_use_of_visible_for_testing_member
-    final pausedIds = (await _downloader.database.storage.retrieveAllPausedTasks())
-        .map((task) => task.taskId).toSet();
-    final nativeIds = (await _downloader.allTasks(allGroups: true))
-        .map((task) => task.taskId).where((id) => !pausedIds.contains(id)).toSet();
-    // Inspect every matching record, including duplicate IDs under legacy
-    // filenames, without a linear search through all of the chapter's IDs.
+    // Inspect every selected record, including legacy duplicate rows, but
+    // track liveness only for this chapter's IDs in the transient sets.
     final childIds = ids.toSet();
+    // ignore: invalid_use_of_visible_for_testing_member
+    final pausedTasks = await _downloader.database.storage.retrieveAllPausedTasks();
+    final pausedIds = {
+      for (final task in pausedTasks)
+        if (childIds.contains(task.taskId)) task.taskId,
+    };
+    final nativeTasks = await _downloader.allTasks(allGroups: true);
+    final nativeIds = {
+      for (final task in nativeTasks)
+        if (childIds.contains(task.taskId) && !pausedIds.contains(task.taskId))
+          task.taskId,
+    };
     for (final record in records.where((r) => childIds.contains(r.taskId))) {
       final transfer = _downloader.transfers.forId(record.taskId);
       final status = transfer?.status ?? record.status;
@@ -957,13 +1022,7 @@ final class PackageBackgroundDownloaderGateway
       _handles.remove(id)?.dispose();
       _downloader.transfers.remove(id);
     }
-    await Future.wait<void>([
-      _downloader.database.deleteRecordsWithIds(ids),
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...ids.map(_downloader.database.storage.removeResumeData),
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...ids.map(_downloader.database.storage.removePausedTask),
-    ]);
+    await _deleteChildTrackingRecords(ids);
   }
 
   Future<void> _cleanupDurableChildTracking(String parentTaskId) async {
@@ -980,21 +1039,39 @@ final class PackageBackgroundDownloaderGateway
         // Exact generation fences make retained metadata harmless.
       }
     }
-    final records = await _durableTrackingRecords(parentTaskId);
-    final childIds = durableChildTaskIdsForParentV2(records, parentTaskId);
+    // Fetch fresh IDs only after the native writer and pause-checkpoint
+    // fences. The worker validates the same records without transferring
+    // their headers, URLs, and other fields to the coordinator.
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
+    final childIds = storage is DownloadPersistentStorageV2
+        ? await storage.retrieveDurableChildTaskIds(parentTaskId)
+        : durableChildTaskIdsForParentV2(
+            await _downloader.database.allRecords(
+              group: kPersistentDownloadChunkGroup,
+            ),
+            parentTaskId,
+          );
     if (childIds.isEmpty) return;
 
     for (final taskId in childIds) {
       _downloader.transfers.remove(taskId);
     }
+    await _deleteChildTrackingRecords(childIds);
+  }
+
+  Future<void> _deleteChildTrackingRecords(List<String> childIds) async {
+    // FileDownloader exposes task record removal but not resume/paused cleanup.
+    // ignore: invalid_use_of_visible_for_testing_member
+    final storage = _downloader.database.storage;
     await Future.wait<void>([
       _downloader.database.deleteRecordsWithIds(childIds),
-      // background_downloader 9.6.2 does not expose resume/paused cleanup on
-      // FileDownloader. Keep the storage escape hatch confined to this adapter.
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...childIds.map(_downloader.database.storage.removeResumeData),
-      // ignore: invalid_use_of_visible_for_testing_member
-      ...childIds.map(_downloader.database.storage.removePausedTask),
+      if (storage is DownloadPersistentStorageV2)
+        storage.removeSettledChildCheckpoints(childIds)
+      else ...[
+        ...childIds.map(storage.removeResumeData),
+        ...childIds.map(storage.removePausedTask),
+      ],
     ]);
   }
 
@@ -1008,18 +1085,10 @@ final class PackageBackgroundDownloaderGateway
     // ignore: invalid_use_of_visible_for_testing_member
     final pausedTasks = await _downloader.database.storage
         .retrieveAllPausedTasks().timeout(_nativeControlAckTimeoutV2);
-    final active = activeDurablePartTaskIdsV2(
+    final (activeIds: active, :pausedDurableCount) = _durablePartInventory(
       packageTasks: packageTasks,
       pausedTasks: pausedTasks,
     );
-    final pausedIds = pausedTasks.map((task) => task.taskId).toSet();
-    final pausedDurableCount = packageTasks
-        .where(
-          (task) =>
-              task.group == kPersistentDownloadChunkGroup &&
-              pausedIds.contains(task.taskId),
-        )
-        .length;
     final signature =
         '${packageTasks.length}:${pausedTasks.length}:${active.length}:$pausedDurableCount';
     if (_lastOwnershipSignature != signature) {
@@ -1036,11 +1105,14 @@ final class PackageBackgroundDownloaderGateway
     return active;
   }
 
-  Future<Set<String>> _durablePartOwnershipIds() async => {
-    ...await _activeDurablePartTaskIds(),
-    ..._pendingDurableStarts.keys,
-    ..._pendingDurablePauses.keys,
-  };
+  Future<Set<String>> _durablePartOwnershipIds() async {
+    // The inventory is freshly allocated for this call. Preserve insertion
+    // order while filling its reservations with the latest acknowledgement state.
+    final owners = await _activeDurablePartTaskIds();
+    return owners
+      ..addAll(_pendingDurableStarts.keys)
+      ..addAll(_pendingDurablePauses.keys);
+  }
 
   Future<bool> _awaitDurableStart(DownloadTask task, Future<bool> acknowledgement) async {
     _pendingDurableStarts[task.taskId] = acknowledgement;
@@ -1104,12 +1176,33 @@ final class PackageBackgroundDownloaderGateway
   }
 
   Future<void> _waitForDurablePauseCheckpoints(Set<String> ids) async {
+    // Each fresh native start checks only its own child. Don't traverse
+    // unrelated owners, and keep the original ordered scan for parent waits.
+    final onlyId = ids.length == 1 ? ids.single : null;
+    if (onlyId != null &&
+        !_pendingDurablePauses.containsKey(onlyId) &&
+        !_pendingDurablePauseCheckpoints.containsKey(onlyId)) {
+      return;
+    }
     final deadline = DateTime.now().add(_nativeControlAckTimeoutV2);
     while (true) {
-      final acknowledgements = _pendingDurablePauses.entries
-          .where((entry) => ids.contains(entry.key)).map((entry) => entry.value).toList();
-      final pending = _pendingDurablePauseCheckpoints.entries
-          .where((entry) => ids.contains(entry.key)).toList(growable: false);
+      final acknowledgements = onlyId == null
+          ? _pendingDurablePauses.entries
+              .where((entry) => ids.contains(entry.key))
+              .map((entry) => entry.value)
+              .toList()
+          : [
+              if (_pendingDurablePauses[onlyId] case final acknowledgement?)
+                acknowledgement,
+            ];
+      final pending = onlyId == null
+          ? _pendingDurablePauseCheckpoints.entries
+              .where((entry) => ids.contains(entry.key))
+              .toList(growable: false)
+          : [
+              if (_pendingDurablePauseCheckpoints[onlyId] case final task?)
+                MapEntry(onlyId, task),
+            ];
       if (pending.isEmpty && acknowledgements.isEmpty) return;
       final remaining = deadline.difference(DateTime.now());
       if (remaining <= Duration.zero) {
@@ -1119,23 +1212,23 @@ final class PackageBackgroundDownloaderGateway
         await Future.wait(acknowledgements).timeout(remaining);
         continue;
       }
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
       await Future.wait(pending.map((entry) async {
         final task = entry.value;
-        // ignore: invalid_use_of_visible_for_testing_member
-        final storage = _downloader.database.storage;
-        final resumeData = await storage.retrieveResumeData(entry.key);
-        final paused = await storage.retrievePausedTask(entry.key);
-        final matching = resumeData?.task.taskId == entry.key &&
-            paused?.taskId == entry.key &&
-            resumeData?.task.metaData == task.metaData &&
-            paused?.metaData == task.metaData;
+        final matching = storage is DownloadPersistentStorageV2
+            ? await storage.matchesNativePauseCheckpoint(entry.key, task.metaData)
+            : await _matchesNativePauseCheckpoint(storage, entry.key, task.metaData);
         if (matching &&
             identical(_pendingDurablePauseCheckpoints[entry.key], task)) {
           _pendingDurablePauseCheckpoints.remove(entry.key);
           _rejectedDurablePauses.remove(entry.key);
         }
       })).timeout(remaining);
-      if (!_pendingDurablePauseCheckpoints.keys.any(ids.contains)) return;
+      final stillPending = onlyId == null
+          ? _pendingDurablePauseCheckpoints.keys.any(ids.contains)
+          : _pendingDurablePauseCheckpoints.containsKey(onlyId);
+      if (!stillPending) return;
       if (!DateTime.now().isBefore(deadline)) {
         throw TimeoutException('Native range resume checkpoint is still being saved');
       }
@@ -1143,21 +1236,43 @@ final class PackageBackgroundDownloaderGateway
     }
   }
 
-  Set<String> _durablePauseIdsForParent(String parentTaskId) => {
-    ..._pendingDurablePauses.keys,
-    ..._pendingDurablePauseCheckpoints.keys,
-  }.where((id) => id.startsWith('$parentTaskId.part.')).toSet();
+  Future<bool> _matchesNativePauseCheckpoint(
+    PersistentStorage storage,
+    String taskId,
+    String metadata,
+  ) async {
+    final resumeData = await storage.retrieveResumeData(taskId);
+    final paused = await storage.retrievePausedTask(taskId);
+    return resumeData?.task.taskId == taskId &&
+        paused?.taskId == taskId &&
+        resumeData?.task.metaData == metadata &&
+        paused?.metaData == metadata;
+  }
+
+  Set<String> _durablePauseIdsForParent(String parentTaskId) {
+    final prefix = '$parentTaskId.part.';
+    return {
+      for (final id in _pendingDurablePauses.keys)
+        if (id.startsWith(prefix)) id,
+      for (final id in _pendingDurablePauseCheckpoints.keys)
+        if (id.startsWith(prefix)) id,
+    };
+  }
 
   Future<void> _afterDurablePause(String parentTaskId) async {
     await _waitForDurablePauseCheckpoints(_durablePauseIdsForParent(parentTaskId));
-    final rejected = _rejectedDurablePauses.entries
-        .where((entry) => entry.key.startsWith('$parentTaskId.part.')).toList();
+    if (_rejectedDurablePauses.isEmpty) return;
+    final parentPrefix = '$parentTaskId.part.';
+    final rejected = [
+      for (final entry in _rejectedDurablePauses.entries)
+        if (entry.key.startsWith(parentPrefix)) entry,
+    ];
     if (rejected.isEmpty) return;
     // iOS cancelByProducingResumeData may stop the writer but return no blob.
     // That is a recoverable pause, not a failed user command. Never infer this
     // from the negative ACK alone: require fresh, successful native inventory.
     final live = await _durablePartOwnershipIds();
-    if (live.any((id) => id.startsWith('$parentTaskId.part.'))) {
+    if (live.any((id) => id.startsWith(parentPrefix))) {
       throw StateError('Native range writer has not stopped');
     }
     final durableBytes = <String, int>{};
@@ -1332,6 +1447,8 @@ final class PackageBackgroundDownloaderGateway
         _durableHandles[parentTaskId]?.sourceExpired();
       },
       diagnosticEvent: _diagnostics.recordTransport,
+      shouldRecordChildDiagnostics: () =>
+          _diagnostics.isTransportRecordingEnabled,
     );
     _durableParallel = coordinator;
     _durableUpdatesSubscription ??= _downloader.updates.listen(_acceptDurableUpdate);
@@ -1374,19 +1491,23 @@ final class PackageBackgroundDownloaderGateway
       return true;
     }
 
-    // Read package-owned pause/resume state only for diagnostics. The package
-    // remains the sole authority that consumes resumeData.
+    // Read package-owned pause/resume state only for diagnostics. Keep the
+    // package as the sole authority that consumes resumeData, and keep the
+    // original ordering and deadline for each of the two diagnostic reads.
     // ignore: invalid_use_of_visible_for_testing_member
-    final resumeData = await _downloader.database.storage.retrieveResumeData(
-      task.taskId,
-    ).timeout(_nativeControlAckTimeoutV2);
-    // ignore: invalid_use_of_visible_for_testing_member
-    final pausedTask = await _downloader.database.storage.retrievePausedTask(
-      task.taskId,
-    ).timeout(_nativeControlAckTimeoutV2);
-    final resumeDataPresent = resumeData != null;
-    final packagePaused = pausedTask != null;
-    final sourceValidationRequired = downloadInternalSourceValidationRequired(task);
+    final storage = _downloader.database.storage;
+    final resumeDataPresent = storage is DownloadPersistentStorageV2
+        ? await storage.hasResumeData(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2)
+        : await storage.retrieveResumeData(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2) != null;
+    final packagePaused = storage is DownloadPersistentStorageV2
+        ? await storage.hasPausedTask(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2)
+        : await storage.retrievePausedTask(task.taskId)
+            .timeout(_nativeControlAckTimeoutV2) != null;
+    final (:parentTaskId, :sourceValidationRequired) =
+        downloadInternalStartMetadata(task);
 
     try {
       final canResume = !sourceValidationRequired &&
@@ -1395,7 +1516,7 @@ final class PackageBackgroundDownloaderGateway
       if (canResume &&
           await _awaitDurableStart(task, _downloader.resume(task))) {
         _diagnostics.recordTransport('recovery.decision', <String, Object?>{
-          'taskId': downloadInternalParentTaskId(task),
+          'taskId': parentTaskId,
           'childTaskId': task.taskId,
           'reason': resumeDataPresent ? 'resumeData' : 'nativeResume',
           'resumeDataPresent': resumeDataPresent,
@@ -1408,7 +1529,7 @@ final class PackageBackgroundDownloaderGateway
       }
     } catch (error) {
       _diagnostics.recordTransport('recovery.anomaly', <String, Object?>{
-        'taskId': downloadInternalParentTaskId(task),
+        'taskId': parentTaskId,
         'childTaskId': task.taskId,
         'anomaly': 'resumeRejected',
         'resumeDataPresent': resumeDataPresent,
@@ -1434,7 +1555,7 @@ final class PackageBackgroundDownloaderGateway
 
     if (progress > 0) {
       _diagnostics.recordTransport('recovery.anomaly', <String, Object?>{
-        'taskId': downloadInternalParentTaskId(task),
+        'taskId': parentTaskId,
         'childTaskId': task.taskId,
         'anomaly': resumeDataPresent ? 'resumeFailed' : 'resumeDataMissing',
         'resumeDataPresent': resumeDataPresent,
@@ -1461,7 +1582,7 @@ final class PackageBackgroundDownloaderGateway
       await _ensureDurableParallelCoordinator().markPartSourceValidated(task.taskId);
     }
     _diagnostics.recordTransport('recovery.decision', <String, Object?>{
-      'taskId': downloadInternalParentTaskId(task),
+      'taskId': parentTaskId,
       'childTaskId': task.taskId,
       'reason': sourceValidationRequired ? 'sourceValidatedRestart' :
           (progress > 0 ? 'rangeRestart' : 'freshEnqueue'),
@@ -1693,11 +1814,25 @@ bool _equalPrefixChunk(Uint8List local, List<int> chunk, int offset) {
   // The HTTP and file paths already yield bytes. Compare wide views without
   // copying, leaving short tails and non-typed lists to the original loop.
   if (chunk is Uint8List && local.length >= 8) {
-    final a = ByteData.sublistView(local);
-    final b = ByteData.sublistView(chunk, offset, offset + local.length);
-    for (; index + 8 <= local.length; index += 8) {
-      if (a.getUint64(index, Endian.host) != b.getUint64(index, Endian.host)) {
-        return false;
+    final localOffset = local.offsetInBytes;
+    final chunkOffset = chunk.offsetInBytes + offset;
+    if ((localOffset | chunkOffset) & 7 == 0 &&
+        offset >= 0 &&
+        offset <= chunk.length - local.length) {
+      final wordCount = local.length ~/ 8;
+      final a = Uint64List.view(local.buffer, localOffset, wordCount);
+      final b = Uint64List.view(chunk.buffer, chunkOffset, wordCount);
+      for (var word = 0; word < wordCount; word++) {
+        if (a[word] != b[word]) return false;
+      }
+      index = wordCount * 8;
+    } else {
+      final a = ByteData.sublistView(local);
+      final b = ByteData.sublistView(chunk, offset, offset + local.length);
+      for (; index + 8 <= local.length; index += 8) {
+        if (a.getUint64(index, Endian.host) != b.getUint64(index, Endian.host)) {
+          return false;
+        }
       }
     }
   }
@@ -1802,7 +1937,9 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
     final request = await client.getUrl(Uri.parse(task.url));
     checkInterrupted();
     for (final header in task.headers.entries) {
-      if (!{'range', 'accept-encoding'}.contains(header.key.toLowerCase())) {
+      final name = header.key.toLowerCase();
+      if (name != HttpHeaders.rangeHeader &&
+          name != HttpHeaders.acceptEncodingHeader) {
         request.headers.set(header.key, header.value);
       }
     }
@@ -1850,11 +1987,7 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
         response.headers.value(HttpHeaders.contentRangeHeader) != null) {
       throw invalidResponse;
     }
-    final responseHeaders = <String, String>{};
-    response.headers.forEach((name, values) {
-      responseHeaders[name] = values.join(', ');
-    });
-    final validator = downloadIfRangeValidator(responseHeaders);
+    final validator = _rangeResponseValidator(response.headers);
     for (final header in task.headers.entries) {
       if (header.key.toLowerCase() != 'if-range') continue;
       if (validator == null) throw invalidResponse;
@@ -1912,6 +2045,21 @@ Future<({bool matches, String? validator})> verifySavedRangeSourceV2(
       if (interruption == null) throw localFileFailure;
     }
   }
+}
+
+String? _rangeResponseValidator(HttpHeaders headers) {
+  // HttpClient already normalizes names. Join all values for the same
+  // relevant name so combined/weak ETags retain the strict validator policy.
+  final validatorHeaders = <String, String>{};
+  for (final name in const [
+    HttpHeaders.etagHeader,
+    HttpHeaders.lastModifiedHeader,
+    HttpHeaders.dateHeader,
+  ]) {
+    final values = headers[name];
+    if (values != null) validatorHeaders[name] = values.join(', ');
+  }
+  return downloadIfRangeValidator(validatorHeaders);
 }
 
 /// The durable iOS assembler needs room for the final file while retaining its
@@ -1999,17 +2147,14 @@ Future<DownloadTransportHandle?> reusableMangaPageHandleV2({
   return existing;
 }
 
-/// Maps one AnimeWitcher parent transfer spec to exactly one package task.
-///
-/// A request greater than one maps to one [ParallelDownloadTask] descriptor.
-/// The production gateway may execute that descriptor through durable immutable
-/// ranges on iOS while preserving the same parent task identity.
+final _mangaPageNotificationSuffix = RegExp(r'_p\d{4,}$');
+
+/// Maps one manga page to an ordinary package-owned download task.
 Future<DownloadTask> packageMangaPageTaskForV2(
   MangaChapterPageTaskV2 page, {
   required bool userInitiated,
   bool showRunningNotification = true,
 }) {
-  final parentId = page.taskId.replaceFirst(RegExp(r'_p\d{4,}$'), '');
   return packageTaskForV2(
     DownloadTaskSpecV2(
       taskId: page.taskId,
@@ -2028,7 +2173,8 @@ Future<DownloadTask> packageMangaPageTaskForV2(
               'Downloading manga chapter',
               'Pages are downloading',
             ),
-            groupNotificationId: 'manga_$parentId',
+            groupNotificationId:
+                'manga_${page.taskId.replaceFirst(_mangaPageNotificationSuffix, '')}',
           )
         : null,
     // Manga page children are implementation details, never user notifications.
@@ -2118,6 +2264,7 @@ Future<(BaseDirectory, String, String)> _destinationFor(String path) async {
 Future<bool> waitForPackageParallelResumeDataV2({
   required DownloadTask task,
   required Future<ResumeData?> Function(String taskId) retrieveResumeData,
+  Future<int> Function(Iterable<String> taskIds)? countChildResumeData,
   int maxAttempts = 100,
   Duration pollInterval = const Duration(milliseconds: 50),
   Future<void> Function(Duration duration)? delay,
@@ -2131,12 +2278,13 @@ Future<bool> waitForPackageParallelResumeDataV2({
     if (parentResumeData != null) {
       final childTaskIds = _parallelChildTaskIds(parentResumeData.data);
       if (childTaskIds.isNotEmpty) {
-        final childResumeData = await Future.wait(
-          childTaskIds.map(retrieveResumeData),
-        );
-        if (childResumeData.every((resumeData) => resumeData != null)) {
-          return true;
-        }
+        // The worker still validates every package-owned payload on each
+        // poll; only a count crosses the isolate boundary for app storage.
+        final allReady = countChildResumeData == null
+            ? (await Future.wait(childTaskIds.map(retrieveResumeData)))
+                  .every((resumeData) => resumeData != null)
+            : await countChildResumeData(childTaskIds) == childTaskIds.length;
+        if (allReady) return true;
       }
     }
 
@@ -2223,12 +2371,7 @@ Map<String, Object> _nativeBackgroundWaiterPayloadV2(
       break;
     }
   }
-  final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(value ?? '');
-  if (match == null) return null;
-  final start = int.tryParse(match[1]!);
-  final end = int.tryParse(match[2]!);
-  if (start == null || end == null || start < 0 || end < start) return null;
-  return (start, end);
+  return parseOwnedDownloadRangeHeaderV2(value);
 }
 
 DownloadTransportStatus durableParallelProgressStatusV2({
@@ -2586,18 +2729,33 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
   Stream<DownloadTransportSnapshot> get snapshots => _controller.stream;
   @override
   DownloadTransportSnapshot get current {
-    final live = children.where((child) => !child.current.isFinal &&
-        child.current.status != DownloadTransportStatus.missing).toList();
-    final running = live.where((child) => child.current.status != DownloadTransportStatus.paused).toList();
-    final status = running.isNotEmpty
+    var hasLive = false;
+    var hasUnpaused = false;
+    var activeConnections = 0;
+    for (final child in children) {
+      final snapshot = child.current;
+      if (snapshot.isFinal ||
+          snapshot.status == DownloadTransportStatus.missing) {
+        continue;
+      }
+      hasLive = true;
+      if (snapshot.status == DownloadTransportStatus.paused) continue;
+      hasUnpaused = true;
+      if (snapshot.status == DownloadTransportStatus.running) activeConnections++;
+    }
+    final status = hasUnpaused
         ? DownloadTransportStatus.running
-        : live.isNotEmpty
-          ? DownloadTransportStatus.paused
-          : _cancelRequested ? DownloadTransportStatus.canceled : DownloadTransportStatus.missing;
+        : hasLive
+        ? DownloadTransportStatus.paused
+        : _cancelRequested
+        ? DownloadTransportStatus.canceled
+        : DownloadTransportStatus.missing;
     return DownloadTransportSnapshot(
-      taskId: taskId, status: status, progress: 0,
+      taskId: taskId,
+      status: status,
+      progress: 0,
       configuredConnections: configuredConnections,
-      activeConnections: running.where((child) => child.current.status == DownloadTransportStatus.running).length,
+      activeConnections: activeConnections,
     );
   }
 
@@ -2605,14 +2763,40 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
     if (!_disposed) _controller.add(current);
   }
 
+  bool _canControlChild(DownloadTransportHandle child, {required bool pausing}) {
+    if (child is _PackageDownloadTransportHandle &&
+        child.transfer.exception == null) {
+      final transfer = child.transfer;
+      final progress = transfer.progress;
+      // Regular package samples need only the current native status. Keep the
+      // full read for non-package handles and unusual/invalid samples.
+      if (progress == null || (progress >= 0 && progress <= 1)) {
+        final status = transfer.status;
+        final projected = _packageProjectedStatus(
+          status, transfer.holdReason,
+          progress ?? (status == TaskStatus.complete ? 1.0 : 0.0),
+        );
+        return switch (projected) {
+          DownloadTransportStatus.complete ||
+          DownloadTransportStatus.failed ||
+          DownloadTransportStatus.canceled ||
+          DownloadTransportStatus.missing => false,
+          DownloadTransportStatus.paused => !pausing,
+          _ => true,
+        };
+      }
+    }
+    return !child.current.isFinal &&
+        child.current.status != DownloadTransportStatus.missing &&
+        (!pausing || child.current.status != DownloadTransportStatus.paused);
+  }
+
   @override
   Future<bool> pause() async {
     if (_disposed) return false;
     final results = await Future.wait<bool>([
       for (final child in children)
-        if (!child.current.isFinal &&
-            child.current.status != DownloadTransportStatus.missing &&
-            child.current.status != DownloadTransportStatus.paused) child.pause(),
+        if (_canControlChild(child, pausing: true)) child.pause(),
     ]);
     _publish();
     return results.every((accepted) => accepted);
@@ -2626,8 +2810,7 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
     if (_disposed) return false;
     final results = await Future.wait<bool>([
       for (final child in children)
-        if (!child.current.isFinal &&
-            child.current.status != DownloadTransportStatus.missing) child.cancel(),
+        if (_canControlChild(child, pausing: false)) child.cancel(),
     ]);
     final accepted = results.every((result) => result);
     if (accepted) _cancelRequested = true;
@@ -2647,7 +2830,8 @@ final class _RecoveredMangaChapterHandleV2 implements MangaChapterTransportHandl
   }
 }
 
-class _PackageDownloadTransportHandle implements DownloadTransportHandle {
+class _PackageDownloadTransportHandle
+    implements DownloadTransportHandle, _LiveMetricDownloadHandle {
   _PackageDownloadTransportHandle(
     this.transfer,
     this._downloader, {
@@ -2676,6 +2860,18 @@ class _PackageDownloadTransportHandle implements DownloadTransportHandle {
   DownloadTransportSnapshot get current => _snapshot();
 
   @override
+  DownloadTransportLiveMetricsV2 get liveMetrics {
+    final status = transfer.status;
+    final progress = transfer.progress ?? (status == TaskStatus.complete ? 1.0 : 0.0);
+    return (
+      status: _packageProjectedStatus(status, transfer.holdReason, progress),
+      timeRemaining: isIOS && transfer.task is ParallelDownloadTask
+          ? Duration.zero
+          : transfer.timeRemainingNotifier.value,
+    );
+  }
+
+  @override
   Stream<DownloadTransportSnapshot> get snapshots => _snapshots.stream;
 
   @override
@@ -2690,14 +2886,18 @@ class _PackageDownloadTransportHandle implements DownloadTransportHandle {
     // when resume data is unavailable. Explicit V2 Resume must never do that:
     // use the package's lower-level resume-only path for the exact task.
     if (isIOS && task is ParallelDownloadTask) {
+      // ignore: invalid_use_of_visible_for_testing_member
+      final storage = _downloader.database.storage;
       final ready = await waitForPackageParallelResumeDataV2(
         task: task,
         // background_downloader 9.6.2 has no public awaitable signal for
         // "all parallel child resume-data writes are durable". Keep this
         // read-only probe confined to the adapter and remove it when upstream
         // exposes/awaits that lifecycle point.
-        // ignore: invalid_use_of_visible_for_testing_member
-        retrieveResumeData: _downloader.database.storage.retrieveResumeData,
+        retrieveResumeData: storage.retrieveResumeData,
+        countChildResumeData: storage is DownloadPersistentStorageV2
+            ? storage.countResumeDataForTasks
+            : null,
       );
       if (!ready) return false;
     }
@@ -2717,7 +2917,9 @@ class _PackageDownloadTransportHandle implements DownloadTransportHandle {
   }
 
   void _emitCurrent() {
-    if (_disposed || _snapshots.isClosed) return;
+    // Preserve expected-byte updates in _onUpdate even when nobody watches.
+    // The current getter still reads live package notifiers on demand.
+    if (_disposed || _snapshots.isClosed || !_snapshots.hasListener) return;
     _snapshots.add(_snapshot());
   }
 
@@ -2766,22 +2968,11 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
       : (totalBytes * progress).round();
   final exception = transfer.exception;
   final packageStatus = transfer.status;
-  var projectedStatus = transportStatusFromPackage(
+  final projectedStatus = _packageProjectedStatus(
     packageStatus,
     transfer.holdReason,
+    progress,
   );
-
-  // On iOS, background_downloader 9.6.2 can keep a ParallelDownloadTask
-  // parent enqueued while multiple child chunks are already transferring.
-  // A real parent progress update is authoritative evidence that transport is
-  // active. Promote presentation only; user-paused state is still fenced by
-  // DownloadManagerV2 and raw package pause/resume semantics stay untouched.
-  if (packageStatus == TaskStatus.enqueued &&
-      progress > 0 &&
-      progress < 1 &&
-      transfer.holdReason == TransferHoldReason.none) {
-    projectedStatus = DownloadTransportStatus.running;
-  }
 
   final parallelParent = transfer.task is ParallelDownloadTask;
   final configuredConnections = parallelParent
@@ -2812,6 +3003,25 @@ DownloadTransportSnapshot packageTransportSnapshotForV2(
     failureCategory: _failureCategory(transfer.status, exception),
     failureMessage: exception?.toString(),
   );
+}
+
+DownloadTransportStatus _packageProjectedStatus(
+  TaskStatus packageStatus,
+  TransferHoldReason holdReason,
+  double progress,
+) {
+  // On iOS, background_downloader 9.6.2 can keep a ParallelDownloadTask
+  // parent enqueued while multiple child chunks are already transferring.
+  // A real parent progress update is authoritative evidence that transport is
+  // active. Promote presentation only; user-paused state is still fenced by
+  // DownloadManagerV2 and raw package pause/resume semantics stay untouched.
+  if (packageStatus == TaskStatus.enqueued &&
+      progress > 0 &&
+      progress < 1 &&
+      holdReason == TransferHoldReason.none) {
+    return DownloadTransportStatus.running;
+  }
+  return transportStatusFromPackage(packageStatus, holdReason);
 }
 
 /// Normalizes package status into the package-neutral V2 state model.

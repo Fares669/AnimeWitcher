@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -69,6 +70,8 @@ class _Downloads extends DownloadsNotifier {
   @override
   Future<List<DownloadItem>> build() async => items;
 
+  void replace(List<DownloadItem> items) => state = AsyncData(items);
+
   @override
   Future<void> removeDownload(DownloadItem item) async {
     if (error != null) throw error!;
@@ -83,6 +86,41 @@ class _Downloads extends DownloadsNotifier {
     pausedTaskIds.add(taskId);
   }
 }
+
+class _CountingDownloads extends ListBase<DownloadItem> {
+  _CountingDownloads(this._items);
+
+  final List<DownloadItem> _items;
+  int reads = 0;
+
+  @override
+  int get length => _items.length;
+
+  @override
+  set length(int _) => throw UnsupportedError('Download snapshot');
+
+  @override
+  DownloadItem operator [](int index) {
+    reads++;
+    return _items[index];
+  }
+
+  @override
+  void operator []=(int index, DownloadItem value) =>
+      throw UnsupportedError('Download snapshot');
+}
+
+class _Progress extends Notifier<Map<String, DownloadProgressData>> {
+  @override
+  Map<String, DownloadProgressData> build() => const {};
+
+  void replace(Map<String, DownloadProgressData> next) => state = next;
+}
+
+final _progressUpdates =
+    NotifierProvider<_Progress, Map<String, DownloadProgressData>>(
+      _Progress.new,
+    );
 
 class _Files extends DownloadedFiles {
   _Files(this.cached, {this.cacheOnly = false});
@@ -126,6 +164,14 @@ class _Details extends DetailsController {
 }
 
 class _History extends Fake implements HistoryRepository {
+  @override
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => (position: 0, duration: 0);
+
   @override
   int positionForItem(
     MultimediaItem item, {
@@ -193,6 +239,7 @@ Future<ProviderContainer> _pumpPanel(
   MultimediaItem? item,
   Map<String, DownloadProgressData>? progress,
   ValueNotifier<MultimediaItem>? selectedItem,
+  bool liveProgress = false,
 }) async {
   final container = ProviderContainer(
     overrides: [
@@ -205,17 +252,22 @@ Future<ProviderContainer> _pumpPanel(
       historyRepositoryProvider.overrideWithValue(_History()),
       episodeWatchRepositoryProvider.overrideWithValue(_Watch()),
       downloadLauncherProvider.overrideWith((ref) => _Launcher(ref)),
-      downloadProgressProvider.overrideWithValue(
-        progress ??
-            {
-              if (downloads.items.isNotEmpty)
-                'episode-nine-logical': DownloadProgressData(
-                  taskId: downloads.items.single.id,
-                  progress: 0.4,
-                  status: downloads.items.single.status,
-                ),
-            },
-      ),
+      if (liveProgress)
+        downloadProgressProvider.overrideWith(
+          (ref) => ref.watch(_progressUpdates),
+        )
+      else
+        downloadProgressProvider.overrideWithValue(
+          progress ??
+              {
+                if (downloads.items.isNotEmpty)
+                  'episode-nine-logical': DownloadProgressData(
+                    taskId: downloads.items.single.id,
+                    progress: 0.4,
+                    status: downloads.items.single.status,
+                  ),
+              },
+        ),
       if (notifications != null)
         notificationServiceProvider.overrideWithValue(notifications),
     ],
@@ -253,6 +305,197 @@ Future<ProviderContainer> _pumpPanel(
 }
 
 void main() {
+  testWidgets('open episode progress stays untouched by unrelated transfers', (
+    tester,
+  ) async {
+    final active = _download(status: TaskStatus.running);
+    final downloads = _Downloads([active]);
+    final container = await _pumpPanel(
+      tester,
+      downloads: downloads,
+      cached: false,
+      liveProgress: true,
+    );
+    final progress = container.read(_progressUpdates.notifier);
+    DownloadProgressData snapshot(double value) => DownloadProgressData(
+      taskId: active.id,
+      progress: value,
+      status: TaskStatus.running,
+    );
+    final dialog = find.byType(DownloadProgressDialog);
+    Finder textInDialog(String text) =>
+        find.descendant(of: dialog, matching: find.text(text));
+
+    await tester.tap(find.byType(EpisodeActionChip));
+    await tester.pumpAndSettle();
+    expect(textInDialog('40%'), findsOneWidget);
+    progress.replace({'episode-nine-logical': snapshot(0.5)});
+    await tester.pump();
+    expect(textInDialog('50%'), findsOneWidget);
+
+    var previous = tester.widget<DownloadProgressDialog>(dialog);
+    var rebuilds = 0;
+    final otherShow = _show.copyWith(url: '${_show.url}/other');
+    for (var i = 0; i < 20; i++) {
+      final unrelated = _download(
+        item: otherShow,
+        status: TaskStatus.running,
+        taskId: 'other-task',
+        logicalId: 'other-logical',
+        progress: i / 20,
+      );
+      // Model reconstruction must not make identical visible values dirty.
+      downloads.replace([_download(status: TaskStatus.running), unrelated]);
+      progress.replace({
+        'episode-nine-logical': snapshot(0.5),
+        'other-logical': DownloadProgressData(
+          taskId: unrelated.id,
+          progress: i / 20,
+          status: TaskStatus.running,
+        ),
+      });
+      await tester.pump();
+      final current = tester.widget<DownloadProgressDialog>(dialog);
+      if (!identical(previous, current)) rebuilds++;
+      previous = current;
+    }
+    debugPrint('METRIC playback_episode_progress_dialog_rebuilds=$rebuilds');
+    expect(rebuilds, 0);
+
+    progress.replace({'episode-nine-logical': snapshot(0.75)});
+    await tester.pump();
+    expect(textInDialog('75%'), findsOneWidget);
+    expect(
+      tester.widget<DownloadProgressDialog>(dialog),
+      isNot(same(previous)),
+    );
+  });
+
+  testWidgets('unrelated transfer ticks do not rebuild the episode row', (
+    tester,
+  ) async {
+    final active = _download(status: TaskStatus.running);
+    final downloads = _Downloads([active]);
+    final container = await _pumpPanel(
+      tester,
+      downloads: downloads,
+      cached: false,
+      liveProgress: true,
+    );
+    final progress = container.read(_progressUpdates.notifier);
+    DownloadProgressData snapshot(double value) => DownloadProgressData(
+      taskId: active.id,
+      progress: value,
+      status: TaskStatus.running,
+    );
+    progress.replace({'episode-nine-logical': snapshot(0.5)});
+    await tester.pump();
+    expect(find.text('50%'), findsOneWidget);
+
+    final chip = find.byType(EpisodeActionChip);
+    var previous = tester.widget<EpisodeActionChip>(chip);
+    var rowRebuilds = 0;
+    final otherShow = _show.copyWith(url: '${_show.url}/other');
+    for (var i = 0; i < 20; i++) {
+      final unrelated = _download(
+        item: otherShow,
+        status: TaskStatus.running,
+        taskId: 'other-task',
+        logicalId: 'other-logical',
+        progress: i / 20,
+      );
+      downloads.replace([active, unrelated]);
+      progress.replace({
+        'episode-nine-logical': snapshot(0.5),
+        'other-logical': DownloadProgressData(
+          taskId: unrelated.id,
+          progress: i / 20,
+          status: TaskStatus.running,
+        ),
+      });
+      await tester.pump();
+      final current = tester.widget<EpisodeActionChip>(chip);
+      if (!identical(previous, current)) rowRebuilds++;
+      previous = current;
+    }
+    debugPrint('METRIC playback_episode_row_rebuilds=$rowRebuilds');
+    expect(rowRebuilds, 0);
+
+    progress.replace({'episode-nine-logical': snapshot(0.75)});
+    await tester.pump();
+    expect(find.text('75%'), findsOneWidget);
+    expect(tester.widget<EpisodeActionChip>(chip), isNot(same(previous)));
+  });
+
+  testWidgets('episode row shares download lookup on each snapshot', (
+    tester,
+  ) async {
+    final downloads = _Downloads([]);
+    final files = _Files(false);
+    await _pumpPanel(tester, downloads: downloads, files: files);
+    final chip = find.byType(EpisodeActionChip);
+    final initial = tester.widget<EpisodeActionChip>(chip);
+    final initialChecks = files.checkedItems.length;
+    final otherEpisode = Episode(
+      name: 'Another episode',
+      url: 'https://animewitcher.test/other',
+    );
+    final otherShow = _show.copyWith(url: '${_show.url}/other');
+    final otherTasks = List.generate(
+      512,
+      (index) => _download(
+        status: TaskStatus.running,
+        episode: otherEpisode,
+        item: otherShow,
+        taskId: 'unrelated-task-$index',
+        logicalId: 'unrelated-logical-$index',
+      ),
+    );
+    final allReads = <int>[];
+    for (var tick = 0; tick < 12; tick++) {
+      final snapshot = _CountingDownloads(otherTasks);
+      downloads.replace(snapshot);
+      await tester.pump();
+      allReads.add(snapshot.reads);
+      expect(tester.widget<EpisodeActionChip>(chip), same(initial));
+    }
+    expect(files.checkedItems.length, initialChecks);
+    expect(allReads.toSet(), hasLength(1));
+    expect(allReads.first, greaterThanOrEqualTo(otherTasks.length));
+    debugPrint('PLAYBACK11_ROW_DOWNLOADS reads=${allReads.join(",")}');
+
+    final active = _download(status: TaskStatus.running, progress: 0.6);
+    final replacement = _download(
+      status: TaskStatus.running,
+      taskId: 'new-task',
+      logicalId: 'new-logical',
+      progress: 0.7,
+    );
+    final completed = _download();
+    downloads.replace([...otherTasks, active]);
+    await tester.pump();
+    expect(find.text('60%'), findsOneWidget);
+    expect(files.checkedItems.length, initialChecks);
+
+    // Retain the synchronous edge, but let the existing file-check callback
+    // re-read the current owner at the frame boundary.
+    downloads.replace([...otherTasks, completed]);
+    downloads.replace([...otherTasks, replacement]);
+    await tester.pump();
+    expect(find.text('70%'), findsOneWidget);
+    expect(files.checkedItems.length, initialChecks);
+
+    downloads.replace([...otherTasks, completed]);
+    await tester.pump();
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    expect(files.checkedItems.length, initialChecks + 1);
+
+    downloads.replace(otherTasks);
+    await tester.pump();
+    expect(find.byIcon(Icons.save_alt_rounded), findsOneWidget);
+    expect(files.checkedItems.length, initialChecks + 1);
+  });
+
   testWidgets(
     'queued download opens by logical ID before first progress snapshot',
     (tester) async {

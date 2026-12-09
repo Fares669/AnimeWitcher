@@ -27,6 +27,8 @@ private struct Anime4KMetalPreviewConfiguration: Decodable {
     let shaderPaths: [String]
     let pipelineHash: String
     let precision: String
+    let outputWidth: Int?
+    let outputHeight: Int?
 }
 
 /// A tiny synchronized hand-off for the one-shot preview command-buffer
@@ -146,6 +148,25 @@ enum Anime4KMetalDartAPI {
             let width = Int(integralExtent.width)
             let height = Int(integralExtent.height)
             guard width > 0, height > 0 else { return 0 }
+            let outputWidth: Int
+            let outputHeight: Int
+            switch (payload.outputWidth, payload.outputHeight) {
+            case (nil, nil):
+                // Backward compatible with the original same-size sample API.
+                outputWidth = width
+                outputHeight = height
+            case (let targetWidth?, let targetHeight?):
+                // The comparison requests exactly 2× and never allocates a
+                // larger target. Check the cap before multiplying input sizes.
+                guard width <= 256, height <= 256,
+                      targetWidth == width * 2, targetHeight == height * 2 else {
+                    return 0
+                }
+                outputWidth = targetWidth
+                outputHeight = targetHeight
+            default:
+                return 0
+            }
 
             // CVPixelBuffers have a zero-origin coordinate system. Preserve the
             // complete oriented image while normalizing any decoder-provided
@@ -187,15 +208,17 @@ enum Anime4KMetalDartAPI {
                 colorSpace: colorSpace
             )
 
-            let runtime = try Anime4KMetalRuntime(device: device, maxInflightFrames: 1)
+            let runtime = try Anime4KMetalRuntime(
+                device: device, maxInflightFrames: 1, opaqueOutput: true
+            )
             try runtime.configure(
                 Anime4KMetalRuntimeConfiguration(
                     shaderPaths: payload.shaderPaths,
                     pipelineHash: payload.pipelineHash,
                     sourceWidth: width,
                     sourceHeight: height,
-                    outputWidth: width,
-                    outputHeight: height,
+                    outputWidth: outputWidth,
+                    outputHeight: outputHeight,
                     precision: precision
                 )
             )
@@ -374,6 +397,14 @@ public func animewitcherAnime4KMetalProcessPreview(
         outputPath: outputPath,
         configurationJSON: configurationJSON
     )
+}
+
+/// A simulator/software renderer does not register a hardware observer.
+@_cdecl("animewitcher_anime4k_metal_surface")
+public func animewitcherAnime4KMetalSurface(_ handleAddress: UInt64) -> Int32 {
+    guard let address = UInt(exactly: handleAddress), let handle = OpaquePointer(bitPattern: address)
+    else { return 0 }
+    return Anime4KMediaKitBridge.shared.hasHardwareSurface(handle: handle) ? 1 : 0
 }
 
 @_cdecl("animewitcher_anime4k_metal_status")

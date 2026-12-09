@@ -16,14 +16,24 @@ import 'download_artwork_store_v2.dart';
 import 'download_integrity_verifier_v2.dart';
 import 'download_source_resolver_v2.dart';
 import 'download_v2_diagnostics.dart';
+import 'current_download_task_owners.dart';
 import 'download_v2_identity.dart';
 import 'download_v2_models.dart';
 import 'logical_download_store_v2.dart';
 import 'manga_chapter_manifest_v2.dart';
 import 'manga_chapter_transport_v2.dart';
 
-typedef _CanonicalPathInput = ({String original, String absolute});
+typedef _CanonicalPathInput = ({
+  String original,
+  String absolute,
+  bool preferExisting,
+});
 typedef _CanonicalPathResult = ({String? key, Object? error});
+typedef _CleanupWriterIdentity = ({
+  DownloadLogicalId logicalId,
+  int generation,
+  int? pageIndex,
+});
 
 // Worker entry points capture only path data, never the manager or gateway.
 Future<String> _readCanonicalPath(_CanonicalPathInput input) =>
@@ -60,6 +70,7 @@ Future<int?> _findCanonicalPathInBatch(List<String> paths, String expected) =>
         final canonical = _canonicalPathOnDisk((
           original: path,
           absolute: File(path).absolute.path,
+          preferExisting: true,
         ));
         if (canonical == expected) return index;
       }
@@ -68,6 +79,15 @@ Future<int?> _findCanonicalPathInBatch(List<String> paths, String expected) =>
 
 String _canonicalPathOnDisk(_CanonicalPathInput input) {
   var ancestor = p.normalize(input.absolute);
+  if (input.preferExisting) {
+    try {
+      final resolved = p.normalize(File(ancestor).resolveSymbolicLinksSync());
+      return Platform.isWindows ? resolved.toLowerCase() : resolved;
+    } on FileSystemException {
+      // A completed record may have moved or been deleted. Preserve the
+      // exact missing-ancestor and dangling-link behavior in the normal path.
+    }
+  }
   final missing = <String>[];
   while (FileSystemEntity.typeSync(ancestor, followLinks: false) ==
       FileSystemEntityType.notFound) {
@@ -196,16 +216,12 @@ final class DownloadManagerV2 {
   final _commands = _KeyedCommandQueue<DownloadLogicalId>();
   final _destinationCommands = _KeyedCommandQueue<String>();
   final _admissionCommands = _KeyedCommandQueue<String>();
-  final Map<DownloadLogicalId, String> _currentTaskIds =
-      <DownloadLogicalId, String>{};
-  final Map<DownloadLogicalId, int> _currentGenerations =
-      <DownloadLogicalId, int>{};
-  final Map<DownloadLogicalId, DownloadUserIntent> _currentIntents =
-      <DownloadLogicalId, DownloadUserIntent>{};
+  final _currentTaskIds = CurrentDownloadTaskOwners();
+  LegacyDownloadTaskOwners? _legacyTaskOwners;
+  int _legacyTaskScans = 0;
   final Map<DownloadLogicalId, LogicalDownloadRecordV2> _recordsByLogicalId =
       <DownloadLogicalId, LogicalDownloadRecordV2>{};
-  final Map<DownloadLogicalId, DownloadTransportSnapshot> _snapshots =
-      <DownloadLogicalId, DownloadTransportSnapshot>{};
+  final _snapshots = _DownloadSnapshotIndex();
   final Map<String, DownloadTransportHandle> _handlesByTaskId =
       <String, DownloadTransportHandle>{};
   final Map<String, StreamSubscription<DownloadTransportSnapshot>>
@@ -307,6 +323,22 @@ final class DownloadManagerV2 {
       // Closing is still required, but awaiting it here would deadlock cancel.
       unawaited(buffered.close());
     }
+  }
+
+  /// Read one durable record under the same source scope and readiness as
+  /// [records], without reading the whole inventory or opening a stream.
+  Future<LogicalDownloadRecordV2?> accessibleRecord(
+    DownloadLogicalId logicalId,
+  ) async {
+    try {
+      await _initializeForLocalAccess();
+    } on _DownloadManagerDisposedDuringStartup {
+      throw StateError('Download manager disposed before a record was read.');
+    }
+    final record = await _store.get(logicalId);
+    return record != null && canAccessSourceDescriptor(record.sourceDescriptor)
+        ? record
+        : null;
   }
 
   /// Signals the same in-memory snapshot sent to the platform presentation.
@@ -417,7 +449,12 @@ final class DownloadManagerV2 {
       _rememberRecord(record);
       if (record.intent == DownloadUserIntent.canceled) continue;
       try {
-        batchPaths.add(await _canonicalPathInput(record.destinationPath));
+        batchPaths.add(
+          await _canonicalPathInput(
+            record.destinationPath,
+            preferExisting: record.completedAtMillis != null,
+          ),
+        );
         batchIds.add(record.logicalId);
       } catch (error) {
         indexingErrors[record.logicalId] = error;
@@ -1679,9 +1716,8 @@ final class DownloadManagerV2 {
           }
           await _store.remove(logicalId);
           _currentTaskIds.remove(logicalId);
-          _currentGenerations.remove(logicalId);
-          _currentIntents.remove(logicalId);
-          _recordsByLogicalId.remove(logicalId);
+          final removedRecord = _recordsByLogicalId.remove(logicalId);
+          if (removedRecord != null) _removeLegacyTaskOwner(removedRecord.taskId);
           _snapshots.remove(logicalId);
           _lastPositiveSpeedAtMillis.remove(logicalId);
           await _cleanupEmptyDownloadFolders(removed: deleting);
@@ -1732,6 +1768,19 @@ final class DownloadManagerV2 {
   DownloadTransportSnapshot? snapshotFor(DownloadLogicalId logicalId) =>
       _canViewSnapshot(logicalId) ? _snapshots[logicalId] : null;
 
+  /// True even for currently hidden writers so a visibility change can never
+  /// bypass the exact per-record check when connection counts are nonzero.
+  bool get hasMeasuredConnections => _snapshots.hasMeasuredConnections;
+
+  /// Small in-memory set of snapshots that can change the safety poll.
+  Iterable<({DownloadLogicalId logicalId, String taskId})>
+  get measuredConnectionTasks sync* {
+    for (final id in _snapshots.measuredIds) {
+      final snapshot = _snapshots[id];
+      if (snapshot != null) yield (logicalId: id, taskId: snapshot.taskId);
+    }
+  }
+
   /// The presentation safety poll only needs the exact task's current count.
   /// Missing, superseded, and zero-count snapshots contribute zero even under
   /// a provider visibility change. Recheck access for every live writer.
@@ -1757,15 +1806,9 @@ final class DownloadManagerV2 {
       return;
     }
 
-    DownloadLogicalId? logicalId;
-    for (final entry in _currentTaskIds.entries) {
-      if (entry.value == taskId) {
-        logicalId = entry.key;
-        break;
-      }
-    }
+    final logicalId = _currentTaskIds.ownerOf(taskId);
     if (logicalId == null ||
-        _currentIntents[logicalId] != DownloadUserIntent.active) {
+        _recordsByLogicalId[logicalId]?.intent != DownloadUserIntent.active) {
       return;
     }
 
@@ -2055,6 +2098,9 @@ final class DownloadManagerV2 {
     final occupied = _admissionReservations
         .where((id) => id != excluding)
         .toSet();
+    // The durable scan can only add to this reservation snapshot. A
+    // batch waiting on source resolution already fills every slot.
+    if (occupied.length >= limit) return false;
     for (final record in await _store.all()) {
       if (record.logicalId == excluding || record.completedAtMillis != null) {
         continue;
@@ -2076,6 +2122,7 @@ final class DownloadManagerV2 {
               DownloadTransportStatus.held,
             }.contains(transport.status)) {
           occupied.add(record.logicalId);
+          if (occupied.length >= limit) return false;
         }
         continue;
       }
@@ -2108,6 +2155,9 @@ final class DownloadManagerV2 {
           snapshot.status == DownloadTransportStatus.paused;
       if (!reservesSlot) continue;
       occupied.add(record.logicalId);
+      // A synchronous scan can only add owners. Once enough are known,
+      // later parked rows cannot reopen a slot in this admission pass.
+      if (occupied.length >= limit) return false;
     }
     return occupied.length < limit;
   }
@@ -2192,8 +2242,8 @@ final class DownloadManagerV2 {
 
   bool _waitsForAdmission(LogicalDownloadRecordV2 record) =>
       record.intent == DownloadUserIntent.active &&
-      canAccessSourceDescriptor(record.sourceDescriptor) &&
       record.awaitingAdmission &&
+      canAccessSourceDescriptor(record.sourceDescriptor) &&
       !_pendingStopControls.containsKey(record.logicalId);
 
   /// FIFO by enqueue stamp, never by last-write time. Logical id breaks
@@ -2228,13 +2278,20 @@ final class DownloadManagerV2 {
     return first?.logicalId;
   }
 
+  Future<List<LogicalDownloadRecordV2>> _readAdmissionCandidates() {
+    final store = _store;
+    return store is LogicalDownloadAdmissionReaderV2
+        ? (store as LogicalDownloadAdmissionReaderV2).admissionRecords()
+        : store.all();
+  }
+
   Future<void> _promoteAdmissionsPass() async {
     // Candidates whose destination is owned by another download stay
     // skipped for the rest of this pass only, so one stuck destination
     // cannot block the whole queue.
     final skipped = <DownloadLogicalId>{};
     while (true) {
-      final waiting = _queueOrder(await _store.all());
+      final waiting = _queueOrder(await _readAdmissionCandidates());
       if (waiting.isEmpty) return;
 
       var promoted = false;
@@ -2277,7 +2334,10 @@ final class DownloadManagerV2 {
             // order on device.
             // Only the first eligible row is needed; keep this fresh read
             // and find its head without sorting or copying all waiters again.
-            final head = _currentAdmissionHead(await _store.all(), skipped);
+            final head = _currentAdmissionHead(
+              await _readAdmissionCandidates(),
+              skipped,
+            );
             if (head != null && head != latest.logicalId) {
               return _AdmissionAttempt.superseded;
             }
@@ -3179,12 +3239,17 @@ final class DownloadManagerV2 {
   }
 
   Future<_CanonicalPathInput> _canonicalPathInput(
-    String destinationPath,
-  ) async {
+    String destinationPath, {
+    bool preferExisting = false,
+  }) async {
     final file = !p.isAbsolute(destinationPath) && !Platform.isIOS
         ? File(p.absolute(destinationPath))
         : await _destinationFile(destinationPath);
-    return (original: destinationPath, absolute: file.absolute.path);
+    return (
+      original: destinationPath,
+      absolute: file.absolute.path,
+      preferExisting: preferExisting,
+    );
   }
 
   Future<String> _canonicalDestinationPath(String destinationPath) async {
@@ -3255,12 +3320,26 @@ final class DownloadManagerV2 {
     return File(p.join(documents.path, destinationPath));
   }
 
-  bool _hasUnmappedDownloadWriter() {
+  bool _hasUnmappedDownloadWriter([
+    Map<String, _CleanupWriterIdentity?>? parsedWriterIds,
+  ]) {
     for (final handle in _handlesByTaskId.values) {
       if (!_hasLiveOwnership(handle.current)) {
         continue;
       }
-      final identity = parseDownloadTaskIdentityV2(handle.taskId);
+      final taskId = handle.taskId;
+      _CleanupWriterIdentity? identity;
+      if (parsedWriterIds == null) {
+        identity = parseDownloadTaskIdentityV2(taskId);
+      } else {
+        identity = parsedWriterIds[taskId];
+        if (identity == null && !parsedWriterIds.containsKey(taskId)) {
+          identity = parseDownloadTaskIdentityV2(taskId);
+          // Reuse only immutable parsed IDs for this cleanup pass. Never keep
+          // a live-ownership or current logical record decision across awaits.
+          if (parsedWriterIds.length < 32) parsedWriterIds[taskId] = identity;
+        }
+      }
       final owner = identity == null
           ? null
           : _recordsByLogicalId[identity.logicalId];
@@ -3312,8 +3391,9 @@ final class DownloadManagerV2 {
           canonicalRoots[key(root)] = key(canonicalRoot);
         }
       }
+      Map<String, _CleanupWriterIdentity?>? parsedWriterIds;
       bool isProtected(String directory) {
-        if (_hasUnmappedDownloadWriter()) {
+        if (_hasUnmappedDownloadWriter(parsedWriterIds)) {
           return true;
         }
         final lexical = key(directory);
@@ -3372,6 +3452,10 @@ final class DownloadManagerV2 {
             }
           }
         }
+      }
+      // Single-item deletion does not pay to create a sweep memo.
+      if (candidates.length >= 4 && _handlesByTaskId.isNotEmpty) {
+        parsedWriterIds = <String, _CleanupWriterIdentity?>{};
       }
       for (final candidate in candidates) {
         await deleteSeriesFolderIfNoVideosRemain(
@@ -3484,12 +3568,8 @@ final class DownloadManagerV2 {
               .copyWith(completedIndexes: files.keys.toSet(), isComplete: true)
               .writeTo(directory);
         }
-        var bytes = 0;
-        for (final file in files.values) {
-          bytes += await file.length();
-        }
         return DownloadIntegrityResult.valid(
-          bytes,
+          await sumVerifiedMangaPageLengthsV2(files.values),
           completedPages: files.length,
           totalPages: manifest.pageCount,
         );
@@ -3519,15 +3599,11 @@ final class DownloadManagerV2 {
     final valid = <int, File>{};
     await for (final entity in directory.list(followLinks: false)) {
       if (entity is! File) continue;
-      final match = RegExp(r'^([0-9]+)\.[^.]+$')
-          .firstMatch(p.basename(entity.path));
-      final page = match == null ? null : int.tryParse(match.group(1)!);
-      if (page == null ||
-          page <= 0 ||
-          page > manifest.pageCount ||
-          valid.containsKey(page - 1))
-        continue;
-      final index = page - 1;
+      final index = _checkpointMangaPageIndex(
+        p.basename(entity.path),
+        manifest.pageCount,
+      );
+      if (index == null || valid.containsKey(index)) continue;
       if (checkpointOnly && !manifest.completedIndexes.contains(index))
         continue;
       if (await manifest.isPageValid(index, entity)) {
@@ -3563,10 +3639,28 @@ final class DownloadManagerV2 {
     if (record.intent != DownloadUserIntent.active) {
       _mangaPagePrefetches.remove(record.logicalId);
     }
+    final legacyOwners = _legacyTaskOwners;
+    final previous = legacyOwners == null
+        ? null
+        : _recordsByLogicalId[record.logicalId];
     _recordsByLogicalId[record.logicalId] = record;
+    if (legacyOwners != null && previous?.taskId != record.taskId) {
+      if (previous != null) _removeLegacyTaskOwner(previous.taskId);
+      legacyOwners.add(record.logicalId, record.taskId);
+    }
     _currentTaskIds[record.logicalId] = record.taskId;
-    _currentGenerations[record.logicalId] = record.generation;
-    _currentIntents[record.logicalId] = record.intent;
+  }
+
+  void _removeLegacyTaskOwner(String taskId) {
+    final owners = _legacyTaskOwners;
+    if (owners == null || !owners.contains(taskId)) return;
+    owners.remove(taskId, _persistedTaskIds);
+  }
+
+  Iterable<(DownloadLogicalId, String)> _persistedTaskIds() sync* {
+    for (final record in _recordsByLogicalId.values) {
+      yield (record.logicalId, record.taskId);
+    }
   }
 
   bool _taskBelongsToLogicalId(DownloadLogicalId logicalId, String taskId) {
@@ -3576,6 +3670,15 @@ final class DownloadManagerV2 {
     }
     // Preserve unambiguous legacy opaque IDs, but never let two persisted
     // records control the same transport when its owner cannot be determined.
+    final owners = _legacyTaskOwners;
+    if (owners != null) return owners.canControl(logicalId, taskId);
+    if (_recordsByLogicalId.length >= 32 && ++_legacyTaskScans >= 4) {
+      final index = _legacyTaskOwners = LegacyDownloadTaskOwners();
+      for (final record in _recordsByLogicalId.values) {
+        index.add(record.logicalId, record.taskId);
+      }
+      return index.canControl(logicalId, taskId);
+    }
     return !_recordsByLogicalId.values.any(
       (other) => other.logicalId != logicalId && other.taskId == taskId,
     );
@@ -3681,7 +3784,7 @@ final class DownloadManagerV2 {
         snapshot.status != DownloadTransportStatus.queued) {
       snapshot = _snapshotWithStatus(snapshot, DownloadTransportStatus.held);
     }
-    final intent = _currentIntents[logicalId];
+    final intent = _recordsByLogicalId[logicalId]?.intent;
     if (intent == DownloadUserIntent.failed ||
         intent == DownloadUserIntent.canceled) {
       final truth = _hasLiveOwnership(snapshot)
@@ -4246,46 +4349,26 @@ final class DownloadManagerV2 {
     DownloadV2SourceRefreshReason? sourceRefreshReason,
     DownloadV2IntegrityResult? integrityResult,
   }) {
-    final generation = _currentGenerations[logicalId];
-    if (generation == null || generation <= 0) return;
     final record = _recordsByLogicalId[logicalId];
+    if (record == null || record.generation <= 0) return;
     // Commands can race a terminal transport callback; only verified logical
     // completion may reach UI or the iOS session observer.
-    if (record?.mediaKind == DownloadMediaKind.mangaChapter &&
-        record?.completedAtMillis == null &&
+    if (record.mediaKind == DownloadMediaKind.mangaChapter &&
+        record.completedAtMillis == null &&
         snapshot.status == DownloadTransportStatus.complete) {
       snapshot = _snapshotWithStatus(snapshot, DownloadTransportStatus.held);
       if (snapshot.completedPages == null)
         snapshot = _snapshotWithPages(snapshot, 0, null);
       _snapshots[logicalId] = snapshot;
     }
-    _diagnostics.record(
-      DownloadDiagnosticEventV2(
-        logicalId: logicalId,
-        generation: generation,
-        taskId: snapshot.taskId,
-        status: snapshot.status,
-        progress: snapshot.progress,
-        transferredBytes: snapshot.transferredBytes,
-        totalBytes: snapshot.totalBytes,
-        networkSpeedMBps: snapshot.networkSpeedMBps >= 0
-            ? snapshot.networkSpeedMBps
-            : null,
-        timeRemainingSeconds: snapshot.timeRemaining > Duration.zero
-            ? snapshot.timeRemaining.inSeconds
-            : null,
-        configuredConnections: snapshot.configuredConnections,
-        activeConnections: snapshot.activeConnections,
-        failureCategory: snapshot.failureCategory,
-        holdCategory: snapshot.status == DownloadTransportStatus.held
-            ? DownloadV2HoldCategory.packageHeld
-            : null,
-        sourceRefreshReason: sourceRefreshReason,
-        integrityResult: integrityResult,
-      ),
+    _diagnostics.recordSnapshot(
+      logicalId,
+      record.generation,
+      snapshot,
+      sourceRefreshReason: sourceRefreshReason,
+      integrityResult: integrityResult,
     );
-    if (record != null &&
-        record.taskId == snapshot.taskId &&
+    if (record.taskId == snapshot.taskId &&
         canAccessSourceDescriptor(record.sourceDescriptor)) {
       if (!_presentationChanges.isClosed) _presentationChanges.add(null);
       for (final observer in _presentationObservers) {
@@ -4316,18 +4399,19 @@ final class DownloadManagerV2 {
   }
 
   Future<void> _publishRecords() async {
-    if (_recordChanges.isClosed) return;
+    // The records getter subscribes before reading its initial durable
+    // snapshot. Without a subscriber this broadcast would discard the list.
+    if (_recordChanges.isClosed || !_recordChanges.hasListener) return;
     final records = await _store.all();
+    if (_recordChanges.isClosed || !_recordChanges.hasListener) return;
     records.sort((a, b) => a.updatedAtMillis.compareTo(b.updatedAtMillis));
-    if (!_recordChanges.isClosed) {
-      _recordChanges.add(
-        List<LogicalDownloadRecordV2>.unmodifiable(
-          records.where(
-            (record) => canAccessSourceDescriptor(record.sourceDescriptor),
-          ),
+    _recordChanges.add(
+      List<LogicalDownloadRecordV2>.unmodifiable(
+        records.where(
+          (record) => canAccessSourceDescriptor(record.sourceDescriptor),
         ),
-      );
-    }
+      ),
+    );
   }
 
   Future<void> dispose() async {
@@ -4359,6 +4443,8 @@ final class DownloadManagerV2 {
     _unsettledResumeAcks.clear();
     _pendingStopControls.clear();
     _recordsByLogicalId.clear();
+    _legacyTaskOwners = null;
+    _legacyTaskScans = 0;
     _lastPositiveSpeedAtMillis.clear();
     _lastNativeSpeedProjectionAtMillis.clear();
     _lastParentSpeedAtMillis.clear();
@@ -4500,4 +4586,49 @@ final class _KeyedCommandQueue<K> {
       if (identical(_tails[id], barrier)) _tails.remove(id);
     });
   }
+}
+
+
+// Index only snapshots that can affect the next connection-count tick.
+final class _DownloadSnapshotIndex {
+  final _values = <DownloadLogicalId, DownloadTransportSnapshot>{};
+  final _measured = <DownloadLogicalId>{};
+
+  bool get hasMeasuredConnections => _measured.isNotEmpty;
+  Iterable<DownloadLogicalId> get measuredIds => _measured;
+
+  DownloadTransportSnapshot? operator [](DownloadLogicalId id) => _values[id];
+
+  void operator []=(DownloadLogicalId id, DownloadTransportSnapshot snapshot) {
+    _values[id] = snapshot;
+    if ((snapshot.activeConnections ?? 0) != 0) {
+      _measured.add(id);
+    } else if (_measured.isNotEmpty) {
+      _measured.remove(id);
+    }
+  }
+
+  void remove(DownloadLogicalId id) {
+    _values.remove(id);
+    if (_measured.isNotEmpty) _measured.remove(id);
+  }
+}
+
+
+// Recovery directories may contain foreign names. Accept exactly a positive
+// ASCII decimal page, one dot and a non-empty suffix without another dot.
+int? _checkpointMangaPageIndex(String filename, int pageCount) {
+  final dot = filename.indexOf('.');
+  if (dot <= 0 || dot == filename.length - 1 ||
+      filename.indexOf('.', dot + 1) != -1) return null;
+  final maxTens = pageCount ~/ 10;
+  final lastDigitLimit = pageCount % 10;
+  var page = 0;
+  for (var i = 0; i < dot; i++) {
+    final digit = filename.codeUnitAt(i) - 48;
+    if (digit < 0 || digit > 9 || page > maxTens ||
+        (page == maxTens && digit > lastDigitLimit)) return null;
+    page = page * 10 + digit;
+  }
+  return page == 0 ? null : page - 1;
 }

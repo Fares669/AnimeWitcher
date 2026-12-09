@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,10 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../shared/widgets/glass_dialog.dart';
+import '../../../player/data/adaptive_line_source.dart';
 import '../../../player/data/anime4k.dart';
+import '../../../player/data/upscaling_preferences.dart';
 import '../../../player/data/anime4k_download.dart';
 import '../../../player/data/anime4k_shader_library.dart';
 import '../../../player/presentation/player_controller.dart';
+import '../../../player/presentation/upscaling_labels.dart';
 import '../../../player/presentation/widgets/anime4k_sample_preview.dart';
 import '../player_settings_provider.dart';
 
@@ -21,36 +22,33 @@ import '../player_settings_provider.dart';
 /// from the Anime4K project — so the folder comes first here, and the modes
 /// are shown against what that folder actually contains rather than as a list
 /// of promises.
-void showAnime4kDialog(BuildContext context, WidgetRef ref) {
-  showGlassDialog<void>(
-    context: context,
-    builder: (context) => const _Anime4kDialog(),
-  );
-}
+Future<void> showAnime4kDialog(BuildContext context) => showGlassDialog<void>(
+  context: context,
+  builder: (_) => const Anime4kDialog(),
+);
 
-class _Anime4kDialog extends ConsumerStatefulWidget {
-  const _Anime4kDialog();
+class Anime4kDialog extends ConsumerStatefulWidget {
+  const Anime4kDialog({super.key});
 
   @override
-  ConsumerState<_Anime4kDialog> createState() => _Anime4kDialogState();
+  ConsumerState<Anime4kDialog> createState() => _Anime4kDialogState();
 }
 
-class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
+class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
   Anime4kPipeline? _pipeline;
   bool _checking = false;
   bool _downloading = false;
   double? _downloadProgress;
   String? _downloadError;
   int? _downloaded;
-
-  /// The mode to come back to when the switch is turned on again.
-  Anime4kMode _lastMode = Anime4kMode.a;
+  int _checkGeneration = 0;
+  int _shaderRevision = 0;
+  bool _saving = false;
+  bool _saveFailed = false;
 
   @override
   void initState() {
     super.initState();
-    final saved = _settings.anime4kMode;
-    if (saved != Anime4kMode.off) _lastMode = saved;
     _refreshPipeline();
   }
 
@@ -60,9 +58,14 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
   /// Resolves the chosen mode against the folder so the dialog can say what
   /// will actually run, instead of leaving it to be discovered mid-episode.
   Future<void> _refreshPipeline() async {
+    if (!mounted) return;
+    final generation = ++_checkGeneration;
     final settings = _settings;
     if (settings.anime4kShaderDirectory.trim().isEmpty) {
-      if (mounted) setState(() => _pipeline = null);
+      setState(() {
+        _pipeline = null;
+        _checking = false;
+      });
       return;
     }
     setState(() => _checking = true);
@@ -75,11 +78,30 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
           quality: settings.anime4kQuality,
           directory: settings.anime4kShaderDirectory,
         );
-    if (!mounted) return;
+    if (!mounted || generation != _checkGeneration) return;
     setState(() {
       _pipeline = pipeline;
       _checking = false;
     });
+  }
+
+  Future<void> _save(
+    Future<void> Function(PlayerSettingsNotifier) write, {
+    bool checkPipeline = true,
+  }) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _saveFailed = false;
+    });
+    try {
+      await write(ref.read(playerSettingsProvider.notifier));
+      if (checkPipeline) await _refreshPipeline();
+    } catch (_) {
+      if (mounted) setState(() => _saveFailed = true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   /// Fetches the official release and points the setting at it.
@@ -104,13 +126,18 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
             },
           );
       if (!mounted) return;
+      final previousDirectory = _settings.anime4kShaderDirectory.trim();
       await ref
           .read(playerSettingsProvider.notifier)
           .setAnime4kShaderDirectory(result.directory);
       if (!mounted) return;
-      setState(() => _downloaded = result.written);
+      final sameDirectory = previousDirectory == result.directory.trim();
+      setState(() {
+        _downloaded = result.written;
+        if (sameDirectory) _shaderRevision++;
+      });
       await _refreshPipeline();
-      await _reapply();
+      if (mounted && sameDirectory) await _reapply();
     } catch (error) {
       if (!mounted) return;
       setState(() => _downloadError = '$error');
@@ -122,12 +149,7 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
   Future<void> _chooseFolder() async {
     final chosen = await FilePicker.getDirectoryPath();
     if (chosen == null || !mounted) return;
-    await ref
-        .read(playerSettingsProvider.notifier)
-        .setAnime4kShaderDirectory(chosen);
-    if (!mounted) return;
-    await _refreshPipeline();
-    await _reapply();
+    await _save((notifier) => notifier.setAnime4kShaderDirectory(chosen));
   }
 
   /// Pushes the change onto whatever is playing, so a mode can be judged
@@ -149,6 +171,17 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
     );
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    // Material's chip typography can override the family inherited by this
+    // dialog. Explicitly keep the app's Arabic/Latin face without overriding
+    // the selected/unselected color supplied by the chip theme.
+    final label = theme.textTheme.labelLarge;
+    final chipFont = TextStyle(
+      fontFamily: label?.fontFamily,
+      fontFamilyFallback: label?.fontFamilyFallback,
+    );
+    final phone =
+        theme.platform == TargetPlatform.android ||
+        theme.platform == TargetPlatform.iOS;
     final folder = settings.anime4kShaderDirectory.trim();
     final hasFolder = folder.isNotEmpty;
 
@@ -243,7 +276,7 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                   runSpacing: 8,
                   children: [
                     FilledButton.icon(
-                      onPressed: _downloadShaders,
+                      onPressed: _saving ? null : _downloadShaders,
                       icon: const Icon(Icons.download_rounded, size: 18),
                       label: Text(
                         hasFolder
@@ -260,7 +293,7 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                       ),
                     ),
                     OutlinedButton.icon(
-                      onPressed: _chooseFolder,
+                      onPressed: _saving ? null : _chooseFolder,
                       icon: const Icon(Icons.folder_open_rounded, size: 18),
                       label: Text(
                         hasFolder
@@ -312,6 +345,7 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
               // enhancement. It is a state of the feature, not a flavour of
               // it, so it gets the switch and the modes appear underneath.
               SwitchListTile(
+                key: const ValueKey('anime4k-enable'),
                 value: settings.anime4kEnabled,
                 contentPadding: EdgeInsets.zero,
                 title: Text(
@@ -322,21 +356,56 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                   ),
                   style: theme.textTheme.titleSmall,
                 ),
-                onChanged: (on) async {
-                  final notifier = ref.read(playerSettingsProvider.notifier);
-                  await notifier.setAnime4kEnabled(on);
-                  // Turning it on with no pipeline chosen — or with one the
-                  // player was told to stop — needs something to run.
-                  if (on && settings.anime4kMode == Anime4kMode.off) {
-                    await notifier.setAnime4kMode(
-                      _lastMode == Anime4kMode.off ? Anime4kMode.a : _lastMode,
-                    );
-                  }
-                  await _refreshPipeline();
-                  await _reapply();
-                },
+                onChanged: _saving
+                    ? null
+                    : (on) => _save((notifier) async {
+                        if (on && settings.anime4kMode == Anime4kMode.off) {
+                          await notifier.setAnime4kMode(Anime4kMode.a);
+                        }
+                        await notifier.setAnime4kEnabled(on);
+                      }),
               ),
 
+              const Divider(height: 28),
+              Text(
+                adaptiveLineTitle(context),
+                style: theme.textTheme.labelLarge,
+              ),
+              Text(
+                appText(
+                  context,
+                  english:
+                      'Bring out faint lines in SDR, even when Anime4K is off.',
+                  arabic: 'يُبرز الخطوط الباهتة في فيديو SDR حتى عند إيقاف Anime4K.',
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final level in AdaptiveLines.values)
+                    ChoiceChip(
+                      key: ValueKey('adaptive-lines-${level.name}'),
+                      label: Text(level.label(context), style: chipFont),
+                      selected: settings.adaptiveLines == level,
+                      onSelected: _saving
+                          ? null
+                          : (selected) {
+                              if (selected) {
+                                _save(
+                                  (notifier) =>
+                                      notifier.setAdaptiveLines(level),
+                                  checkPipeline: false,
+                                );
+                              }
+                            },
+                    ),
+                ],
+              ),
               if (settings.anime4kEnabled) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -345,14 +414,10 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                 ),
                 RadioGroup<Anime4kMode>(
                   groupValue: settings.anime4kMode,
-                  onChanged: (value) async {
-                    if (value == null) return;
-                    _lastMode = value;
-                    await ref
-                        .read(playerSettingsProvider.notifier)
-                        .setAnime4kMode(value);
-                    await _refreshPipeline();
-                    await _reapply();
+                  onChanged: (value) {
+                    if (value != null && value != settings.anime4kMode) {
+                      _save((notifier) => notifier.setAnime4kMode(value));
+                    }
                   },
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -361,6 +426,7 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                         if (mode != Anime4kMode.off)
                           RadioListTile<Anime4kMode>(
                             value: mode,
+                            enabled: !_saving,
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             title: Text(
@@ -382,11 +448,11 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                 Text(
                   appText(
                     context,
-                    english: Platform.isAndroid || Platform.isIOS
+                    english: phone
                         ? 'On phones, start with S. Each step up roughly doubles '
                               'GPU work and can increase heat and battery use.'
                         : 'Each step up roughly doubles the work the GPU does.',
-                    arabic: Platform.isAndroid || Platform.isIOS
+                    arabic: phone
                         ? 'على الهاتف ابدأ بحجم S. كل درجة أعلى تضاعف تقريبًا '
                               'عمل الـGPU وقد تزيد الحرارة واستهلاك البطارية.'
                         : 'كل درجة أعلى تضاعف تقريبًا الحِمل على كرت الشاشة.',
@@ -401,23 +467,48 @@ class _Anime4kDialogState extends ConsumerState<_Anime4kDialog> {
                   children: [
                     for (final quality in Anime4kQuality.values)
                       ChoiceChip(
-                        label: Text(quality.suffix),
+                        label: Text(quality.suffix, style: chipFont),
                         selected: settings.anime4kQuality == quality,
-                        onSelected: (_) async {
-                          await ref
-                              .read(playerSettingsProvider.notifier)
-                              .setAnime4kQuality(quality);
-                          await _refreshPipeline();
-                          await _reapply();
-                        },
+                        onSelected: _saving
+                            ? null
+                            : (selected) {
+                                if (selected) {
+                                  _save(
+                                    (notifier) =>
+                                        notifier.setAnime4kQuality(quality),
+                                  );
+                                }
+                              },
                       ),
                   ],
                 ),
+              ],
+              if (_saveFailed)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Could not save your selection.',
+                      arabic: 'تعذّر حفظ اختيارك.',
+                    ),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                    ),
+                  ),
+                ),
+              if (settings.anime4kEnabled ||
+                  settings.adaptiveLines != AdaptiveLines.off) ...[
                 const Divider(height: 28),
                 Anime4kSamplePreview(
+                  engine: settings.anime4kEnabled
+                      ? UpscalingEngine.anime4k
+                      : UpscalingEngine.off,
                   mode: settings.anime4kMode,
                   quality: settings.anime4kQuality,
                   shaderDirectory: settings.anime4kShaderDirectory,
+                  shaderRevision: _shaderRevision,
+                  adaptiveLines: settings.adaptiveLines,
                   titleColor: colors.onSurface,
                   bodyColor: colors.onSurfaceVariant,
                   fillColor: colors.surfaceContainerHighest,

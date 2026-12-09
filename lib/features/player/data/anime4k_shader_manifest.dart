@@ -13,6 +13,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'anime4k.dart';
+
 class Anime4kShaderEntry {
   const Anime4kShaderEntry({
     required this.name,
@@ -24,6 +26,13 @@ class Anime4kShaderEntry {
   final int size;
   final String sha256;
 }
+
+typedef ResolvedAnime4kShaders = ({
+  List<String> files,
+  List<String> missing,
+  String hash,
+  Anime4kShaderEntry? secondaryRestore,
+});
 
 class Anime4kShaderManifest {
   Anime4kShaderManifest._(Iterable<Anime4kShaderEntry> entries)
@@ -40,11 +49,38 @@ class Anime4kShaderManifest {
   final List<Anime4kShaderEntry> entries;
   late final Map<String, Anime4kShaderEntry> _byName;
 
-  List<String> get names => List<String>.unmodifiable(
+  late final List<String> names = List<String>.unmodifiable(
     entries.map((entry) => entry.name),
   );
 
+  late final Set<String> normalizedNames = Set<String>.unmodifiable(
+    normalizedAnime4kNames(names),
+  );
+
   bool get isEmpty => entries.isEmpty;
+
+  late final _resolvedChains =
+      <(Anime4kMode, Anime4kQuality), ResolvedAnime4kShaders>{};
+
+  /// Resolves an exact chain once per mode and quality on this immutable
+  /// manifest. The enum pair bounds the cache, and directory revalidation
+  /// creates a new manifest (and cache) whenever shader metadata changes.
+  ResolvedAnime4kShaders resolveChain(
+    Anime4kMode mode,
+    Anime4kQuality quality,
+  ) => _resolvedChains.putIfAbsent((mode, quality), () {
+    final chain = resolveAnime4kChainFromNames(
+      mode: mode,
+      quality: quality,
+      present: normalizedNames,
+    );
+    return (
+      files: List<String>.unmodifiable(chain.files),
+      missing: List<String>.unmodifiable(chain.missing),
+      hash: pipelineHash(chain.files),
+      secondaryRestore: _byName[chain.secondaryRestore],
+    );
+  });
 
   /// Stable key for an ordered shader pipeline.
   ///
@@ -139,12 +175,12 @@ class Anime4kShaderManifestCache {
 
     final folder = Directory(path);
     try {
-      if (!await folder.exists()) {
+      final directoryStat = await folder.stat();
+      if (directoryStat.type != FileSystemEntityType.directory) {
         _cache.remove(path);
         return Anime4kShaderManifest.empty;
       }
 
-      final directoryStat = await folder.stat();
       final cached = _cache[path];
       if (cached != null && cached.directoryMatches(directoryStat)) {
         if (await _knownFilesUnchanged(path, cached.files)) {
@@ -188,10 +224,7 @@ class Anime4kShaderManifestCache {
     return true;
   }
 
-  Future<Anime4kShaderManifest> _rebuild(
-    String path,
-    Directory folder,
-  ) async {
+  Future<Anime4kShaderManifest> _rebuild(String path, Directory folder) async {
     final entries = <Anime4kShaderEntry>[];
     final fingerprints = <String, _FileFingerprint>{};
 

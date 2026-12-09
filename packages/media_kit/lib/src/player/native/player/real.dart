@@ -16,6 +16,7 @@ import 'package:synchronized/synchronized.dart';
 import 'package:uri_parser/uri_parser.dart';
 
 import 'package:media_kit/ffi/ffi.dart';
+import 'package:media_kit/lanczos_scaling.dart';
 
 import 'package:media_kit/src/models/audio_device.dart';
 import 'package:media_kit/src/models/audio_params.dart';
@@ -1269,16 +1270,18 @@ class NativePlayer extends PlatformPlayer {
     }
 
     final name = property.toNativeUtf8();
-    final value = mpv.mpv_get_property_string(ctx, name.cast());
-    if (value != nullptr) {
-      final result = value.cast<Utf8>().toDartString();
-      calloc.free(name);
-      mpv.mpv_free(value.cast());
-
-      return result;
+    try {
+      final value = mpv.mpv_get_property_string(ctx, name.cast());
+      if (value == nullptr) return '';
+      try {
+        return value.cast<Utf8>().toDartString();
+      } finally {
+        mpv.mpv_free(value.cast());
+      }
+    } finally {
+      // mpv can return null for properties unavailable on the active VO.
+      malloc.free(name);
     }
-
-    return "";
   }
 
   /// Observes property for the internal libmpv instance of this [Player].
@@ -1375,15 +1378,51 @@ class NativePlayer extends PlatformPlayer {
     await _command(command);
   }
 
+  static final _positionPropertyId = 'time-pos'.hashCode;
+  static final _bufferPropertyId = 'demuxer-cache-time'.hashCode;
+
+  static String _readPropertyName(
+    Pointer<generated.mpv_event_property> property,
+    int format,
+    int reply,
+  ) {
+    final name = property.ref.name.cast<Utf8>();
+    if (format == generated.mpv_format.MPV_FORMAT_DOUBLE) {
+      // Typed position and buffer events usually have their registration's
+      // reply_userdata. Confirm the actual ASCII name as well: callers can
+      // access the mpv handle, and observation IDs need not be unique.
+      final clockName = reply == _positionPropertyId
+          ? 'time-pos'
+          : reply == _bufferPropertyId
+              ? 'demuxer-cache-time'
+              : null;
+      if (clockName != null &&
+          _isExactAsciiName(name.cast<Uint8>(), clockName)) {
+        return clockName;
+      }
+    }
+    return name.toDartString();
+  }
+
+  static bool _isExactAsciiName(Pointer<Uint8> actual, String expected) {
+    final length = expected.length;
+    for (var i = 0; i < length; i++) {
+      if (actual[i] != expected.codeUnitAt(i)) return false;
+    }
+    // The loop short-circuited on any earlier NUL (or mismatch). Only now
+    // can we check for the terminator and reject names with a shared prefix.
+    return actual[length] == 0;
+  }
+
   Future<void> _handler(Pointer<generated.mpv_event> event) async {
     final eventId = event.ref.event_id;
     final prop = eventId == generated.mpv_event_id.MPV_EVENT_PROPERTY_CHANGE
         ? event.ref.data.cast<generated.mpv_event_property>()
         : null;
-    // Position and buffer updates are frequent. Decode the native name only
-    // once, including for the properties handled before initialization.
-    final propertyName = prop?.ref.name.cast<Utf8>().toDartString();
     final propertyFormat = prop?.ref.format;
+    final propertyName = prop != null
+        ? _readPropertyName(prop, propertyFormat!, event.ref.reply_userdata)
+        : null;
     if (prop != null) {
       if (propertyName == 'idle-active' &&
           propertyFormat == generated.mpv_format.MPV_FORMAT_FLAG) {
@@ -2373,10 +2412,9 @@ class NativePlayer extends PlatformPlayer {
       // keep-open = yes
       // audio-display = no
       // network-timeout = 5
-      // scale=bilinear
-      // dscale=bilinear
+      // scale, dscale = Lanczos3; see mpvPlaybackScalingOptions for chroma.
       // dither=no
-      // correct-downscaling=no
+      // correct-downscaling=yes
       // linear-downscaling=no
       // sigmoid-upscaling=no
       // hdr-compute-peak=no
@@ -2389,24 +2427,21 @@ class NativePlayer extends PlatformPlayer {
       //
       // ao = null
       //
+      final scalingOptions = mpvPlaybackScalingOptions(
+        legacyIosChroma: Platform.isIOS,
+      );
       final properties = <String, String>{
         'idle': 'yes',
         'pause': 'yes',
         'keep-open': 'yes',
         'audio-display': 'no',
         'network-timeout': '5',
-        // https://github.com/mpv-player/mpv/commit/703f1588803eaa428e09c0e5547b26c0fff476a7
-        // https://github.com/mpv-android/mpv-android/commit/9e5c3d8a630290fc41edb8b03aeafa3bc4c45955
-        'scale': 'bilinear',
-        'dscale': 'bilinear',
+        ...scalingOptions,
         'dither': 'no',
         'cache': 'yes',
         'cache-on-disk': 'yes',
         'hr-seek': 'yes',
         'hr-seek-framedrop': 'no',
-        'correct-downscaling': 'no',
-        'linear-downscaling': 'no',
-        'sigmoid-upscaling': 'no',
         'hdr-compute-peak': 'no',
         if (AndroidHelper.isPhysicalDevice || AndroidHelper.APILevel > 25)
           'ao': 'opensles'
@@ -2447,6 +2482,25 @@ class NativePlayer extends PlatformPlayer {
 
       await Future.wait(properties.entries
           .map((entry) => _setPropertyString(entry.key, entry.value)));
+
+      // Check the actual option state once. An accepted property is NOT proof
+      // that an external AVPlayer/MediaCodec/compositor executed the kernel.
+      // Do not disable basic playback on a limited graphics driver.
+      if (!_auditedScalerOptions) {
+        _auditedScalerOptions = true;
+        for (final option in scalingOptions.entries) {
+          String? value;
+          try {
+            value = await getProperty(option.key, waitForInitialization: false);
+          } catch (_) {
+            // Some stripped/distribution builds do not expose every option.
+          }
+          if (value == null || !mpvScalingOptionMatches(option.value, value)) {
+            print('media_kit: unsupported scaler option ${option.key} '
+                '(expected ${option.value}, got "${value ?? 'unavailable'}")');
+          }
+        }
+      }
 
       if (configuration.muted) {
         await _setPropertyDouble('volume', 0);
@@ -2715,6 +2769,8 @@ class NativePlayer extends PlatformPlayer {
   /// Whether the [NativePlayer] is initialized for unit-testing.
   @visibleForTesting
   static bool test = false;
+
+  static bool _auditedScalerOptions = false;
 }
 
 // --------------------------------------------------

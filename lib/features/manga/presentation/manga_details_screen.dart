@@ -11,6 +11,7 @@ import '../../../core/account/animewitcher_title_report.dart';
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/theme/app_theme.dart';
@@ -45,22 +46,64 @@ import 'widgets/manga_genre_chips.dart';
 import 'widgets/manga_information_section.dart';
 import 'widgets/manga_reference_section.dart';
 
-/// Reading a long series is independent of download progress and the rest of
-/// the details screen. Re-project only when the chapter list or reading state
-/// changes, while the Read control needs its target.
-final _mangaDetailsResumeTargetProvider = Provider.autoDispose
-    .family<MangaResumeTarget?, String>((ref, itemUrl) {
+// A video row never owns a manga chapter, even when its URLs happen to
+// overlap. Project the complete ordered Manga subsequence for the alias
+// index, without copying it on every unrelated episode progress update.
+final class _ChapterDownloadProjection {
+  List<DownloadItem> _rows = const [];
+
+  List<DownloadItem> resolve(AsyncValue<List<DownloadItem>> state) {
+    final before = _rows;
+    List<DownloadItem>? changed;
+    var index = 0;
+    for (final item in state.value ?? const <DownloadItem>[]) {
+      if (item.mediaKind != DownloadMediaKind.mangaChapter) continue;
+      if (changed == null &&
+          (index >= before.length || !identical(before[index], item))) {
+        changed = before.sublist(0, index);
+      }
+      changed?.add(item);
+      index++;
+    }
+    if (changed != null) return _rows = changed;
+    if (index == before.length) return before;
+    return _rows = index == 0 ? const [] : before.sublist(0, index);
+  }
+}
+
+// Release the retained prefix when no mounted chapter list needs it.
+final _chapterDownloadProjectionProvider = Provider.autoDispose(
+  (_) => _ChapterDownloadProjection(),
+);
+final _chapterDownloadsProvider = Provider.autoDispose<List<DownloadItem>>((
+  ref,
+) {
+  final projection = ref.watch(_chapterDownloadProjectionProvider);
+  return ref.watch(downloadsProvider.select(projection.resolve));
+});
+
+/// Keep the same reading-order plan while the published catalog is current.
+final _mangaDetailsResumeOrderProvider = Provider.autoDispose
+    .family<MangaResumeChapterPlan?, String>((ref, itemUrl) {
       final chapters = ref.watch(
         mangaDetailsControllerProvider(itemUrl)
             .select((state) => state.chapters.asData?.value),
       );
-      if (chapters == null || chapters.isEmpty) return null;
+      return chapters == null || chapters.isEmpty
+          ? null
+          : MangaResumeChapterPlan(chapters);
+    });
+
+/// The Read button should still react immediately to current saved progress.
+final _mangaDetailsResumeTargetProvider = Provider.autoDispose
+    .family<MangaResumeTarget?, String>((ref, itemUrl) {
+      final order = ref.watch(_mangaDetailsResumeOrderProvider(itemUrl));
+      if (order == null) return null;
 
       ref.watch(mangaReadingRevisionProvider);
       final repository = ref.watch(mangaReadingRepositoryProvider);
-      return mangaResumeTarget(
-        chapters,
-        (chapter) => repository.get(chapter.mangaId, chapter.id),
+      return order.resolveState(
+        (chapter) => repository.resumeState(chapter.mangaId, chapter.id),
       );
     });
 
@@ -104,7 +147,8 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   bool _loadingUserRating = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingMangaId;
-  Widget? _chapterSelectionBar;
+  ({MultimediaItem base, String url, MultimediaItem item})? _coverProjection;
+  final _chapterSelectionBar = ValueNotifier<Widget?>(null);
   bool _chaptersExpanded = false;
   bool _chaptersVisible = false;
   late final AnimationController _chaptersRevealController;
@@ -134,6 +178,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
 
   @override
   void dispose() {
+    _chapterSelectionBar.dispose();
     _chaptersRevealController.dispose();
     super.dispose();
   }
@@ -624,7 +669,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
       _chaptersExpanded = false;
       // The selection bar belongs to the chapter section; it disappears as
       // soon as the section starts folding away.
-      _chapterSelectionBar = null;
+      _chapterSelectionBar.value = null;
     });
     unawaited(
       _chaptersRevealController.reverse().then((_) {
@@ -681,12 +726,15 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: buildDesktopArtworkBackBar(context),
-      bottomNavigationBar: _chapterSelectionBar == null
-          ? null
-          : KeyedSubtree(
-              key: const ValueKey<String>('manga-selection-bottom-bar'),
-              child: _chapterSelectionBar!,
-            ),
+      bottomNavigationBar: ValueListenableBuilder<Widget?>(
+        valueListenable: _chapterSelectionBar,
+        builder: (_, bar, _) => bar == null
+            ? const SizedBox.shrink()
+            : KeyedSubtree(
+                key: const ValueKey<String>('manga-selection-bottom-bar'),
+                child: bar,
+              ),
+      ),
       body: DetailsDesktopHero(
         displayItem: item,
         details: state.details.asData?.value,
@@ -782,14 +830,9 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                     ),
                   ),
                   onSelectionBarChanged: (bar) {
-                    if (!mounted || identical(_chapterSelectionBar, bar)) {
-                      return;
-                    }
-                    setState(() => _chapterSelectionBar = bar);
+                    if (mounted) _chapterSelectionBar.value = bar;
                   },
-                  downloads:
-                      chapterRef.watch(downloadsProvider).value ??
-                      const <DownloadItem>[],
+                  downloads: chapterRef.watch(_chapterDownloadsProvider),
                   onDeleteDownload: (download) => unawaited(
                     confirmAndRemoveDownload(context, ref, download),
                   ),
@@ -838,6 +881,30 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     );
   }
 
+  MultimediaItem _projectCover(MultimediaItem base, String cover) {
+    if (cover.isEmpty) {
+      _coverProjection = null;
+      return base;
+    }
+    if (base.runtimeType != MultimediaItem || base.episodes != null) {
+      // A subtype can expose live getters and copyWith snapshots episodes.
+      // The ordinary Manga record has neither dependency.
+      _coverProjection = null;
+      return mangaDetailsItemWithCustomCover(base, cover);
+    }
+    final previous = _coverProjection;
+    // MultimediaItem equality does not cover every Details field. A new
+    // authoritative item always needs a new projection, even for one URL.
+    if (previous != null &&
+        identical(previous.base, base) &&
+        previous.url == cover) {
+      return previous.item;
+    }
+    final item = mangaDetailsItemWithCustomCover(base, cover);
+    _coverProjection = (base: base, url: cover, item: item);
+    return item;
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(mangaDetailsControllerProvider(widget.item.url));
@@ -847,7 +914,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         (covers) => covers[baseItem.url]?.trim() ?? '',
       ),
     );
-    final item = mangaDetailsItemWithCustomCover(baseItem, customCover);
+    final item = _projectCover(baseItem, customCover);
     _ensureUserRatingLoaded(item);
 
     Library? libraryNotifier;

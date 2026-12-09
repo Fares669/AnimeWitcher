@@ -154,8 +154,9 @@ class DownloadConnectionGovernor {
     return learned;
   }
 
-  int? learnedHostCeilingFor(String url) =>
-      _learnedHostCeilings[downloadOriginKey(url)];
+  int? learnedHostCeilingFor(String url) => _learnedHostCeilings.isEmpty
+      ? null
+      : _learnedHostCeilings[downloadOriginKey(url)];
 
   int? learnedTransferCeilingFor(String url) => _learnedTransferCeilings[url];
 
@@ -167,6 +168,8 @@ class DownloadConnectionGovernor {
     required int requested,
     required int effectiveRequested,
   }) {
+    // A session that has never seen host pressure has no origin to look up.
+    if (_learnedHostCeilings.isEmpty) return null;
     final key = downloadOriginKey(url);
     var learned = _learnedHostCeilings[key];
     if (learned == null) return null;

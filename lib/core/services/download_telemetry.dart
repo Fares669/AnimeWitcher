@@ -185,13 +185,14 @@ class DownloadTelemetryEstimator {
     return deltaBytes / (elapsedMicros / Duration.microsecondsPerSecond);
   }
 
-  double _medianReportedSpeed(Iterable<_SpeedPoint> samples) {
-    final values = samples
-        .map((sample) => sample.bytesPerSecond)
-        .where((value) => value > 0 && value.isFinite)
-        .toList(growable: false);
-    if (values.isEmpty) return 0;
-    final sorted = List<double>.from(values)..sort();
+  double _medianReportedSpeed(ListQueue<_SpeedPoint> samples) {
+    if (samples.isEmpty) return 0;
+    if (samples.length == 1) return samples.first.bytesPerSecond;
+    // Insertion screens out nonfinite, zero and negative speeds. Build the
+    // sortable copy once instead of filtering and copying a second list.
+    final sorted = <double>[
+      for (final sample in samples) sample.bytesPerSecond,
+    ]..sort();
     final middle = sorted.length ~/ 2;
     if (sorted.length.isOdd) return sorted[middle];
     return (sorted[middle - 1] + sorted[middle]) / 2;

@@ -45,6 +45,73 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
 class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   bool _isHovered = false;
   bool _isOpening = false;
+  ({double width, String? episode, String? backdrop, String poster})?
+  _artworkInputs;
+  Widget? _artwork;
+
+  EpisodeLabel? _labels;
+
+  @override
+  void didUpdateWidget(covariant ContinueWatchingCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final prior = oldWidget.historyItem;
+    final history = widget.historyItem;
+    // History publishes new values for progress without changing the label.
+    // Invalidate only when one of the formatter's inputs has changed.
+    if (prior.episode != history.episode ||
+        prior.episodeTitle != history.episodeTitle ||
+        prior.episodeServerName != history.episodeServerName ||
+        prior.episodeServerNumber != history.episodeServerNumber) {
+      _labels = null;
+    }
+  }
+
+  EpisodeLabel _labelsFor(HistoryItem history) =>
+      _labels ??= continueWatchingLabels(
+        episode: history.episode,
+        episodeTitle: history.episodeTitle,
+        episodeServerName: history.episodeServerName,
+        episodeServerNumber: history.episodeServerNumber,
+      );
+
+  Widget? _artworkFor(HistoryItem history, {required bool hasEpisodes}) {
+    final inputs = (
+      width: widget.width,
+      episode: hasEpisodes ? history.episodePosterUrl : null,
+      backdrop: history.item.bannerUrl,
+      poster: history.item.posterUrl,
+    );
+    // Progress and mouse hover update card chrome, not the artwork or its
+    // current fallback. Leave that element alone until its inputs change.
+    if (_artworkInputs == inputs) return _artwork;
+
+    final episode = AppImageFallbacks.optional(inputs.episode);
+    final backdrop = AppImageFallbacks.optional(inputs.backdrop);
+    final poster = AppImageFallbacks.poster(inputs.poster);
+    final candidates = <String>{
+      if (episode != null) episode,
+      if (backdrop != null) backdrop,
+      if (poster != null) poster,
+    }.toList(growable: false);
+    Widget buildCandidate(int index) {
+      if (index >= candidates.length) return const SizedBox.shrink();
+      return ArtworkDecode(
+        paintedWidth: inputs.width,
+        sizeHighQualityToDisplay: true,
+        builder: (context, decodeWidth) => CachedNetworkImage(
+          imageUrl: candidates[index],
+          fit: BoxFit.cover,
+          memCacheWidth: decodeWidth,
+          filterQuality: FilterQuality.medium,
+          placeholder: (_, _) => const SizedBox.shrink(),
+          errorWidget: (_, _, _) => buildCandidate(index + 1),
+        ),
+      );
+    }
+
+    _artworkInputs = inputs;
+    return _artwork = candidates.isEmpty ? null : buildCandidate(0);
+  }
 
   static String _normalizeMatchKey(String value) {
     return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
@@ -116,48 +183,11 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     final isAnime = item.contentType == MultimediaContentType.anime;
     final hasEpisodes = isSeries || isAnime;
 
-    final episodePosterUrl = AppImageFallbacks.optional(
-      widget.historyItem.episodePosterUrl,
-    );
-    final animeBannerUrl = AppImageFallbacks.optional(item.bannerUrl);
-    final animePosterUrl = AppImageFallbacks.poster(item.posterUrl);
-    final imageCandidates = <String>{
-      if (hasEpisodes && episodePosterUrl != null) episodePosterUrl,
-      if (animeBannerUrl != null) animeBannerUrl,
-      if (animePosterUrl != null) animePosterUrl,
-    }.toList(growable: false);
-    Widget buildImageCandidate(int index) {
-      if (index >= imageCandidates.length) {
-        return const SizedBox.shrink();
-      }
-      return ArtworkDecode(
-        paintedWidth: widget.width,
-        sizeHighQualityToDisplay: true,
-        builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-          imageUrl: imageCandidates[index],
-          fit: BoxFit.cover,
-          memCacheWidth: decodeWidth,
-          filterQuality: FilterQuality.medium,
-          placeholder: (_, _) => const SizedBox.shrink(),
-          errorWidget: (_, _, _) => buildImageCandidate(index + 1),
-        ),
-      );
-    }
+    final artwork = _artworkFor(widget.historyItem, hasEpisodes: hasEpisodes);
 
-    final episodeNumber = widget.historyItem.episode;
-    final episodeTitleRaw = widget.historyItem.episodeTitle ?? '';
-    final episodeServerName = widget.historyItem.episodeServerName ?? '';
-    final primaryLabel = continueWatchingPrimaryLabel(
-      episode: episodeNumber,
-      episodeTitle: episodeTitleRaw,
-      episodeServerName: episodeServerName,
-      episodeServerNumber: widget.historyItem.episodeServerNumber,
-    );
-    final secondaryTitle = continueWatchingSecondaryTitle(
-      episodeTitle: episodeTitleRaw,
-      episodeServerName: episodeServerName,
-      episode: episodeNumber,
-    );
+    final labels = _labelsFor(widget.historyItem);
+    final primaryLabel = labels.primary;
+    final secondaryTitle = labels.secondary;
     final hasPrimaryLabel = primaryLabel.isNotEmpty;
     final hasSecondaryTitle = secondaryTitle.isNotEmpty;
     return CardsWrapper(
@@ -282,9 +312,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                 Positioned.fill(
                   child: Container(
                     color: Theme.of(context).colorScheme.surfaceContainer,
-                    child: imageCandidates.isNotEmpty
-                        ? buildImageCandidate(0)
-                        : null,
+                    child: artwork,
                   ),
                 ),
 

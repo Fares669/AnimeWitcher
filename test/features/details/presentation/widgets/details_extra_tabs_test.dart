@@ -9,6 +9,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_poste
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -63,9 +64,8 @@ Future<void> _writeShot(WidgetTester tester, String filename, Key key) async {
     );
     final image = await boundary.toImage(pixelRatio: 2);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    File(
-      '${artifacts.path}/$filename',
-    ).writeAsBytesSync(bytes!.buffer.asUint8List());
+    File('${artifacts.path}/$filename')
+        .writeAsBytesSync(bytes!.buffer.asUint8List());
   });
 }
 
@@ -146,7 +146,401 @@ Widget _app(Widget child) {
   );
 }
 
+final class _CountedActor extends Actor {
+  _CountedActor(int index, String value, this.count)
+    : super(id: 'count-$index', name: 'Actor $index', role: value);
+
+  final VoidCallback count;
+
+  @override
+  String? get role {
+    count();
+    return super.role;
+  }
+}
+
 void main() {
+  testWidgets('character tab remeasures height for changed text layout', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(_loadWalkthroughFonts);
+    final update = ValueNotifier(-1);
+    addTearDown(update.dispose);
+    final main = _mainActors(11);
+    final both = [
+      ...main,
+      _actor(id: 's0', name: 'Supporting actor', role: 'شخصية مساعدة'),
+    ];
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<int>(
+          valueListenable: update,
+          builder: (context, revision, _) {
+            final theme = Theme.of(context);
+            return Align(
+              alignment: Alignment.topCenter,
+              child: SizedBox(
+                width: revision >= 21 ? 305 : 390,
+                child: Theme(
+                  data: theme.copyWith(
+                    textTheme: theme.textTheme.copyWith(
+                      titleLarge: theme.textTheme.titleLarge?.copyWith(
+                        fontSize: revision >= 22 ? 32 : 20,
+                      ),
+                    ),
+                  ),
+                  child: MediaQuery(
+                    data: MediaQuery.of(context).copyWith(
+                      textScaler: TextScaler.linear(revision >= 23 ? 1.2 : 1),
+                    ),
+                    child: Localizations.override(
+                      context: context,
+                      locale: revision >= 24
+                          ? const Locale('ar', 'JO')
+                          : const Locale('ar'),
+                      child: Directionality(
+                        textDirection: revision >= 25
+                            ? TextDirection.ltr
+                            : TextDirection.rtl,
+                        child: DetailsExtraTabs(
+                          similar: const AsyncData(<MultimediaItem>[]),
+                          related: const AsyncData(<MultimediaItem>[]),
+                          relatedHasMore: revision.isOdd,
+                          cast: revision < 0
+                              ? const AsyncData(<Actor>[])
+                              : AsyncData(revision == 26 ? main : both),
+                          onTabBecameVisible: (_) {},
+                          onAnimeTap: (_) {},
+                          onCharacterTap: (_) {},
+                          onShowMoreCharacters: (_) {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Cast arrives after the characters tab becomes visible.
+    update.value = 0;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final body = find.byKey(const ValueKey('details-extra-tab-view'));
+    final mainRail = find.byKey(const ValueKey('details-character-rail-Main'));
+    final supportingRail = find.byKey(
+      const ValueKey('details-character-rail-Supporting'),
+    );
+    final firstActor = find.byKey(const ValueKey('details-character-Main-0'));
+    final originalSize = tester.getSize(body);
+    expect(mainRail, findsOneWidget);
+    expect(supportingRail, findsOneWidget);
+    expect(
+      tester.getRect(firstActor).right,
+      closeTo(tester.getRect(mainRail).right, 2),
+    );
+
+    const benchmark = bool.fromEnvironment('AW_DETAILS_RESUME_BENCH');
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_STEADY_START');
+    for (var revision = 1; revision <= 20; revision++) {
+      update.value = revision;
+      await tester.pump();
+      expect(tester.getSize(body), originalSize);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getRect(firstActor).right,
+        closeTo(tester.getRect(mainRail).right, 2),
+      );
+    }
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_STEADY_END');
+
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_FONTS_START');
+    await tester.binding.handleSystemMessage({'type': 'fontsChange'});
+    await tester.pumpAndSettle();
+    if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_FONTS_END');
+    expect(tester.getSize(body), originalSize);
+
+    var previousHeight = originalSize.height;
+    for (var revision = 21; revision <= 26; revision++) {
+      if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_REV=$revision');
+      update.value = revision;
+      await tester.pumpAndSettle();
+      final size = tester.getSize(body);
+      expect(size.width, lessThan(originalSize.width));
+      if (revision == 22 || revision == 23) {
+        expect(size.height, greaterThan(previousHeight));
+      }
+      if (revision == 26) {
+        expect(size.height, lessThan(previousHeight));
+        expect(supportingRail, findsNothing);
+      } else {
+        expect(supportingRail, findsOneWidget);
+        expect(
+          tester.getRect(supportingRail).bottom,
+          lessThanOrEqualTo(tester.getRect(body).bottom),
+        );
+      }
+      expect(mainRail, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      if (benchmark) debugPrintSynchronously('DETAILS_RESUME_01_SIZE=$size');
+      previousHeight = size.height;
+    }
+  });
+
+  testWidgets('character role previews reuse the same published cast', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var roleReads = 0;
+    const castSize = 240;
+    final cast = [
+      for (var index = 0; index < castSize; index++)
+        _CountedActor(
+          index,
+          index.isEven ? 'شخصية رئيسية' : 'شخصية مساعدة',
+          () => roleReads++,
+        ),
+    ];
+    final revised = [
+      _actor(id: 'changed-first', name: 'Updated actor', role: 'شخصية رئيسية'),
+      ...cast.skip(1),
+    ];
+    final revision = ValueNotifier(0);
+    addTearDown(revision.dispose);
+    final taps = <(int, Actor)>[];
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<int>(
+          valueListenable: revision,
+          builder: (_, value, _) => ListView(
+            children: [
+              DetailsCharacterRails(
+                cast: value == 9 ? revised : cast,
+                onCharacterTap: (actor) => taps.add((value, actor)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _settleCharacterRails(tester);
+    final cold = roleReads;
+    roleReads = 0;
+    for (var update = 1; update <= 8; update++) {
+      revision.value = update;
+      await tester.pump();
+      expect(find.text('Actor 0'), findsWidgets);
+      expect(find.text('Actor 1'), findsWidgets);
+    }
+    print('DETAILS0225 cast role reads cold=$cold, eight revisions=$roleReads');
+    const stock = bool.fromEnvironment('AW_CYCLE0225_STOCK');
+    expect(cold, castSize);
+    expect(roleReads, stock ? castSize * 8 : 0);
+    final firstRoleCard = find.byKey(
+      const ValueKey('details-character-Main-0'),
+    );
+    await tester.tap(firstRoleCard);
+    expect(taps.single.$1, 8);
+    expect(taps.single.$2, same(cast.first));
+    revision.value = 9;
+    await tester.pumpAndSettle();
+    expect(find.text('Updated actor'), findsWidgets);
+    expect(find.text('Actor 0'), findsNothing);
+    await tester.tap(firstRoleCard);
+    expect(taps.last.$1, 9);
+    expect(taps.last.$2, same(revised.first));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mounted character cards stay stable across parent updates', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final cast = _mainActors(14);
+    final replacement = [
+      _actor(id: 'replacement', name: 'Remounted actor', role: 'شخصية رئيسية'),
+      ...cast.skip(1),
+    ];
+    final update = ValueNotifier<int>(0);
+    addTearDown(update.dispose);
+    final taps = <(int, Actor)>[];
+    await tester.pumpWidget(_app(ValueListenableBuilder<int>(
+      valueListenable: update,
+      builder: (_, value, _) => ListView(children: [
+        DetailsCharacterRails(
+          cast: value == 9 ? replacement : cast,
+          onCharacterTap: (actor) => taps.add((value, actor)),
+        ),
+      ]),
+    )));
+    await _settleCharacterRails(tester);
+    final first = find.byKey(const ValueKey('details-character-Main-0'));
+    expect(first, findsOneWidget);
+    final firstWidget = tester.widget(first);
+    var builds = 0;
+    final originalDebugPrint = debugPrint;
+    debugPrint = (message, {wrapWidth}) {
+      if (message == 'DETAILS0245_CHARACTER_CARD') builds++;
+    };
+    try {
+      for (var index = 1; index <= 8; index++) {
+        update.value = index;
+        await tester.pump();
+      }
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0245_STOCK');
+    if (const bool.fromEnvironment('AW_CYCLE0245_INSTRUMENTED')) {
+      debugPrint('DETAILS0245 warm mounted card builds=$builds');
+      expect(builds, stock ? greaterThanOrEqualTo(8) : 0);
+    }
+    expect(tester.widget(first), stock ? isNot(same(firstWidget)) : same(firstWidget));
+    await tester.tap(first);
+    expect(taps.single.$1, 8);
+    expect(taps.single.$2, same(cast.first));
+
+    update.value = 9;
+    await tester.pumpAndSettle();
+    expect(tester.widget(first), isNot(same(firstWidget)));
+    expect(find.text('Remounted actor'), findsWidgets);
+    await tester.tap(first);
+    expect(taps.last.$1, 9);
+    expect(taps.last.$2, same(replacement.first));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('character tab reuses role presence for the published cast', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var roleReads = 0;
+    const castSize = 240;
+    final cast = <Actor>[
+      for (var index = 0; index < castSize; index++)
+        _CountedActor(index, 'شخصية مساعدة', () => roleReads++),
+    ];
+    final revised = <Actor>[
+      _actor(id: 'main', name: 'New main actor', role: 'شخصية رئيسية'),
+      ...cast.skip(1),
+    ];
+    final update = ValueNotifier<int>(0);
+    addTearDown(update.dispose);
+    await tester.pumpWidget(_app(ValueListenableBuilder<int>(
+      valueListenable: update,
+      builder: (_, value, _) => ListView(children: [
+        DetailsExtraTabs(
+          similar: const AsyncData(<MultimediaItem>[]),
+          related: const AsyncData(<MultimediaItem>[]),
+          relatedHasMore: false,
+          cast: AsyncData(value == 9 ? revised : cast),
+          onTabBecameVisible: (_) {},
+          onAnimeTap: (_) {},
+          onCharacterTap: (_) {},
+        ),
+      ]),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    await tester.pumpAndSettle();
+    final body = find.byKey(const ValueKey('details-extra-tab-view'));
+    final main = find.byKey(const ValueKey('details-character-rail-Main'));
+    final supporting =
+        find.byKey(const ValueKey('details-character-rail-Supporting'));
+    final originalHeight = tester.getSize(body).height;
+    expect(main, findsNothing);
+    expect(supporting, findsOneWidget);
+    roleReads = 0;
+    for (var index = 1; index <= 8; index++) {
+      update.value = index;
+      await tester.pump();
+      expect(tester.getSize(body).height, originalHeight);
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0246_STOCK');
+    debugPrint('DETAILS0246 steady layout role reads=$roleReads');
+    expect(roleReads, stock ? 8 * (castSize + 1) : 0);
+
+    update.value = 9;
+    await tester.pumpAndSettle();
+    expect(main, findsOneWidget);
+    expect(supporting, findsOneWidget);
+    expect(tester.getSize(body).height, greaterThan(originalHeight));
+    expect(find.text('New main actor'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('character rails avoid redundant role reads on initial layout', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var roleReads = 0;
+    const castSize = 120;
+    final cast = [
+      for (var index = 0; index < castSize; index++)
+        _CountedActor(
+          index,
+          index.isEven ? 'شخصية رئيسية' : 'شخصية مساعدة',
+          () => roleReads++,
+        ),
+    ];
+    final castState = ValueNotifier<AsyncValue<List<Actor>>>(
+      const AsyncLoading<List<Actor>>(),
+    );
+    addTearDown(castState.dispose);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<AsyncValue<List<Actor>>>(
+          valueListenable: castState,
+          builder: (_, cast, _) => DetailsExtraTabs(
+            similar: const AsyncData(<MultimediaItem>[]),
+            related: const AsyncData(<MultimediaItem>[]),
+            relatedHasMore: false,
+            cast: cast,
+            onTabBecameVisible: (_) {},
+            onAnimeTap: (_) {},
+            onCharacterTap: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(roleReads, 0);
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    // The app loads cast only after opening this tab.
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    castState.value = AsyncData(cast);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('details-character-rail-Main')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('details-character-rail-Supporting')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    debugPrint('METRIC cast_role_reads=$roleReads cast=$castSize');
+    const stock = bool.fromEnvironment('AW_CAST_ROLE_BASELINE');
+    if (stock) {
+      expect(roleReads, greaterThanOrEqualTo(castSize * 4));
+    } else {
+      expect(roleReads, lessThan(castSize * 4));
+    }
+  });
+
   test(
     'cast strip shows المزيد only when more than 10 characters are fetched',
     () {
@@ -355,9 +749,8 @@ void main() {
       );
       final image = await boundary.toImage(pixelRatio: 2);
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      File(
-        '${artifacts.path}/details_extra_tabs_similar_grid.png',
-      ).writeAsBytesSync(bytes!.buffer.asUint8List());
+      File('${artifacts.path}/details_extra_tabs_similar_grid.png')
+          .writeAsBytesSync(bytes!.buffer.asUint8List());
     });
   });
 
@@ -951,9 +1344,8 @@ void main() {
         );
         final image = await boundary.toImage(pixelRatio: 2);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-        File(
-          '${artifacts.path}/details_extra_tabs_related_empty.png',
-        ).writeAsBytesSync(bytes!.buffer.asUint8List());
+        File('${artifacts.path}/details_extra_tabs_related_empty.png')
+            .writeAsBytesSync(bytes!.buffer.asUint8List());
       });
     },
   );

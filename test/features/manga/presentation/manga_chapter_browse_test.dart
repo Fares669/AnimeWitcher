@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -12,7 +17,12 @@ final class _Storage extends StorageService {
   final Map<String, Object?> playerSettings = <String, Object?>{};
 
   @override
-  String? getString(String key) => values[key];
+  String? getString(String key) {
+    if (key.startsWith('manga_progress:')) progressReads++;
+    return values[key];
+  }
+
+  int progressReads = 0;
 
   @override
   Future<void> setString(String key, String? value) async {
@@ -31,6 +41,14 @@ final class _Storage extends StorageService {
   Future<void> setPlayerSetting(String key, dynamic value) async {
     playerSettings[key] = value;
   }
+}
+
+final class _RestorableAccount extends AnimeWitcherAccountService {
+  _RestorableAccount(StorageService storage)
+    : super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  @override
+  bool get hasRestorableSession => true;
 }
 
 MangaChapter _chapter(int n) => MangaChapter(
@@ -54,23 +72,109 @@ Future<MangaReadingRepository> _readUpTo(int last) async {
   return repository;
 }
 
-Widget _app(MangaReadingRepository repository) => ProviderScope(
+Widget _app(
+  MangaReadingRepository repository, {
+  List<MangaChapter>? chapters,
+  AnimeWitcherAccountService? account,
+  TextDirection direction = TextDirection.ltr,
+}) => ProviderScope(
   overrides: [
     storageServiceProvider.overrideWithValue(_Storage()),
+    if (account != null)
+      animeWitcherAccountServiceProvider.overrideWithValue(account),
     mangaReadingRepositoryProvider.overrideWithValue(repository),
   ],
   child: MaterialApp(
-    home: Scaffold(body: MangaChapterList(chapters: _many)),
+    builder: (_, child) => Directionality(
+      textDirection: direction,
+      child: child!,
+    ),
+    home: Scaffold(body: MangaChapterList(chapters: chapters ?? _many)),
   ),
 );
 
 void main() {
   group('ranges and go-to', () {
+    test(
+      'descending chapter groups never require a full temporary catalog',
+      () {
+        final rows = <MangaChapter>[
+          for (var n = 1603; n >= 1; n--) _chapter(n),
+        ];
+        final mixed = [
+          ...rows.take(731),
+          const MangaChapter(
+            id: 'special',
+            mangaId: 'm1',
+            url: 'https://example.test/special',
+            name: 'Special',
+          ),
+          ...rows.skip(731),
+        ];
+        final copies = <int>[];
+        runZoned(
+          () {
+            final normal = mangaChapterRanges(rows);
+            final special = mangaChapterRanges(mixed, size: 37);
+            expect(normal.length, 33);
+            expect(normal.last.length, 3);
+            expect(special.last.length, 13);
+            final flatNormal = normal.expand((group) => group).toList();
+            final flatMixed = special.expand((group) => group).toList();
+            for (var i = 0; i < rows.length; i++) {
+              expect(flatNormal[i], same(rows[rows.length - 1 - i]));
+            }
+            for (var i = 0; i < mixed.length; i++) {
+              expect(flatMixed[i], same(mixed[mixed.length - 1 - i]));
+            }
+            final original = rows.last;
+            normal.first[0] = _chapter(8000);
+            expect(rows.last, same(original));
+          },
+          zoneSpecification: ZoneSpecification(
+            print: (self, parent, zone, line) {
+              const prefix = 'DETAILS0224_RANGE_TEMP_REFS=';
+              if (line.startsWith(prefix)) {
+                copies.add(int.parse(line.substring(prefix.length)));
+              }
+            },
+          ),
+        );
+        if (const bool.fromEnvironment('AW_CYCLE0224_INSTRUMENTED')) {
+          final count = copies.fold<int>(0, (a, b) => a + b);
+          print('DETAILS0224 temporary descending catalog refs=$count');
+          const stock = bool.fromEnvironment('AW_CYCLE0224_STOCK');
+          expect(count, stock ? 3207 : 0);
+        }
+      },
+    );
+
     test('ranges run in reading order, fifty at a time', () {
       final ranges = mangaChapterRanges(_many);
       expect(ranges, hasLength(3));
       expect(mangaChapterRangeLabel(ranges[0], 0), '1–50');
       expect(mangaChapterRangeLabel(ranges[2], 2), '101–120');
+    });
+
+    test('reading order matches numeric sort with ties and shuffled input', () {
+      final chapters = [for (var i = 48; i >= 0; i--) _chapter((i * 13) % 17)];
+      final expected = [...chapters]
+        ..sort((a, b) => a.number!.compareTo(b.number!));
+      expect(mangaChaptersInReadingOrder(chapters), orderedEquals(expected));
+    });
+
+    test('descending numbered ends still reverse an unnumbered special', () {
+      const special = MangaChapter(
+        id: 'special',
+        mangaId: 'm1',
+        url: 'https://example.test/special',
+        name: 'Special',
+      );
+      final descending = [_chapter(2), special, _chapter(1)];
+      expect(
+        mangaChaptersInReadingOrder(descending),
+        orderedEquals(descending.reversed),
+      );
     });
 
     test('a typed number finds that chapter, or the next one there is', () {
@@ -100,6 +204,199 @@ void main() {
 
       expect(find.text('كل الفصول'), findsOneWidget);
       expect(find.text('Chapter 120'), findsOneWidget);
+    });
+
+    testWidgets('cloud-read range counts preserve local and cloud status', (
+      tester,
+    ) async {
+      final storage = _Storage();
+      final repository = MangaReadingRepository(
+        storage,
+        isCloudRead: (_, id) => int.parse(id.substring(1)).isEven,
+      );
+      await repository.setReadStates('m1', ['c1'], read: true);
+      final many = [for (var n = 1000; n > 0; n--) _chapter(n)];
+      await tester.pumpWidget(_app(repository, chapters: many));
+      storage.progressReads = 0;
+      await tester.tap(
+        find.byKey(const ValueKey<String>('manga-chapter-range-menu')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('26/50'), findsOneWidget);
+      expect(find.text('25/50'), findsWidgets);
+      debugPrint('DETAILS0172 range-menu localReads=${storage.progressReads}');
+      await tester.tap(find.text('كل الفصول').last);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('manga-chapter-filter-unread')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Chapter 999'), findsOneWidget);
+      expect(find.text('Chapter 1000'), findsNothing);
+    });
+
+    testWidgets(
+      'repeat chapter range opens skip progress work until reading changes',
+      (tester) async {
+        final storage = _Storage();
+        final repository = MangaReadingRepository(storage);
+        final many = [for (var n = 1000; n > 0; n--) _chapter(n)];
+        await tester.pumpWidget(_app(repository, chapters: many));
+        final menu = find.byKey(
+          const ValueKey<String>('manga-chapter-range-menu'),
+        );
+        final list = tester.element(find.byType(MangaChapterList));
+        final container = ProviderScope.containerOf(list);
+        Future<void> open() async {
+          await tester.tap(menu);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> close() async {
+          Navigator.of(list).pop();
+          await tester.pumpAndSettle();
+        }
+
+        await open();
+        expect(find.text('0/50'), findsWidgets);
+        await close();
+        storage.progressReads = 0;
+        await open();
+        expect(find.text('0/50'), findsWidgets);
+        debugPrint(
+          'DETAILS0177 repeat range-menu localReads=${storage.progressReads}',
+        );
+        const baseline = bool.fromEnvironment('AW_CYCLE0177_STOCK');
+        expect(
+          storage.progressReads,
+          baseline ? greaterThanOrEqualTo(1000) : lessThan(50),
+        );
+        await close();
+
+        await repository.setReadStates('m1', ['c1'], read: true);
+        container.read(mangaReadingRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        await open();
+        expect(find.text('1/50'), findsOneWidget);
+        await close();
+      },
+    );
+
+    testWidgets(
+      'signed-in range counts notice cloud changes even before revision',
+      (tester) async {
+        final storage = _Storage();
+        var cloudRead = false;
+        final repository = MangaReadingRepository(
+          storage,
+          isCloudRead: (_, chapterId) => cloudRead && chapterId == 'c1',
+        );
+        await tester.pumpWidget(
+          _app(repository, account: _RestorableAccount(storage)),
+        );
+        final list = tester.element(find.byType(MangaChapterList));
+        final menu = find.byKey(
+          const ValueKey<String>('manga-chapter-range-menu'),
+        );
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text('1/50'), findsNothing);
+        Navigator.of(list).pop();
+        await tester.pumpAndSettle();
+        cloudRead = true;
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text('1/50'), findsOneWidget);
+        Navigator.of(list).pop();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets('RTL range badges and unread rows use live progress flags', (
+      tester,
+    ) async {
+      final storage = _Storage();
+      var extraCloudRead = false;
+      final repository = MangaReadingRepository(
+        storage,
+        isCloudRead: (_, id) {
+          final chapter = int.parse(id.substring(1));
+          return chapter % 10 == 0 || (chapter == 2 && extraCloudRead);
+        },
+      );
+      for (var n = 1; n <= 120; n++) {
+        if (n % 4 != 1 && n % 4 != 2) continue;
+        await repository.save(
+          MangaReadingProgress(
+            mangaId: 'm1',
+            chapterId: 'c$n',
+            pageIndex: 3,
+            pageCount: 9,
+            updatedAt: n,
+            isRead: n % 4 == 1,
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        _app(
+          repository,
+          account: _RestorableAccount(storage),
+          direction: TextDirection.rtl,
+        ),
+      );
+      final list = tester.element(find.byType(MangaChapterList));
+      final menu = find.byKey(
+        const ValueKey<String>('manga-chapter-range-menu'),
+      );
+      final calls = <String>[];
+      Future<void> openAndExpect(String firstRange) async {
+        storage.progressReads = 0;
+        calls.clear();
+        // Keep the tap synchronous with the test zone so the real range-menu
+        // builder's temporary-model instrumentation can be observed.
+        await runZoned(
+          () => tester.tap(menu),
+          zoneSpecification: ZoneSpecification(
+            print: (_, __, ___, line) {
+              if (line == 'DETAILS04_PROGRESS_MODEL') calls.add(line);
+            },
+          ),
+        );
+        final menuReads = storage.progressReads;
+        await tester.pumpAndSettle();
+        expect(find.text(firstRange), findsOneWidget);
+        expect(
+          Directionality.of(tester.element(find.text(firstRange))),
+          TextDirection.rtl,
+        );
+        expect(find.text('17/50'), findsOneWidget);
+        expect(find.text('7/20'), findsOneWidget);
+        // Settling the overlay also lays out visible reading rows. The
+        // synchronous menu open (above) is the scoped projection workload.
+        expect(menuReads, 120 - (extraCloudRead ? 13 : 12));
+        if (const bool.fromEnvironment('AW_DETAILS04_INSTRUMENTED')) {
+          const stock = bool.fromEnvironment('AW_DETAILS04_STOCK');
+          print('DETAILS04_MANGA_MENU stock=$stock models=${calls.length}');
+          expect(calls, hasLength(stock ? (extraCloudRead ? 53 : 54) : 0));
+        }
+      }
+
+      await openAndExpect('18/50');
+      Navigator.of(list).pop();
+      await tester.pumpAndSettle();
+      extraCloudRead = true;
+      await openAndExpect('19/50');
+      await tester.tap(find.text('الفصول 1–50'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('manga-chapter-filter-unread')),
+      );
+      await tester.pumpAndSettle();
+      // The newest two stored/cloud rows in the selected range do not
+      // return when applying the unread filter to the same catalog.
+      expect(find.text('Chapter 50'), findsNothing);
+      expect(find.text('Chapter 49'), findsNothing);
+      expect(find.text('Chapter 48'), findsOneWidget);
     });
 
     testWidgets('a range narrows the list to its fifty', (tester) async {
@@ -140,6 +437,40 @@ void main() {
       expect(find.text('Chapter 79'), findsNothing);
       expect(find.text('Chapter 12'), findsNothing);
     });
+
+    testWidgets(
+      'chapter search refines typing and resets on deletion or mode change',
+      (tester) async {
+        final long = [
+          for (var n = 1800; n > 0; n--) _chapter(n),
+          const MangaChapter(
+            id: 'alternate',
+            mangaId: 'm1',
+            url: 'https://example.test/alternate',
+            name: '123 special',
+            number: 42,
+          ),
+        ];
+        await tester.pumpWidget(_app(await _readUpTo(0), chapters: long));
+        final search = find.byKey(
+          const ValueKey<String>('manga-chapter-go-to'),
+        );
+
+        for (final (query, expected) in [
+          ('١', 'Chapter 1800'),
+          ('۱۲', 'Chapter 1299'),
+          ('123', 'Chapter 1239'),
+          ('123 s', '123 special'),
+          ('123 sp', '123 special'),
+          ('12', 'Chapter 1299'),
+          ('', 'Chapter 1800'),
+        ]) {
+          await tester.enterText(search, query);
+          await tester.pumpAndSettle();
+          expect(find.text(expected), findsOneWidget);
+        }
+      },
+    );
 
     testWidgets('a search with no chapter says so', (tester) async {
       await tester.pumpWidget(_app(await _readUpTo(0)));
@@ -224,7 +555,9 @@ void main() {
       expect(find.text('تم تحديد 1'), findsNothing);
     });
 
-    testWidgets('the current chapter is not tinted differently', (tester) async {
+    testWidgets('the current chapter is not tinted differently', (
+      tester,
+    ) async {
       final repository = await _readUpTo(9);
       await tester.pumpWidget(
         ProviderScope(
@@ -244,15 +577,10 @@ void main() {
         ),
       );
 
-      final row = find.byKey(
-        const ValueKey<String>('manga-chapter-row-c10'),
-      );
+      final row = find.byKey(const ValueKey<String>('manga-chapter-row-c10'));
       expect(row, findsOneWidget);
       final container = tester.widget<AnimatedContainer>(
-        find.descendant(
-          of: row,
-          matching: find.byType(AnimatedContainer),
-        ),
+        find.descendant(of: row, matching: find.byType(AnimatedContainer)),
       );
       final decoration = container.decoration! as BoxDecoration;
       expect(decoration.color, Colors.transparent);

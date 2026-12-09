@@ -138,6 +138,94 @@ void main() {
     },
   );
 
+  test('live child status and ETA read fresh package notifiers without building snapshots', () async {
+    const rounds = bool.fromEnvironment('AW_LANE_BENCH') ? 16000 : 96;
+    final fixtures = [
+      for (var index = 0; index < 16; index++)
+        await _PackageFixture.create(
+          parallel: index.isOdd,
+          isIOS: index % 4 >= 2,
+        ),
+    ];
+    addTearDown(() {
+      for (final fixture in fixtures) {
+        fixture.transfer.dispose();
+      }
+    });
+    final states = [
+      TaskStatus.enqueued, TaskStatus.running, TaskStatus.complete,
+      TaskStatus.notFound, TaskStatus.failed, TaskStatus.canceled,
+      TaskStatus.waitingToRetry, TaskStatus.paused,
+    ];
+    for (final status in states) {
+      for (final hold in TransferHoldReason.values) {
+        for (final progress in <double?>[null, 0, .45, 1]) {
+          for (final fixture in fixtures) {
+            // No stream event yet: live metrics must not rely on a queued
+            // callback or on a cached copy of the complete snapshot.
+            fixture.transfer.statusNotifier.value = status;
+            fixture.transfer.holdReasonNotifier.value = hold;
+            fixture.transfer.progressNotifier.value = progress;
+            fixture.transfer.timeRemainingNotifier.value = const Duration(seconds: 9);
+            final full = fixture.handle.current;
+            final metric = fixture.handle.liveMetrics;
+            expect(metric.status, full.status);
+            expect(metric.timeRemaining, full.timeRemaining);
+          }
+        }
+      }
+    }
+
+    var expected = 0, readCount = 0;
+    for (var i = 0; i < rounds; i++) {
+      final transfer = fixtures[i % fixtures.length].transfer;
+      transfer.clearReads();
+      final full = fixtures[i % fixtures.length].handle.current;
+      expected += transfer.exceptionReads;
+      final metrics = fixtures[i % fixtures.length].handle.liveMetrics;
+      readCount += transfer.exceptionReads - 1;
+      expect((metrics.status, metrics.timeRemaining), (full.status, full.timeRemaining));
+    }
+    expect(expected, rounds);
+    expect(readCount, 0);
+    if (const bool.fromEnvironment('AW_LANE_BENCH')) {
+      // ignore: avoid_print
+      print('0400 actual Transfer full snapshot projections during $rounds status/ETA-only reads: $expected -> $readCount');
+    }
+  });
+
+  test('unobserved package updates retain the live bytes without discarded projections', () async {
+    const updates = bool.fromEnvironment('AW_LANE_BENCH') ? 2500 : 30;
+    final fixture = await _PackageFixture.create();
+    addTearDown(fixture.transfer.dispose);
+    final initial = fixture.handle.current;
+    expect(initial.totalBytes, isNull);
+    fixture.transfer.clearReads();
+    for (var i = 0; i < updates; i++) {
+      fixture.transfer.updateProgress(
+        TaskProgressUpdate(fixture.task, .25, 4000, 3.5, const Duration(seconds: 3)),
+      );
+    }
+    await _turn();
+    expect(fixture.transfer.exceptionReads, 0);
+    fixture.transfer.holdReasonNotifier.value = TransferHoldReason.offline;
+    expect(fixture.transfer.exceptionReads, 0);
+
+    final late = fixture.handle.current;
+    expect(late.status, DownloadTransportStatus.held);
+    expect(late.totalBytes, 4000);
+    expect(late.transferredBytes, 1000);
+    final next = fixture.handle.snapshots.first;
+    fixture.transfer.holdReasonNotifier.value = TransferHoldReason.none;
+    expect((await next).status, DownloadTransportStatus.running);
+    expect(fixture.transfer.exceptionReads, 2);
+    if (const bool.fromEnvironment('AW_LANE_BENCH')) {
+      // Prior _emitCurrent always invoked _snapshot before broadcasting.
+      // ignore: avoid_print
+      print('0401 actual unobserved Transfer progress and hold projections: ${updates + 1} -> 0; late snapshot and following live event exact');
+    }
+  });
+
   test('parallel package parents keep snapshot settlement', () async {
     final fixture = await _PackageFixture.create(parallel: true);
     addTearDown(fixture.transfer.dispose);
@@ -251,6 +339,7 @@ final class _PackageFixture {
   static Future<_PackageFixture> create({
     TaskStatus initialStatus = TaskStatus.running,
     bool parallel = false,
+    bool isIOS = false,
   }) async {
     final downloader = _Downloader();
     final task = parallel
@@ -272,7 +361,7 @@ final class _PackageFixture {
     final gateway = PackageBackgroundDownloaderGateway(
       downloader: downloader,
       initializePackage: () async {},
-      isIOS: () => false,
+      isIOS: () => isIOS,
     );
     final handle = (await gateway.attach(task.taskId))!;
     return _PackageFixture(downloader, transfer, handle);
@@ -285,6 +374,14 @@ final class _PackageFixture {
 final class _ObservedTransfer extends Transfer {
   _ObservedTransfer(super.task, super.downloader, super.initialStatus);
   int resultReads = 0;
+  int exceptionReads = 0;
+  void clearReads() => exceptionReads = 0;
+  @override
+  TaskException? get exception {
+    exceptionReads++;
+    return super.exception;
+  }
+
   @override
   Future<TaskStatusUpdate> get result {
     resultReads++;

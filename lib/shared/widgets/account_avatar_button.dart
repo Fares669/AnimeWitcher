@@ -24,18 +24,19 @@ class AccountAvatarButton extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = Theme.of(context).colorScheme;
 
-    final profile = ref
-        .watch(animeWitcherAccountControllerProvider)
-        .asData
-        ?.value
-        .profile;
-    final photo = profile?.photoUrl?.trim() ?? '';
-    final name = () {
-      final userName = profile?.userName?.trim() ?? '';
-      if (userName.isNotEmpty) return userName;
-      return profile?.email?.trim() ?? '';
-    }();
-    final signedIn = profile != null;
+    // Branch chrome only needs the values painted in this button. Profile
+    // privacy, biography and sync timestamps belong to the account page.
+    final (:photo, :name, :signedIn) = ref.watch(
+      animeWitcherAccountControllerProvider.select((state) {
+        final profile = state.asData?.value.profile;
+        final userName = profile?.userName?.trim() ?? '';
+        return (
+          photo: profile?.photoUrl?.trim() ?? '',
+          name: userName.isNotEmpty ? userName : (profile?.email?.trim() ?? ''),
+          signedIn: profile != null,
+        );
+      }),
+    );
     final initial = name.isEmpty ? '' : name.characters.first.toUpperCase();
 
     Widget fallback() => signedIn && initial.isNotEmpty

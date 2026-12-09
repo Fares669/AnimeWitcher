@@ -75,6 +75,13 @@ class _History implements HistoryRepository {
   @override
   int getEpisodeDuration(String url, {String? mainUrl, int? season, int? episode}) => duration;
   @override
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => (position: position, duration: duration);
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

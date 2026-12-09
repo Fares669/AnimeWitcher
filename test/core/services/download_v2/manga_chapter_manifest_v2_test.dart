@@ -9,6 +9,87 @@ import 'package:path/path.dart' as p;
 import '../../../support/manga_image_fixtures.dart';
 
 void main() {
+  test('manifest keeps canonical completion order after an out-of-order arrival', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-ordered-pages-');
+    addTearDown(() => directory.delete(recursive: true));
+    final completed = <int>{for (var index = 0; index < 65; index++) index};
+    final initial = MangaChapterManifestV2(
+      version: 1,
+      mangaId: 'm',
+      chapterId: 'c',
+      pageCount: 80,
+      completedIndexes: completed,
+      isComplete: false,
+    );
+    await initial.writeTo(directory);
+    final manifestFile = File(p.join(directory.path, MangaChapterManifestV2.fileName));
+    final expected = <int>[...completed];
+    expect(jsonDecode(await manifestFile.readAsString())['completedIndexes'], expected);
+
+    completed.addAll([67, 65, 66]);
+    await initial.writeTo(directory);
+    expected.addAll([65, 66, 67]);
+    expect(jsonDecode(await manifestFile.readAsString())['completedIndexes'], expected);
+    expect(completed.toList().sublist(65), [67, 65, 66]);
+    final restored = await MangaChapterManifestV2.readFrom(directory);
+    expect(restored!.completedIndexes.toList(), expected);
+  });
+
+  test('persisted lowercase digest still authorizes only the same file bytes', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-digest-bytes-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = await File(p.join(directory.path, 'page.png')).writeAsBytes(tinyMangaPng);
+    final digest = await MangaChapterManifestV2.pageDigest(file);
+    expect(await _singlePageManifest(digest: digest).isPageValid(0, file), isTrue);
+    for (final mismatch in [digest.toUpperCase(), digest.substring(0, 63), 'invalid',
+        '${digest[0] == 'a' ? 'b' : 'a'}${digest.substring(1)}']) {
+      expect(await _singlePageManifest(digest: mismatch).isPageValid(0, file), isFalse);
+    }
+    await file.writeAsBytes(tinyMangaJpeg);
+    expect(await _singlePageManifest(digest: digest).isPageValid(0, file), isFalse);
+  });
+
+  test('repeated manifest JSON keeps digest key order and uncached numeric keys', () {
+    final values = <int,String>{15:'unknown', 0:'a' * 64, 128:'b' * 64,
+      255:'c' * 64, 256:'d' * 64, -1:'e' * 64, 99999:'f' * 64};
+    final manifest = MangaChapterManifestV2(
+      version: 1, mangaId: 'm', chapterId: 'c', pageCount: 260,
+      completedIndexes: const {129, 1, 0}, isComplete: false, pageDigests: values,
+    );
+    final expected = values.map((index, digest) => MapEntry('$index', digest));
+    for (var i=0; i<3; i++) {
+      final json = manifest.toJson();
+      expect(json['completedIndexes'], [0,1,129]);
+      expect(jsonEncode(json['pageDigests']), jsonEncode(expected));
+    }
+    final fresh = manifest.toJson()['pageDigests']! as Map;
+    fresh['0'] = 'edited copy';
+    expect((manifest.toJson()['pageDigests'] as Map)['0'], expected['0']);
+  });
+
+  test('manifest digest accepts only exactly 64 lowercase hexadecimal units', () {
+    final valid = List<String>.filled(4, '0123456789abcdef').join();
+    final other = <Object>[
+      'F' * 64, 'G' * 64, 'م' * 64, '0' * 63, '9' * 65,
+      '${'a' * 63}\n', '${'a' * 63} ', '${'a' * 63}仔', 0,
+    ];
+    final manifest = MangaChapterManifestV2.fromJson({
+      'version': 1,
+      'mangaId': 'manga',
+      'chapterId': 'chapter',
+      'pageCount': 1 + other.length,
+      'completedIndexes': [0],
+      'isComplete': false,
+      'pageDigests': {
+        '0': valid,
+        for (var index=0; index<other.length; index++)
+          '${index + 1}': other[index],
+      },
+    })!;
+    expect(manifest.pageDigests[0], valid);
+    expect(manifest.pageDigests.values.skip(1), everyElement('invalid'));
+  });
+
   for (final image in tinyMangaImages.entries) {
     test('digest-bearing extensionless ${image.key} page is valid', () async {
       final directory = await Directory.systemTemp.createTemp('aw-image-header-');
@@ -37,6 +118,19 @@ void main() {
       expect(await manifest.isPageValid(0, page), isTrue);
     });
   }
+
+  test('a common prefix cannot exclude a valid AVIF box fallback', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-avif-prefix-');
+    addTearDown(() => directory.delete(recursive: true));
+    final page = File(p.join(directory.path, 'page'));
+    final header = Uint8List(64)..[0] = 0x89
+      ..setRange(4, 12, ascii.encode('ftypavif'));
+    await page.writeAsBytes(header);
+    expect(await isMangaPageImageV2(page), isTrue);
+    header[8] = 0;
+    await page.writeAsBytes(header);
+    expect(await isMangaPageImageV2(page), isFalse);
+  });
 
   for (final body in <String, List<int>>{
     'HTML': utf8.encode('<html><body>Session expired</body></html>'),
@@ -193,14 +287,41 @@ void main() {
     expect(restored.pageDigests, <int, String>{0: 'invalid'});
   });
 
+  test('digest checkpoints accept only 64 lowercase ASCII hex characters', () {
+    final valid = 'ab012345' * 8;
+    final manifest = _singlePageManifest();
+    final bodies = <Object?>[
+      valid,
+      valid.toUpperCase(),
+      '${valid.substring(1)}x',
+      '$valid\n',
+      '${valid.substring(1)}\n',
+      '☕' * 64,
+      null,
+      123,
+    ];
+    for (final digest in bodies) {
+      final raw = manifest.toJson()..['pageDigests'] = {'0': digest};
+      final restored = MangaChapterManifestV2.fromJson(raw)!;
+      expect(restored.pageDigests[0], digest == valid ? valid : 'invalid');
+    }
+  });
+
   test('legacy pages without digests keep nonempty offline compatibility', () async {
     final directory = await Directory.systemTemp.createTemp('aw-legacy-page-');
     addTearDown(() => directory.delete(recursive: true));
     final page = File(p.join(directory.path, '0001.webp'));
     await page.writeAsString('<html>old nonempty artifact</html>', flush: true);
     final manifest = _singlePageManifest();
-    expect(await manifest.isPageValid(0, page), isTrue);
+    final counted = _CountedPageFile(page);
+    expect(await manifest.isPageValid(0, counted), isTrue);
+    expect(counted.stats, 1);
+    expect(counted.opens, 0);
     await page.writeAsBytes(<int>[], flush: true);
+    expect(await manifest.isPageValid(0, page), isFalse);
+    await page.delete();
+    expect(await manifest.isPageValid(0, page), isFalse);
+    await Directory(page.path).create();
     expect(await manifest.isPageValid(0, page), isFalse);
   });
 

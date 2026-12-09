@@ -3,6 +3,124 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+/// Each assembly boundary rechecks the live part with one filesystem request.
+Future<bool> assemblyPartMatchesLength(File file, int expectedBytes) async {
+  final stat = await file.stat();
+  return stat.type == FileSystemEntityType.file && stat.size == expectedBytes;
+}
+
+/// Keep the same bounded block on ordinary reads. At a range boundary,
+/// request at most one excess byte so a mutated source still fails closed.
+int assemblyReadLimit(int blockBytes, int rangeRemaining, int totalRemaining) {
+  final remaining = rangeRemaining < totalRemaining
+      ? rangeRemaining
+      : totalRemaining;
+  return remaining >= blockBytes ? blockBytes : remaining + 1;
+}
+
+typedef AssemblyRangeLength = ({String path, int bytes});
+
+/// Read-only preflight for several already owned ranges. The assembly loop
+/// still independently rechecks each path immediately before granting writes.
+Future<bool> assemblyWorkerMatchesLengths(List<AssemblyRangeLength> ranges) =>
+    Isolate.run(() {
+      for (final range in ranges) {
+        final stat = File(range.path).statSync();
+        if (stat.type != FileSystemEntityType.file ||
+            stat.size != range.bytes) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+bool _assemblyComparisonLeased = false;
+
+/// Compare a legacy marker-free target with every exact settled source range.
+/// The caller has already checked source writer ownership. This read-only job
+/// retains two bounded buffers and does not send any media bytes to the UI.
+/// An already busy worker budget returns null for the existing async fallback.
+Future<bool?> tryAssemblyWorkerMatchesRanges(
+  String target,
+  List<({String path, int bytes})> ranges,
+  int totalBytes,
+) async {
+  if (_assemblyComparisonLeased) return null;
+  _assemblyComparisonLeased = true;
+  try {
+    return await Isolate.run(() => _assemblyRangesMatch(target, ranges, totalBytes));
+  } finally {
+    _assemblyComparisonLeased = false;
+  }
+}
+
+bool _assemblyRangesMatch(
+  String target,
+  List<({String path, int bytes})> ranges,
+  int totalBytes,
+) {
+  RandomAccessFile? output;
+  try {
+    if (FileSystemEntity.typeSync(target, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    output = File(target).openSync();
+    final sourceBytes = Uint8List(64 * 1024);
+    final targetBytes = Uint8List(sourceBytes.length);
+    final sourceWords = sourceBytes.buffer.asUint64List();
+    final targetWords = targetBytes.buffer.asUint64List();
+    for (final range in ranges) {
+      final source = File(range.path);
+      if (FileSystemEntity.typeSync(range.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          source.lengthSync() != range.bytes) {
+        return false;
+      }
+      final input = source.openSync();
+      try {
+        while (true) {
+          final count = input.readIntoSync(sourceBytes);
+          if (count == 0) break;
+          if (output.readIntoSync(targetBytes, 0, count) != count) return false;
+          // Equality is independent of host byte order. Compare the full
+          // machine words first, then include every trailing byte.
+          final words = count ~/ 8;
+          var word = 0;
+          if (words >= 4096) {
+            // Preserve the quick first mismatch and leave short tails on the
+            // single-word path. Group the remaining full words four at a time.
+            if (sourceWords[0] != targetWords[0]) return false;
+            for (word = 1; word <= words - 4; word += 4) {
+              final diff =
+                  (sourceWords[word] ^ targetWords[word]) |
+                  (sourceWords[word + 1] ^ targetWords[word + 1]) |
+                  (sourceWords[word + 2] ^ targetWords[word + 2]) |
+                  (sourceWords[word + 3] ^ targetWords[word + 3]);
+              if (diff != 0) return false;
+            }
+          }
+          for (; word < words; word++) {
+            if (sourceWords[word] != targetWords[word]) return false;
+          }
+          for (var index = words * 8; index < count; index++) {
+            if (sourceBytes[index] != targetBytes[index]) return false;
+          }
+        }
+      } finally {
+        input.closeSync();
+      }
+    }
+    return output.positionSync() == totalBytes;
+  } on FileSystemException {
+    return false;
+  } finally {
+    try {
+      output?.closeSync();
+    } catch (_) {}
+  }
+}
+
 /// A staging writer used only while one serialized download owns assembly.
 /// The coordinator still grants each range separately after checking headroom.
 /// Only range paths and results, never file contents, cross to the caller.
@@ -93,9 +211,14 @@ final class ParallelAssemblyWriter {
     await _request(true);
   }
 
-  Future<void> close() async {
+  Future<void> close() => _close();
+
+  /// Flush settled assembly bytes and release the worker in one request.
+  Future<void> flushAndClose() => _close(flush: true);
+
+  Future<void> _close({bool flush = false}) async {
     try {
-      if (!_stopped) await _request(false);
+      if (!_stopped) await _request(flush ? #flushAndClose : false);
     } finally {
       try {
         _inbox.close();
@@ -137,6 +260,20 @@ Future<void> _assemblyWriterMain(
     replies.send((commands.sendPort, null, null));
     await for (final command in commands) {
       try {
+        if (command == #flushAndClose) {
+          try {
+            output!.flushSync();
+          } finally {
+            // The coordinator already treated a close after flush as cleanup.
+            // Retain a flush error even if closing that handle also fails.
+            try {
+              output?.closeSync();
+            } catch (_) {}
+            output = null;
+          }
+          replies.send((null, null, null));
+          break;
+        }
         if (command == false) {
           output!.closeSync();
           output = null;

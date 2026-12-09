@@ -10,6 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_view/video_view.dart' as vv;
 
+import '../playback_chrome_deadline.dart';
+import '../playback_timeline_labels.dart';
 import '../player_controller.dart';
 import '../player_gesture_handler.dart';
 import '../../../../shared/widgets/custom_widgets.dart';
@@ -144,20 +146,10 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     super.dispose();
   }
 
-  String _formatDuration(Duration duration) =>
-      formatPlayerDuration(duration.abs());
-
-  String _formatRemaining(Duration duration, Duration position) {
-    final remaining = duration - position;
-    final clamped = remaining.isNegative ? Duration.zero : remaining;
-    return '-${_formatDuration(clamped)}';
-  }
-
   Widget _buildTimeHeader({
     required bool isLive,
     required bool showRemaining,
-    required Duration duration,
-    required Duration displayDuration,
+    Widget? label,
   }) {
     if (isLive) {
       return Padding(
@@ -196,11 +188,6 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       );
     }
 
-    final shown = showRemaining
-        ? _formatRemaining(duration, displayDuration)
-        : _formatDuration(displayDuration);
-    final label = '$shown / ${_formatDuration(duration)}';
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
       child: Align(
@@ -216,18 +203,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
             },
             child: Padding(
               padding: const EdgeInsets.only(bottom: 2),
-              child: Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.clip,
-                style: const TextStyle(
-                  color: HotstarPlayerStyle.primaryText,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
+              child: label!,
             ),
           ),
         ),
@@ -284,20 +260,16 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
               _buildTimeHeader(
                 isLive: true,
                 showRemaining: false,
-                duration: Duration.zero,
-                displayDuration: Duration.zero,
               )
             else
-              _TimelineTime(
-                duration: duration,
-                position: signals.position,
-                fixedPosition: fixedPosition,
+              _buildTimeHeader(
+                isLive: false,
                 showRemaining: showRemaining,
-                builder: (position) => _buildTimeHeader(
-                  isLive: false,
-                  showRemaining: showRemaining,
+                label: _TimelineTime(
                   duration: duration,
-                  displayDuration: position,
+                  position: signals.position,
+                  fixedPosition: fixedPosition,
+                  showRemaining: showRemaining,
                 ),
               ),
             SizedBox(
@@ -343,7 +315,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
 
 typedef _ProgressSignals = ({
   ValueListenable<Duration> position,
-  ValueListenable<Duration> buffer,
+  ValueListenable<Duration>? buffer,
 });
 
 /// The readout only changes at displayed-second boundaries. Unlike the
@@ -354,14 +326,12 @@ class _TimelineTime extends StatefulWidget {
     required this.position,
     required this.fixedPosition,
     required this.showRemaining,
-    required this.builder,
   });
 
   final Duration duration;
   final ValueListenable<Duration> position;
   final Duration? fixedPosition;
   final bool showRemaining;
-  final Widget Function(Duration position) builder;
 
   @override
   State<_TimelineTime> createState() => _TimelineTimeState();
@@ -374,13 +344,13 @@ class _TimelineTimeState extends State<_TimelineTime> {
       widget.fixedPosition == null ? widget.position : null;
 
   late int _second;
+  late PlaybackTimelineLabels _labels;
 
-  int _displayedSecond() {
-    final position = _position;
-    if (!widget.showRemaining) return position.inSeconds.abs();
-    final remaining = widget.duration - position;
-    return remaining.isNegative ? 0 : remaining.inSeconds;
-  }
+  int _displayedSecond() => playbackDisplayedSecond(
+    widget.duration,
+    _position,
+    showRemaining: widget.showRemaining,
+  );
 
   void _onSample() {
     final second = _displayedSecond();
@@ -390,6 +360,7 @@ class _TimelineTimeState extends State<_TimelineTime> {
   @override
   void initState() {
     super.initState();
+    _labels = PlaybackTimelineLabels(widget.duration);
     _second = _displayedSecond();
     _livePosition?.addListener(_onSample);
   }
@@ -397,6 +368,9 @@ class _TimelineTimeState extends State<_TimelineTime> {
   @override
   void didUpdateWidget(_TimelineTime oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.duration != widget.duration) {
+      _labels = PlaybackTimelineLabels(widget.duration);
+    }
     final previous = oldWidget.fixedPosition == null
         ? oldWidget.position
         : null;
@@ -415,7 +389,18 @@ class _TimelineTimeState extends State<_TimelineTime> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(_position);
+  Widget build(BuildContext context) => Text(
+    _labels.at(_position, showRemaining: widget.showRemaining),
+    maxLines: 1,
+    softWrap: false,
+    overflow: TextOverflow.clip,
+    style: const TextStyle(
+      color: HotstarPlayerStyle.primaryText,
+      fontSize: 13,
+      fontWeight: FontWeight.w700,
+      fontFeatures: [FontFeature.tabularFigures()],
+    ),
+  );
 }
 
 /// Listens to the backend clock only while the chrome can be seen.
@@ -450,8 +435,17 @@ class _ProgressClockState extends State<_ProgressClock> {
   // Keep each signal stable across ticks, and supply the same snapshots to
   // independently painted track parts.
   final _position = ValueNotifier(Duration.zero);
-  final _buffer = ValueNotifier(Duration.zero);
-  late final _ProgressSignals _signals = (position: _position, buffer: _buffer);
+  ValueNotifier<Duration>? _buffer;
+  ValueNotifier<Duration> get _mediaKitBuffer =>
+      _buffer ??= ValueNotifier(Duration.zero);
+  late final _ProgressSignals _mediaKitSignals = (
+    position: _position,
+    buffer: _mediaKitBuffer,
+  );
+  late final _ProgressSignals _videoViewSignals = (
+    position: _position,
+    buffer: null,
+  );
   bool _listening = false;
 
   @override
@@ -493,20 +487,19 @@ class _ProgressClockState extends State<_ProgressClock> {
         milliseconds: controller.mediaInfo.value?.duration ?? 0,
       );
       _position.value = Duration(milliseconds: controller.position.value);
-      _buffer.value = Duration.zero;
-      controller.position.addListener(_onVideoViewUpdate);
-      controller.mediaInfo.addListener(_onVideoViewUpdate);
+      controller.position.addListener(_onVideoViewPosition);
+      controller.mediaInfo.addListener(_onVideoViewDuration);
       return;
     }
 
     final state = widget.player.state;
     _duration = state.duration;
     _position.value = state.position;
-    _buffer.value = state.buffer;
+    final buffer = _mediaKitBuffer..value = state.buffer;
     final stream = widget.player.stream;
     _listen(stream.position, (value) => _position.value = value);
     _listen(stream.duration, _setDuration);
-    _listen(stream.buffer, (value) => _buffer.value = value);
+    _listen(stream.buffer, (value) => buffer.value = value);
   }
 
   void _listen(Stream<Duration> stream, ValueChanged<Duration> save) {
@@ -522,19 +515,25 @@ class _ProgressClockState extends State<_ProgressClock> {
     if (_duration != duration) setState(() => _duration = duration);
   }
 
-  void _onVideoViewUpdate() {
-    final controller = widget.videoViewController!;
-    _setDuration(
-      Duration(milliseconds: controller.mediaInfo.value?.duration ?? 0),
+  void _onVideoViewPosition() {
+    _position.value = Duration(
+      milliseconds: widget.videoViewController!.position.value,
     );
-    _position.value = Duration(milliseconds: controller.position.value);
+  }
+
+  void _onVideoViewDuration() {
+    _setDuration(
+      Duration(
+        milliseconds: widget.videoViewController!.mediaInfo.value?.duration ?? 0,
+      ),
+    );
   }
 
   void _detach(_ProgressClock oldWidget) {
     if (!_listening) return;
     _listening = false;
-    oldWidget.videoViewController?.position.removeListener(_onVideoViewUpdate);
-    oldWidget.videoViewController?.mediaInfo.removeListener(_onVideoViewUpdate);
+    oldWidget.videoViewController?.position.removeListener(_onVideoViewPosition);
+    oldWidget.videoViewController?.mediaInfo.removeListener(_onVideoViewDuration);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -545,13 +544,16 @@ class _ProgressClockState extends State<_ProgressClock> {
   void dispose() {
     _detach(widget);
     _position.dispose();
-    _buffer.dispose();
+    _buffer?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) =>
-      widget.builder(context, _duration, _signals);
+  Widget build(BuildContext context) => widget.builder(
+    context,
+    _duration,
+    widget.videoViewController == null ? _mediaKitSignals : _videoViewSignals,
+  );
 }
 
 class PlayerPlayPauseButton extends StatelessWidget {
@@ -602,8 +604,8 @@ class PlayerPlayPauseButton extends StatelessWidget {
     return Consumer(
       builder: (context, ref, _) {
         final isBuffering =
-            ref.watch(playerControllerProvider.select((s) => s.isBuffering)) &&
-            showBufferingSpinner;
+            showBufferingSpinner &&
+            ref.watch(playerControllerProvider.select((s) => s.isBuffering));
         final useExoPlayer = ref.watch(
           playerControllerProvider.select((s) => s.useExoPlayer),
         );
@@ -752,10 +754,10 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
         return;
       }
       final clamped = level.clamp(0.0, _maxVolume);
-      setState(() {
-        _volume = clamped;
-        if (clamped > 0) _lastNonZero = clamped;
-      });
+      if (clamped > 0) _lastNonZero = clamped;
+      // The tap or drag release already drew its optimistic value. Only a
+      // different device reading (for example a coarse step) needs a redraw.
+      if (_volume != clamped) setState(() => _volume = clamped);
     } catch (_) {
       if (!mounted || serial != _refreshSerial) return;
       ref
@@ -863,6 +865,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       if (!next.showOSD || next.osdValue == null) return;
       if (!_volumeOsdIcons.contains(next.osdIcon)) return;
       final clamped = next.osdValue!.clamp(0.0, _maxVolume);
+      if (clamped == _volume) return;
       setState(() {
         _volume = clamped;
         if (clamped > 0) _lastNonZero = clamped;
@@ -960,6 +963,9 @@ class PlayerBufferingIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The touch play/pause button already paints the spinner while chrome
+    // is visible. This duplicate surface does not need playback listeners.
+    if (isVisible && isTouch) return const SizedBox.shrink();
     return Consumer(
       builder: (context, ref, _) {
         final isBuffering = ref.watch(
@@ -970,8 +976,6 @@ class PlayerBufferingIndicator extends StatelessWidget {
         );
 
         if (!isBuffering && !isLoading) return const SizedBox.shrink();
-        // Touch + controls visible → the centered play/pause spinner covers it.
-        if (isVisible && isTouch) return const SizedBox.shrink();
         // While the blocking loading UI is up, defer to it.
         if (isLoading) return const SizedBox.shrink();
 
@@ -1047,6 +1051,8 @@ class _SeekBar extends StatefulWidget {
 
 class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   bool _isDragging = false;
+  double? _pendingDpadSeek;
+  PlaybackChromeDeadline? _dpadCommit;
 
   bool _isTrackHovered = false;
   double _hoverX = 0.0;
@@ -1064,13 +1070,24 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     }
     widget.onChanged?.call(newValue);
 
-    commitTimer?.cancel();
-    commitTimer = Timer(const Duration(milliseconds: 500), () {
-      widget.onChangeEnd?.call(newValue);
-      setState(() {
-        _isDragging = false;
-      });
-    });
+    _pendingDpadSeek = newValue;
+    (_dpadCommit ??= PlaybackChromeDeadline(
+      _commitDpadSeek,
+      const Duration(milliseconds: 500),
+    )).restart();
+  }
+
+  void _commitDpadSeek() {
+    final value = _pendingDpadSeek!;
+    _pendingDpadSeek = null;
+    widget.onChangeEnd?.call(value);
+    setState(() => _isDragging = false);
+  }
+
+  @override
+  void dispose() {
+    _dpadCommit?.cancel();
+    super.dispose();
   }
 
   double _getValueFromOffset(double localX, double trackWidth) {
@@ -1079,9 +1096,208 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     return widget.min + ratio * (widget.max - widget.min);
   }
 
-  String _formatDuration(double ms) {
-    if (ms.isNaN || ms.isInfinite) return '0:00';
-    return formatPlayerDuration(Duration(milliseconds: ms.toInt()));
+  ({
+    List<SkipSegment> segments,
+    double min,
+    double max,
+    double width,
+    List<_TrackInterval> intervals,
+  })? _trackIntervals;
+
+  List<_TrackInterval> _visualIntervals(double trackWidth) {
+    final cached = _trackIntervals;
+    if (cached != null &&
+        identical(cached.segments, widget.skipSegments) &&
+        cached.min == widget.min &&
+        cached.max == widget.max &&
+        cached.width == trackWidth) {
+      return cached.intervals;
+    }
+
+    // Calculate track intervals based on skip segments
+    final List<_TrackInterval> intervals = [];
+    if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
+      intervals.add(
+        _TrackInterval(
+          start: 0.0,
+          end: trackWidth,
+          isSkipSegment: false,
+        ),
+      );
+    } else {
+      final List<_TrackInterval> rawIntervals = [];
+      for (final seg in widget.skipSegments) {
+        final double startMs = seg.startTime * 1000.0;
+        final double endMs = seg.endTime * 1000.0;
+        final double startRatio = (startMs / (widget.max - widget.min))
+            .clamp(0.0, 1.0);
+        final double endRatio = (endMs / (widget.max - widget.min))
+            .clamp(0.0, 1.0);
+        if (startRatio < endRatio) {
+          rawIntervals.add(
+            _TrackInterval(
+              start: startRatio * trackWidth,
+              end: endRatio * trackWidth,
+              isSkipSegment: true,
+            ),
+          );
+        }
+      }
+
+      rawIntervals.sort((a, b) => a.start.compareTo(b.start));
+
+      double currentX = 0.0;
+      for (final seg in rawIntervals) {
+        if (seg.start > currentX) {
+          intervals.add(
+            _TrackInterval(
+              start: currentX,
+              end: seg.start,
+              isSkipSegment: false,
+            ),
+          );
+        }
+        final double segStart = seg.start.clamp(currentX, trackWidth);
+        final double segEnd = seg.end.clamp(segStart, trackWidth);
+        if (segStart < segEnd) {
+          intervals.add(
+            _TrackInterval(
+              start: segStart,
+              end: segEnd,
+              isSkipSegment: true,
+            ),
+          );
+          currentX = segEnd;
+        }
+      }
+      if (currentX < trackWidth) {
+        intervals.add(
+          _TrackInterval(
+            start: currentX,
+            end: trackWidth,
+            isSkipSegment: false,
+          ),
+        );
+      }
+    }
+
+    // Adjust intervals to introduce a 2px visual gap (seam)
+    final List<_TrackInterval> visualIntervals = [];
+    for (final interval in intervals) {
+      double start = interval.start;
+      double end = interval.end;
+      if (start > 0.0) {
+        start += 1.0;
+      }
+      if (end < trackWidth) {
+        end -= 1.0;
+      }
+      if (start < end) {
+        visualIntervals.add(
+          _TrackInterval(
+            start: start,
+            end: end,
+            isSkipSegment: interval.isSkipSegment,
+          ),
+        );
+      }
+    }
+
+    _trackIntervals = (
+      segments: widget.skipSegments,
+      min: widget.min,
+      max: widget.max,
+      width: trackWidth,
+      intervals: visualIntervals,
+    );
+    return visualIntervals;
+  }
+
+  _SeekTrackLayers? _lastTrackLayers;
+
+  _SeekTrackLayers _trackLayers(
+    List<_TrackInterval> intervals,
+    _TrackMotion motion,
+    int hoveredIndex,
+    Color accent,
+  ) {
+    final previous = _lastTrackLayers;
+    // Moving the marker inside one interval does not change any track layer.
+    // The same cached extent still reads live positions from its signals.
+    if (previous != null &&
+        previous.extent.motion == motion &&
+        identical(previous.intervals, intervals) &&
+        previous.hoveredIndex == hoveredIndex &&
+        previous.accent == accent) {
+      return previous;
+    }
+
+    final extent = previous != null && previous.extent.motion == motion
+        ? previous.extent
+        : _TrackExtentCache(motion);
+    double height(int i) => i == hoveredIndex ? 7.0 : 5.0;
+    final children = [
+      for (var i = 0; i < intervals.length; i++)
+        _buildIntervalBackground(intervals[i], height(i)),
+      for (final buffered in const [true, false])
+        for (var i = 0; i < intervals.length; i++)
+          _buildIntervalFill(
+            intervals[i],
+            extent,
+            height(i),
+            accent,
+            buffered: buffered,
+          ),
+    ];
+    return _lastTrackLayers = (
+      extent: extent,
+      intervals: intervals,
+      hoveredIndex: hoveredIndex,
+      accent: accent,
+      children: children,
+    );
+  }
+
+  Widget _buildIntervalBackground(_TrackInterval interval, double height) =>
+      Positioned(
+        left: interval.start,
+        width: interval.end - interval.start,
+        child: Align(
+          alignment: Alignment.center,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+            height: height,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4.0),
+              color: interval.isSkipSegment
+                  ? HotstarPlayerStyle.skipSegment.withValues(alpha: 0.35)
+                  : const Color(0x4DCFDEF6), // rgba(207, 222, 246, 0.30)
+            ),
+          ),
+        ),
+      );
+
+  ({int second, Text child})? _tooltipLabel;
+
+  Text _tooltipTime(double ms) {
+    final second = ms.isFinite ? ms.toInt() ~/ 1000 : 0;
+    final previous = _tooltipLabel;
+    if (previous != null && previous.second == second) return previous.child;
+
+    final child = Text(
+      formatPlayerDuration(Duration(seconds: second)),
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+        fontFeatures: [FontFeature.tabularFigures()],
+        height: 1.0,
+      ),
+    );
+    _tooltipLabel = (second: second, child: child);
+    return child;
   }
 
   @override
@@ -1167,107 +1383,20 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final trackWidth = constraints.maxWidth;
-            final extent = _TrackExtentCache(widget.motion(trackWidth));
-            final progressWidth = extent.value(buffered: false);
-
-            // Calculate track intervals based on skip segments
-            final List<_TrackInterval> intervals = [];
-            if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
-              intervals.add(
-                _TrackInterval(
-                  start: 0.0,
-                  end: trackWidth,
-                  isSkipSegment: false,
-                ),
-              );
-            } else {
-              final List<_TrackInterval> rawIntervals = [];
-              for (final seg in widget.skipSegments) {
-                final double startMs = seg.startTime * 1000.0;
-                final double endMs = seg.endTime * 1000.0;
-                final double startRatio = (startMs / (widget.max - widget.min))
-                    .clamp(0.0, 1.0);
-                final double endRatio = (endMs / (widget.max - widget.min))
-                    .clamp(0.0, 1.0);
-                if (startRatio < endRatio) {
-                  rawIntervals.add(
-                    _TrackInterval(
-                      start: startRatio * trackWidth,
-                      end: endRatio * trackWidth,
-                      isSkipSegment: true,
-                    ),
-                  );
-                }
-              }
-
-              rawIntervals.sort((a, b) => a.start.compareTo(b.start));
-
-              double currentX = 0.0;
-              for (final seg in rawIntervals) {
-                if (seg.start > currentX) {
-                  intervals.add(
-                    _TrackInterval(
-                      start: currentX,
-                      end: seg.start,
-                      isSkipSegment: false,
-                    ),
-                  );
-                }
-                final double segStart = seg.start.clamp(currentX, trackWidth);
-                final double segEnd = seg.end.clamp(segStart, trackWidth);
-                if (segStart < segEnd) {
-                  intervals.add(
-                    _TrackInterval(
-                      start: segStart,
-                      end: segEnd,
-                      isSkipSegment: true,
-                    ),
-                  );
-                  currentX = segEnd;
-                }
-              }
-              if (currentX < trackWidth) {
-                intervals.add(
-                  _TrackInterval(
-                    start: currentX,
-                    end: trackWidth,
-                    isSkipSegment: false,
-                  ),
-                );
-              }
-            }
-
-            // Adjust intervals to introduce a 2px visual gap (seam)
-            final List<_TrackInterval> visualIntervals = [];
-            for (final interval in intervals) {
-              double start = interval.start;
-              double end = interval.end;
-              if (start > 0.0) {
-                start += 1.0;
-              }
-              if (end < trackWidth) {
-                end -= 1.0;
-              }
-              if (start < end) {
-                visualIntervals.add(
-                  _TrackInterval(
-                    start: start,
-                    end: end,
-                    isSkipSegment: interval.isSkipSegment,
-                  ),
-                );
-              }
-            }
-
-            // Precompute heights for each interval depending on hover position
-            final List<double> intervalHeights = [];
-            for (final interval in visualIntervals) {
-              final bool isIntervalHovered =
-                  (_isTrackHovered || _isDragging) &&
-                  _hoverX >= interval.start &&
-                  _hoverX <= interval.end;
-              intervalHeights.add(isIntervalHovered ? 7.0 : 5.0);
-            }
+            final visualIntervals = _visualIntervals(trackWidth);
+            final hoveredIntervalIndex = _isTrackHovered || _isDragging
+                ? visualIntervals.indexWhere(
+                    (interval) =>
+                        _hoverX >= interval.start && _hoverX <= interval.end,
+                  )
+                : -1;
+            final layers = _trackLayers(
+              visualIntervals,
+              widget.motion(trackWidth),
+              hoveredIntervalIndex,
+              Theme.of(context).colorScheme.primary,
+            );
+            final extent = layers.extent;
 
             // Thumb grows (but stays a round handle) while hovering anywhere
             // on the track or actively dragging — always visible at rest so
@@ -1310,8 +1439,9 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                 });
               },
               onHover: (event) {
-                if (widget.canSeek) {
-                  setState(() => _hoverX = event.localPosition.dx);
+                final x = event.localPosition.dx;
+                if (widget.canSeek && _hoverX != x) {
+                  setState(() => _hoverX = x);
                 }
               },
               cursor: widget.canSeek
@@ -1375,56 +1505,14 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     alignment: Alignment.centerLeft,
                     clipBehavior: Clip.none,
                     children: [
-                      // 1. Track Background segments
-                      for (int i = 0; i < visualIntervals.length; i++)
-                        Positioned(
-                          left: visualIntervals[i].start,
-                          width:
-                              visualIntervals[i].end - visualIntervals[i].start,
-                          child: Align(
-                            alignment: Alignment.center,
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 150),
-                              curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-                              height: intervalHeights[i],
-                              width: double.infinity,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(4.0),
-                                color: visualIntervals[i].isSkipSegment
-                                    ? HotstarPlayerStyle.skipSegment.withValues(
-                                        alpha: 0.35,
-                                      )
-                                    : const Color(
-                                        0x4DCFDEF6,
-                                      ), // rgba(207, 222, 246, 0.30)
-                              ),
-                            ),
-                          ),
-                        ),
-
-                      // These fills keep their layout. Only their clip changes
-                      // on a position/buffer event.
-                      for (final buffered in const [true, false])
-                        for (var i = 0; i < visualIntervals.length; i++)
-                          _buildIntervalFill(
-                            visualIntervals[i],
-                            extent,
-                            intervalHeights[i],
-                            buffered: buffered,
-                          ),
+                      ...layers.children,
 
                       // 3.5 Hover Vertical Line (only when hovered and not dragging)
                       if (_isTrackHovered && !_isDragging)
                         (() {
-                          final int hoveredIntervalIndex = visualIntervals
-                              .indexWhere(
-                                (interval) =>
-                                    _hoverX >= interval.start &&
-                                    _hoverX <= interval.end,
-                              );
-                          final double height = hoveredIntervalIndex != -1
-                              ? intervalHeights[hoveredIntervalIndex]
-                              : 8.0;
+                          final height = hoveredIntervalIndex == -1
+                              ? 8.0
+                              : 7.0;
 
                           return Positioned(
                             left: _hoverX,
@@ -1447,7 +1535,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         (() {
                           final double tooltipPositionX =
                               (_isDragging && _hoverX == 0.0)
-                              ? progressWidth
+                              ? extent.value(buffered: false)
                               : _hoverX;
 
                           return Positioned(
@@ -1484,21 +1572,10 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                                     ),
                                   ],
                                 ),
-                                child: Text(
-                                  _formatDuration(
-                                    _getValueFromOffset(
-                                      tooltipPositionX,
-                                      trackWidth,
-                                    ),
-                                  ),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.0,
-                                    fontWeight: FontWeight.w700,
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ], // Tabular/monospace figures
-                                    height: 1.0,
+                                child: _tooltipTime(
+                                  _getValueFromOffset(
+                                    tooltipPositionX,
+                                    trackWidth,
                                   ),
                                 ),
                               ),
@@ -1547,7 +1624,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   Widget _buildIntervalFill(
     _TrackInterval interval,
     _TrackExtentCache extent,
-    double height, {
+    double height,
+    Color accent, {
     required bool buffered,
   }) {
     return Positioned(
@@ -1571,7 +1649,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                   ? Colors.white.withValues(alpha: 0.25)
                   : interval.isSkipSegment
                   ? HotstarPlayerStyle.skipSegment
-                  : Theme.of(context).colorScheme.primary,
+                  : accent,
             ),
           ),
         ),
@@ -1579,6 +1657,14 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     );
   }
 }
+
+typedef _SeekTrackLayers = ({
+  _TrackExtentCache extent,
+  List<_TrackInterval> intervals,
+  int hoveredIndex,
+  Color accent,
+  List<Widget> children,
+});
 
 /// Stable seek geometry; its signals change paint, not widget layout.
 typedef _TrackMotion = ({
@@ -1600,9 +1686,14 @@ extension on _TrackMotion {
 /// Share normalization across all fills and the thumb. Those render objects
 /// observe the same sample, even when several samples arrive before a frame.
 class _TrackExtentCache {
-  _TrackExtentCache(this.motion);
+  _TrackExtentCache(this.motion)
+    : liveBuffer = motion.durationMs > 0 ? motion.signals.buffer : null;
 
   final _TrackMotion motion;
+  // With no known duration, the buffered fill is always empty. Keep the
+  // MediaKit snapshot current for when duration arrives, without dispatching
+  // unusable samples to every clip. VideoView does not supply buffer data.
+  final ValueListenable<Duration>? liveBuffer;
   int? _positionMs;
   int? _bufferMs;
   double? _played;
@@ -1610,7 +1701,9 @@ class _TrackExtentCache {
 
   double value({required bool buffered}) {
     if (buffered) {
-      final ms = motion.signals.buffer.value.inMilliseconds;
+      final buffer = liveBuffer;
+      if (buffer == null) return 0.0;
+      final ms = buffer.value.inMilliseconds;
       if (_bufferMs != ms) {
         _bufferMs = ms;
         _buffered = _bufferExtent(ms);
@@ -1628,9 +1721,8 @@ class _TrackExtentCache {
     return _played!;
   }
 
-  double _bufferExtent(int ms) => motion.durationMs > 0
-      ? (ms / motion.durationMs).clamp(0.0, 1.0) * motion.width
-      : 0.0;
+  double _bufferExtent(int ms) =>
+      (ms / motion.durationMs).clamp(0.0, 1.0) * motion.width;
 
   double _playedExtent(num ms) {
     final range = motion.max - motion.min;
@@ -1642,9 +1734,7 @@ class _TrackExtentCache {
 
 class _TimelineClipper extends CustomClipper<RRect> {
   _TimelineClipper(this.extent, this.start, {required this.buffered})
-    : _signal = buffered
-          ? extent.motion.signals.buffer
-          : extent.motion.livePlayhead;
+    : _signal = buffered ? extent.liveBuffer : extent.motion.livePlayhead;
 
   final _TrackExtentCache extent;
   final double start;
@@ -1729,6 +1819,16 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   _RenderPlayheadOffset(this._extent);
 
   _TrackExtentCache _extent;
+  double? _paintedEdge;
+
+  void _onPositionChanged() {
+    // Outside the timeline the thumb is already clamped. Avoid requesting a
+    // frame for another sample that cannot change its painted offset. Leave
+    // the in-range path free of extra normalization work.
+    final edge = _paintedEdge;
+    if (edge != null && edge == _extent.value(buffered: false)) return;
+    markNeedsPaint();
+  }
 
   set extent(_TrackExtentCache value) {
     if (identical(value, _extent)) return;
@@ -1738,8 +1838,8 @@ class _RenderPlayheadOffset extends RenderProxyBox {
     final previous = oldMotion.livePlayhead;
     final next = value.motion.livePlayhead;
     if (attached && previous != next) {
-      previous?.removeListener(markNeedsPaint);
-      next?.addListener(markNeedsPaint);
+      previous?.removeListener(_onPositionChanged);
+      next?.addListener(_onPositionChanged);
     }
     markNeedsPaint();
   }
@@ -1747,12 +1847,13 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _extent.motion.livePlayhead?.addListener(markNeedsPaint);
+    _extent.motion.livePlayhead?.addListener(_onPositionChanged);
   }
 
   @override
   void detach() {
-    _extent.motion.livePlayhead?.removeListener(markNeedsPaint);
+    _extent.motion.livePlayhead?.removeListener(_onPositionChanged);
+    _paintedEdge = null;
     super.detach();
   }
 
@@ -1760,10 +1861,9 @@ class _RenderPlayheadOffset extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     final thumb = child;
     if (thumb == null) return;
-    context.paintChild(
-      thumb,
-      offset + Offset(_extent.value(buffered: false), 0),
-    );
+    final dx = _extent.value(buffered: false);
+    _paintedEdge = dx == 0.0 || dx == _extent.motion.width ? dx : null;
+    context.paintChild(thumb, offset + Offset(dx, 0));
   }
 }
 

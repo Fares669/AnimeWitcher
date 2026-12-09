@@ -37,7 +37,6 @@ import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
-import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/recoverable_network_state.dart';
 
 import '../../library/presentation/library_provider.dart';
@@ -170,6 +169,25 @@ class DetailsScreen extends ConsumerStatefulWidget {
 
   @override
   ConsumerState<DetailsScreen> createState() => _DetailsScreenState();
+}
+
+// The domain item equality is intended for list membership and omits some
+// artwork fields. A new Details item or AsyncValue must still reach the hero.
+class _DetailsPageItem {
+  const _DetailsPageItem(this.details, this.item);
+
+  final AsyncValue<MultimediaItem?> details;
+  final MultimediaItem? item;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _DetailsPageItem &&
+      identical(details, other.details) &&
+      identical(item, other.item);
+
+  @override
+  int get hashCode =>
+      Object.hash(identityHashCode(details), identityHashCode(item));
 }
 
 class _DetailsScreenState extends ConsumerState<DetailsScreen>
@@ -355,8 +373,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   String? _firstTrailerUrl(MultimediaItem item) {
     final trailers =
         ref
-            .watch(detailsControllerProvider(detailsControllerKey(widget.item)))
-            .trailers
+            .watch(
+              detailsControllerProvider(detailsControllerKey(widget.item))
+                  .select((state) => state.trailers),
+            )
             .asData
             ?.value ??
         item.trailers ??
@@ -886,35 +906,17 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     listenToLibraryAccount();
     final isLarge = context.isTabletOrLarger;
 
-    final detailsAsync = ref.watch(
+    final pageItem = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.details),
+          .select((s) => _DetailsPageItem(s.details, s.item)),
     );
+    final detailsAsync = pageItem.details;
     final details = detailsAsync.value;
     final episodesAsync = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
           .select((s) => s.episodes),
     );
-    final castAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.cast),
-    );
-    final trailersAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.trailers),
-    );
-    final relatedAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.related),
-    );
-    final recommendationsAsync = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.recommendations),
-    );
-    final currentItem = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((s) => s.item),
-    );
+    final currentItem = pageItem.item;
     final initialPageReady = ref.watch(
       detailsControllerProvider(detailsControllerKey(widget.item))
           .select((s) => s.isShellReady),
@@ -934,11 +936,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       episodes: episodesAsync.asData?.value,
     );
     _ensureUserRatingLoaded(item);
-    final selectedEpisodeCount = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((state) => state.selectedEpisodeKeys.length),
-    );
-
     final l10n = AppLocalizations.of(context)!;
 
     if (!initialPageReady) {
@@ -965,13 +962,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         item,
         detailsAsync,
         episodesAsync,
-        castAsync,
-        trailersAsync,
-        relatedAsync,
-        recommendationsAsync,
         isMovie,
         l10n,
-        selectedEpisodeCount,
       );
     }
 
@@ -987,11 +979,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     // pinned bar over two tabs with the episodes behind the second.
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      bottomNavigationBar: selectedEpisodeCount == 0
-          ? null
-          : _buildEpisodeSelectionBar(context, selectedEpisodeCount),
+    return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         compact: true,
@@ -1034,21 +1022,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const SizedBox(height: 32),
-                _buildDesktopDetailsContentBelow(
-                  context,
-                  item,
-                  detailsAsync,
-                  castAsync,
-                  trailersAsync,
-                  relatedAsync,
-                  recommendationsAsync,
-                  l10n,
-                ),
+                _buildDesktopDetailsContentBelow(context, item, detailsAsync),
                 const SizedBox(height: 24),
-                DetailsCommentsPreview(item: item),
               ],
             ),
           ),
+          DetailsCommentsPreview(item: item, sliver: true),
         ],
       ),
     );
@@ -1189,6 +1168,33 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     ];
   }
 
+  Widget _buildSelectionScaffold({
+    required PreferredSizeWidget? appBar,
+    required Widget body,
+  }) {
+    final details = detailsControllerProvider(
+      detailsControllerKey(widget.item),
+    );
+    return Consumer(
+      child: body,
+      builder: (context, ref, body) {
+        final count = ref.watch(
+          details.select((state) => state.selectedEpisodeKeys.length),
+        );
+        // Episode selection updates the dock, without reconstructing the
+        // details page or its above/below-viewport sections on each tap.
+        return Scaffold(
+          extendBodyBehindAppBar: true,
+          appBar: appBar,
+          bottomNavigationBar: count == 0
+              ? null
+              : _buildEpisodeSelectionBar(context, count),
+          body: body,
+        );
+      },
+    );
+  }
+
   Widget _buildEpisodeSelectionBar(BuildContext context, int selectedCount) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -1199,17 +1205,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
 
     Future<void> downloadSelected() async {
-      final state = ref.read(
-        detailsControllerProvider(detailsControllerKey(widget.item)),
+      final provider = detailsControllerProvider(
+        detailsControllerKey(widget.item),
       );
-      final episodes = state.seasonMap.values
-          .expand((season) => season)
-          .where(
-            (episode) => state.selectedEpisodeKeys.contains(
-              episodeSelectionKey(episode),
-            ),
-          )
-          .toList();
+      final state = ref.read(provider);
+      final episodes = ref.read(provider.notifier).selectedEpisodes();
       if (episodes.isEmpty) return;
       final item = state.item ?? widget.item;
       await ref
@@ -1359,18 +1359,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   //  DESKTOP / TV  — Immersive hero layout
   // ─────────────────────────────────────────────────────────────────
 
-  String _mediaIdentity(MultimediaItem item) {
-    final url = item.url.trim();
-    if (url.isNotEmpty) return 'url:$url';
-
-    return [
-      item.provider ?? '',
-      item.title.trim().toLowerCase(),
-      item.year?.toString() ?? '',
-      item.contentType.name,
-    ].join('|');
-  }
-
   MultimediaItem _inheritProvider(MultimediaItem parent, MultimediaItem child) {
     final childProvider = child.provider?.trim();
     if (childProvider != null && childProvider.isNotEmpty) {
@@ -1387,12 +1375,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
 
   List<MultimediaItem> _uniqueMediaItems(
     List<MultimediaItem>? items,
-    Set<String> seen,
+    _ExtraMediaSeen seen,
   ) {
     if (items == null || items.isEmpty) return const <MultimediaItem>[];
-    return items
-        .where((item) => seen.add(_mediaIdentity(item)))
-        .toList(growable: false);
+    return items.where(seen.add).toList(growable: false);
   }
 
   void _openExtraAnime(MultimediaItem parent, MultimediaItem child) {
@@ -1442,37 +1428,77 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     }
   }
 
-  Widget _buildDetailsExtraTabs(
+  ({
+    List<MultimediaItem>? sourceRelated,
+    AsyncValue<List<MultimediaItem>> sourceSimilar,
+    List<MultimediaItem> related,
+    AsyncValue<List<MultimediaItem>> similar,
+  })?
+  _extraMediaSnapshot;
+
+  Widget _buildDetailsExtraTabs(MultimediaItem item) {
+    final provider = detailsControllerProvider(
+      detailsControllerKey(widget.item),
+    );
+    // These deferred sections do not change the hero, episodes or synopsis.
+    // Subscribe beside the tabs so their progress doesn't rebuild the route.
+    return Consumer(
+      builder: (context, tabsRef, _) {
+        final sections = tabsRef.watch(
+          provider.select(
+            (state) => (
+              cast: state.cast,
+              related: state.related,
+              similar: state.recommendations,
+              relatedHasMore: state.relatedHasMore,
+              similarHasMore: state.similarHasMore,
+            ),
+          ),
+        );
+        return _buildExtraTabsContent(
+          context,
+          item,
+          sections.cast,
+          sections.related,
+          sections.similar,
+          relatedHasMore: sections.relatedHasMore,
+          similarHasMore: sections.similarHasMore,
+          controller: tabsRef.read(provider.notifier),
+        );
+      },
+    );
+  }
+
+  Widget _buildExtraTabsContent(
     BuildContext context,
     MultimediaItem item,
     AsyncValue<List<Actor>> castState,
     AsyncValue<List<MultimediaItem>> relatedState,
     AsyncValue<List<MultimediaItem>> recommendationsState, {
-    EdgeInsetsGeometry contentPadding = const EdgeInsets.symmetric(
-      horizontal: MultimediaCardLayout.handsetPortraitGridHorizontalPadding,
-    ),
+    required bool relatedHasMore,
+    required bool similarHasMore,
+    required DetailsController controller,
   }) {
     // Related wins on an identity present in both tabs. Seed the set while
     // building that tab, then deduplicate Similar against it in one pass.
-    final seen = <String>{};
-    final related = _uniqueMediaItems(
-      relatedState.asData?.value ?? item.related,
-      seen,
-    );
-    final similarState = recommendationsState.whenData(
-      (value) => _uniqueMediaItems(value, seen),
-    );
-    final relatedHasMore = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((state) => state.relatedHasMore),
-    );
-    final similarHasMore = ref.watch(
-      detailsControllerProvider(detailsControllerKey(widget.item))
-          .select((state) => state.similarHasMore),
-    );
-    final controller = ref.read(
-      detailsControllerProvider(detailsControllerKey(widget.item)).notifier,
-    );
+    final sourceRelated = relatedState.asData?.value ?? item.related;
+    var snapshot = _extraMediaSnapshot;
+    if (snapshot == null ||
+        !identical(sourceRelated, snapshot.sourceRelated) ||
+        !identical(recommendationsState, snapshot.sourceSimilar)) {
+      final seen = _ExtraMediaSeen();
+      snapshot = (
+        sourceRelated: sourceRelated,
+        sourceSimilar: recommendationsState,
+        related: _uniqueMediaItems(sourceRelated, seen),
+        similar: recommendationsState.whenData(
+          (value) => _uniqueMediaItems(value, seen),
+        ),
+      );
+      _extraMediaSnapshot = snapshot;
+    }
+    final related = snapshot.related;
+    final similarState = snapshot.similar;
     return DetailsExtraTabs(
       key: _extraTabsKey,
       similar: similarState,
@@ -1482,7 +1508,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       relatedHasMore: relatedHasMore,
       similarHasMore: similarHasMore,
       cast: castState,
-      contentPadding: contentPadding,
+      contentPadding: EdgeInsets.zero,
       onTabBecameVisible: _onExtraTabBecameVisible,
       onAnimeTap: (child) => _openExtraAnime(item, child),
       onCharacterTap: _openCharacter,
@@ -1514,13 +1540,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     MultimediaItem item,
     AsyncValue<MultimediaItem?> detailsState,
     AsyncValue<List<Episode>> episodesState,
-    AsyncValue<List<Actor>> castState,
-    AsyncValue<List<Trailer>> trailersState,
-    AsyncValue<List<MultimediaItem>> relatedState,
-    AsyncValue<List<MultimediaItem>> recommendationsState,
     bool isMovie,
     AppLocalizations l10n,
-    int selectedEpisodeCount,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = Theme.of(context).colorScheme.onSurface;
@@ -1533,17 +1554,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           : Theme.of(context).colorScheme.surfaceContainerHigh,
     );
 
-    return Scaffold(
-      // One page now, so this shows whenever episodes are selected rather
-      // than only while the episodes tab was the one on screen.
-      bottomNavigationBar: selectedEpisodeCount == 0
-          ? null
-          : _buildEpisodeSelectionBar(context, selectedEpisodeCount),
-      // The banner starts at the top edge of the window, with the back button
-      // and the two tabs floating over it. They used to sit in a bar of their
-      // own above the artwork, which cut a black strip across the top of
-      // every anime.
-      extendBodyBehindAppBar: true,
+    return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
       body: DetailsDesktopHero(
         showPoster: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
@@ -1581,16 +1592,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             // have to go looking for a second screen to start it.
             _buildDesktopEpisodesContent(context, item, episodesState),
             const SizedBox(height: 44),
-            _buildDesktopDetailsContentBelow(
-              context,
-              item,
-              detailsState,
-              castState,
-              trailersState,
-              relatedState,
-              recommendationsState,
-              l10n,
-            ),
+            _buildDesktopDetailsContentBelow(context, item, detailsState),
             const SizedBox(height: 32),
             DetailsCommentsPreview(item: item),
           ],
@@ -1648,23 +1650,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
+  List<String>? _lastGenreTags;
+  List<String> _lastGenres = const <String>[];
+  static final _genreSeparators = RegExp(r'[,،|/]');
+
   List<String> _normalizedGenres(MultimediaItem item) {
+    final tags = item.tags;
+    if (identical(tags, _lastGenreTags)) return _lastGenres;
     final seen = <String>{};
     final genres = <String>[];
 
-    for (final rawTag in item.tags ?? const <String>[]) {
-      for (final candidate in rawTag.split(RegExp(r'[,،|/]'))) {
+    for (final rawTag in tags ?? const <String>[]) {
+      for (final candidate in rawTag.split(_genreSeparators)) {
         final genre = candidate.trim();
         if (genre.isEmpty) continue;
 
         final key = genre.toLowerCase();
-        if (seen.add(key)) {
-          genres.add(genre);
-        }
+        if (seen.add(key)) genres.add(genre);
       }
     }
 
-    return genres;
+    _lastGenreTags = tags;
+    return _lastGenres = genres;
   }
 
   void _openGenreResults(
@@ -1771,11 +1778,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     BuildContext context,
     MultimediaItem item,
     AsyncValue<MultimediaItem?> detailsState,
-    AsyncValue<List<Actor>> castState,
-    AsyncValue<List<Trailer>> trailersState,
-    AsyncValue<List<MultimediaItem>> relatedState,
-    AsyncValue<List<MultimediaItem>> recommendationsState,
-    AppLocalizations l10n,
   ) {
     if (detailsState.hasError) {
       return SizedBox(
@@ -1805,14 +1807,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         AnimeInformationSection(item: item),
         DetailsAnimeNews(item: item),
         const SizedBox(height: 24),
-        _buildDetailsExtraTabs(
-          context,
-          item,
-          castState,
-          relatedState,
-          recommendationsState,
-          contentPadding: EdgeInsets.zero,
-        ),
+        _buildDetailsExtraTabs(item),
       ],
     );
   }
@@ -1863,5 +1858,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         ],
       ],
     );
+  }
+}
+
+// The common case stores provider URLs as-is, with no prefixed string for
+// every row. The rare URL-less legacy token keeps its old equality rules.
+final class _ExtraMediaSeen {
+  final _urls = <String>{};
+  Set<String>? _fallbacks;
+
+  bool add(MultimediaItem item) {
+    final url = item.url.trim();
+    if (url.isNotEmpty) return _urls.add(url);
+    final legacyKey = [
+      item.provider ?? '',
+      item.title.trim().toLowerCase(),
+      item.year?.toString() ?? '',
+      item.contentType.name,
+    ].join('|');
+    const prefix = 'url:';
+    if (legacyKey.startsWith(prefix) && legacyKey.length > prefix.length) {
+      return _urls.add(legacyKey.substring(prefix.length));
+    }
+    return (_fallbacks ??= <String>{}).add(legacyKey);
   }
 }

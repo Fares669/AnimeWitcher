@@ -1,7 +1,33 @@
+import 'dart:collection';
+
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/provider_search_filter_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+final class _ContainsCountedTags extends ListBase<String> {
+  final values = [for (var index = 0; index < 342; index++) 'tag$index'];
+  int containsCalls = 0;
+
+  @override
+  int get length => values.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only tags');
+
+  @override
+  String operator [](int index) => values[index];
+
+  @override
+  void operator []=(int index, String value) =>
+      throw UnsupportedError('read-only tags');
+
+  @override
+  bool contains(Object? element) {
+    containsCalls++;
+    return values.contains(element);
+  }
+}
 
 Future<void> openTags(
   WidgetTester tester, {
@@ -55,6 +81,90 @@ Future<void> openTags(
 }
 
 void main() {
+  testWidgets(
+    'other filter chips reuse expanded tag membership for the count',
+    (tester) async {
+      final tags = _ContainsCountedTags();
+      ProviderSearchFilters? result;
+      await openTags(
+        tester,
+        options: ProviderSearchFilterOptions(
+          tags: tags,
+          genres: const ['أكشن'],
+        ),
+        initial: const ProviderSearchFilters(tags: {'tag2', 'tag341'}),
+        onResult: (value) => result = value,
+      );
+      final more = find.byKey(const ValueKey('filter-tags-more'));
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final genre = find.byKey(const ValueKey('filterChip-أكشن')).first;
+      await tester.ensureVisible(genre);
+      tags.containsCalls = 0;
+      await tester.tap(genre);
+      await tester.pumpAndSettle();
+      debugPrint('NAV0710 expanded_tags_contains_calls=${tags.containsCalls}');
+      expect(tags.containsCalls, 0);
+      expect(find.text('تطبيق (3)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('filterApply')));
+      await tester.pumpAndSettle();
+      expect(result?.tags, {'tag2', 'tag341'});
+      expect(result?.genres, {'أكشن'});
+    },
+  );
+
+  testWidgets(
+    'expanded filter tags avoid redundant selected membership scans',
+    (tester) async {
+      final tags = _ContainsCountedTags();
+      ProviderSearchFilters? result;
+      await openTags(
+        tester,
+        options: ProviderSearchFilterOptions(tags: tags),
+        initial: const ProviderSearchFilters(tags: {'tag2', 'tag341'}),
+        onResult: (value) => result = value,
+      );
+      expect(find.byKey(const ValueKey('filterChip-tag341')), findsOneWidget);
+      expect(find.byKey(const ValueKey('filterChip-tag100')), findsNothing);
+      final more = find.byKey(const ValueKey('filter-tags-more'));
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('filterChip-tag100')), findsOneWidget);
+      final chip = find.byKey(const ValueKey('filterChip-tag0'));
+      await tester.ensureVisible(chip);
+      tags.containsCalls = 0;
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      debugPrint('NAV0686 expanded_tag_membership_scans=${tags.containsCalls}');
+      // The expanded chip list and Apply count share the same projection.
+      expect(tags.containsCalls, 0);
+      expect(find.text('تطبيق (3)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('filterApply')));
+      await tester.pumpAndSettle();
+      expect(result?.tags, {'tag0', 'tag2', 'tag341'});
+    },
+  );
+
+  testWidgets('static filter options do not rebuild after a chip frame', (
+    tester,
+  ) async {
+    await openTags(tester);
+    final apply = find.byKey(const ValueKey('filterApply'));
+    final chip = find.byKey(const ValueKey('filterChip-بطل مضاد'));
+    await tester.tap(chip);
+    await tester.pump();
+    expect(find.text('تطبيق (1)'), findsOneWidget);
+    final tappedFrame = tester.widget<FilledButton>(apply);
+    await tester.pump();
+    final rebuilt = !identical(tester.widget<FilledButton>(apply), tappedFrame);
+    // ignore: avoid_print
+    print('NAV0682 idle_apply_rebuilt=$rebuilt');
+    expect(rebuilt, isFalse);
+    expect(find.text('تطبيق (1)'), findsOneWidget);
+  });
+
   testWidgets('tags apply independently from genres and preserve sorting', (
     tester,
   ) async {
@@ -187,7 +297,10 @@ void main() {
       expect(find.byKey(const ValueKey('filterCard-version')), findsOneWidget);
 
       // Selected value stays visible while the rest stay behind "عرض الكل".
-      expect(find.byKey(const ValueKey('filterChip-Studio 19')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filterChip-Studio 19')),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('filterChip-Studio 12')), findsNothing);
       expect(find.byKey(const ValueKey('filterChip-Source 11')), findsNothing);
 
@@ -199,13 +312,19 @@ void main() {
       );
       await tester.tap(moreStudios);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('filterChip-Studio 12')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filterChip-Studio 12')),
+        findsOneWidget,
+      );
 
       final moreSources = find.byKey(const ValueKey('filter-source-more'));
       await tester.ensureVisible(moreSources);
       await tester.tap(moreSources);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('filterChip-Source 11')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filterChip-Source 11')),
+        findsOneWidget,
+      );
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('filterChip-Source 11')),

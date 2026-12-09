@@ -9,28 +9,61 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart' as media;
+
+class _ReadCountSubtitle extends SubtitleFile {
+  _ReadCountSubtitle(String url) : super(url: url, label: 'Arabic', lang: 'ar');
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
+
+class _CountedSubtitle extends SubtitleFile {
+  _CountedSubtitle(String url, String label, String? language)
+    : super(url: url, label: label, lang: language);
+
+  int urlReads = 0;
+
+  @override
+  String get url {
+    urlReads++;
+    return super.url;
+  }
+}
 
 class _Player extends Fake implements media.Player {
   final tracks = StreamController<media.Track>.broadcast(sync: true);
+  late final trackEvents = _CountedStream(tracks.stream);
   final positions = StreamController<Duration>.broadcast(sync: true);
   final selections = <media.SubtitleTrack>[];
   final audioSelections = <media.AudioTrack>[];
   final errors = StreamController<String>.broadcast(sync: true);
+  final rates = StreamController<double>.broadcast(sync: true);
+  final rateWrites = <double>[];
+  final gainWrites = <double>[];
   final opens = <String>[];
   media.PlayerState value = const media.PlayerState(
     tracks: media.Tracks(subtitle: [media.SubtitleTrack('1', 'Arabic', 'ar')]),
   );
   bool disposed = false;
+  int stateReads = 0;
   Completer<void>? pendingSelection;
 
   @override
-  media.PlayerState get state => value;
+  media.PlayerState get state {
+    stateReads++;
+    return value;
+  }
   @override
   media.PlatformPlayer? get platform => null;
   @override
   media.PlayerStream get stream =>
-      _Streams(tracks.stream, positions.stream, errors.stream);
+      _Streams(trackEvents, positions.stream, errors.stream, rates.stream);
   @override
   Future<void> open(media.Playable playable, {bool play = true}) async {
     opens.add((playable as media.Media).uri);
@@ -49,6 +82,19 @@ class _Player extends Fake implements media.Player {
     value = value.copyWith(track: value.track.copyWith(subtitle: track));
   }
 
+  @override
+  Future<void> setRate(double rate) async {
+    rateWrites.add(rate);
+    value = value.copyWith(rate: rate);
+    rates.add(rate);
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    gainWrites.add(volume);
+    value = value.copyWith(volume: volume);
+  }
+
   void confirmPlayback() {
     value = value.copyWith(position: const Duration(seconds: 1));
     positions.add(value.position);
@@ -58,11 +104,12 @@ class _Player extends Fake implements media.Player {
     await tracks.close();
     await positions.close();
     await errors.close();
+    await rates.close();
   }
 }
 
 class _Streams extends Fake implements media.PlayerStream {
-  _Streams(this.track, this.position, this.error);
+  _Streams(this.track, this.position, this.error, this.rate);
   @override
   final Stream<media.Track> track;
   @override
@@ -76,11 +123,37 @@ class _Streams extends Fake implements media.PlayerStream {
   @override
   Stream<bool> get buffering => const Stream.empty();
   @override
-  Stream<double> get rate => const Stream.empty();
+  final Stream<double> rate;
   @override
   final Stream<String> error;
   @override
   Stream<media.PlayerLog> get log => const Stream.empty();
+}
+
+class _CountedStream<T> extends Stream<T> {
+  _CountedStream(this._stream);
+
+  final Stream<T> _stream;
+  int listens = 0;
+
+  @override
+  bool get isBroadcast => _stream.isBroadcast;
+
+  @override
+  StreamSubscription<T> listen(
+    void Function(T)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    listens++;
+    return _stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
 }
 
 class _CountedAudio extends ListBase<media.AudioTrack> {
@@ -173,6 +246,211 @@ void main() {
     return player;
   }
 
+  testWidgets('device volume skips unchanged media engine unity gain', (
+    tester,
+  ) async {
+    final player = await start();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final volumeWrites = <double>[];
+    messenger.setMockMethodCallHandler(FlutterVolumeController.methodChannel, (
+      call,
+    ) async {
+      expect(call.method, 'setVolume');
+      volumeWrites.add(call.arguments['volume'] as double);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(
+      FlutterVolumeController.methodChannel,
+      null,
+    ));
+    try {
+      final positions = [for (var i = 1; i <= 20; i++) i / 20];
+      for (final position in positions) {
+        expect(await controller.setVolumeLevel(position), position);
+      }
+      expect(volumeWrites, positions);
+      debugPrint('PLAYBACK0864_GAIN_WRITES ${player.gainWrites.length}');
+      expect(player.gainWrites, isEmpty);
+      player.value = player.value.copyWith(volume: 45.0);
+      expect(await controller.setVolumeLevel(0.7), 0.7);
+      expect(player.gainWrites, [100.0]);
+      expect(player.state.volume, 100.0);
+      expect(volumeWrites.last, 0.7);
+    } finally {
+      controller.disposeController(player: player);
+    }
+  });
+
+  testWidgets('playback speed publishes each real change once', (tester) async {
+    final player = await start();
+    final published = <double>[];
+    final subscription = container.listen(
+      playerControllerProvider,
+      (_, next) => published.add(next.playbackSpeed),
+    );
+    final requests = [for (var i = 0; i < 10; i++) i.isEven ? 2.0 : 1.0];
+    for (final rate in requests) {
+      await controller.setPlaybackSpeed(rate);
+    }
+    debugPrint('PLAYBACK0836_STATE_PUBLICATIONS ${published.length}');
+    expect(player.rateWrites, requests);
+    expect(published, requests);
+
+    // Independent backend updates still reach the controller and UI.
+    player.rates.add(1.5);
+    expect(published.last, 1.5);
+    expect(container.read(playerControllerProvider).playbackSpeed, 1.5);
+    subscription.close();
+    controller.disposeController(player: player);
+    await tester.pump();
+  });
+
+
+  testWidgets('reopening a source reuses unchanged ordered subtitle inventory', (
+    tester,
+  ) async {
+    const url = 'https://video.test/original.mp4';
+    final rows = [
+      for (var i = 0; i < 24; i++)
+        _CountedSubtitle('https://caption.test/${i % 12}.vtt', 'Caption $i', i.isEven ? 'ar' : null),
+    ];
+    final player = await start(subtitles: rows);
+    final first = container.read(playerControllerProvider).externalSubtitles;
+    Future<void> reopen() async {
+      player.value = player.value.copyWith(position: Duration.zero);
+      expect(
+        await controller.switchToSource(
+          StreamResult(url: url, source: 'Selected', subtitles: rows),
+        ),
+        isTrue,
+      );
+    }
+
+    try {
+      expect(first, orderedEquals(rows.take(12)));
+      for (var i = 0; i < 8; i++) {
+        await reopen();
+        expect(container.read(playerControllerProvider).externalSubtitles, orderedEquals(rows.take(12)));
+      }
+      final reads = rows.fold(0, (total, subtitle) => total + subtitle.urlReads);
+      debugPrintSynchronously('PLAYBACK0900_SUBTITLE_URL_READS $reads');
+      final oldFirst = first.first;
+      final replaced = _CountedSubtitle('https://caption.test/0.vtt', 'Revised label', 'en');
+      rows[0] = replaced;
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles.first, same(replaced));
+      expect(first.first, same(oldFirst));
+      rows.setAll(0, rows.reversed.toList());
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles, orderedEquals(rows.take(12)));
+      final extra = _CountedSubtitle('https://caption.test/extra.srt', 'Extra', null);
+      rows.add(extra);
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles.last, same(extra));
+      rows.clear();
+      await reopen();
+      expect(container.read(playerControllerProvider).externalSubtitles, isEmpty);
+      expect(reads, 48);
+    } finally {
+      controller.disposeController(player: player);
+    }
+  });
+
+  testWidgets('repeat source switches retain the single subtitle publication', (
+    tester,
+  ) async {
+    const url = 'https://video.test/original.mp4';
+    final subtitle = SubtitleFile(
+      url: 'https://caption.test/only.vtt',
+      label: 'Arabic',
+      lang: 'ar',
+    );
+    final rows = [subtitle];
+    final player = await start(subtitles: rows);
+    Future<void> reopen(List<SubtitleFile> input) async {
+      player.value = player.value.copyWith(position: Duration.zero);
+      expect(
+        await controller.switchToSource(
+          StreamResult(url: url, source: 'Selected', subtitles: input),
+        ),
+        isTrue,
+      );
+    }
+
+    ProviderSubscription<List<SubtitleFile>>? watch;
+    try {
+      // Ordinary startup retains the same one-shot cost. Warm via the actual
+      // source switch path before counting like-for-like reopen publications.
+      expect(container.read(playerControllerProvider).externalSubtitles, [
+        subtitle,
+      ]);
+      await reopen(rows);
+      final previous = container
+          .read(playerControllerProvider)
+          .externalSubtitles;
+      final opens = player.opens.length;
+      var updates = 0;
+      watch = container.listen(
+        playerControllerProvider.select((value) => value.externalSubtitles),
+        (_, _) => updates++,
+      );
+      for (var i = 0; i < 24; i++) {
+        await reopen(i.isEven ? rows : [subtitle]);
+        expect(container.read(playerControllerProvider).externalSubtitles, [
+          subtitle,
+        ]);
+      }
+      expect(player.opens.length, opens + 24);
+      debugPrintSynchronously(
+        'PLAYBACK_RESUME04_SINGLE_SUBTITLE_PUBLICATIONS $updates',
+      );
+      const stock = bool.fromEnvironment('PLAYBACK_RESUME04_BASELINE');
+      expect(updates, stock ? 24 : 0);
+      watch.close();
+      watch = null;
+
+      // Replace the same URL with a new label/language, resize the original
+      // caller-owned list in both directions, and finally empty it.
+      final revised = SubtitleFile(
+        url: subtitle.url,
+        label: 'Revised',
+        lang: 'en',
+      );
+      rows[0] = revised;
+      await reopen(rows);
+      expect(
+        container.read(playerControllerProvider).externalSubtitles.single,
+        same(revised),
+      );
+      expect(previous.single, same(subtitle));
+      final extra = SubtitleFile(
+        url: 'https://caption.test/extra.srt',
+        label: 'Extra',
+      );
+      rows.add(extra);
+      await reopen(rows);
+      expect(container.read(playerControllerProvider).externalSubtitles, [
+        revised,
+        extra,
+      ]);
+      rows.removeLast();
+      await reopen(rows);
+      expect(container.read(playerControllerProvider).externalSubtitles, [
+        revised,
+      ]);
+      rows.clear();
+      await reopen(rows);
+      expect(
+        container.read(playerControllerProvider).externalSubtitles,
+        isEmpty,
+      );
+      expect(previous.single, same(subtitle));
+    } finally {
+      watch?.close();
+      controller.disposeController(player: player);
+    }
+  });
+
   testWidgets('audio failover keeps rendition order and source', (
     tester,
   ) async {
@@ -246,12 +524,75 @@ void main() {
     expect(reads, stock ? [8, 11, 4] : [5, 5, 4]);
   });
 
+  testWidgets('auto subtitles reuse the route track subscription', (
+    tester,
+  ) async {
+    final player = await start();
+    final initialListens = player.trackEvents.listens;
+    player.value = player.value.copyWith(position: Duration.zero);
+    final sameRoute = await controller.switchToSource(
+      const StreamResult(url: 'https://video.test/other.mp4', source: 'Mirror'),
+    );
+    expect(sameRoute, isTrue);
+    debugPrint(
+      'PLAYBACK0855_TRACK_LISTENS $initialListens/${player.trackEvents.listens}',
+    );
+    expect((initialListens, player.trackEvents.listens), (1, 1));
+    player.tracks.add(player.state.track);
+    await tester.pump();
+    expect(player.selections.map((track) => track.id), ['1']);
+    controller.disposeController(player: player);
+    expect(player.tracks.hasListener, isFalse);
+  });
+
   testWidgets('subtitle fallback still selects for the active source', (
     tester,
   ) async {
     final player = await start();
     await tester.pump(const Duration(seconds: 2));
     expect(player.selections.map((track) => track.id), ['1']);
+  });
+
+  for (final fromTrack in [false, true]) {
+    testWidgets(
+      'auto embedded subtitle uses one track snapshot from ${fromTrack ? 'track' : 'timer'}',
+      (tester) async {
+        final player = await start();
+        const first = media.SubtitleTrack('2', 'Arabic', 'ar');
+        const next = media.SubtitleTrack('3', 'English', 'en');
+        player.value = player.value.copyWith(
+          tracks: const media.Tracks(subtitle: [first, next]),
+        );
+        player.stateReads = 0;
+        if (fromTrack) {
+          player.tracks.add(player.value.track);
+          await tester.pump();
+        } else {
+          await tester.pump(const Duration(seconds: 2));
+        }
+        expect(player.selections, hasLength(1));
+        expect(player.selections.single, same(first));
+        final reads = player.stateReads;
+        debugPrint('PLAYBACK0935_EMBEDDED_SNAPSHOT track=$fromTrack reads=$reads');
+        expect(reads, const bool.fromEnvironment('AW0935_STOCK') ? 3 : 1);
+        await tester.pump(const Duration(seconds: 2));
+        expect(player.selections, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets('auto embedded subtitle keeps legacy prefixed identifiers', (
+    tester,
+  ) async {
+    final player = await start();
+    const aliased = media.SubtitleTrack('embedded:2', 'Fixture alias', 'ar');
+    const resolved = media.SubtitleTrack('2', 'Actual track', 'ar');
+    player.value = player.value.copyWith(
+      tracks: const media.Tracks(subtitle: [aliased, resolved]),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(player.selections, hasLength(1));
+    expect(player.selections.single, same(resolved));
   });
 
   testWidgets(
@@ -365,6 +706,25 @@ void main() {
 
     },
   );
+
+  testWidgets('default external subtitle uses its resolved track directly', (
+    tester,
+  ) async {
+    const url = 'https://video.test/subtitle.vtt?key=synthetic';
+    final subtitle = _ReadCountSubtitle(url);
+    final player = await start(subtitles: [subtitle]);
+    try {
+      subtitle.urlReads = 0;
+      player.tracks.add(player.state.track);
+      await tester.pump();
+      final selected = player.selections.single;
+      expect((selected.id, selected.title, selected.language), (url, 'Arabic', 'ar'));
+      debugPrint('PLAYBACK0871_SUBTITLE_URL_READS ${subtitle.urlReads}');
+      expect(subtitle.urlReads, 1);
+    } finally {
+      controller.disposeController(player: player);
+    }
+  });
 
   testWidgets('external subtitles still take precedence over embedded ones', (
     tester,

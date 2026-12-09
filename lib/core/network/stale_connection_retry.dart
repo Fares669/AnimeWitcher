@@ -28,28 +28,65 @@ bool isStaleNetworkError(DioException error) {
   }
 }
 
-/// [HttpClient] adapter that can drop its connection pool after reconnect.
+/// [HttpClient] adapter that keeps active requests alive during automatic
+/// recovery, but still supports an explicit reconnect of the whole pool.
 class ResettableIoHttpClientAdapter implements HttpClientAdapter {
-  ResettableIoHttpClientAdapter() : _inner = _createInner();
+  ResettableIoHttpClientAdapter() {
+    _inner = _createInner();
+  }
 
-  IOHttpClientAdapter _inner;
+  static const _normalIdleTimeout = Duration(seconds: 10);
+  late IOHttpClientAdapter _inner;
+  HttpClient? _client;
+  final _requestGeneration = Expando<int>();
+  int _generation = 0;
+  Future<void>? _idleSweep;
 
-  static IOHttpClientAdapter _createInner() {
+  IOHttpClientAdapter _createInner() {
     return IOHttpClientAdapter(
       createHttpClient: () {
         final client = HttpClient();
-        client.idleTimeout = const Duration(seconds: 10);
+        client.idleTimeout = _normalIdleTimeout;
         // Keep Dart range-recovery on the same 16-connection ceiling as the
         // native slow-start manager. This is a ceiling, not an eager fan-out.
         client.maxConnectionsPerHost = 16;
+        _client = client;
         return client;
       },
     );
   }
 
   void reset() {
-    _inner.close(force: true);
+    close(force: true);
     _inner = _createInner();
+  }
+
+  Future<void>? _refreshIdleAfterTransient(RequestOptions options) {
+    final pending = _idleSweep;
+    if (pending != null) return pending;
+    final failedGeneration = _requestGeneration[options];
+    if (failedGeneration != null && failedGeneration != _generation) {
+      // A late error on an in-flight request shouldn't disrupt the sockets
+      // now serving its siblings' successful retries.
+      return null;
+    }
+    final client = _client;
+    if (client == null) return null;
+
+    _generation++;
+    // The SDK re-arms existing idle sockets when idleTimeout is assigned.
+    // Let their zero-delay timers run before admitting fresh requests. The
+    // same pool and connection ceiling keep connecting and active requests
+    // untouched; no separate generation of sockets needs to be retained.
+    client.idleTimeout = Duration.zero;
+    late final Future<void> sweep;
+    sweep = Future<void>.delayed(Duration.zero, () {
+      // An explicit reset/close might have invalidated this sweep meanwhile.
+      if (!identical(_idleSweep, sweep)) return;
+      _idleSweep = null;
+      client.idleTimeout = _normalIdleTimeout;
+    });
+    return _idleSweep = sweep;
   }
 
   @override
@@ -58,11 +95,41 @@ class ResettableIoHttpClientAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) {
+    if (_idleSweep != null) {
+      return _fetchAfterSweep(options, requestStream, cancelFuture);
+    }
+    return _fetchCurrent(options, requestStream, cancelFuture);
+  }
+
+  Future<ResponseBody> _fetchAfterSweep(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    for (var sweep = _idleSweep; sweep != null; sweep = _idleSweep) {
+      await sweep;
+    }
+    final cancellation = options.cancelToken?.cancelError;
+    if (cancellation != null) throw cancellation;
+    return _fetchCurrent(options, requestStream, cancelFuture);
+  }
+
+  Future<ResponseBody> _fetchCurrent(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    _requestGeneration[options] = _generation;
     return _inner.fetch(options, requestStream, cancelFuture);
   }
 
   @override
-  void close({bool force = false}) => _inner.close(force: force);
+  void close({bool force = false}) {
+    _generation++;
+    _idleSweep = null;
+    _client = null;
+    _inner.close(force: force);
+  }
 }
 
 void resetStaleHttpClient(Dio dio) {
@@ -72,7 +139,7 @@ void resetStaleHttpClient(Dio dio) {
   }
 }
 
-/// Retries a request once after a stale-socket error, on a fresh [HttpClient].
+/// Retries a request once after releasing idle sockets from the stale pool.
 class StaleConnectionRetryInterceptor extends Interceptor {
   StaleConnectionRetryInterceptor(this._dio);
 
@@ -88,9 +155,13 @@ class StaleConnectionRetryInterceptor extends Interceptor {
       handler.next(err);
       return;
     }
-    resetStaleHttpClient(_dio);
     err.requestOptions.extra[kStaleConnectionRetriedExtra] = true;
     try {
+      final adapter = _dio.httpClientAdapter;
+      if (adapter is ResettableIoHttpClientAdapter) {
+        final sweep = adapter._refreshIdleAfterTransient(err.requestOptions);
+        if (sweep != null) await sweep;
+      }
       final response = await _dio.fetch<dynamic>(err.requestOptions);
       handler.resolve(response);
     } on DioException catch (retryError) {

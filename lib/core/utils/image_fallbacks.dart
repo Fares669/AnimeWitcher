@@ -31,6 +31,9 @@ class AppImageFallbacks {
     // Some provider documents contain serialized empty values. Treating one
     // as a URL makes image widgets enter their error placeholder instead of
     // continuing through the normal banner/poster fallback chain.
+    // Remote artwork URLs cannot be placeholders. Avoid scanning the entire
+    // path (and allocating a lowercased copy for mixed-case URLs).
+    if (trimmed.startsWith('http')) return trimmed;
     final normalized = trimmed.toLowerCase();
     if (normalized == 'null' ||
         normalized == 'undefined' ||

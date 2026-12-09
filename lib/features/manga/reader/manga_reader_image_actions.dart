@@ -29,16 +29,20 @@ class MangaReaderImageActions {
     required String mangaTitle,
     required String chapterName,
   }) async {
+    String name(String extension) => mangaReaderImageFileName(
+      mangaTitle: mangaTitle,
+      chapterName: chapterName,
+      pageIndex: page.index,
+      extension: extension,
+    );
+    final local = runtimeType == MangaReaderImageActions
+        ? await _saveLargeLocalPage(page, name, _pageSaveDirectory)
+        : null;
+    if (local != null) return local;
     final bytes = await bytesFor(page);
-    final extension = mangaReaderImageExtension(bytes);
     return saveMangaReaderPageImage(
       bytes: bytes,
-      fileName: mangaReaderImageFileName(
-        mangaTitle: mangaTitle,
-        chapterName: chapterName,
-        pageIndex: page.index,
-        extension: extension,
-      ),
+      fileName: name(mangaReaderImageExtension(bytes)),
     );
   }
 
@@ -48,6 +52,22 @@ class MangaReaderImageActions {
     required String chapterName,
     Rect? sharePositionOrigin,
   }) async {
+    if (Platform.isLinux && runtimeType == MangaReaderImageActions) {
+      final saved = await _saveLargeLocalPage(
+        page,
+        (extension) => mangaReaderImageFileName(
+          mangaTitle: mangaTitle,
+          chapterName: chapterName,
+          pageIndex: page.index,
+          extension: extension,
+        ),
+        _pageSaveDirectory,
+      );
+      if (saved != null) {
+        await Clipboard.setData(ClipboardData(text: saved.path));
+        return;
+      }
+    }
     final bytes = await bytesFor(page);
     final extension = mangaReaderImageExtension(bytes);
     await shareMangaReaderPageImage(
@@ -66,21 +86,24 @@ class MangaReaderImageActions {
     required MangaPage page,
     required String mangaTitle,
   }) async {
-    final bytes = await bytesFor(page);
-    final extension = mangaReaderImageExtension(bytes);
-    final root = await getApplicationDocumentsDirectory();
-    final directory = Directory(
-      p.join(root.path, 'MangaCovers'),
+    String name(String extension) => mangaReaderImageFileName(
+      mangaTitle: mangaTitle,
+      chapterName: 'cover',
+      pageIndex: 0,
+      extension: extension,
     );
+    Future<Directory> covers() async => Directory(
+      p.join((await getApplicationDocumentsDirectory()).path, 'MangaCovers'),
+    );
+    final local = runtimeType == MangaReaderImageActions
+        ? await _saveLargeLocalPage(page, name, covers)
+        : null;
+    if (local != null) return local;
+    final bytes = await bytesFor(page);
     return saveMangaReaderPageImage(
       bytes: bytes,
-      fileName: mangaReaderImageFileName(
-        mangaTitle: mangaTitle,
-        chapterName: 'cover',
-        pageIndex: 0,
-        extension: extension,
-      ),
-      directory: directory,
+      fileName: name(mangaReaderImageExtension(bytes)),
+      directory: await covers(),
     );
   }
 }
@@ -93,10 +116,7 @@ Future<Uint8List> loadMangaReaderPageBytes(MangaPage page, Dio dio) async {
 
   final response = await dio.get<List<int>>(
     page.imageUrl,
-    options: Options(
-      responseType: ResponseType.bytes,
-      headers: page.headers,
-    ),
+    options: Options(responseType: ResponseType.bytes, headers: page.headers),
   );
   final data = response.data;
   if (data == null || data.isEmpty) {
@@ -139,19 +159,143 @@ String mangaReaderImageFileName({
   return '$stem$extension';
 }
 
+const _largeOfflineExport = 256 * 1024;
+const _offlineExportChunk = 64 * 1024;
+
+Future<Directory> _pageSaveDirectory() async => Directory(
+  p.join(
+    (await getApplicationDocumentsDirectory()).path,
+    'Pictures',
+    'AnimeWitcher',
+  ),
+);
+
+Future<File?> _saveLargeLocalPage(
+  MangaPage page,
+  String Function(String extension) fileName,
+  Future<Directory> Function() getDirectory,
+) async {
+  Directory? pending;
+  try {
+    final staged = await _withLargeLocalImage(page, (
+      input,
+      signature,
+      extension,
+    ) async {
+      final directory = await getDirectory();
+      await directory.create(recursive: true);
+      final target = File(
+        p.join(directory.path, p.basename(fileName(extension))),
+      );
+      // Snapshot the single opened source before touching the destination.
+      // In particular, re-saving the same path or an alias must not truncate
+      // the file before it has been copied.
+      final scratch = pending = await directory.createTemp('.reader-image-');
+      final snapshot = File(p.join(scratch.path, 'image.partial'));
+      await _writeReaderImageSnapshot(
+        input,
+        signature,
+        snapshot,
+        Uint8List(_offlineExportChunk),
+      );
+      return (snapshot: snapshot, target: target);
+    });
+    if (staged == null) return null;
+    // The source is closed before opening the destination. The two paths
+    // can alias the same file, and Windows may enforce sharing restrictions.
+    final (snapshot: snapshot, target: target) = staged;
+    if (await FileSystemEntity.type(target.path, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      return await snapshot.rename(target.path);
+    }
+    // Preserve File.writeAsBytes behavior for an existing file or link:
+    // write through it rather than replacing its inode/link.
+    final saved = await snapshot.open();
+    try {
+      final destination = await target.open(mode: FileMode.write);
+      try {
+        await _copyReaderImage(
+          saved,
+          destination,
+          Uint8List(_offlineExportChunk),
+        );
+        await destination.flush();
+      } finally {
+        await destination.close();
+      }
+    } finally {
+      await saved.close();
+    }
+    return target;
+  } finally {
+    await _discardReaderImageStaging(pending);
+  }
+}
+
+Future<T?> _withLargeLocalImage<T>(
+  MangaPage page,
+  Future<T> Function(
+    RandomAccessFile input,
+    Uint8List signature,
+    String extension,
+  )
+  action,
+) async {
+  final uri = Uri.tryParse(page.imageUrl);
+  if (uri == null || uri.scheme != 'file') return null;
+  final input = await File.fromUri(uri).open();
+  try {
+    if (await input.length() < _largeOfflineExport) return null;
+    final signature = await input.read(12);
+    return await action(input, signature, mangaReaderImageExtension(signature));
+  } finally {
+    await input.close();
+  }
+}
+
+Future<void> _writeReaderImageSnapshot(
+  RandomAccessFile input,
+  Uint8List signature,
+  File snapshot,
+  Uint8List buffer,
+) async {
+  final output = await snapshot.open(mode: FileMode.write);
+  try {
+    await output.writeFrom(signature);
+    await _copyReaderImage(input, output, buffer);
+    await output.flush();
+  } finally {
+    await output.close();
+  }
+}
+
+Future<void> _discardReaderImageStaging(Directory? pending) async {
+  if (pending == null) return;
+  try {
+    await pending.delete(recursive: true);
+  } catch (_) {
+    // A best-effort staging cleanup cannot invalidate a completed export.
+  }
+}
+
+Future<void> _copyReaderImage(
+  RandomAccessFile source,
+  RandomAccessFile destination,
+  Uint8List buffer,
+) async {
+  while (true) {
+    final size = await source.readInto(buffer);
+    if (size == 0) return;
+    await destination.writeFrom(buffer, 0, size);
+  }
+}
+
 Future<File> saveMangaReaderPageImage({
   required Uint8List bytes,
   required String fileName,
   Directory? directory,
 }) async {
-  final targetDirectory = directory ??
-      Directory(
-        p.join(
-          (await getApplicationDocumentsDirectory()).path,
-          'Pictures',
-          'AnimeWitcher',
-        ),
-      );
+  final targetDirectory = directory ?? await _pageSaveDirectory();
   if (!await targetDirectory.exists()) {
     await targetDirectory.create(recursive: true);
   }

@@ -5,6 +5,7 @@ import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/network/poster_decode_queue.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file/memory.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ class _Cache extends BaseCacheManager {
   String? requestedUrl;
   String? requestedKey;
   Map<String, String>? requestedHeaders;
+  bool? requestedProgress;
   @override
   Stream<FileResponse> getFileStream(
     String url, {
@@ -24,6 +26,7 @@ class _Cache extends BaseCacheManager {
     requestedUrl = url;
     requestedKey = key;
     requestedHeaders = headers;
+    requestedProgress = withProgress;
     return events.stream;
   }
 
@@ -219,6 +222,119 @@ void main() {
     );
   }
 
+  for (final reportProgress in [true, false]) {
+    test(
+      'static queued poster chunk demand (progress: $reportProgress)',
+      () async {
+        final cache = _Cache();
+        final file = MemoryFileSystem().file('/poster')
+          ..writeAsBytesSync([11, 12, 13]);
+        final native = _Codec();
+        final provider = QueuedPosterImageProvider.withCache(
+          'https://fixture.invalid/progress',
+          cacheManager: cache,
+          reportProgress: reportProgress,
+        );
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        var decodes = 0;
+        final completer = provider.loadImage(key, (
+          buffer, {
+          getTargetSize,
+        }) async {
+          expect(buffer.length, 3);
+          buffer.dispose();
+          decodes++;
+          return native;
+        });
+        final receivedBytes = <int>[];
+        final widths = <int>[];
+        final listener = ImageStreamListener((info, _) {
+          widths.add(info.image.width);
+          info.dispose();
+        }, onChunk: (event) => receivedBytes.add(event.cumulativeBytesLoaded));
+        completer.addListener(listener);
+        await _flush();
+        expect(cache.requestedProgress, reportProgress);
+        for (var i = 1; i <= 48; i++) {
+          if (cache.requestedProgress == true) {
+            cache.events.add(DownloadProgress(provider.url, 100000, 1024 * i));
+          }
+        }
+        cache.events.add(
+          FileInfo(
+            file,
+            FileSource.Online,
+            DateTime.now().add(const Duration(days: 1)),
+            provider.url,
+          ),
+        );
+        await _flush();
+        expect(
+          receivedBytes,
+          reportProgress ? List.generate(48, (i) => 1024 * (i + 1)) : isEmpty,
+        );
+        expect(decodes, 1);
+        expect(native.requests, hasLength(1));
+        final source = _image(3);
+        native.finish(source);
+        await _flush();
+        expect(widths, [3]);
+        completer.removeListener(listener);
+        await cache.events.close();
+        source.dispose();
+      },
+    );
+  }
+
+  test('static poster rows share no progress channels or listeners', () async {
+    debugPrint('ARTWORK_0061_STATIC_BEGIN');
+    for (var index = 0; index < 12; index++) {
+      final cache = _Cache();
+      final file = MemoryFileSystem().file('/poster')
+        ..writeAsBytesSync([11, 12, 13]);
+      final native = _Codec();
+      final provider = QueuedPosterImageProvider.withCache(
+        'https://fixture.invalid/static-$index',
+        cacheManager: cache,
+        reportProgress: false,
+      );
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final completer = provider.loadImage(key, (
+        buffer, {
+        getTargetSize,
+      }) async {
+        expect(buffer.length, 3);
+        buffer.dispose();
+        return native;
+      });
+      var chunks = 0;
+      final visible = Completer<int>();
+      final listener = ImageStreamListener((info, _) {
+        visible.complete(info.image.width);
+        info.dispose();
+      }, onChunk: (_) => chunks++);
+      completer.addListener(listener);
+      cache.events.add(
+        FileInfo(
+          file,
+          FileSource.Cache,
+          DateTime.now().add(const Duration(days: 1)),
+          provider.url,
+        ),
+      );
+      await _flush();
+      expect(cache.requestedProgress, isFalse);
+      final image = _image(3);
+      native.finish(image);
+      expect(await visible.future.timeout(const Duration(seconds: 5)), 3);
+      expect(chunks, 0);
+      completer.removeListener(listener);
+      await cache.events.close();
+      image.dispose();
+    }
+    debugPrint('ARTWORK_0061_STATIC_END');
+  });
+
   for (final (source, fresh, eligible) in <(FileSource, bool, bool)>[
     (FileSource.Cache, true, true),
     (FileSource.Online, true, true),
@@ -389,6 +505,55 @@ void main() {
     },
   );
 
+  for (final legacy in [false, true]) {
+    test(
+      'a direct stale decoder error reaches the listener (legacy: $legacy)',
+      () async {
+        final cache = _Cache();
+        final file = MemoryFileSystem().file('/stale-error')
+          ..writeAsBytesSync([5]);
+        final provider = QueuedPosterImageProvider.withCache(
+          'https://fixture.invalid/stale-error-$legacy',
+          cacheManager: cache,
+        );
+        final error = StateError('decode failed synchronously');
+        final completer = legacy
+            ? provider.loadBuffer(provider, (
+                buffer, {
+                cacheWidth,
+                cacheHeight,
+                bool? allowUpscaling,
+              }) {
+                buffer.dispose();
+                throw error;
+              })
+            : provider.loadImage(provider, (buffer, {getTargetSize}) {
+                buffer.dispose();
+                throw error;
+              });
+        final received = <Object>[];
+        final listener = ImageStreamListener((info, _) {
+          info.dispose();
+          fail('An invalid stale image cannot produce a frame.');
+        }, onError: (Object failure, StackTrace? _) => received.add(failure));
+        completer.addListener(listener);
+        cache.events.add(
+          FileInfo(
+            file,
+            FileSource.Cache,
+            DateTime.now().subtract(const Duration(days: 1)),
+            provider.url,
+          ),
+        );
+        await _flush();
+        expect(received.single, same(error));
+        expect(PosterDecodeQueue.shared.queuedCount, 0);
+        completer.removeListener(listener);
+        await cache.events.close();
+      },
+    );
+  }
+
   for (final queued in <bool>[false, true]) {
     for (final reattach in <bool>[false, true]) {
       test(
@@ -417,6 +582,7 @@ void main() {
                   'https://fixture.invalid/refresh',
                   cacheManager: cache,
                 );
+          if (queued) debugPrint('ARTWORK_0044_STALE_BEGIN');
           final completer = provider.loadImage(provider, (
             buffer, {
             getTargetSize,
@@ -486,6 +652,7 @@ void main() {
           await cache.events.close();
           oldImage.dispose();
           freshImage.dispose();
+          if (queued) debugPrint('ARTWORK_0044_STALE_END');
         },
       );
     }

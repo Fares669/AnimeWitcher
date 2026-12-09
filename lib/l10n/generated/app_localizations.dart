@@ -2457,6 +2457,84 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'{count, plural, =1{فصل} =2{فصلان} other{{count} فصول}}'**
   String mangaChapterCount(int count);
+
+  /// No description provided for @upscalingTitle.
+  ///
+  /// In ar, this message translates to:
+  /// **'تحسين الفيديو'**
+  String get upscalingTitle;
+
+  /// No description provided for @upscalingEnable.
+  ///
+  /// In ar, this message translates to:
+  /// **'تفعيل تحسين الفيديو'**
+  String get upscalingEnable;
+
+  /// No description provided for @upscalingChooseEngine.
+  ///
+  /// In ar, this message translates to:
+  /// **'المحرّك'**
+  String get upscalingChooseEngine;
+
+  /// No description provided for @upscalingOffHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'يُعرض الفيديو دون تحسين. اختر محرّكًا لتفعيله.'**
+  String get upscalingOffHint;
+
+  /// No description provided for @upscalingShaderPreview.
+  ///
+  /// In ar, this message translates to:
+  /// **'معاينة الشيدرات'**
+  String get upscalingShaderPreview;
+
+  /// No description provided for @upscalingShaderPreviewHint.
+  ///
+  /// In ar, this message translates to:
+  /// **'جرّب الإعداد الحالي على لقطة أنمي.'**
+  String get upscalingShaderPreviewHint;
+
+  /// No description provided for @videoUpscaling.
+  ///
+  /// In ar, this message translates to:
+  /// **'تكبير الفيديو'**
+  String get videoUpscaling;
+
+  /// No description provided for @previewMissingAnime4k.
+  ///
+  /// In ar, this message translates to:
+  /// **'لم تختر مجلدًا للشيدرات؛ تعرض هذه المعاينة الصورة الأصلية.'**
+  String get previewMissingAnime4k;
+
+  /// No description provided for @upscalingOriginal.
+  ///
+  /// In ar, this message translates to:
+  /// **'بدون تحسين'**
+  String get upscalingOriginal;
+
+  /// No description provided for @upscalingSaveFailed.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر حفظ الإعداد. حاول مرة أخرى.'**
+  String get upscalingSaveFailed;
+
+  /// No description provided for @upscalingPreviewUnavailable.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر تحميل صورة المقارنة.'**
+  String get upscalingPreviewUnavailable;
+
+  /// No description provided for @componentLicenses.
+  ///
+  /// In ar, this message translates to:
+  /// **'تراخيص المكوّنات'**
+  String get componentLicenses;
+
+  /// No description provided for @componentLicenseUnavailable.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر فتح نص الترخيص.'**
+  String get componentLicenseUnavailable;
 }
 
 class _AppLocalizationsDelegate

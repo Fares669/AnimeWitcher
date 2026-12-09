@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/extensions/extension_manager.dart';
+import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/extensions/providers/witanime_provider.dart';
 import '../../../../core/storage/library_category.dart';
 import '../../../../core/storage/storage_service.dart';
@@ -39,11 +40,20 @@ LibraryMediaKind? _sectionKind(LibraryPhoneSection section) =>
       LibraryPhoneSection.characters => null,
     };
 
+final _animeHistoryCount = watchHistoryProvider.select(animeLibraryRecentCount);
+
 typedef _LibraryListTab = ({
   String key,
   String label,
   int? count,
   LibraryCategory? category,
+});
+
+typedef _NativeNameSortSource = ({
+  List<MultimediaItem> items,
+  Object shelf,
+  Object? provider,
+  int accountRevision,
 });
 
 typedef _LibrarySearchResults = ({
@@ -71,6 +81,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final TextEditingController _search = TextEditingController();
   String _selectedListKey = LibraryCategory.watching.storageKey;
   String _query = '';
+  bool _startedHistorySync = false;
 
   Timer? _typing;
   static const Duration _typingPause = Duration(milliseconds: 500);
@@ -80,13 +91,15 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final Map<(LibraryMediaKind, LibraryCategory), int?> _tabCounts = {};
   final PageStorageBucket _scrollBucket = PageStorageBucket();
   Object? _listsFor;
+  LibrarySort? _listsSort;
+  _NativeNameSortSource? _nativeNameSortSource;
   _LibrarySearchResults? _searchResults;
 
   @override
   void initState() {
     super.initState();
     _prefs = LibraryShelfPrefs(ref.read(storageServiceProvider))
-      ..addListener(_forgetSearchResults);
+      ..addListener(_onShelfPrefsChanged);
     final library = ref.read(libraryProvider);
     _section = library.mediaKind == LibraryMediaKind.manga
         ? LibraryPhoneSection.manga
@@ -94,7 +107,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     _selectedListKey = library.category.storageKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
-      unawaited(_syncHistory());
+      _syncHistoryIfNeeded();
       final state = ref.read(libraryProvider);
       unawaited(
         ref
@@ -105,6 +118,12 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             ),
       );
     });
+  }
+
+  void _syncHistoryIfNeeded() {
+    if (_startedHistorySync || _section != LibraryPhoneSection.anime) return;
+    _startedHistorySync = true;
+    unawaited(_syncHistory());
   }
 
   Future<void> _syncHistory() async {
@@ -123,14 +142,63 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     super.dispose();
   }
 
-  List<MultimediaItem> _list(LibraryMediaKind kind, LibraryCategory category) =>
-      _lists.putIfAbsent(
-        (kind, category),
-        () => sortLibraryItems(
-          ref.read(libraryProvider.notifier).itemsForCategory(kind, category),
-          _prefs.sort,
-        ),
-      );
+  List<MultimediaItem> _list(
+    LibraryMediaKind kind,
+    LibraryCategory category, {
+    LibraryState? published,
+    bool active = false,
+  }) => _lists.putIfAbsent((kind, category), () {
+    final library = ref.read(libraryProvider.notifier);
+    // The stock notifier hydrates its selected shelf for this revision.
+    // Leave custom shelf implementations and stale/lazy tab builders on the
+    // normal accessor, since their source may differ from the captured state.
+    final selected =
+        library.runtimeType == Library &&
+            published?.mediaKind == kind &&
+            published?.category == category &&
+            identical(published, ref.read(libraryProvider))
+        ? switch (published) {
+            LibrarySuccess(:final items) => items,
+            LibraryEmpty() => const <MultimediaItem>[],
+            _ => null,
+          }
+        : null;
+    final sorted = sortLibraryItems(
+      selected ?? library.itemsForCategory(kind, category),
+      _prefs.sort,
+    );
+    if (active && selected != null && published is LibrarySuccess) {
+      _nativeNameSortSource = _nativeSortSource(library, published);
+    }
+    return sorted;
+  });
+
+  _NativeNameSortSource? _nativeSortSource(
+    Library library,
+    LibrarySuccess view,
+  ) {
+    if (library.runtimeType != Library ||
+        _prefs.sort != LibrarySort.name ||
+        _query.trim().isNotEmpty ||
+        view.mediaKind != _sectionKind(_section) ||
+        view.category.storageKey != _selectedListKey ||
+        !_prefs.shows(view.category)) {
+      return null;
+    }
+    final provider = ref.read(activeProviderProvider);
+    if (provider != null &&
+        provider.runtimeType != AnimeWitcherNativeProvider) {
+      return null;
+    }
+    final shelf = library.currentNativeSnapshotIdentity(view);
+    if (shelf == null) return null;
+    return (
+      items: view.items,
+      shelf: shelf,
+      provider: provider,
+      accountRevision: ref.read(accountDataRevisionProvider),
+    );
+  }
 
   Iterable<MultimediaItem> _entries(
     LibraryMediaKind kind,
@@ -158,9 +226,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       }
     }
     if (libraryKindHasRecent(kind) && _prefs.showsRecent()) {
-      for (final entry in sortLibraryHistory(
-        libraryRecentEntries(history, kind).toList()
-          ..sort((a, b) => b.timestamp.compareTo(a.timestamp)),
+      for (final entry in sortLibrarySearchHistory(
+        libraryRecentEntries(history, kind),
         _prefs.sort,
       )) {
         if (seen.add(entry.item.url)) yield entry.item;
@@ -169,6 +236,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   void _forgetSearchResults() => _searchResults = null;
+
+  void _onShelfPrefsChanged() => setState(() {
+    _nativeNameSortSource = null;
+    _forgetSearchResults();
+  });
 
   List<MultimediaItem> _searchItems(
     LibraryMediaKind kind,
@@ -211,18 +283,17 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   List<_LibraryListTab> _listTabs(
-    LibraryMediaKind kind,
-    List<HistoryItem> history, {
+    LibraryMediaKind kind, {
     required bool witanimeAnime,
+    required int recentCount,
   }) {
     final tabs = <_LibraryListTab>[];
     if (libraryKindHasRecent(kind) && _prefs.showsRecent()) {
-      final count = libraryRecentEntries(history, kind).length;
-      if (!_prefs.hideEmpty || count > 0) {
+      if (!_prefs.hideEmpty || recentCount > 0) {
         tabs.add((
           key: LibraryShelfPrefs.recentKey,
           label: libraryRecentLabel(context),
-          count: count,
+          count: recentCount,
           category: null,
         ));
       }
@@ -276,6 +347,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     LibraryMediaKind kind,
     _LibraryListTab tab, {
     required bool isActive,
+    required LibraryState published,
   }) {
     if (tab.key == LibraryShelfPrefs.recentKey) {
       return RecentWatchedBody(
@@ -285,7 +357,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       );
     }
     final category = tab.category!;
-    final items = _list(kind, category);
+    final items = _list(kind, category, published: published, active: isActive);
     final page = ref
         .read(libraryProvider.notifier)
         .pageInfo(kind, category, loadedLocalCount: items.length);
@@ -323,6 +395,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
           ? 'characters'
           : ref.read(libraryProvider).category.storageKey;
     });
+    _syncHistoryIfNeeded();
     if (kind != null) {
       unawaited(ref.read(libraryProvider.notifier).selectMediaKind(kind));
     }
@@ -334,202 +407,222 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     final witanimeActive =
         ref.watch(activeProviderProvider) is WitanimeProvider;
     final dataRevision = ref.watch(accountDataRevisionProvider);
-    final history = ref.watch(watchHistoryProvider);
+    final searching = _query.trim().isNotEmpty;
+    final showsRecent =
+        _section == LibraryPhoneSection.anime && _prefs.showsRecent();
+    // A hidden Recent tab contributes neither a badge nor searchable rows.
+    // Drop both history subscriptions until the user enables it again.
+    final recentCount = showsRecent ? ref.watch(_animeHistoryCount) : 0;
+    final history = showsRecent && searching
+        ? ref.watch(watchHistoryProvider)
+        : const <HistoryItem>[];
     final colors = Theme.of(context).colorScheme;
 
-    return ListenableBuilder(
-      listenable: _prefs,
-      builder: (context, _) {
-        // A search query changes only the view, not the underlying library.
-        // Invalidate local shelf caches on actual data/account/page changes,
-        // not on harmless loading-state rebuilds.
-        final listsFor = (
-          library.category,
-          library.mediaKind,
-          witanimeActive,
-          _prefs.sort,
-          dataRevision,
-          ref.read(libraryProvider.notifier).countRevision,
-          ref.read(libraryProvider.notifier).pageRevision,
-          library is LibrarySuccess
-              ? Object.hashAll(library.items.map((item) => item.url))
-              : 0,
-        );
-        if (listsFor != _listsFor) {
-          _lists.clear();
-          _tabCounts.clear();
-          _forgetSearchResults();
-          _listsFor = listsFor;
-        }
+    // Each published Library state has its own identity. Reuse it as
+    // the shelf token instead of rescanning every URL on a local rebuild.
+    final notifier = ref.read(libraryProvider.notifier);
+    final listsFor = (
+      library,
+      witanimeActive,
+      dataRevision,
+      notifier.countRevision,
+      notifier.pageRevision,
+    );
+    final dataChanged = listsFor != _listsFor;
+    if (dataChanged) _tabCounts.clear();
+    // Sort affects row order, not membership or the stored badge counts.
+    if (dataChanged || _prefs.sort != _listsSort) {
+      final previous = _nativeNameSortSource;
+      // Preserve only the existing current name sort of the same immutable
+      // native rows. Counts, spinner/error, image widgets and all other
+      // shelf/search projections still follow their original rebuild path.
+      if (previous != null &&
+          library is LibrarySuccess &&
+          identical(previous.items, library.items) &&
+          previous == _nativeSortSource(notifier, library)) {
+        final key = (library.mediaKind, library.category);
+        final ordered = _lists[key];
+        _lists.clear();
+        if (ordered != null) _lists[key] = ordered;
+      } else {
+        _lists.clear();
+        _nativeNameSortSource = null;
+      }
+      _forgetSearchResults();
+      _listsFor = listsFor;
+      _listsSort = _prefs.sort;
+    }
 
-        final searching = _query.trim().isNotEmpty;
-        final kind = _sectionKind(_section);
-        if (!searching || kind == null) _forgetSearchResults();
-        final witanimeAnime = witanimeActive && kind == LibraryMediaKind.anime;
-        final tabs = _section == LibraryPhoneSection.characters
-            ? <_LibraryListTab>[
-                (
-                  key: 'characters',
-                  label: libraryCharactersLabel(context),
-                  count: null,
-                  category: null,
-                ),
-              ]
-            : _listTabs(kind!, history, witanimeAnime: witanimeAnime);
-        final selected = _effectiveTab(tabs);
-        final selectedIndex = selected == null
-            ? 0
-            : tabs.indexWhere((tab) => tab.key == selected.key);
-        final controllerKey = ValueKey<String>(
-          'library-tabs-${_section.name}-'
-          '${tabs.map((tab) => tab.key).join('-')}',
-        );
-
-        return PageStorage(
-          bucket: _scrollBucket,
-          child: DefaultTabController(
-            key: controllerKey,
-            length: tabs.isEmpty ? 1 : tabs.length,
-            initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
-            child: Builder(
-              builder: (tabContext) {
-                final controller = DefaultTabController.of(tabContext);
-
-                Widget body;
-                if (_section == LibraryPhoneSection.characters) {
-                  body = const CharactersScreen(
-                    key: ValueKey<String>('library-characters'),
-                    favoritesOnly: true,
-                    embedded: true,
-                  );
-                } else if (searching) {
-                  final shown = _searchItems(
-                    kind!,
-                    history,
-                    witanimeAnime: witanimeAnime,
-                  );
-                  body = shown.isEmpty
-                      ? Center(
-                          child: Text(
-                            _t(context, 'Nothing matches', 'لا توجد نتائج'),
-                            key: const ValueKey<String>('library-search-empty'),
-                          ),
-                        )
-                      : LibraryItemsGrid(
-                          key: ValueKey<String>(
-                            'library-grid-${kind.storageKey}-search',
-                          ),
-                          items: shown,
-                          heroPrefix: 'lib_search_${kind.storageKey}',
-                        );
-                } else if (tabs.isEmpty) {
-                  body = LibraryEmptyState(mediaKind: kind!);
-                } else {
-                  body = NotificationListener<ScrollEndNotification>(
-                    onNotification: (notification) {
-                      if (notification.metrics.axis != Axis.horizontal) {
-                        return false;
-                      }
-                      final index = controller.index;
-                      if (index >= 0 && index < tabs.length) {
-                        _selectList(kind!, tabs[index]);
-                      }
-                      return false;
-                    },
-                    child: TabBarView(
-                      key: const ValueKey<String>('library-list-pager'),
-                      controller: controller,
-                      // TabBarView builds adjacent pages lazily. Do not decode
-                      // and sort every stored shelf on each swipe/scroll frame.
-                      children: [
-                        for (final tab in tabs)
-                          Builder(
-                            builder: (_) => _listBody(
-                              kind!,
-                              tab,
-                              isActive: tab.key == selected?.key,
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                }
-
-                return Scaffold(
-                  appBar: AppBar(
-                    titleSpacing: 12,
-                    title: AppSearchField(
-                      fieldKey: const ValueKey<String>('library-search'),
-                      controller: _search,
-                      hintText: _t(
-                        context,
-                        'Search your library',
-                        'ابحث في مكتبتك',
-                      ),
-                      onChanged: (value) {
-                        _typing?.cancel();
-                        _typing = Timer(_typingPause, () {
-                          if (mounted) setState(() => _query = value);
-                        });
-                      },
-                      onSubmitted: (value) {
-                        _typing?.cancel();
-                        setState(() => _query = value);
-                      },
-                      suffixIcon: searching
-                          ? IconButton(
-                              tooltip: _t(context, 'Clear', 'مسح'),
-                              icon: const Icon(Icons.close_rounded, size: 18),
-                              onPressed: () {
-                                _search.clear();
-                                _typing?.cancel();
-                                setState(() => _query = '');
-                              },
-                            )
-                          : null,
-                    ),
-                    leading: IconButton(
-                      key: const ValueKey<String>('library-filter'),
-                      tooltip: _t(context, 'Filter', 'تصفية'),
-                      icon: Icon(Icons.tune_rounded, color: colors.primary),
-                      onPressed: () => _openFilterSheet(context),
-                    ),
-                    actions: const [
-                      AppSideMenuButton(
-                        padding: EdgeInsetsDirectional.only(start: 2, end: 4),
-                      ),
-                      SizedBox(width: 4),
-                    ],
-                    bottom: tabs.isEmpty
-                        ? const PreferredSize(
-                            preferredSize: Size.fromHeight(46),
-                            child: SizedBox(height: 46),
-                          )
-                        : FilterStyleTabBar(
-                            controller: controller,
-                            tabs: [
-                              for (final tab in tabs)
-                                FilterStyleTab(
-                                  key: ValueKey<String>(
-                                    'library-list-tab-${tab.key}',
-                                  ),
-                                  label: tab.count == null
-                                      ? tab.label
-                                      : '${tab.label} ${tab.count}',
-                                ),
-                            ],
-                            onTap: kind == null
-                                ? null
-                                : (index) => _selectList(kind, tabs[index]),
-                          ),
-                  ),
-                  body: body,
-                );
-              },
+    final kind = _sectionKind(_section);
+    if (!searching || kind == null) _forgetSearchResults();
+    final witanimeAnime = witanimeActive && kind == LibraryMediaKind.anime;
+    final tabs = _section == LibraryPhoneSection.characters
+        ? <_LibraryListTab>[
+            (
+              key: 'characters',
+              label: libraryCharactersLabel(context),
+              count: null,
+              category: null,
             ),
-          ),
-        );
-      },
+          ]
+        : _listTabs(
+            kind!,
+            witanimeAnime: witanimeAnime,
+            recentCount: recentCount,
+          );
+    final selected = _effectiveTab(tabs);
+    final selectedIndex = selected == null
+        ? 0
+        : tabs.indexWhere((tab) => tab.key == selected.key);
+    final controllerKey = ValueKey<String>(
+      'library-tabs-${_section.name}-'
+      '${tabs.map((tab) => tab.key).join('-')}',
+    );
+
+    return PageStorage(
+      bucket: _scrollBucket,
+      child: DefaultTabController(
+        key: controllerKey,
+        length: tabs.isEmpty ? 1 : tabs.length,
+        initialIndex: selectedIndex < 0 ? 0 : selectedIndex,
+        child: Builder(
+          builder: (tabContext) {
+            final controller = DefaultTabController.of(tabContext);
+
+            Widget body;
+            if (_section == LibraryPhoneSection.characters) {
+              body = const CharactersScreen(
+                key: ValueKey<String>('library-characters'),
+                favoritesOnly: true,
+                embedded: true,
+              );
+            } else if (searching) {
+              final shown = _searchItems(
+                kind!,
+                history,
+                witanimeAnime: witanimeAnime,
+              );
+              body = shown.isEmpty
+                  ? Center(
+                      child: Text(
+                        _t(context, 'Nothing matches', 'لا توجد نتائج'),
+                        key: const ValueKey<String>('library-search-empty'),
+                      ),
+                    )
+                  : LibraryItemsGrid(
+                      key: ValueKey<String>(
+                        'library-grid-${kind.storageKey}-search',
+                      ),
+                      items: shown,
+                      heroPrefix: 'lib_search_${kind.storageKey}',
+                    );
+            } else if (tabs.isEmpty) {
+              body = LibraryEmptyState(mediaKind: kind!);
+            } else {
+              body = NotificationListener<ScrollEndNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.axis != Axis.horizontal) {
+                    return false;
+                  }
+                  final index = controller.index;
+                  if (index >= 0 && index < tabs.length) {
+                    _selectList(kind!, tabs[index]);
+                  }
+                  return false;
+                },
+                child: TabBarView(
+                  key: const ValueKey<String>('library-list-pager'),
+                  controller: controller,
+                  // TabBarView builds adjacent pages lazily. Do not decode
+                  // and sort every stored shelf on each swipe/scroll frame.
+                  children: [
+                    for (final tab in tabs)
+                      Builder(
+                        builder: (_) => _listBody(
+                          kind!,
+                          tab,
+                          isActive: tab.key == selected?.key,
+                          published: library,
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }
+
+            return Scaffold(
+              appBar: AppBar(
+                titleSpacing: 12,
+                title: AppSearchField(
+                  fieldKey: const ValueKey<String>('library-search'),
+                  controller: _search,
+                  hintText: _t(
+                    context,
+                    'Search your library',
+                    'ابحث في مكتبتك',
+                  ),
+                  onChanged: (value) {
+                    _typing?.cancel();
+                    _typing = Timer(_typingPause, () {
+                      if (mounted) setState(() => _query = value);
+                    });
+                  },
+                  onSubmitted: (value) {
+                    _typing?.cancel();
+                    setState(() => _query = value);
+                  },
+                  suffixIcon: searching
+                      ? IconButton(
+                          tooltip: _t(context, 'Clear', 'مسح'),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _search.clear();
+                            _typing?.cancel();
+                            setState(() => _query = '');
+                          },
+                        )
+                      : null,
+                ),
+                leading: IconButton(
+                  key: const ValueKey<String>('library-filter'),
+                  tooltip: _t(context, 'Filter', 'تصفية'),
+                  icon: Icon(Icons.tune_rounded, color: colors.primary),
+                  onPressed: () => _openFilterSheet(context),
+                ),
+                actions: const [
+                  AppSideMenuButton(
+                    padding: EdgeInsetsDirectional.only(start: 2, end: 4),
+                  ),
+                  SizedBox(width: 4),
+                ],
+                bottom: tabs.isEmpty
+                    ? const PreferredSize(
+                        preferredSize: Size.fromHeight(46),
+                        child: SizedBox(height: 46),
+                      )
+                    : FilterStyleTabBar(
+                        controller: controller,
+                        tabs: [
+                          for (final tab in tabs)
+                            FilterStyleTab(
+                              key: ValueKey<String>(
+                                'library-list-tab-${tab.key}',
+                              ),
+                              label: tab.count == null
+                                  ? tab.label
+                                  : '${tab.label} ${tab.count}',
+                            ),
+                        ],
+                        onTap: kind == null
+                            ? null
+                            : (index) => _selectList(kind, tabs[index]),
+                      ),
+              ),
+              body: body,
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -612,7 +705,9 @@ class LibraryFilterPanel extends ConsumerWidget {
           label: Text(label),
           selected: value == current,
           showCheckmark: false,
-          onSelected: (_) => on(value),
+          onSelected: (selected) {
+            if (selected) on(value);
+          },
         );
 
         return SingleChildScrollView(

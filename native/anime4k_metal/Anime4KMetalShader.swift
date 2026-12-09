@@ -70,19 +70,40 @@ struct Anime4KMetalShader {
         return value.isEmpty ? "Anime4KPass" : value
     }
 
-    var inputTextureNames: [String] {
-        var names = binds
-        if hook == "MAIN" && !names.contains("MAIN") {
-            names.append("MAIN")
-        }
-        return names
-    }
+    // mpv binds exactly the named inputs. BIND HOOKED additionally defines
+    // the current stage's GLSL macros, but aliases the *same* texture slot.
+    var inputTextureNames: [String] { binds }
 
     var outputTextureName: String {
-        if let save, save != "MAIN" {
-            return save
+        // An omitted SAVE overwrites the active hook, not the most recently
+        // allocated texture. Named temporaries do not change the stage image.
+        save ?? hook ?? "MAIN"
+    }
+
+    /// mpv registers passes in shader-file order, then visits each hook once.
+    /// Clamp_Highlights is one file but its MAIN statistics and PREKERNEL
+    /// clamp surround MAIN restoration/upscaling passes from *other* files.
+    /// This stable partition runs at configuration, never on a frame tick.
+    static func executionOrder<Pass>(
+        _ registered: [Pass], hook: (Pass) -> String?
+    ) throws -> [Pass] {
+        var main: [Pass] = []
+        var prekernel: [Pass] = []
+        main.reserveCapacity(registered.count)
+        for pass in registered {
+            switch hook(pass) {
+            case "MAIN": main.append(pass)
+            case "PREKERNEL": prekernel.append(pass)
+            case let stage:
+                // This post-decode RGB runtime does not implement mpv's
+                // arbitrary YUV hooks or its later linear-light output stages.
+                throw Anime4KMetalShaderError.parseFailure(
+                    "unsupported Metal hook: \(stage ?? "<missing>")"
+                )
+            }
         }
-        return "output"
+        main.append(contentsOf: prekernel)
+        return main
     }
 
     /// Keep the historical property as the FP32 reference path. Mixed FP16 is
@@ -92,7 +113,12 @@ struct Anime4KMetalShader {
         metalSource(precision: .fp32)
     }
 
-    func metalSource(precision: Anime4KMetalPrecisionPolicy) -> String {
+    func metalSource(precision: Anime4KMetalPrecisionPolicy, manualFloatFiltering: Bool = false) -> String {
+        // Old Apple GPUs cannot linearly filter an RGBA32Float texture. The
+        // validation route emulates the exact normalized clamp-to-edge kernel
+        // with float reads; production half sampling remains hardware-native.
+        let manual = precision == .fp32 && manualFloatFiltering
+        let inputAccess = manual ? "read" : "sample"
         let colorScalar = precision.colorScalar
         var header = """
         #include <metal_stdlib>
@@ -121,24 +147,40 @@ struct Anime4KMetalShader {
             """
         }
 
+        if manual {
+            header += """
+            inline float4 awRefSample(texture2d<float, access::read> t, float2 uv) {
+                int2 hi = int2(t.get_width(), t.get_height()) - 1;
+                float2 pos = uv * float2(hi + 1) - 0.5f;
+                int2 i = int2(floor(pos));
+                float2 f = pos - floor(pos);
+                int2 a = clamp(i, int2(0), hi), b = clamp(i + 1, int2(0), hi);
+                return mix(mix(t.read(uint2(a)), t.read(uint2(b.x, a.y)), f.x),
+                           mix(t.read(uint2(a.x, b.y)), t.read(uint2(b)), f.x), f.y);
+            }
+
+            """
+        }
+
         for bind in binds {
+            let sample = manual ? "awRefSample(\(bind), (pos))" : "\(bind).sample(textureSampler, pos)"
             header += """
             #define \(bind)_pos mtlPos
             #define \(bind)_size float2(\(bind).get_width(), \(bind).get_height())
             #define \(bind)_pt (vec2(1, 1) / \(bind)_size)
-            #define \(bind)_tex(pos) \(bind).sample(textureSampler, pos)
+            #define \(bind)_tex(pos) \(sample)
             #define \(bind)_texOff(off) \(bind)_tex(\(bind)_pos + \(bind)_pt * vec2(off))
 
             """
         }
 
-        if hook == "MAIN" && !binds.contains("MAIN") {
+        if let hook, binds.contains("HOOKED"), !binds.contains(hook) {
             header += """
-            #define MAIN_pos mtlPos
-            #define MAIN_size vec2(MAIN.get_width(), MAIN.get_height())
-            #define MAIN_pt (vec2(1, 1) / MAIN_size)
-            #define MAIN_tex(pos) MAIN.sample(textureSampler, pos)
-            #define MAIN_texOff(off) MAIN_tex(MAIN_pos + MAIN_pt * vec2(off))
+            #define \(hook)_pos HOOKED_pos
+            #define \(hook)_size HOOKED_size
+            #define \(hook)_pt HOOKED_pt
+            #define \(hook)_tex(pos) HOOKED_tex(pos)
+            #define \(hook)_texOff(off) HOOKED_texOff(off)
 
             """
         }
@@ -148,20 +190,12 @@ struct Anime4KMetalShader {
         var entryArgs = ""
 
         for (index, bind) in binds.enumerated() {
-            extraArgs += "texture2d<\(colorScalar), access::sample> \(bind), "
+            extraArgs += "texture2d<\(colorScalar), access::\(inputAccess)> \(bind), "
             extraCallArgs += "\(bind), "
-            entryArgs += "texture2d<\(colorScalar), access::sample> \(bind) [[texture(\(index))]], "
+            entryArgs += "texture2d<\(colorScalar), access::\(inputAccess)> \(bind) [[texture(\(index))]], "
         }
 
-        var textureIndex = binds.count
-        if hook == "MAIN" && !binds.contains("MAIN") {
-            extraArgs += "texture2d<\(colorScalar), access::sample> MAIN, "
-            extraCallArgs += "MAIN, "
-            entryArgs += "texture2d<\(colorScalar), access::sample> MAIN [[texture(\(textureIndex))]], "
-            textureIndex += 1
-        }
-
-        entryArgs += "texture2d<\(colorScalar), access::write> output [[texture(\(textureIndex))]], "
+        entryArgs += "texture2d<\(colorScalar), access::write> output [[texture(\(binds.count))]], "
         entryArgs += "uint2 gid [[thread_position_in_grid]], "
         entryArgs += "sampler textureSampler [[sampler(0)]]"
 
@@ -216,8 +250,8 @@ struct Anime4KMetalShader {
                 return;
             }
             const float2 outputSize = float2(output.get_width(), output.get_height());
-            const float2 denominator = max(outputSize - float2(1.0), float2(1.0));
-            float2 mtlPos = float2(gid) / denominator;
+            // mpv interpolates normalized coordinates at output pixel centers, not edges.
+            const float2 mtlPos = (float2(gid) + 0.5f) / outputSize;
             output.write(hook(\(hookArgs)), gid);
         }
         """
@@ -268,10 +302,13 @@ struct Anime4KMetalShader {
                 var shader = try requireCurrent(line)
                 switch directive {
                 case "HOOK":
-                    guard parts.count == 2 else {
+                    // The pinned corpus attaches each pass to exactly one
+                    // stage. Never silently replace an earlier hook when a
+                    // different shader requests unsupported multi-stage reuse.
+                    guard parts.count == 2, shader.hook == nil else {
                         throw Anime4KMetalShaderError.parseFailure(line)
                     }
-                    shader.hook = parts[1] == "PREKERNEL" ? "MAIN" : parts[1]
+                    shader.hook = parts[1]
 
                 case "BIND":
                     guard parts.count == 2 else {

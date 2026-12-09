@@ -16,6 +16,8 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
@@ -140,9 +142,9 @@ class _Notifications extends NotificationService {
 
 class _Downloads extends DownloadsNotifier {
   _Downloads(this.rows);
-  final List<DownloadItem> rows;
+  final Future<List<DownloadItem>> rows;
   @override
-  Future<List<DownloadItem>> build() async => rows;
+  Future<List<DownloadItem>> build() => rows;
 }
 
 class _Sort extends EpisodeSortAscendingNotifier {
@@ -219,6 +221,7 @@ class _Harness {
     Future<File?>? file,
     Widget? home,
     List<DownloadItem>? rows,
+    Future<List<DownloadItem>>? pendingRows,
     bool requireEpisode = false,
     AnimeWitcherProvider? provider,
     bool auto = true,
@@ -240,8 +243,9 @@ class _Harness {
         }),
         downloadedFilesProvider.overrideWith(() => files),
         detailsControllerProvider(_item.url).overrideWith(_Details.new),
-        if (rows != null)
-          downloadsProvider.overrideWith(() => _Downloads(rows)),
+        downloadsProvider.overrideWith(
+          () => _Downloads(pendingRows ?? Future.value(rows ?? const [])),
+        ),
         if (rows != null) downloadProgressProvider.overrideWithValue(const {}),
         if (rows != null) episodeSortAscendingProvider.overrideWith(_Sort.new),
         if (provider != null) ...[
@@ -662,12 +666,15 @@ void main() {
       Finder playSurface(DownloadItem row) {
         final card = find.byKey(ValueKey(row.id));
         final onPlay = tester.widget<CompletedDownloadEpisodeCard>(card).onPlay;
-        final target = find.descendant(
-          of: card,
-          matching: find.byWidgetPredicate(
-            (widget) => widget is InkWell && identical(widget.onTap, onPlay),
-          ),
-        ).hitTestable();
+        final target = find
+            .descendant(
+              of: card,
+              matching: find.byWidgetPredicate(
+                (widget) =>
+                    widget is InkWell && identical(widget.onTap, onPlay),
+              ),
+            )
+            .hitTestable();
         expect(target, findsOneWidget);
         return target;
       }
@@ -945,6 +952,150 @@ void main() {
       await app.dispose(tester);
     },
   );
+  testWidgets(
+    'Continue Watching card opens the same saved episode list as Downloads',
+    (tester) async {
+      final item = MultimediaItem(
+        title: 'Saved show',
+        url: 'https://witanime.site/anime/sample',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+        provider: WitanimeProvider.id,
+      );
+      String episodeUrl(int number) =>
+          'https://witanime.site/watch/sample/$number';
+      Episode savedEpisode(int number) =>
+          _episode(number).copyWith(url: episodeUrl(number));
+      final downloadedItem = item.copyWith(tmdbId: 42);
+      final history = HistoryItem(
+        item: item,
+        timestamp: 1,
+        position: 25,
+        duration: 100,
+        lastEpisodeUrl: episodeUrl(2),
+        episode: 2,
+        season: 1,
+      );
+      final selected = savedEpisode(2)
+          .copyWith(name: 'Local episode 2', season: 1);
+      DownloadItem row(
+        String id,
+        Episode episode, {
+        MultimediaItem? work,
+        TaskStatus status = TaskStatus.complete,
+        DownloadMediaKind mediaKind = DownloadMediaKind.videoEpisode,
+      }) => DownloadItem(
+        task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+        status: status,
+        progress: status == TaskStatus.complete ? 1 : .5,
+        item: work ?? downloadedItem,
+        episode: episode,
+        trackingUrl: episode.url,
+        mediaKind: mediaKind,
+        timestamp: 1,
+      );
+      final first = savedEpisode(1).copyWith(season: 1);
+      final laterSeason = savedEpisode(3).copyWith(season: 2);
+      final rows = [
+        row(
+          'wrong-provider-same-episode',
+          selected.copyWith(name: 'Wrong'),
+          work: downloadedItem.copyWith(provider: 'other-provider'),
+        ),
+        row('later-season', laterSeason),
+        row('picked', selected),
+        row(
+          'wrong-provider',
+          savedEpisode(4),
+          work: downloadedItem.copyWith(provider: 'other-provider'),
+        ),
+        row(
+          'other-show',
+          savedEpisode(5),
+          work: MultimediaItem(
+            title: 'Other',
+            url: 'show://other',
+            posterUrl: '',
+            provider: item.provider,
+          ),
+        ),
+        row('pending', savedEpisode(6), status: TaskStatus.running),
+        row(
+          'manga',
+          savedEpisode(7),
+          mediaKind: DownloadMediaKind.mangaChapter,
+        ),
+        row('first', first),
+        row('duplicate', first),
+      ];
+      var networkCalls = 0;
+      final provider = WitanimeProvider((_, {cancelToken}) async {
+        networkCalls++;
+        throw StateError('Offline launch contacted Witanime');
+      });
+      final app = _Harness(
+        provider: provider,
+        rows: rows,
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: ContinueWatchingCard(historyItem: history),
+        ),
+      );
+      await app.mount(tester);
+      await tester.tap(find.byType(ContinueWatchingCard));
+      await tester.pumpAndSettle();
+      expect(app.pushes.count, 1);
+      expect(app.files.calls, 1);
+      expect(Uri.parse(app.opened!.videoUrl).toFilePath(), '/tmp/saved.mp4');
+      expect(networkCalls, 0);
+      expect(app.opened?.progressUrl, episodeUrl(2));
+      expect(app.opened?.episode?.name, 'Local episode 2');
+      expect(app.opened?.item.episodes?.map((e) => e.url), [
+        episodeUrl(1),
+        episodeUrl(2),
+        episodeUrl(3),
+      ]);
+
+      app.router.pop();
+      await tester.pumpAndSettle();
+      await app.dispose(tester);
+    },
+  );
+
+  testWidgets(
+    'a stalled Downloads catalogue does not block the verified local file',
+    (tester) async {
+      final downloads = Completer<List<DownloadItem>>();
+      final app = _Harness(pendingRows: downloads.future);
+      await app.mount(tester);
+      final history = HistoryItem(
+        item: _item,
+        timestamp: 1,
+        position: 25,
+        duration: 100,
+        lastEpisodeUrl: 'episode://2',
+        episode: 2,
+        season: 1,
+      );
+      final request = app.container
+          .read(playbackLauncherProvider)
+          .playFromContinueWatching(app.origin, history);
+      await tester.pump();
+      expect(app.pushes.count, 0);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(app.pushes.count, 1);
+      expect(app.opened?.progressUrl, 'episode://2');
+      expect(app.opened?.item.episodes?.single.url, 'episode://2');
+
+      downloads.complete(const []);
+      app.router.pop();
+      await tester.pumpAndSettle();
+      await request;
+      await app.dispose(tester);
+    },
+  );
+
   testWidgets(
     'downloaded Continue Watching locks before tracking-url resolution',
     (tester) async {

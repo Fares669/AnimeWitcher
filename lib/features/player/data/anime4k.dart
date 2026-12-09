@@ -56,10 +56,13 @@ extension Anime4kQualitySuffix on Anime4kQuality {
   };
 
   static Anime4kQuality fromName(String? raw) {
-    return Anime4kQuality.values.firstWhere(
-      (value) => value.name == raw?.trim().toLowerCase(),
-      orElse: () => Anime4kQuality.m,
-    );
+    return switch (raw?.trim().toLowerCase()) {
+      's' => Anime4kQuality.s,
+      'l' => Anime4kQuality.l,
+      'vl' => Anime4kQuality.vl,
+      'ul' => Anime4kQuality.ul,
+      _ => Anime4kQuality.m,
+    };
   }
 }
 
@@ -77,10 +80,15 @@ extension Anime4kModeName on Anime4kMode {
   };
 
   static Anime4kMode fromName(String? raw) {
-    return Anime4kMode.values.firstWhere(
-      (value) => value.name == raw?.trim().toLowerCase(),
-      orElse: () => Anime4kMode.off,
-    );
+    return switch (raw?.trim().toLowerCase()) {
+      'a' => Anime4kMode.a,
+      'b' => Anime4kMode.b,
+      'c' => Anime4kMode.c,
+      'aa' => Anime4kMode.aa,
+      'bb' => Anime4kMode.bb,
+      'ca' => Anime4kMode.ca,
+      _ => Anime4kMode.off,
+    };
   }
 }
 
@@ -239,6 +247,7 @@ class Anime4kChain {
     required this.files,
     required this.missing,
     this.optionalMissing = const <String>[],
+    this.secondaryRestore,
   });
 
   /// The filenames to hand mpv, in order. Empty when nothing usable was
@@ -257,20 +266,12 @@ class Anime4kChain {
   /// explain why a pipeline may be heavier without falsely calling it broken.
   final List<String> optionalMissing;
 
+  /// Only the second selected Restore in A+A/B+B. The primary selection (and
+  /// C+A's sole Restore) must not disappear when no enlargement is performed.
+  final String? secondaryRestore;
+
   bool get isEmpty => files.isEmpty;
   bool get isComplete => missing.isEmpty && files.isNotEmpty;
-}
-
-/// The sizes to try for a CNN step, starting at [ceiling] and stepping down.
-///
-/// The user's selected quality is a hard ceiling. Missing files may degrade to
-/// a smaller/faster network, but the resolver must never silently climb to a
-/// larger one just to fill another stage.
-List<Anime4kQuality> _sizeOrder(Anime4kQuality ceiling) {
-  final index = Anime4kQuality.values.indexOf(ceiling);
-  return <Anime4kQuality>[
-    for (var i = index; i >= 0; i--) Anime4kQuality.values[i],
-  ];
 }
 
 /// Builds the shader chain for [mode] from the files actually present.
@@ -292,16 +293,35 @@ Anime4kChain resolveAnime4kChain({
   if (mode == Anime4kMode.off) {
     return const Anime4kChain(files: <String>[], missing: <String>[]);
   }
+  return resolveAnime4kChainFromNames(
+    mode: mode,
+    quality: quality,
+    present: normalizedAnime4kNames(available),
+  );
+}
 
-  final present = available
-      .map((name) => name.trim())
-      .where((name) => name.isNotEmpty)
-      .toSet();
+/// Canonical shader inventory; an immutable manifest may retain this projection.
+Set<String> normalizedAnime4kNames(Iterable<String> available) => available
+    .map((name) => name.trim())
+    .where((name) => name.isNotEmpty)
+    .toSet();
+
+/// Resolves against the normalized names associated with an immutable manifest.
+Anime4kChain resolveAnime4kChainFromNames({
+  required Anime4kMode mode,
+  required Anime4kQuality quality,
+  required Set<String> present,
+}) {
+  if (mode == Anime4kMode.off) {
+    return const Anime4kChain(files: <String>[], missing: <String>[]);
+  }
   final files = <String>[];
   final used = <String>{};
   final missing = <String>[];
   final optionalMissing = <String>[];
   var hasUpscaled = false;
+  _Family? firstRestore;
+  String? secondaryRestore;
 
   for (final family in _steps(mode)) {
     final stageQuality = hasUpscaled && _isCnnFamily(family)
@@ -313,8 +333,9 @@ Anime4kChain resolveAnime4kChain({
     // the S floor can legitimately have no unused candidate; that is the
     // one-use rule working, not a missing download.
     var familyPresent = false;
-    for (final size in _sizeOrder(stageQuality)) {
-      final name = _fileName(family, size);
+    // Walk the enum's static values without a temporary list for each stage.
+    for (var index = stageQuality.index; index >= 0; index--) {
+      final name = _fileName(family, Anime4kQuality.values[index]);
       if (!present.contains(name)) continue;
       familyPresent = true;
       if (used.contains(name)) continue;
@@ -334,6 +355,10 @@ Anime4kChain resolveAnime4kChain({
     used.add(chosen);
     files.add(chosen);
     if (_isX2Upscale(family)) hasUpscaled = true;
+    if (family == _Family.restore || family == _Family.restoreSoft) {
+      if (firstRestore == family) secondaryRestore = chosen;
+      firstRestore ??= family;
+    }
   }
 
   // Clamp_Highlights on its own does nothing worth a pipeline; it only makes
@@ -351,6 +376,7 @@ Anime4kChain resolveAnime4kChain({
     files: files,
     missing: missing,
     optionalMissing: optionalMissing,
+    secondaryRestore: secondaryRestore,
   );
 }
 

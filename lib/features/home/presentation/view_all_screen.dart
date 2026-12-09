@@ -69,7 +69,7 @@ class ViewAllScreen extends StatefulWidget {
 class _ViewAllScreenState extends State<ViewAllScreen> {
   final ScrollController _scrollController = ScrollController();
   final List<MultimediaItem> _providerItems = <MultimediaItem>[];
-  final Set<String> _providerSeen = <String>{};
+  Set<String>? _providerSeen;
 
   bool _isPortrait = true;
   bool _providerLoading = false;
@@ -78,6 +78,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   int _providerOffset = 0;
   int _emptyProviderPages = 0;
   int _sourceGeneration = 0;
+  int _aspectProbeGeneration = 0;
 
   bool get _isProvider => widget.category == ViewAllCategory.providerContent;
 
@@ -99,8 +100,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         oldWidget.loadPage == widget.loadPage &&
         oldWidget.initialOffset == widget.initialOffset &&
         oldWidget.initialHasMore == widget.initialHasMore &&
-        oldWidget.forcePortrait == widget.forcePortrait &&
         listEquals(oldWidget.initialMediaList, widget.initialMediaList)) {
+      // Orientation changes must not restart paging or reset scroll position.
+      if (oldWidget.forcePortrait != widget.forcePortrait) _resetAspectRatio();
       return;
     }
     if (oldWidget.category == ViewAllCategory.providerContent) {
@@ -114,18 +116,27 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
 
   void _resetSource() {
     _providerItems.clear();
-    _providerSeen.clear();
+    _providerSeen = null;
     _providerLoading = false;
     _providerLoadError = null;
     _emptyProviderPages = 0;
     _providerOffset = widget.initialOffset ?? 0;
     _providerHasMore = widget.loadPage != null && widget.initialHasMore;
 
-    for (final item in widget.initialMediaList) {
-      final key = _itemKey(item);
-      if (_providerSeen.add(key)) _providerItems.add(item);
+    if (_isProvider) {
+      final seen = <String>{};
+      for (final item in widget.initialMediaList) {
+        final key = _itemKey(item);
+        if (seen.add(key)) _providerItems.add(item);
+      }
+      if (_providerHasMore) _providerSeen = seen;
     }
 
+    _resetAspectRatio();
+  }
+
+  void _resetAspectRatio() {
+    _aspectProbeGeneration++;
     _isPortrait = true;
     if (!widget.forcePortrait && widget.initialMediaList.isNotEmpty) {
       _checkAspectRatio();
@@ -151,6 +162,22 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   String _itemKey(MultimediaItem item) {
     final url = item.url.trim();
     if (url.isNotEmpty) {
+      // The native catalogue emits a plain first-party watch URL per card.
+      // Avoid parsing and splitting it. Unusual syntax still goes through
+      // Uri so case, encoding and path normalization keep their old meaning.
+      const nativeWatch = 'https://animewitcher.com/watch/';
+      if (url.startsWith(nativeWatch) &&
+          url.length > nativeWatch.length &&
+          _hasPlainWatchId(url, nativeWatch.length)) {
+        return 'animewitcher:watch:${url.substring(nativeWatch.length)}';
+      }
+      // These catalogue adapters supply URLs on their own exact origin.
+      // Only AnimeWitcher watch links have a normalized key here; the
+      // external URL, including its original spelling, is already the key.
+      if (url.startsWith('https://witanime.site/') ||
+          url.startsWith('https://anime3rb.com/')) {
+        return url;
+      }
       final uri = Uri.tryParse(url);
       if (uri != null &&
           (uri.host == 'animewitcher.com' ||
@@ -162,6 +189,22 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       return url;
     }
     return '${item.id}|${item.title}|${item.posterUrl}';
+  }
+
+  static bool _hasPlainWatchId(String url, int start) {
+    for (var index = start; index < url.length; index++) {
+      final unit = url.codeUnitAt(index);
+      if ((unit >= 0x30 && unit <= 0x39) ||
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x61 && unit <= 0x7a) ||
+          unit == 0x2d ||
+          unit == 0x5f ||
+          unit == 0x7e) {
+        continue;
+      }
+      return false;
+    }
+    return true;
   }
 
   Future<void> _loadNextProviderPage() async {
@@ -189,8 +232,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       }
 
       final previousCount = _providerItems.length;
+      final seen = _providerSeen!;
       for (final item in page.items) {
-        if (_providerSeen.add(_itemKey(item))) {
+        if (seen.add(_itemKey(item))) {
           _providerItems.add(item);
         }
       }
@@ -200,6 +244,9 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
           _providerOffset = page.nextOffset;
         }
         _providerHasMore = page.hasMore;
+        // Keep all cards, but release their pagination index once the source
+        // has no more pages. A source change builds a fresh index.
+        if (!_providerHasMore) _providerSeen = null;
         _providerLoading = false;
         _emptyProviderPages = _providerItems.length == previousCount
             ? _emptyProviderPages + 1
@@ -248,10 +295,10 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     if (widget.forcePortrait || widget.initialMediaList.isEmpty) return;
     final url = widget.initialMediaList.first.posterImageUrl;
     if (url.isEmpty) return;
-    final generation = _sourceGeneration;
+    final generation = _aspectProbeGeneration;
     final isPortrait = await ImageUtils.isImagePortrait(url);
     if (mounted &&
-        generation == _sourceGeneration &&
+        generation == _aspectProbeGeneration &&
         _isPortrait != isPortrait) {
       setState(() => _isPortrait = isPortrait);
     }
@@ -324,19 +371,21 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         isLoading: isLoading,
         emptyMessage: !_providerHasMore ? widget.emptyMessage : null,
         errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
-        errorWidget: MouseDragRefreshIndicator(
-          onRefresh: _retryProviderPage,
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            children: [
-              SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
-              _ProviderPageLoadError(
-                isEmptyCatalog: true,
-                onRetry: _retryProviderPage,
-              ),
-            ],
-          ),
-        ),
+        errorWidget: hasProviderLoadError && items.isEmpty
+            ? MouseDragRefreshIndicator(
+                onRefresh: _retryProviderPage,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  children: [
+                    SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
+                    _ProviderPageLoadError(
+                      isEmptyCatalog: true,
+                      onRetry: _retryProviderPage,
+                    ),
+                  ],
+                ),
+              )
+            : null,
         scrollController: _scrollController,
         footer: isLoading
             ? CatalogFooter.loading

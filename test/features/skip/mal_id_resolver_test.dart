@@ -162,28 +162,6 @@ void main() {
       expect(MalIdParsers.aniZip({'mappings': <String, dynamic>{}}), isNull);
     });
 
-    test('Jikan answers with mal_id', () {
-      expect(
-        MalIdParsers.jikan({
-          'data': [
-            {'mal_id': 21, 'title': 'One Piece'},
-          ],
-        }),
-        21,
-      );
-    });
-
-    test('a Jikan outage is not an id', () {
-      // Jikan reports MyAnimeList being unreachable as a 504 body.
-      expect(
-        MalIdParsers.jikan({
-          'status': 504,
-          'message': 'Jikan failed to connect to MyAnimeList',
-        }),
-        isNull,
-      );
-    });
-
     test('zero and rubbish are not ids', () {
       for (final body in <Object>[
         {

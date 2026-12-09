@@ -28,6 +28,39 @@ DownloadItem _download({
 void main() {
   group('V2 downloads UI logical identity', () {
     test(
+      'provider matching preserves built-in aliases and external scopes',
+      () {
+        MultimediaItem source(String? provider) => MultimediaItem(
+          title: 'Show',
+          url: 'anime://show',
+          posterUrl: '',
+          provider: provider,
+        );
+        expect(
+          sameDownloadProvider(source('AnimeWitcher'), source(' Remote ')),
+          isTrue,
+        );
+        expect(sameDownloadProvider(source(null), source('Local')), isTrue);
+        expect(
+          sameDownloadProvider(source('ext.alpha'), source('ext.alpha')),
+          isTrue,
+        );
+        expect(
+          sameDownloadProvider(source('ext.alpha'), source(' ext.alpha ')),
+          isTrue,
+        );
+        expect(
+          sameDownloadProvider(source('ext.alpha'), source('ext.beta')),
+          isFalse,
+        );
+        expect(
+          sameDownloadProvider(source('Local'), source('ext.alpha')),
+          isFalse,
+        );
+      },
+    );
+
+    test(
       'known different logical ids do not fall through to fallback matching',
       () {
         final first = _download(

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
@@ -11,6 +10,7 @@ import '../../../core/services/download_v2/manga_chapter_manifest_v2.dart';
 import '../../../core/services/download_v2/manga_chapter_transport_v2.dart';
 import '../../../core/storage/manga_reading_repository.dart';
 import '../presentation/widgets/manga_chapter_browse.dart';
+import 'manga_reader_offline_pages.dart';
 import 'manga_reader_page_cache.dart';
 import 'manga_reader_settings.dart';
 
@@ -28,7 +28,7 @@ class MangaReaderController extends ChangeNotifier {
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
   }) : _chapter = chapter,
-       chapters = mangaChaptersInReadingOrder(chapters),
+       chapters = mangaChaptersForReader(chapters),
        _initialLocalChapter = chapter,
        _pageCache = pageCache ?? MangaReaderPageCache(),
        _mode = initialMode ?? preferredModeFor(manga);
@@ -48,6 +48,10 @@ class MangaReaderController extends ChangeNotifier {
   localChapterDirectoryFor;
   final MangaReaderPageCache _pageCache;
 
+  // The concrete disk cache returns List.unmodifiable. Embedding callers
+  // may inject a subclass whose results do not have immutable membership.
+  bool get _frozenCachePages => _pageCache.runtimeType == MangaReaderPageCache;
+
   MangaChapter _chapter;
   MangaReaderMode _mode;
   List<MangaPage> _pages = const <MangaPage>[];
@@ -58,6 +62,8 @@ class MangaReaderController extends ChangeNotifier {
   final Map<String, List<MangaPage>> _preloadedChapterPages =
       <String, List<MangaPage>>{};
   final Set<String> _preloadingChapterIds = <String>{};
+  final _remotePageRequests =
+      <(String, String, String), Future<List<MangaPage>>>{};
   final Set<Future<void>> _cacheOperations = <Future<void>>{};
   bool _disposed = false;
   Future<void>? _closing;
@@ -80,13 +86,21 @@ class MangaReaderController extends ChangeNotifier {
   bool get isLoading => _loading;
   Object? get error => _error;
 
+  ({MangaChapter chapter, int index})? _currentChapterLookup;
+
   int get currentChapterIndex {
-    final byId = chapters.indexWhere(
+    final chapter = _chapter;
+    final cached = _currentChapterLookup;
+    if (cached != null && identical(cached.chapter, chapter)) {
+      return cached.index;
+    }
+    final index = chapters.indexWhere(
       (value) =>
-          value.id == _chapter.id ||
-          (value.url.isNotEmpty && value.url == _chapter.url),
+          value.id == chapter.id ||
+          (value.url.isNotEmpty && value.url == chapter.url),
     );
-    return byId;
+    _currentChapterLookup = (chapter: chapter, index: index);
+    return index;
   }
 
   bool get canPrevious => currentChapterIndex > 0;
@@ -137,7 +151,9 @@ class MangaReaderController extends ChangeNotifier {
       final remote =
           localPages.isEmpty &&
               (forceSourceReload || (preloaded == null && cached == null))
-          ? await provider.getMangaChapterPages(manga.url, _chapter)
+          ? await (forceSourceReload
+                ? provider.getMangaChapterPages(manga.url, _chapter)
+                : _fetchRemotePages(_chapter))
           : null;
       if (_disposed) return;
       final pages = localPages.isNotEmpty
@@ -163,6 +179,19 @@ class MangaReaderController extends ChangeNotifier {
     }
   }
 
+  Future<List<MangaPage>> _fetchRemotePages(MangaChapter chapter) {
+    final key = (_mangaIdFor(chapter), chapter.id, chapter.url);
+    return _remotePageRequests.putIfAbsent(key, () {
+      // The visible request can arrive while a speculative preload is still
+      // downloading. Share the fetch, not the cache/reader side effects.
+      return Future<List<MangaPage>>.sync(
+        () => provider.getMangaChapterPages(manga.url, chapter),
+      ).whenComplete(() {
+        _remotePageRequests.remove(key);
+      });
+    });
+  }
+
   /// Resolves a chapter's pages without opening it: downloaded pages
   /// first, then the preload this controller already fetched, then the
   /// page-list cache, then the source. Used by the scrolling readers'
@@ -183,9 +212,11 @@ class MangaReaderController extends ChangeNotifier {
       );
       if (_disposed) return const <MangaPage>[];
       if (cached != null && cached.isNotEmpty) {
-        return List<MangaPage>.unmodifiable(cached);
+        return _frozenCachePages
+            ? cached
+            : List<MangaPage>.unmodifiable(cached);
       }
-      final remote = await provider.getMangaChapterPages(manga.url, chapter);
+      final remote = await _fetchRemotePages(chapter);
       if (_disposed) return const <MangaPage>[];
       if (remote.isNotEmpty) {
         await _trackCacheOperation(_pageCache.put(mangaId, chapter, remote));
@@ -201,11 +232,13 @@ class MangaReaderController extends ChangeNotifier {
   /// flushed, and the current chapter, its pages and the page index now
   /// describe the segment on screen, so the bars, the page pill and
   /// progress saving keep following the reader across segment seams.
+  /// Only set [retainPageSnapshot] for a list with immutable membership.
   Future<void> adoptStreamChapter(
     MangaChapter chapter,
     List<MangaPage> pages,
     int pageIndex, {
     bool autoReadDuplicateChapters = false,
+    bool retainPageSnapshot = false,
   }) async {
     if (_disposed || pages.isEmpty) return;
     final adoption = ++_streamAdoptionGeneration;
@@ -217,11 +250,28 @@ class MangaReaderController extends ChangeNotifier {
       if (_disposed || adoption != _streamAdoptionGeneration) return;
       _chapter = chapter;
     }
-    _pages = List<MangaPage>.unmodifiable(pages);
+    _pages = retainPageSnapshot ? pages : List<MangaPage>.unmodifiable(pages);
     _pageIndex = pageIndex.clamp(0, pages.length - 1).toInt();
     notifyListeners();
     _scheduleProgressSave();
     if (!sameChapter) unawaited(_preloadAdjacentChapters());
+  }
+
+  void _rememberPreloadedChapter(
+    String id,
+    List<MangaPage> pages, {
+    required bool frozen,
+  }) {
+    _preloadedChapterPages[id] = frozen
+        ? pages
+        : List<MangaPage>.unmodifiable(pages);
+    // Keep room for recent neighbours without accumulating every chapter
+    // encountered in a long read. Older speculative results still have
+    // the same disk cache lifetime.
+    const maxRetainedChapters = 4;
+    if (_preloadedChapterPages.length > maxRetainedChapters) {
+      _preloadedChapterPages.remove(_preloadedChapterPages.keys.first);
+    }
   }
 
   Future<void> _preloadAdjacentChapters() async {
@@ -254,12 +304,15 @@ class MangaReaderController extends ChangeNotifier {
           if (_disposed) return;
           final pages = local.isNotEmpty
               ? local
-              : cached ??
-                    await provider.getMangaChapterPages(manga.url, chapter);
+              : cached ?? await _fetchRemotePages(chapter);
           if (_disposed) return;
           // Local pages must be validated again when actually navigating.
           if (pages.isNotEmpty && local.isEmpty) {
-            _preloadedChapterPages[id] = List<MangaPage>.unmodifiable(pages);
+            _rememberPreloadedChapter(
+              id,
+              pages,
+              frozen: cached != null && _frozenCachePages,
+            );
             if (local.isEmpty && cached == null) {
               await _trackCacheOperation(
                 _pageCache.put(mangaId, chapter, pages),
@@ -305,39 +358,11 @@ class MangaReaderController extends ChangeNotifier {
       return const <MangaPage>[];
     }
 
-    // Keep directory order within each prefix, including alternate extensions.
-    // Looking up exact prefixes avoids rescanning all filenames for every page,
-    // without retaining paths or integrity decisions across opens.
-    final filesByPrefix = <String, List<File>>{};
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is! File) continue;
-      final name = p.basename(entity.path);
-      if (name == MangaChapterManifestV2.fileName || name.endsWith('.tmp')) {
-        continue;
-      }
-      final separator = name.indexOf('.');
-      if (separator < 4) continue;
-      (filesByPrefix[name.substring(0, separator)] ??= <File>[]).add(entity);
-    }
-
-    final pages = <MangaPage>[];
-    for (var index = 0; index < manifest.pageCount; index++) {
-      final prefix = (index + 1).toString().padLeft(4, '0');
-      final candidates = filesByPrefix[prefix];
-      if (candidates == null) return const <MangaPage>[];
-      File? pageFile;
-      for (final file in candidates) {
-        if (await manifest.isPageValid(index, file)) {
-          pageFile = file;
-          break;
-        }
-      }
-      if (pageFile == null) {
-        return const <MangaPage>[];
-      }
-      pages.add(MangaPage(index: index, imageUrl: pageFile.uri.toString()));
-    }
-    return pages;
+    return validateOfflineMangaReaderPages(
+      directory,
+      manifest,
+      shouldAbort: () => _disposed,
+    );
   }
 
   void setMode(MangaReaderMode value) {
@@ -448,10 +473,8 @@ class MangaReaderController extends ChangeNotifier {
     _progressTimer?.cancel();
     _preloadedChapterPages.clear();
     _preloadingChapterIds.clear();
-    _closing = Future.wait<void>([
-      ..._cacheOperations,
-      flushProgress(),
-    ]).whenComplete(_pageCache.waitForMaintenance);
+    _closing = Future.wait<void>([..._cacheOperations, flushProgress()])
+        .whenComplete(_pageCache.waitForMaintenance);
     // Widgets dispose synchronously; close() still exposes a flush failure to
     // callers that explicitly await shutdown.
     _closing!.ignore();

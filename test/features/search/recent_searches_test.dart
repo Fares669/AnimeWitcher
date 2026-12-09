@@ -1,9 +1,84 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:animewitcher/features/search/data/recent_searches.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../support/memory_storage_service.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 
+class _RecentReads extends ListBase<String> {
+  final entries = [
+    'Naruto',
+    for (var index = 0; index < 11; index++) 'Title $index',
+  ];
+  int reads = 0;
+
+  @override
+  int get length => entries.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('read-only');
+
+  @override
+  String operator [](int index) {
+    reads++;
+    return entries[index];
+  }
+
+  @override
+  void operator []=(int index, String value) =>
+      throw UnsupportedError('read-only');
+}
+
+class _RecentFixture extends RecentSearches {
+  _RecentFixture(this.entries);
+  final _RecentReads entries;
+
+  @override
+  List<String> build() => entries;
+}
+
+class _RecentStorage extends MemoryStorageService {
+  int writes = 0;
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    if (key == RecentSearches.storageKey) writes++;
+    await super.setString(key, value);
+  }
+}
+
 void main() {
+  test('repeated latest exact search avoids rescanning its history', () {
+    final entries = _RecentReads();
+    final storage = _RecentStorage();
+    final container = ProviderContainer(
+      overrides: [
+        recentSearchesProvider.overrideWith(() => _RecentFixture(entries)),
+        storageServiceProvider.overrideWithValue(storage),
+      ],
+    );
+    addTearDown(container.dispose);
+    final recent = container.read(recentSearchesProvider.notifier);
+    for (var n = 0; n < 8; n++) {
+      recent.record('  Naruto  ');
+    }
+    debugPrint(
+      'NAV0705 repeat_submits=8 history_reads=${entries.reads} storage_writes=${storage.writes}',
+    );
+    expect(entries.reads, 8);
+    expect(storage.writes, 0);
+    expect(container.read(recentSearchesProvider), same(entries));
+    recent.record('  NARUTO  ');
+    expect(container.read(recentSearchesProvider).first, 'NARUTO');
+    expect(container.read(recentSearchesProvider), hasLength(12));
+    expect(storage.writes, 1);
+  });
+
   group('recording a search', () {
     test('puts the newest first', () {
       var list = <String>[];
@@ -17,10 +92,11 @@ void main() {
     });
 
     test('a repeat moves up instead of appearing twice', () {
-      final list = withRecentSearch(
-        <String>['Mao', 'One Piece', 'Bleach'],
+      final list = withRecentSearch(<String>[
+        'Mao',
         'One Piece',
-      );
+        'Bleach',
+      ], 'One Piece');
       expect(list, <String>['One Piece', 'Mao', 'Bleach']);
     });
 

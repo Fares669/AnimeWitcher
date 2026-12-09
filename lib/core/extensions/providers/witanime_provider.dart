@@ -223,7 +223,22 @@ class WitanimeProvider extends AnimeWitcherProvider {
   bool get supportsUpcoming => true;
 
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
+    // A subclass may supply its own projection by overriding searchPage.
+    if (offset >= 30 && runtimeType == WitanimeProvider) {
+      return _catalogPage(
+        _origin.replace(
+          path: '/browse',
+          queryParameters: const {'status': 'upcoming'},
+        ),
+        offset,
+        30,
+        upcoming: true,
+      );
+    }
     final page = await searchPage(
       '',
       const ProviderSearchFilters(statuses: {'upcoming'}),
@@ -325,18 +340,28 @@ class WitanimeProvider extends AnimeWitcherProvider {
     int offset,
     int limit, {
     CancelToken? cancelToken,
+    bool upcoming = false,
   }) async {
     final start = offset < 0 ? 0 : offset;
     final size = limit.clamp(1, 100);
     final seenPages = <Uri>{};
     final seenItems = <String>{};
     final items = <MultimediaItem>[];
+    final upcomingWindow = upcoming
+        ? (start: start, end: start + size, seen: seenItems)
+        : null;
     Uri? page = first;
-    while (page != null && items.length < start + size && seenPages.add(page)) {
+    while (page != null &&
+        seenItems.length < start + size &&
+        seenPages.add(page)) {
       final main = await _main(page, cancelToken: cancelToken);
       final grid = main.querySelector('[data-catalog-results]') ?? main;
-      for (final item in _cards(grid, page, catalogResults: true)) {
-        if (seenItems.add(item.url)) items.add(item);
+      if (upcomingWindow == null) {
+        for (final item in _cards(grid, page, catalogResults: true)) {
+          if (seenItems.add(item.url)) items.add(item);
+        }
+      } else {
+        items.addAll(_upcomingWindowCards(grid, page, upcomingWindow));
       }
       final next = _siteUri(
         main.querySelector('a[rel="next"]')?.attributes['href'],
@@ -359,12 +384,17 @@ class WitanimeProvider extends AnimeWitcherProvider {
             )
           : null;
     }
-    return _slice(
-      items,
-      start,
-      size,
-      hasNext: page != null && !seenPages.contains(page),
-    );
+    final hasNext = page != null && !seenPages.contains(page);
+    if (upcomingWindow != null) {
+      final count = seenItems.length;
+      final end = (start + size).clamp(0, count);
+      return ProviderMediaPage(
+        items: items,
+        nextOffset: start > count ? start : end,
+        hasMore: end < count || hasNext,
+      );
+    }
+    return _slice(items, start, size, hasNext: hasNext);
   }
 
   static ProviderMediaPage _slice(
@@ -587,6 +617,48 @@ class WitanimeProvider extends AnimeWitcherProvider {
         episodeBadge: link.watch != null && !link.movie
             ? 'الحلقة ${link.watch!.pathSegments.last}'
             : null,
+      );
+    }
+    return items.values.toList();
+  }
+
+  // Upcoming pagination needs the ordering of the fresh prefix, but only the
+  // selected window needs score extraction, artwork resolution or card models.
+  static List<MultimediaItem> _upcomingWindowCards(
+    Element scope,
+    Uri uri,
+    ({int start, int end, Set<String> seen}) window,
+  ) {
+    final items = <String, MultimediaItem>{};
+    for (final anchor in scope.querySelectorAll('a[href]')) {
+      if (_insideSecondarySection(anchor, scope)) continue;
+      final link = _reference(anchor.attributes['href'], uri);
+      if (link == null || link.watch != null) continue;
+      final image = anchor.querySelector('img');
+      final title =
+          _text(anchor.querySelector('h3, h2')) ??
+          _string(image?.attributes['alt']) ??
+          _string(anchor.attributes['title']);
+      if (title == null) continue;
+      final work = link.work.toString();
+      final previous = items[work];
+      if (previous == null) {
+        if (!window.seen.add(work)) continue;
+        final index = window.seen.length - 1;
+        if (index < window.start || index >= window.end) continue;
+      } else if (previous.posterUrl.isNotEmpty) {
+        continue;
+      }
+      items[work] = MultimediaItem(
+        title: title,
+        url: work,
+        posterUrl: _image(image, uri) ?? '',
+        provider: id,
+        contentType: link.movie
+            ? MultimediaContentType.movie
+            : MultimediaContentType.anime,
+        status: ShowStatus.upcoming,
+        score: _extractScore(anchor),
       );
     }
     return items.values.toList();

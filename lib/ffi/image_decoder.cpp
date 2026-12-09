@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <limits.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 #pragma comment(lib, "ole32.lib")
@@ -39,26 +41,31 @@ static int classify_pixel(unsigned char r, unsigned char g, unsigned char b, uns
     return 3;                                          // Other
 }
 
-static void find_margins_rgba(unsigned char* pixels, int w, int h, int* out_left, int* out_top, int* out_right, int* out_bottom) {
-    // Sample 8 points: 4 corners + 4 edge midpoints (more robust than corners alone)
-    int sample_indices[8] = {
-        0,                               // top-left corner
-        (w - 1) * 4,                     // top-right corner
-        (h - 1) * w * 4,                 // bottom-left corner
-        ((h - 1) * w + (w - 1)) * 4,    // bottom-right corner
-        (w / 2) * 4,                     // top edge midpoint
-        ((h - 1) * w + w / 2) * 4,      // bottom edge midpoint
-        (h / 2) * w * 4,                 // left edge midpoint
-        (h / 2 * w + (w - 1)) * 4,      // right edge midpoint
+struct MarginPixel {
+    unsigned char red, green, blue, alpha;
+};
+
+// Only the exported decoder entry points need C linkage.
+#ifdef __cplusplus
+}
+#endif
+
+template <typename PixelAt>
+static void find_margins(PixelAt&& pixel_at, int w, int h,
+                         int* out_left, int* out_top, int* out_right, int* out_bottom) {
+    // Sample 8 points: corners and edge midpoints.
+    const int points[8][2] = {
+        {0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1},
+        {w / 2, 0}, {w / 2, h - 1}, {0, h / 2}, {w - 1, h / 2},
     };
 
-    int counts[4] = { 0, 0, 0, 0 };
-    for (int i = 0; i < 8; i++) {
-        int idx = sample_indices[i];
-        counts[classify_pixel(pixels[idx], pixels[idx+1], pixels[idx+2], pixels[idx+3])]++;
+    int counts[4] = {0, 0, 0, 0};
+    for (const auto& xy : points) {
+        const auto color = pixel_at(xy[0], xy[1]);
+        counts[classify_pixel(color.red, color.green, color.blue, color.alpha)]++;
     }
 
-    // Need majority (>= 5 out of 8) to confidently determine background type
+    // Need majority (>= 5 out of 8) to confidently determine background type.
     int bg_type = 3;
     if (counts[0] >= 5) bg_type = 0;
     else if (counts[1] >= 5) bg_type = 1;
@@ -73,12 +80,8 @@ static void find_margins_rgba(unsigned char* pixels, int w, int h, int* out_left
     }
 
     auto is_bg = [&](int x, int y) {
-        int idx = (y * w + x) * 4;
-        unsigned char r = pixels[idx];
-        unsigned char g = pixels[idx + 1];
-        unsigned char b = pixels[idx + 2];
-        unsigned char a = pixels[idx + 3];
-
+        const auto color = pixel_at(x, y);
+        const auto r = color.red, g = color.green, b = color.blue, a = color.alpha;
         if (bg_type == 0) return a < 40;
         if (bg_type == 1) return (r > 235 && g > 235 && b > 235 && a > 100);
         if (bg_type == 2) return (r < 30 && g < 30 && b < 30 && a > 100);
@@ -103,28 +106,30 @@ static void find_margins_rgba(unsigned char* pixels, int w, int h, int* out_left
 
     int top = 0, bottom = h, left = 0, right = w;
     for (int y = 0; y < h; y++) {
-        if (row_has_content(y)) {
-            top = y;
-            break;
+        if (!row_has_content(y)) continue;
+        top = y;
+        // This is a known matching row, and everything before it failed.
+        // On a blank axis no reverse scan can yield a different answer.
+        bottom = top + 1;
+        for (int last = h - 1; last > top; last--) {
+            if (row_has_content(last)) {
+                bottom = last + 1;
+                break;
+            }
         }
-    }
-    for (int y = h - 1; y >= 0; y--) {
-        if (row_has_content(y)) {
-            bottom = y + 1;
-            break;
-        }
+        break;
     }
     for (int x = 0; x < w; x++) {
-        if (column_has_content(x)) {
-            left = x;
-            break;
+        if (!column_has_content(x)) continue;
+        left = x;
+        right = left + 1;
+        for (int last = w - 1; last > left; last--) {
+            if (column_has_content(last)) {
+                right = last + 1;
+                break;
+            }
         }
-    }
-    for (int x = w - 1; x >= 0; x--) {
-        if (column_has_content(x)) {
-            right = x + 1;
-            break;
-        }
+        break;
     }
 
     if (right - left < w / 4 || bottom - top < h / 4) {
@@ -140,6 +145,18 @@ static void find_margins_rgba(unsigned char* pixels, int w, int h, int* out_left
     }
 }
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+static void find_margins_rgba(const unsigned char* pixels, int w, int h,
+                              int* left, int* top, int* right, int* bottom) {
+    find_margins([&](int x, int y) {
+        const auto* p = pixels + ((size_t)y * w + x) * 4;
+        return MarginPixel{p[0], p[1], p[2], p[3]};
+    }, w, h, left, top, right, bottom);
+}
+
 // ============================================================================
 // 2. Custom Regional BMP Decoder (Multiplatform)
 // ============================================================================
@@ -152,12 +169,22 @@ struct BmpDecoderContext {
     bool is_top_down;
 };
 
-static BmpDecoderContext* init_bmp_decoder(const char* file_path) {
+struct ImageHeaderProbe {
+    unsigned char bytes[12];
+    size_t length;
+};
+
+static BmpDecoderContext* init_bmp_decoder(const char* file_path, ImageHeaderProbe* probe) {
     FILE* f = fopen(file_path, "rb");
     if (!f) return NULL;
 
     unsigned char header[54];
-    if (fread(header, 1, 54, f) != 54) {
+    const size_t read = fread(header, 1, sizeof(header), f);
+    if (probe) {
+        probe->length = read < sizeof(probe->bytes) ? read : sizeof(probe->bytes);
+        memcpy(probe->bytes, header, probe->length);
+    }
+    if (read != sizeof(header)) {
         fclose(f);
         return NULL;
     }
@@ -206,6 +233,48 @@ static bool decode_bmp_region(BmpDecoderContext* ctx, int left, int top, int rig
     if (dest_width <= 0 || dest_height <= 0) return false;
 
     int row_stride = ctx->width * 4;
+
+    // Full-width unscaled pixels arrive in file order. Reuse a limited
+    // input block and write the converted display rows once; reversing
+    // the destination order handles a bottom-up BMP without random I/O.
+    if (sample_size == 1 && left == 0 && right == ctx->width &&
+        row_stride > 0 && dest_height >= 32 && ctx->pixel_offset >= 0) {
+        const int row = ctx->is_top_down ? top : ctx->height - bottom;
+        const int last = row + dest_height - 1;
+        const size_t stride = (size_t)row_stride;
+        int batch = 32768 / row_stride;
+        if (batch > dest_height) batch = dest_height;
+        if (batch >= 2 && row >= 0 &&
+            last <= (LONG_MAX - ctx->pixel_offset) / row_stride &&
+            (size_t)dest_height <= SIZE_MAX / stride) {
+            auto* input = (unsigned char*)malloc(stride * batch);
+            if (input) {
+                const long offset = (long)ctx->pixel_offset + (long)row * row_stride;
+                bool ok = fseek(ctx->file, offset, SEEK_SET) == 0;
+                for (int consumed = 0; ok && consumed < dest_height;) {
+                    int take = dest_height - consumed;
+                    if (take > batch) take = batch;
+                    ok = fread(input, stride, take, ctx->file) == (size_t)take;
+                    if (!ok) break;
+                    for (int local = 0; local < take; local++) {
+                        const int y = consumed + local;
+                        const int target = ctx->is_top_down ? y : (dest_height - 1 - y);
+                        const auto* src = input + (size_t)local * stride;
+                        auto* dst = out_rgba_buffer + (size_t)target * stride;
+                        for (size_t x = 0; x < stride; x += 4) {
+                            dst[x] = src[x + 2];
+                            dst[x + 1] = src[x + 1];
+                            dst[x + 2] = src[x];
+                            dst[x + 3] = src[x + 3];
+                        }
+                    }
+                    consumed += take;
+                }
+                free(input);
+                return ok;
+            }
+        }
+    }
 
     // Allocate a single row buffer — one fseek + fread per row instead of per pixel.
     // This reduces syscall overhead from O(w*h) to O(h), giving 10-100× speedup.
@@ -321,8 +390,9 @@ struct ImageDecoderContext {
 };
 
 // All platform selectors try the same BMP fast path before their native codecs.
-static ImageDecoderContext* try_bmp_decoder(const char* file_path, bool crop_borders, int* out_width, int* out_height) {
-    BmpDecoderContext* bmp = init_bmp_decoder(file_path);
+static ImageDecoderContext* try_bmp_decoder(const char* file_path, bool crop_borders, int* out_width, int* out_height,
+                                            ImageHeaderProbe* probe = nullptr) {
+    BmpDecoderContext* bmp = init_bmp_decoder(file_path, probe);
     if (!bmp) return NULL;
 
     ImageDecoderContext* ctx = (ImageDecoderContext*)malloc(sizeof(ImageDecoderContext));
@@ -735,33 +805,21 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
     int32_t w = pAImageDecoderHeaderInfo_getWidth(info);
     int32_t h = pAImageDecoderHeaderInfo_getHeight(info);
 
-    // Keep the decoder alive — recreating it per-tile (old code) was O(N_tiles) cost.
-    // The decoder is reused across all decode_region calls for this context.
-
-    // Pre-decode the full image to RGBA once — eliminates per-tile JPEG decompression.
-    // Tile requests become simple memory copies instead of full re-decompression.
-    pAImageDecoder_setAndroidBitmapFormat(decoder, 1); // ANDROID_BITMAP_FORMAT_RGBA_8888
-    size_t full_stride = (size_t)w * 4;
-    size_t full_buffer_size = full_stride * (size_t)h;
-    unsigned char* full_rgba = (unsigned char*)malloc(full_buffer_size);
-    if (full_rgba) {
-        int dr = pAImageDecoder_decodeImage(decoder, full_rgba, full_stride, full_buffer_size);
-        if (dr != 0) {
-            free(full_rgba);
-            full_rgba = NULL;
-        }
-    }
-    // Free the decoder — no longer needed after pre-decode
-    pAImageDecoder_delete(decoder);
-
     ImageDecoderContext* ctx = (ImageDecoderContext*)malloc(sizeof(ImageDecoderContext));
+    if (!ctx) {
+        pAImageDecoder_delete(decoder);
+        free(file_bytes);
+        return NULL;
+    }
     ctx->type = TYPE_NATIVE;
     ctx->width = w;
     ctx->height = h;
     ctx->android_mem.file_bytes = file_bytes;
     ctx->android_mem.file_size = size;
-    ctx->android_mem.cached_decoder = NULL;
-    ctx->android_mem.full_rgba = full_rgba;
+    // A dimensions-only request should not allocate a full-size RGBA image.
+    // Keep the metadata decoder (and its borrowed input) for the first tile.
+    ctx->android_mem.cached_decoder = decoder;
+    ctx->android_mem.full_rgba = NULL;
 
     if (crop_borders) {
         perform_android_autocrop(ctx);
@@ -777,6 +835,31 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
     return ctx;
 }
 
+static void prepare_android_full_pixels(ImageDecoderContext* ctx) {
+    auto* decoder = ctx->android_mem.cached_decoder;
+    if (!decoder) return; // the cache already attempted a full decode
+
+    pAImageDecoder_setAndroidBitmapFormat(decoder, 1); // ANDROID_BITMAP_FORMAT_RGBA_8888
+    const size_t stride = (size_t)ctx->width * 4;
+    const size_t length = stride * (size_t)ctx->height;
+    auto* pixels = (unsigned char*)malloc(length);
+    if (pixels && pAImageDecoder_decodeImage(decoder, pixels, stride, length) != 0) {
+        free(pixels);
+        pixels = NULL;
+    }
+
+    // Only the fallback needs the compressed buffer once the first
+    // full-pixel attempt has ended. The decoder borrows it until deletion.
+    pAImageDecoder_delete(decoder);
+    ctx->android_mem.cached_decoder = NULL;
+    ctx->android_mem.full_rgba = pixels;
+    if (pixels) {
+        free(ctx->android_mem.file_bytes);
+        ctx->android_mem.file_bytes = NULL;
+        ctx->android_mem.file_size = 0;
+    }
+}
+
 bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int bottom, int sample_size, unsigned char* out_rgba_buffer) {
     if (!ctx || !out_rgba_buffer) return false;
 
@@ -789,15 +872,24 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
         return decode_bmp_region(ctx->bmp_ctx, raw_left, raw_top, raw_right, raw_bottom, sample_size, out_rgba_buffer);
     }
 
-    if (!ctx->android_mem.file_bytes || !load_imagedecoder_symbols()) return false;
-
     int dest_width  = (raw_right  - raw_left) / sample_size;
     int dest_height = (raw_bottom - raw_top)  / sample_size;
     if (dest_width <= 0 || dest_height <= 0) return false;
 
+    prepare_android_full_pixels(ctx);
+
     // Fast path: copy from pre-decoded RGBA buffer (no decompression)
     if (ctx->android_mem.full_rgba) {
         int src_w = ctx->width;
+        // With a full-width 1:1 tile all requested rows are contiguous.
+        // Small spans, cropped widths and sampled tiles keep the row/pixel path.
+        if (sample_size == 1 && dest_height >= 256 && raw_left == 0 &&
+            raw_right == src_w && raw_top >= 0 && raw_bottom <= ctx->height) {
+            const size_t stride = (size_t)src_w * 4;
+            memcpy(out_rgba_buffer, ctx->android_mem.full_rgba + (size_t)raw_top * stride,
+                   stride * (size_t)dest_height);
+            return true;
+        }
         for (int dy = 0; dy < dest_height; dy++) {
             int sy = raw_top + dy * sample_size;
             const unsigned char* src_row = ctx->android_mem.full_rgba + (size_t)sy * src_w * 4;
@@ -816,6 +908,7 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
     }
 
     // Fallback: use AImageDecoder (if pre-decode failed)
+    if (!ctx->android_mem.file_bytes || !load_imagedecoder_symbols()) return false;
     AImageDecoder* decoder = ctx->android_mem.cached_decoder;
     bool owns_decoder = false;
     if (!decoder) {
@@ -1702,12 +1795,9 @@ struct LinuxImageSignatures {
     bool jpeg, png, avif;
 };
 
-static LinuxImageSignatures linux_image_signatures(const char* file_path) {
-    FILE* f = fopen(file_path, "rb");
-    if (!f) return {};
-    unsigned char header[12];
-    const size_t n = fread(header, 1, sizeof(header), f);
-    fclose(f);
+static LinuxImageSignatures linux_image_signatures(const ImageHeaderProbe& probe) {
+    const auto* header = probe.bytes;
+    const auto n = probe.length;
     return {
         n >= 2 && header[0] == 0xFF && header[1] == 0xD8,
         n >= 8 && memcmp(header, "\x89PNG\r\n\x1a\n", 8) == 0,
@@ -1730,29 +1820,64 @@ static void perform_linux_autocrop(ImageDecoderContext* ctx) {
     if (thumb_h <= 0) thumb_h = 1;
 
     const auto& pixels = ctx->linux_ctx;
-    unsigned char* temp = thumb_h <= INT_MAX / (thumb_w * 4)
-        ? (unsigned char*)malloc((size_t)thumb_w * thumb_h * 4) : NULL;
-    if (!temp) {
-        ctx->crop_left = 0; ctx->crop_top = 0;
-        ctx->crop_width = w; ctx->crop_height = h;
-        return;
-    }
-
-    for (int dy = 0; dy < thumb_h; dy++) {
-        int sy = (int)((long long)dy * h / thumb_h);
-        const auto* row = pixels.bytes + (size_t)sy * pixels.row_stride;
-        for (int dx = 0; dx < thumb_w; dx++) {
-            int sx = (int)((long long)dx * w / thumb_w);
-            const unsigned char* src = row + (size_t)sx * pixels.channels;
-            unsigned char* dst = temp + ((size_t)dy * thumb_w + dx) * 4;
-            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-            dst[3] = pixels.channels == 4 ? src[3] : 255;
-        }
-    }
-
+    const bool indexable = thumb_h <= INT_MAX / (thumb_w * 4);
     int left = 0, top = 0, right = thumb_w, bottom = thumb_h;
-    find_margins_rgba(temp, thumb_w, thumb_h, &left, &top, &right, &bottom);
-    free(temp);
+    if (indexable && w == thumb_w && pixels.channels == 4 &&
+        pixels.row_stride == (size_t)w * 4) {
+        // With identical dimensions and no row padding the thumbnail
+        // would be byte-for-byte identical. Borrow its pixels only for
+        // this synchronous, read-only scan.
+        find_margins_rgba(pixels.bytes, w, h, &left, &top, &right, &bottom);
+    } else {
+        size_t columns[256];
+        for (int dx = 0; dx < thumb_w; dx++) {
+            columns[dx] = (size_t)((long long)dx * w / thumb_w) * pixels.channels;
+        }
+
+        // A virtual thumbnail stores only source row/column offsets, not
+        // width * height RGBA pixels. Each sample still uses the original
+        // nearest-neighbour coordinate and byte/alpha convention.
+        // On very long strips, reverse column scans are measurably faster
+        // in a compact sampled buffer than across widely separated rows.
+        if (indexable && thumb_h <= 1536) {
+            auto* rows = (size_t*)malloc((size_t)thumb_h * sizeof(size_t));
+            if (rows) {
+                for (int dy = 0; dy < thumb_h; dy++) {
+                    rows[dy] = (size_t)((long long)dy * h / thumb_h) * pixels.row_stride;
+                }
+                if (pixels.channels == 4) {
+                    find_margins([&](int x, int y) {
+                        const auto* p = pixels.bytes + rows[y] + columns[x];
+                        return MarginPixel{p[0], p[1], p[2], p[3]};
+                    }, thumb_w, thumb_h, &left, &top, &right, &bottom);
+                } else {
+                    find_margins([&](int x, int y) {
+                        const auto* p = pixels.bytes + rows[y] + columns[x];
+                        return MarginPixel{p[0], p[1], p[2], 255};
+                    }, thumb_w, thumb_h, &left, &top, &right, &bottom);
+                }
+                free(rows);
+            }
+        } else if (indexable) {
+            auto* temp = (unsigned char*)malloc((size_t)thumb_w * thumb_h * 4);
+            if (temp) {
+                for (int dy = 0; dy < thumb_h; dy++) {
+                    const auto* row = pixels.bytes +
+                        (size_t)((long long)dy * h / thumb_h) * pixels.row_stride;
+                    for (int dx = 0; dx < thumb_w; dx++) {
+                        const auto* src = row + columns[dx];
+                        auto* dst = temp + ((size_t)dy * thumb_w + dx) * 4;
+                        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+                        dst[3] = pixels.channels == 4 ? src[3] : 255;
+                    }
+                }
+                find_margins_rgba(temp, thumb_w, thumb_h, &left, &top, &right, &bottom);
+                free(temp);
+            }
+        }
+        // If scratch allocation fails, the full thumbnail bounds above
+        // project to the same full source, just as on the original path.
+    }
 
     ctx->crop_left   = (int)((long long)left * w / thumb_w);
     ctx->crop_top    = (int)((long long)top * h / thumb_h);
@@ -1764,16 +1889,17 @@ static void perform_linux_autocrop(ImageDecoderContext* ctx) {
 // Public API — init / decode_region / free
 // ---------------------------------------------------------------------------
 ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int* out_width, int* out_height) {
-    if (auto* bmp = try_bmp_decoder(file_path, crop_borders, out_width, out_height)) return bmp;
+    ImageHeaderProbe probe{};
+    if (auto* bmp = try_bmp_decoder(file_path, crop_borders, out_width, out_height, &probe)) return bmp;
 
     // Try JPEG / PNG / AVIF via system libraries
     int w = 0, h = 0;
     unsigned char* rgba = NULL;
 
-    // Sniffing is unconditional (cheap header check, no library dependency),
-    // so we know the file's actual format even if we can't decode it — this
-    // is what lets the error path below name the specific missing package.
-    const auto format = linux_image_signatures(file_path);
+    // Use the bytes already read by the regional BMP probe. Short files
+    // still provide their partial signature, but other formats don't need
+    // a separate open just to identify the native codec.
+    const auto format = linux_image_signatures(probe);
 
 #ifdef HAVE_LIBJPEG
     if (!rgba && format.jpeg) {
@@ -1862,6 +1988,53 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
 
     const auto& pixels = ctx->linux_ctx;
 
+    if (sample_size == 1 && pixels.channels == 4) {
+        const size_t row_bytes = (size_t)dest_w * 4;
+        const unsigned char* src = pixels.bytes + (size_t)raw_top * pixels.row_stride + (size_t)raw_left * 4;
+        if (!pixels.pixbuf && row_bytes == pixels.row_stride) {
+            memcpy(out_rgba_buffer, src, row_bytes * (size_t)dest_h);
+            return true;
+        }
+        for (int dy = 0; dy < dest_h; dy++) {
+            const unsigned char* src_row = src + (size_t)dy * pixels.row_stride;
+            unsigned char* dst = out_rgba_buffer + (size_t)dy * row_bytes;
+            // Preserve owned codec bytes as-is. Borrowed Pixbuf bytes
+            // still need the same straight-alpha conversion as before.
+            if (!pixels.pixbuf) {
+                memcpy(dst, src_row, row_bytes);
+                continue;
+            }
+            for (size_t x = 0; x < row_bytes; x += 4) {
+                const unsigned char alpha = src_row[x + 3];
+                if (alpha == 255) {
+                    memcpy(dst + x, src_row + x, 4);
+                } else {
+                    dst[x] = (unsigned char)((src_row[x] * alpha + 127) / 255);
+                    dst[x + 1] = (unsigned char)((src_row[x + 1] * alpha + 127) / 255);
+                    dst[x + 2] = (unsigned char)((src_row[x + 2] * alpha + 127) / 255);
+                    dst[x + 3] = alpha;
+                }
+            }
+        }
+        return true;
+    }
+
+    if (sample_size == 1 && pixels.channels == 3) {
+        const size_t dst_stride = (size_t)dest_w * 4;
+        for (int dy = 0; dy < dest_h; ++dy) {
+            const unsigned char* src = pixels.bytes +
+                (size_t)(raw_top + dy) * pixels.row_stride + (size_t)raw_left * 3;
+            unsigned char* dst = out_rgba_buffer + (size_t)dy * dst_stride;
+            for (int dx = 0; dx < dest_w; ++dx, src += 3, dst += 4) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = 255;
+            }
+        }
+        return true;
+    }
+
     for (int dy = 0; dy < dest_h; dy++) {
         int sy = raw_top + dy * sample_size;
         const unsigned char* src_row = pixels.bytes + (size_t)sy * pixels.row_stride;
@@ -1898,6 +2071,25 @@ void free_decoder(ImageDecoderContext* ctx) {
 }
 
 #endif // Linux fallback
+
+// Count only known retained buffers. Platform-internal allocations are
+// opaque, and the unchanged context-count limit still applies everywhere.
+size_t decoder_retained_buffer_bytes(const ImageDecoderContext* ctx) {
+    if (!ctx || ctx->type == TYPE_BMP) return 0;
+#if defined(__ANDROID__)
+    if (ctx->android_mem.full_rgba) {
+        return (size_t)ctx->width * (size_t)ctx->height * 4;
+    }
+    return ctx->android_mem.file_size;
+#elif defined(__APPLE__)
+    const auto image = ctx->apple_ctx.cached_image;
+    return image ? CGImageGetBytesPerRow(image) * CGImageGetHeight(image) : 0;
+#elif defined(_WIN32)
+    return 0; // WIC does not expose a resident decoded buffer size.
+#else
+    return ctx->linux_ctx.bytes ? ctx->linux_ctx.row_stride * (size_t)ctx->height : 0;
+#endif
+}
 
 #ifdef __cplusplus
 }

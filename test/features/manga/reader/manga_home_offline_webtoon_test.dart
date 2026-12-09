@@ -611,6 +611,69 @@ void main() {
       final scope = ProviderScope.containerOf(tester.element(webtoon));
       final settings = scope.read(mangaReaderSettingsProvider.notifier);
       final standardSettings = scope.read(mangaReaderSettingsProvider);
+
+      final gear = find
+          .byKey(const ValueKey<String>('manga-reader-settings-button'))
+          .hitTestable();
+      final scrim = find.byKey(
+        const ValueKey<String>('manga-reader-settings-scrim'),
+      );
+      if (gear.evaluate().isEmpty) {
+        await tester.tapAt(tester.getCenter(scrollView));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+      expect(gear, findsOneWidget);
+      expect(scrim, findsNothing);
+
+      List<SliverChildDelegate> delegates() => tester
+          .widget<CustomScrollView>(scrollView)
+          .slivers
+          .whereType<SliverList>()
+          .map((sliver) => sliver.delegate)
+          .toList();
+      var changedBodies = 0;
+      var changedDelegates = 0;
+      for (var i = 0; i < 12; i++) {
+        final before = reader();
+        final beforeDelegates = delegates();
+        if (i.isEven) {
+          expect(gear, findsOneWidget);
+          await tester.tap(gear);
+        } else {
+          await tester.tapAt(const Offset(16, 105));
+        }
+        await tester.pump();
+        expect(scrim, i.isEven ? findsOneWidget : findsNothing);
+        final after = reader();
+        final afterDelegates = delegates();
+        if (!identical(before, after)) changedBodies++;
+        expect(afterDelegates, hasLength(2));
+        for (var j = 0; j < afterDelegates.length; j++) {
+          if (!identical(beforeDelegates[j], afterDelegates[j])) {
+            changedDelegates++;
+          }
+        }
+        expect(after.pages, same(appendedPages));
+        expect(after.settings, same(standardSettings));
+        expect(after.controller, same(controller));
+        expect(tester.state(webtoon), same(readerState));
+        expect(controller.offset, settledOffset);
+      }
+      printOnFailure(
+        'Webtoon overlay opens/closes: '
+        'body replacements=$changedBodies, '
+        'sliver delegate replacements=$changedDelegates',
+      );
+      final stockBody = Platform.environment['AW_WEBTOON_BODY_STOCK'] == '1';
+      expect(changedBodies, stockBody ? 12 : 0);
+      expect(changedDelegates, stockBody ? 24 : 0);
+      expect(savedPage(_second), secondPage);
+      await expectPainted(_pageCount + secondPage, _second, secondPage);
+      debugPrint(
+        'WEBTOON_OVERLAY_METRICS body_replacements=$changedBodies '
+        'delegate_replacements=$changedDelegates toggles=12',
+      );
       var changedPageLists = 0;
       var copiedPageReferences = 0;
       for (var i = 0; i < 12; i++) {

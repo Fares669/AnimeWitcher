@@ -42,6 +42,32 @@ import 'widgets/search_instant_results.dart';
 import 'widgets/phone_suggestion_box.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 
+// Selection order is visible in the chips and in the provider payload.
+bool _sameOrderedFilters(ProviderSearchFilters a, ProviderSearchFilters b) {
+  bool sameValues(Set<String> first, Set<String> second) {
+    if (identical(first, second)) return true;
+    if (first.length != second.length) return false;
+    final next = second.iterator;
+    for (final value in first) {
+      if (!next.moveNext() || next.current != value) return false;
+    }
+    return true;
+  }
+
+  return a.sort == b.sort &&
+      sameValues(a.statuses, b.statuses) &&
+      sameValues(a.types, b.types) &&
+      sameValues(a.ageRatings, b.ageRatings) &&
+      sameValues(a.countries, b.countries) &&
+      sameValues(a.years, b.years) &&
+      sameValues(a.seasons, b.seasons) &&
+      sameValues(a.genres, b.genres) &&
+      sameValues(a.tags, b.tags) &&
+      sameValues(a.studios, b.studios) &&
+      sameValues(a.sources, b.sources) &&
+      sameValues(a.versions, b.versions);
+}
+
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
 
@@ -58,15 +84,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final ScrollController _resultsScrollController = ScrollController();
   ProviderSubscription<int>? _clearRequestSub;
   ProviderSubscription<int>? _focusRequestSub;
-  bool _isLoadingProviderFilters = false;
-  String _lastControllerText = '';
+  final _filterLoading = ValueNotifier<bool>(false);
+  final _fieldText = ValueNotifier<String>('');
 
   @override
   void initState() {
     super.initState();
     // Restore any previously committed query into the text field.
     _controller.text = ref.read(searchQueryProvider);
-    _lastControllerText = _controller.text;
+    _fieldText.value = _controller.text;
     _clearRequestSub = ref.listenManual<int>(searchClearRequestProvider, (
       previous,
       next,
@@ -157,9 +183,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final text = _controller.text;
     // The field already owns cursor, selection and IME composition updates.
     // Search results and their overlay only depend on the text.
-    if (!mounted || text == _lastControllerText) return;
-    _lastControllerText = text;
-    setState(() {});
+    if (!mounted || text == _fieldText.value) return;
+    _fieldText.value = text;
   }
 
   void _requestSearchFocus() {
@@ -181,6 +206,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _resultsScrollController.removeListener(_onResultsScroll);
     _resultsScrollController.dispose();
     _controller.dispose();
+    _fieldText.dispose();
+    _filterLoading.dispose();
     _focusNode.dispose();
     _clearButtonFocusNode.dispose();
     _firstSuggestionFocusNode.dispose();
@@ -189,13 +216,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Future<void> _showSearchFilters() async {
-    if (_isLoadingProviderFilters) return;
+    if (_filterLoading.value) return;
     final providers = ref
         .read(extensionManagerProvider.notifier)
         .getAllProviders();
     if (providers.isEmpty) return;
 
-    setState(() => _isLoadingProviderFilters = true);
+    _filterLoading.value = true;
     ProviderSearchFilters? selected;
     SearchDomain? pickedDomain;
     final animeProvider = ref.read(activeProviderProvider);
@@ -264,7 +291,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               builder: filters,
             );
     } finally {
-      if (mounted) setState(() => _isLoadingProviderFilters = false);
+      if (mounted) _filterLoading.value = false;
     }
 
     final appliedDomain = pickedDomain ?? initialDomain;
@@ -277,9 +304,30 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         )) {
       return;
     }
+    if (appliedDomain == initialDomain &&
+        appliedDomain == ref.read(searchDomainProvider) &&
+        appliedDomain.capabilities.showFilter &&
+        _canReuseFilterResults(selected)) {
+      return;
+    }
     if (pickedDomain != null) _selectSearchDomain(pickedDomain!);
     _resetResultsScrollPosition();
     ref.read(searchProviderFiltersProvider.notifier).set(selected);
+  }
+
+  bool _canReuseFilterResults(ProviderSearchFilters selected) {
+    final committedQuery = ref.read(searchQueryProvider).trim();
+    if (_controller.text.trim() != committedQuery) return false;
+    final suggestion = ref.read(searchSuggestionControllerProvider);
+    final suggestionQuery = suggestion.query.trim();
+    if (suggestion.isLoading ||
+        (suggestionQuery.length >= 2 && suggestionQuery != committedQuery)) {
+      return false;
+    }
+    return ref
+            .read(searchPagedResultsProvider.notifier)
+            .canKeepCommittedResultsOnFilterApply &&
+        _sameOrderedFilters(ref.read(searchProviderFiltersProvider), selected);
   }
 
   void _removeSearchFilter(String group, String value) {
@@ -358,10 +406,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     };
   }
 
-  void _selectSearchDomain(SearchDomain domain) {
+  void _selectSearchDomain(SearchDomain domain, {bool fromAllPreview = false}) {
     if (ref.read(searchDomainProvider) == domain) return;
     _resetResultsScrollPosition();
-    ref.read(searchDomainProvider.notifier).set(domain);
+    if (fromAllPreview && domain == SearchDomain.anime) {
+      ref.read(searchPagedResultsProvider.notifier).openAnimeFromAll();
+    } else {
+      ref.read(searchDomainProvider.notifier).set(domain);
+    }
   }
 
   void _resetResultsScrollPosition() {
@@ -409,8 +461,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final profile = ref.watch(deviceProfileProvider).asData?.value;
-    final isTv = profile?.isTv == true || context.isTv;
+    final reportsTv = ref.watch(
+      deviceProfileProvider.select((state) => state.asData?.value.isTv == true),
+    );
+    final isTv = reportsTv || context.isTv;
     final isWidescreen = isTv || context.isTabletOrLarger;
 
     final theme = Theme.of(context);
@@ -447,6 +501,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       alignment: Alignment.bottomCenter,
                       child: SearchHeaderBar(
                         textController: _controller,
+                        displayText: _fieldText,
                         searchFocusNode: _focusNode,
                         clearButtonFocusNode: _clearButtonFocusNode,
                         isCompact: false,
@@ -468,7 +523,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         activeFilterCount: domainCapabilities.showFilter
                             ? ref.watch(searchProviderFiltersProvider).count
                             : 0,
-                        isFilterLoading: _isLoadingProviderFilters,
+                        filterLoading: _filterLoading,
                         showSort: domainCapabilities.showSort,
                         // Always there: the filter sheet is also where the category is
                         // picked, anime or manga, so every category needs a way in.
@@ -499,24 +554,33 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return _buildMobileLayout(context);
   }
 
-  Widget _buildMobileSearchActionGroup(BuildContext context) {
-    final activeFilters = ref.watch(searchProviderFiltersProvider);
-    final domain = ref.watch(searchDomainProvider);
-    final capabilities = domain.capabilities;
+  Widget _buildMobileSearchActionGroup(
+    BuildContext context,
+    WidgetRef actionRef,
+  ) {
+    final capabilities = actionRef.watch(searchDomainProvider).capabilities;
+    final settings = actionRef.watch(
+      searchProviderFiltersProvider.select(
+        (filters) => (
+          sort: filters.sort,
+          count: capabilities.showFilter ? filters.count : 0,
+        ),
+      ),
+    );
 
     return SearchActionButtons(
       showSort: capabilities.showSort,
       // The sheet also picks the category, so it is always there.
       showFilter: true,
-      filterCount: capabilities.showFilter ? activeFilters.count : 0,
-      isFilterLoading: _isLoadingProviderFilters,
-      sortValue: activeFilters.sort,
+      filterCount: settings.count,
+      filterLoading: _filterLoading,
+      sortValue: settings.sort,
       sortItems: _searchSortMenuItems(context),
       onSortSelected: _setSearchSort,
-      sortIcon: _sortMenuIcon(activeFilters.sort),
-      sortSystemImage: _sortMenuSystemImage(activeFilters.sort),
+      sortIcon: _sortMenuIcon(settings.sort),
+      sortSystemImage: _sortMenuSystemImage(settings.sort),
       sortTooltip:
-          '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: ${_sortLabel(context, activeFilters.sort)}',
+          '${appText(context, english: 'Sort by', arabic: 'الترتيب حسب')}: ${_sortLabel(context, settings.sort)}',
       filterTooltip: appText(context, english: 'Filters', arabic: 'الفلاتر'),
       // Match the library filter's theme accent.
       tintColor: Theme.of(context).colorScheme.primary,
@@ -525,22 +589,25 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildMobileSearchField(BuildContext context) {
+  Widget _buildMobileSearchField(
+    BuildContext context,
+    WidgetRef fieldRef,
+    TextDirection fieldDirection,
+  ) {
     final theme = Theme.of(context);
-    final fieldDirection = Directionality.of(context);
     final searchPlaceholder = searchDomainHint(
       context,
-      ref.watch(searchDomainProvider),
+      fieldRef.watch(searchDomainProvider),
     );
     // Only whether a search is running: watching the whole results state
     // rebuilt the field with every page of results that came in.
-    final searching = ref.watch(
+    final searching = fieldRef.watch(
       searchPagedResultsProvider.select((state) => state.isLoading),
     );
 
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: _controller,
-      builder: (context, value, child) {
+    return ValueListenableBuilder<String>(
+      valueListenable: _fieldText,
+      builder: (context, text, child) {
         Widget? suffix;
         if (searching) {
           suffix = Padding(
@@ -550,7 +617,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               constraints: BoxConstraints.tight(const Size(18, 18)),
             ),
           );
-        } else if (value.text.isNotEmpty) {
+        } else if (text.isNotEmpty) {
           suffix = IconButton(
             tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
             icon: const Icon(Icons.close_rounded, size: 18),
@@ -567,10 +634,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           controller: _controller,
           focusNode: _focusNode,
           hintText: searchPlaceholder,
-          textDirection: searchTextDirection(
-            value.text,
-            fallback: fieldDirection,
-          ),
+          textDirection: searchTextDirection(text, fallback: fieldDirection),
           onChanged: (val) {
             ref
                 .read(searchSuggestionControllerProvider.notifier)
@@ -590,21 +654,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       MediaQuery.sizeOf(context).shortestSide < 600;
 
   Widget _buildMobileLayout(BuildContext context) {
+    final fieldDirection = Directionality.of(context);
     final usePersistentGlass = appleUsesPersistentLiquidGlassHeader;
     // Results of a search are on screen: back returns to the search page.
-    final searched = ref.watch(searchQueryProvider).trim().isNotEmpty;
+    final searched = ref.watch(
+      searchQueryProvider.select((query) => query.trim().isNotEmpty),
+    );
 
     // The chips ride in the bar rather than below it, so they stay put while
     // the results scroll under both.
     final capabilities = ref.watch(searchDomainProvider).capabilities;
-    final activeFilterCount = capabilities.showFilter
-        ? ref.watch(searchProviderFiltersProvider).count
-        : 0;
+    final hasFilterChips =
+        capabilities.showFilter &&
+        ref.watch(
+          searchProviderFiltersProvider.select((filters) => filters.count > 0),
+        );
     const chipsHeight = 44.0;
     final barExtent =
         MediaQuery.paddingOf(context).top +
         kToolbarHeight +
-        (activeFilterCount > 0 ? chipsHeight : 0);
+        (hasFilterChips ? chipsHeight : 0);
 
     final scaffold = Scaffold(
       // Nothing is painted behind the bar: the results show through it as
@@ -617,13 +686,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         elevation: 0,
         scrolledUnderElevation: 0,
         flexibleSpace: const AppProgressiveHeaderBackdrop(),
-        bottom: activeFilterCount == 0
+        bottom: !hasFilterChips
             ? null
             : PreferredSize(
                 preferredSize: const Size.fromHeight(chipsHeight),
-                child: _ActiveSearchFilterChips(
-                  filters: ref.watch(searchProviderFiltersProvider),
-                  onRemove: _removeSearchFilter,
+                child: Consumer(
+                  builder: (context, chipRef, _) => _ActiveSearchFilterChips(
+                    filters: chipRef.watch(searchProviderFiltersProvider),
+                    onRemove: _removeSearchFilter,
+                  ),
                 ),
               ),
         automaticallyImplyLeading: false,
@@ -644,9 +715,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 )
               else
                 const AppSideMenuButton(padding: EdgeInsets.only(right: 8)),
-              Expanded(child: _buildMobileSearchField(context)),
+              Expanded(
+                child: Consumer(
+                  // Result loading changes the field suffix, not the AppBar,
+                  // filter chips or the menu controls around it.
+                  builder: (context, fieldRef, _) => _buildMobileSearchField(
+                    context,
+                    fieldRef,
+                    fieldDirection,
+                  ),
+                ),
+              ),
               const SizedBox(width: 2),
-              _buildMobileSearchActionGroup(context),
+              Consumer(
+                builder: (context, actionRef, _) =>
+                    _buildMobileSearchActionGroup(context, actionRef),
+              ),
               // Details pins its iOS toolbar 34pt from the trailing edge.
               // AppBar already contributes 12pt of title spacing, so reserve
               // the remaining 22pt here to put Search on the same coordinate.
@@ -681,106 +765,79 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   /// starts below this and scrolls up under it.
   static const double _floatingHeaderExtent = 56;
 
-  // Cursor advances, append indicators and suggestion responses belong to
-  // the body. Let their watches update that subtree without rebuilding the
-  // search controls (which already observe their own inputs).
+  // The committed catalogue and the typing overlay have separate inputs.
+  // Reuse the catalogue child even when the overlay opens or dismisses, so
+  // keystrokes do not reconfigure the underlying grids and their scroll view.
   Widget _searchBody({
     bool withFilterChips = false,
     required double topInset,
-  }) => Consumer(
-    builder: (context, bodyRef, _) => _buildBody(
-      context,
-      bodyRef,
-      withFilterChips: withFilterChips,
-      topInset: topInset,
-    ),
-  );
-
-  Widget _buildBody(
-    BuildContext context,
-    WidgetRef bodyRef, {
-    bool withFilterChips = false,
-    double topInset = 0,
-    bool behindPanel = false,
-  }) {
-    final state = bodyRef.watch(searchPagedResultsProvider);
-    final domain = bodyRef.watch(searchDomainProvider);
-    final suggestionState = bodyRef.watch(searchSuggestionControllerProvider);
-    final typedLongEnough = suggestionState.query.trim().length >= 2;
-    // Typed but not yet searched: the floating results, in every category
-    // but characters — with "no results" in them rather than the catalogue
-    // that an empty search browses.
-    final phone = _isPhone(context);
-    final showSuggestions =
-        !behindPanel &&
-        !phone &&
-        domain != SearchDomain.characters &&
-        typedLongEnough &&
-        bodyRef.watch(searchQueryProvider).trim() !=
-            suggestionState.query.trim();
-
-    // Only the results scroll, so every other state is simply held clear of
-    // the floating controls rather than passing under them.
-    final chips = withFilterChips && domain.capabilities.showFilter
-        ? _ActiveSearchFilterChips(
-            filters: bodyRef.watch(searchProviderFiltersProvider),
-            onRemove: _removeSearchFilter,
-          )
-        : const SizedBox.shrink();
-
-    Widget belowHeader(Widget child) {
-      final body = Padding(
-        padding: EdgeInsets.only(top: topInset),
-        child: Column(
-          children: [
-            if (withFilterChips) chips,
-            _buildRecentSearches(context, bodyRef),
-            Expanded(child: child),
-          ],
-        ),
-      );
-      return body;
-    }
-
-    // Typed but not searched — one letter, or anything on a phone, which
-    // searches on Enter: the search page stays.
-    if (!showSuggestions &&
-        !behindPanel &&
-        domain != SearchDomain.characters &&
-        _controller.text.trim().isNotEmpty &&
-        (phone
-            ? bodyRef.watch(searchQueryProvider).trim() !=
-                  _controller.text.trim()
-            : bodyRef.watch(searchQueryProvider).isEmpty)) {
-      final base = _buildBody(
+  }) => ValueListenableBuilder<String>(
+    valueListenable: _fieldText,
+    child: Consumer(
+      builder: (context, bodyRef, _) => _buildBody(
         context,
         bodyRef,
         withFilterChips: withFilterChips,
         topInset: topInset,
-        behindPanel: true,
-      );
-      // On a phone, a box of the first results drops under the field; the
-      // page stays in view below it.
-      if (!phone || suggestionState.query.trim().length < 2) return base;
-      // The phone preview only needs six cards. Traverse the category
-      // lists in order without copying every result into a combined list.
-      final everything = [
-        suggestionState.items,
-        suggestionState.animation,
-        suggestionState.manga,
-      ].expand((category) => category);
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          base,
+      ),
+    ),
+    builder: (context, fieldText, base) => Consumer(
+      builder: (context, overlayRef, _) => _buildSuggestionsOverlay(
+        context,
+        overlayRef,
+        base: base!,
+        fieldText: fieldText,
+        topInset: topInset,
+      ),
+    ),
+  );
+
+  Widget _buildSuggestionsOverlay(
+    BuildContext context,
+    WidgetRef overlayRef, {
+    required Widget base,
+    required String fieldText,
+    required double topInset,
+  }) {
+    final domain = overlayRef.watch(searchDomainProvider);
+    // Keep observing the controller for character focus/typing without
+    // rebuilding on changes to suggestions that cannot be displayed here.
+    final suggestions = domain == SearchDomain.characters
+        ? overlayRef.watch(
+            searchSuggestionControllerProvider.select(
+              (_) => const SearchSuggestionState(),
+            ),
+          )
+        : overlayRef.watch(searchSuggestionControllerProvider);
+    final phone = _isPhone(context);
+    final suggestionQuery = suggestions.query.trim();
+    var visible = false;
+    if (suggestionQuery.length >= 2) {
+      final committedQuery = overlayRef.watch(searchQueryProvider).trim();
+      if (phone) {
+        final typed = fieldText.trim();
+        visible = typed.isNotEmpty && typed != committedQuery;
+      } else {
+        visible = suggestionQuery != committedQuery;
+      }
+    }
+    // Keep the first child mounted in the same slot when adding/removing
+    // the overlay. The base has the same full-screen constraints as before.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        base,
+        if (visible && phone)
           Positioned(
             top: topInset - 4,
             left: 12,
             right: 12,
             child: PhoneSuggestionBox(
-              query: suggestionState.query.trim(),
-              items: everything,
-              loading: suggestionState.isLoading,
+              query: suggestionQuery,
+              items: suggestions.items,
+              animation: suggestions.animation,
+              manga: suggestions.manga,
+              loading: suggestions.isLoading,
               onOpen: (item) => item.contentType == MultimediaContentType.manga
                   ? MangaDetailsRoute(
                       $extra: MangaDetailsRouteExtra(item: item),
@@ -789,24 +846,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               onSeeAll: () => _submitSearch(_controller.text),
             ),
           ),
-        ],
-      );
-    }
-
-    if (showSuggestions) {
-      // The results float over the search page, which stays behind them
-      // dimmed; a click outside or Esc closes them.
-      // Behind the panel: the search page, or what was last searched.
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          _buildBody(
-            context,
-            bodyRef,
-            withFilterChips: withFilterChips,
-            topInset: topInset,
-            behindPanel: true,
-          ),
+        if (visible && !phone) ...[
           GestureDetector(
             key: const ValueKey<String>('search-results-barrier'),
             onTap: _closeResultsPanel,
@@ -840,15 +880,43 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     shadowColor: Colors.black,
                     borderRadius: BorderRadius.circular(18),
                     clipBehavior: Clip.antiAlias,
-                    child: _buildSuggestionsView(context, suggestionState),
+                    child: _buildSuggestionsView(context, suggestions),
                   ),
                 ),
               ),
             ),
           ),
         ],
-      );
-    }
+      ],
+    );
+  }
+
+  Widget _buildBody(
+    BuildContext context,
+    WidgetRef bodyRef, {
+    required bool withFilterChips,
+    required double topInset,
+  }) {
+    final state = bodyRef.watch(searchPagedResultsProvider);
+    final domain = bodyRef.watch(searchDomainProvider);
+    final chips = withFilterChips && domain.capabilities.showFilter
+        ? _ActiveSearchFilterChips(
+            filters: bodyRef.watch(searchProviderFiltersProvider),
+            onRemove: _removeSearchFilter,
+          )
+        : const SizedBox.shrink();
+
+    // Only the results scroll; hold other states below the controls.
+    Widget belowHeader(Widget child) => Padding(
+      padding: EdgeInsets.only(top: topInset),
+      child: Column(
+        children: [
+          if (withFilterChips) chips,
+          _buildRecentSearches(context, bodyRef),
+          Expanded(child: child),
+        ],
+      ),
+    );
 
     if (domain == SearchDomain.characters) {
       if (state.characters.isEmpty && state.isLoading) {
@@ -982,7 +1050,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           key: ValueKey<String>('search-all-heading-${domain.name}'),
           label: searchDomainLabel(context, domain),
           icon: searchDomainIcon(domain),
-          onSeeAll: () => _selectSearchDomain(domain),
+          onSeeAll: () => _selectSearchDomain(domain, fromAllPreview: true),
         ),
       ),
     );
@@ -996,9 +1064,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           key: ValueKey('search-all-${state.results[index].providerId}'),
           providerName: state.results[index].providerName,
           providerId: state.results[index].providerId,
-          results: state.results[index].results
-              .take(limit)
-              .toList(growable: false),
+          results: state.results[index].results,
+          maxResults: limit,
           isLoadingMore: false,
           firstCardFocusNode: index == 0 ? _firstResultFocusNode : null,
         ),
@@ -1007,8 +1074,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         heading(SearchDomain.characters),
         _characterGrid(
           context,
-          state.characters.take(limit).toList(growable: false),
+          state.characters,
           loadingMore: false,
+          maxResults: limit,
         ),
       ],
       const SliverToBoxAdapter(child: SizedBox(height: 100)),
@@ -1019,7 +1087,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     BuildContext context,
     List<Actor> characters, {
     required bool loadingMore,
+    int? maxResults,
   }) {
+    final length = characters.length;
+    final itemCount = maxResults == null || maxResults >= length
+        ? length
+        : maxResults;
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(
         MultimediaCardLayout.catalogGridHorizontalPadding(context),
@@ -1048,7 +1121,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ),
         delegate: SliverChildBuilderDelegate(
           (context, index) {
-            if (index >= characters.length) {
+            if (index >= itemCount) {
               return const AnimePosterShimmer();
             }
             final character = characters[index];
@@ -1077,7 +1150,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             );
           },
           childCount:
-              characters.length +
+              itemCount +
               (loadingMore
                   ? MultimediaCardLayout.handsetPortraitGridColumns
                   : 0),
@@ -1158,21 +1231,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   Widget _buildEmptyState(BuildContext context, WidgetRef bodyRef) {
     final query = bodyRef.watch(searchQueryProvider);
-    final isInputEmpty = _controller.text.trim().isEmpty;
-
-    if (query.isEmpty || isInputEmpty) {
-      return _buildSearchInvitation(context);
-    }
-    return Center(
-      child: Text(
-        appText(
-          context,
-          english: 'No Results Found',
-          arabic: 'لم يتم العثور على نتائج',
+    if (query.isEmpty) return _buildSearchInvitation(context);
+    return ValueListenableBuilder<String>(
+      valueListenable: _fieldText,
+      child: Center(
+        child: Text(
+          appText(
+            context,
+            english: 'No Results Found',
+            arabic: 'لم يتم العثور على نتائج',
+          ),
+          style: Theme.of(context).textTheme.bodyLarge
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
-        style: Theme.of(context).textTheme.bodyLarge
-            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
+      builder: (context, text, noResults) =>
+          text.trim().isEmpty ? _buildSearchInvitation(context) : noResults!,
     );
   }
 

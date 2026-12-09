@@ -458,6 +458,90 @@ void main() {
     expect(service.itemsForCategory(watching), isEmpty);
   });
 
+  test('Anime3rb badges preserve local totals and profile fallbacks', () async {
+    final storage = _LocalLibraryStorage();
+    final accountBackend = _FakeAccountBackend()
+      ..profile = const Anime3rbProfile(
+        accountId: '99',
+        userSlug: 'tester',
+        displayName: 'Tester',
+        counts: Anime3rbListCounts(watching: 99, completed: 8),
+      );
+    final account = Anime3rbAccountService(
+      tokenStorage: _MemoryTokenStorage(storage),
+      backend: accountBackend,
+    );
+    final service = Anime3rbLibraryService(
+      storage: storage,
+      accountService: account,
+      backend: HttpAnime3rbLibraryBackend(_LivewireStubTransport()),
+    );
+    addTearDown(service.dispose);
+    addTearDown(account.dispose);
+    const watching = LibraryCategory.watching;
+    const favorite = LibraryCategory.favorite;
+    const completed = LibraryCategory.completed;
+    String key(String id) =>
+        'anime3rb_lib_v1:${base64Url.encode(utf8.encode(id))}';
+    String shelf(int size) => jsonEncode({
+      for (var index = 0; index < size; index++)
+        'series-$index': {
+          'item': {
+            'title': 'أنمي $index',
+            'url': 'https://anime3rb.com/titles/series-$index',
+            'posterUrl': '',
+            'tags': ['تجربة'],
+            'headers': {'x-fixture': 'value'},
+          },
+          'category': 'watching',
+          'favorite': index.isEven,
+          'updatedAtMillis': index,
+        },
+    });
+
+    await account.completeBrowserAuth(sessionCookie: 'fixture=first');
+    await storage.setString(key('99'), shelf(180));
+    expect(service.countForCategory(watching), 180);
+    expect(service.countForCategory(favorite), 90);
+    expect(service.countForCategory(completed), 8);
+    final independent = service.itemsForCategory(watching);
+    expect(independent.first.url, endsWith('/series-179'));
+    independent.first.tags!.clear();
+    independent.clear();
+    expect(service.countForCategory(watching), 180);
+    expect(service.itemsForCategory(watching).first.tags, ['تجربة']);
+
+    await storage.setString(key('99'), shelf(3));
+    expect(service.countForCategory(watching), 3);
+    expect(service.countForCategory(favorite), 2);
+    await storage.setString(key('99'), '{malformed');
+    expect(service.countForCategory(watching), 99);
+    await storage.setString(
+      key('99'),
+      jsonEncode({
+        'valid': jsonDecode(shelf(1))['series-0'],
+        'unreadable-item': {
+          'item': {'title': 17},
+        },
+      }),
+    );
+    expect(service.countForCategory(watching), 99);
+    expect(service.countForCategory(favorite), 0);
+    await account.signOut(notifyRemote: false);
+    expect(service.countForCategory(watching), 0);
+    accountBackend.profile = const Anime3rbProfile(
+      accountId: '100',
+      userSlug: 'other',
+      displayName: 'Other',
+      counts: Anime3rbListCounts(watching: 12),
+    );
+    await storage.setString(key('100'), shelf(1));
+    await account.completeBrowserAuth(sessionCookie: 'fixture=second');
+    expect(service.countForCategory(watching), 1);
+    await storage.setString(key('100'), null);
+    expect(service.countForCategory(watching), 12);
+  });
+
   test('Anime3rbLibraryService supports optimistic sync, outbox retry, rollback, and Witcher isolation', () async {
     final storage = _LocalLibraryStorage();
     await storage.setLibraryItemCategory(

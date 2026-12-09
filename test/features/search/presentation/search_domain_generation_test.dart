@@ -92,10 +92,53 @@ class _DeferredSearchProvider extends AnimeWitcherNativeProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) {
     characterCalls++;
     return characters.future;
   }
+}
+
+final class _AggregateCancellationProvider extends _DeferredSearchProvider {
+  int transportsCancelled = 0;
+
+  Future<ProviderMediaPage> _track(
+    Future<ProviderMediaPage> transport,
+    CancelToken? token,
+  ) {
+    if (token == null) return transport;
+    return Future.any([
+      transport,
+      token.whenCancel.then<ProviderMediaPage>((error) {
+        transportsCancelled++;
+        throw error;
+      }),
+    ]);
+  }
+
+  @override
+  Future<ProviderMediaPage> searchPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) => _track(
+    super.searchPage(query, filters, offset: offset, limit: limit),
+    cancelToken,
+  );
+
+  @override
+  Future<ProviderMediaPage> searchAnimationPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) => _track(
+    super.searchAnimationPage(query, filters, offset: offset, limit: limit),
+    cancelToken,
+  );
 }
 
 final class _AccountSwitchSearchProvider extends AnimeWitcherNativeProvider {
@@ -145,6 +188,13 @@ final class _FakeExtensionManager extends ExtensionManager {
   _FakeExtensionManager(this.provider);
 
   final AnimeWitcherProvider provider;
+  int snapshots = 0;
+
+  @override
+  List<AnimeWitcherProvider> getAllProviders() {
+    snapshots++;
+    return super.getAllProviders();
+  }
 
   @override
   List<AnimeWitcherProvider> build() => <AnimeWitcherProvider>[provider];
@@ -663,11 +713,10 @@ void main() {
 
   test('all searches every category at once and names each group', () async {
     final fake = _DeferredSearchProvider();
+    final extensions = _FakeExtensionManager(fake);
     final container = ProviderContainer(
       overrides: [
-        extensionManagerProvider.overrideWith(
-          () => _FakeExtensionManager(fake),
-        ),
+        extensionManagerProvider.overrideWith(() => extensions),
         activeProviderProvider.overrideWith(() => _TestActiveProvider(fake)),
       ],
     );
@@ -682,6 +731,16 @@ void main() {
     expect(fake.animationCalls, 1);
     expect(fake.mangaCalls, 1);
     expect(fake.characterCalls, 1);
+    final calls =
+        fake.animeCalls +
+        fake.animationCalls +
+        fake.mangaCalls +
+        fake.characterCalls;
+    // ignore: avoid_print
+    print(
+      'NAV0684 aggregate_requests=$calls registry_snapshots=${extensions.snapshots}',
+    );
+    expect(extensions.snapshots, 1);
 
     fake.anime.complete(
       ProviderMediaPage(
@@ -730,6 +789,84 @@ void main() {
     expect(state.hasMore, isFalse);
     expect(state.isLoading, isFalse);
   });
+
+  test(
+    'superseding Search All aborts only its two cancellable native legs',
+    () async {
+      final fake = _AggregateCancellationProvider();
+      final container = ProviderContainer(
+        overrides: [
+          extensionManagerProvider.overrideWith(
+            () => _FakeExtensionManager(fake),
+          ),
+          activeProviderProvider.overrideWith(() => _TestActiveProvider(fake)),
+        ],
+      );
+      addTearDown(container.dispose);
+      final domains = container.read(searchDomainProvider.notifier);
+      domains.set(SearchDomain.all);
+      container.read(searchPagedResultsProvider);
+      await _flush();
+      expect(
+        (
+          fake.animeCalls,
+          fake.animationCalls,
+          fake.mangaCalls,
+          fake.characterCalls,
+        ),
+        (1, 1, 1, 1),
+      );
+
+      domains.set(SearchDomain.manga);
+      await _flush();
+      expect(fake.mangaCalls, 2);
+      final stopped = fake.transportsCancelled;
+      // The superseding view succeeds without waiting for either old leg; the
+      // still-shared manga and noncancellable character transport are intact.
+      fake.manga.complete(
+        ProviderMediaPage(
+          items: [_item('New manga hit', MultimediaContentType.manga)],
+          nextOffset: 1,
+          hasMore: false,
+        ),
+      );
+      await _flush();
+      expect(
+        container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .single
+            .title,
+        'New manga hit',
+      );
+
+      fake.anime.complete(
+        const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
+      );
+      fake.animation.complete(
+        const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
+      );
+      fake.characters.complete(
+        ProviderCharacterPage(items: [], page: 0, hasMore: false),
+      );
+      await _flush();
+      expect(
+        container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .single
+            .title,
+        'New manga hit',
+      );
+      // ignore: avoid_print
+      print('NAV0681 native_transports_aborted=$stopped');
+      expect(stopped, 2);
+    },
+  );
 
   test('one failing category does not sink the others in all', () async {
     final fake = _DeferredSearchProvider();

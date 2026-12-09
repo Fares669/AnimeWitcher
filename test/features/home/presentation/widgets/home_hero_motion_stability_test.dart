@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_hero_layout.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +15,58 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 void main() {
+  testWidgets('resolved non-TV capability does not rebuild the hero carousel', (
+    tester,
+  ) async {
+    final visibility = VisibilityDetectorController.instance;
+    final originalInterval = visibility.updateInterval;
+    final originalFallback = artworkFallbackEnabled.value;
+    visibility.updateInterval = Duration.zero;
+    artworkFallbackEnabled.value = false;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.reset();
+      visibility.updateInterval = originalInterval;
+      artworkFallbackEnabled.value = originalFallback;
+    });
+    final profile = Completer<DeviceProfile>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [deviceProfileProvider.overrideWith((_) => profile.future)],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: HomeHeroCarousel(
+              movies: [
+                MultimediaItem(
+                  title: 'Retained hero',
+                  url: 'https://fixture.invalid/retained-hero',
+                  posterUrl: '',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final frame = find.byType(HomeHeroFrame);
+    final initial = tester.widget<HomeHeroFrame>(frame);
+    expect(find.text('Retained hero'), findsWidgets);
+    profile.complete(const DeviceProfile());
+    await tester.pump();
+    await tester.pump();
+    final replaced = !identical(initial, tester.widget<HomeHeroFrame>(frame));
+    debugPrint('NAV0696 resolved_non_tv_replaced_carousel=$replaced');
+    expect(replaced, isFalse);
+    expect(find.text('Retained hero'), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets(
     'Home hero reuses artwork during motion and responds to quality changes',
     (tester) async {

@@ -38,14 +38,14 @@ class AppUtils {
   }
 
   static bool isLocalFile(String path) {
-    if (path.isEmpty) return false;
-    // Android/Linux/macOS absolute
-    if (path.startsWith('/')) return true;
-    // Windows absolute (C:\ or D:/)
-    if (RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path)) return true;
-    // File URL
-    if (path.startsWith('file:')) return true;
-    return false;
+    if (path.startsWith('/') || path.startsWith('file:')) return true;
+    if (path.length < 3 || path.codeUnitAt(1) != 0x3a) return false;
+
+    // Windows drive letters are ASCII and must be followed by a separator.
+    final drive = path.codeUnitAt(0) | 0x20;
+    if (drive < 0x61 || drive > 0x7a) return false;
+    final separator = path.codeUnitAt(2);
+    return separator == 0x2f || separator == 0x5c;
   }
 
   /// Prefer an already-local request URL so downloaded playback can open

@@ -4,7 +4,123 @@ import Foundation
 
 @main
 struct Anime4KMetalCAPITests {
+    /// Exercise the shipped C ABI, including PNG encode/decode, rather than
+    /// just checking that its configuration succeeded or that a file exists.
+    private static func checkOpaqueSample(
+        temporaryDirectory: URL,
+        sample: URL,
+        shaderDirectory: URL,
+        identity: URL,
+        context: CIContext,
+        colorSpace: CGColorSpace
+    ) throws {
+        guard let jpeg = CIImage(contentsOf: sample) else {
+            preconditionFailure("missing bundled anime sample")
+        }
+        let side = 256
+        let input = temporaryDirectory.appendingPathComponent("anime-source.png")
+        let scaled = jpeg.transformed(by: CGAffineTransform(
+            scaleX: CGFloat(side) / jpeg.extent.width,
+            y: CGFloat(side) / jpeg.extent.height
+        )).cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+        try context.writePNGRepresentation(
+            of: scaled, to: input, format: .RGBA8, colorSpace: colorSpace, options: [:]
+        )
+
+        func render(_ label: String, _ shaders: [URL], scale: Int) throws -> [UInt8] {
+            let size = side * scale
+            let output = temporaryDirectory.appendingPathComponent(label + ".png")
+            var config: [String: Any] = [
+                "shaderPaths": shaders.map { $0.path }, "pipelineHash": label,
+                "precision": "mixedFP16",
+            ]
+            if scale == 2 {
+                config["outputWidth"] = size
+                config["outputHeight"] = size
+            }
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: config), as: UTF8.self)
+            let status = input.path.withCString { src in
+                output.path.withCString { dst in
+                    json.withCString { animewitcherAnime4KMetalProcessPreview(src, dst, $0) }
+                }
+            }
+            guard status == 1, let decoded = CIImage(contentsOf: output),
+                  decoded.extent.size == CGSize(width: size, height: size) else {
+                preconditionFailure("\(label): renderer must produce a correctly sized PNG")
+            }
+            var pixels = [UInt8](repeating: 0, count: size * size * 4)
+            pixels.withUnsafeMutableBytes { raw in
+                context.render(
+                    decoded, toBitmap: raw.baseAddress!, rowBytes: size * 4,
+                    bounds: decoded.extent, format: .RGBA8, colorSpace: colorSpace
+                )
+            }
+            var minimum = 255
+            var maximum = 0
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                precondition(pixels[i + 3] == 255, "\(label): unexpected transparency")
+                let luma = (77 * Int(pixels[i]) + 150 * Int(pixels[i + 1]) + 29 * Int(pixels[i + 2])) >> 8
+                minimum = min(minimum, luma)
+                maximum = max(maximum, luma)
+            }
+            precondition(maximum - minimum > 12, "\(label): output must not be a blank frame")
+            return pixels
+        }
+
+        let numeric = temporaryDirectory.appendingPathComponent("feature-lane.glsl")
+        try """
+        //!DESC Anime4K-Preview-Feature-Lane
+        //!HOOK MAIN
+        //!BIND MAIN
+        vec4 hook() {
+            return vec4(MAIN_tex(MAIN_pos).rgb, 0.25);
+        }
+        """.write(to: numeric, atomically: true, encoding: .utf8)
+        let original = try render("identity-1x", [identity], scale: 1)
+        let featureLane = try render("feature-lane", [numeric], scale: 1)
+        precondition(featureLane == original, "dropping network alpha must preserve the exact RGB")
+
+        let restore = shaderDirectory.appendingPathComponent("Anime4K_Restore_CNN_S.glsl")
+        let restored = try render("restore-s-1x", [restore], scale: 1)
+        precondition(restored != original, "Restore S must actually process the sample")
+        // The exact Mode A / S chain: the repeated upscaler at the S floor is
+        // deduplicated and the automatic downscalers skip at exactly 2×.
+        let modeA = [
+            "Anime4K_Clamp_Highlights.glsl", "Anime4K_Restore_CNN_S.glsl",
+            "Anime4K_Upscale_CNN_x2_S.glsl", "Anime4K_AutoDownscalePre_x2.glsl",
+            "Anime4K_AutoDownscalePre_x4.glsl",
+        ].map { shaderDirectory.appendingPathComponent($0) }
+        let plain2x = try render("identity-2x", [identity], scale: 2)
+        let enhanced = try render("anime4k-mode-a-s-2x", modeA, scale: 2)
+        precondition(enhanced != plain2x, "Mode A / S must actually process the sample")
+        print("Anime4K settings preview: opaque PNG, exact RGB, real A/S 2× and Restore S 1× passed")
+    }
+
+    private static func checkHardwareSurfaceLifecycle() {
+        let handleAddress: UInt64 = 0xA41E5
+        let handle = OpaquePointer(bitPattern: UInt(handleAddress))!
+        let first = NSObject(), second = NSObject()
+        let bridge = Anime4KMediaKitBridge.shared
+        precondition(animewitcherAnime4KMetalSurface(0) == 0)
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 0,
+                     "unknown or software texture must not advertise hardware")
+        bridge.registerRedrawObserver(handle: handle, owner: ObjectIdentifier(first)) {}
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 1,
+                     "hardware surface must be visible even before configuration")
+        bridge.registerRedrawObserver(handle: handle, owner: ObjectIdentifier(second)) {}
+        bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(first))
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 1,
+                     "an old renderer must not unregister its replacement")
+        animewitcherAnime4KMetalDisable(handleAddress)
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 1,
+                     "Off must not lose the renderer's hardware capability")
+        bridge.unregisterRedrawObserver(handle: handle, owner: ObjectIdentifier(second))
+        precondition(animewitcherAnime4KMetalSurface(handleAddress) == 0,
+                     "disposed renderer must cease advertising hardware")
+    }
+
     static func main() throws {
+        checkHardwareSurfaceLifecycle()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "anime4k-capi-tests-\(UUID().uuidString)",
             isDirectory: true
@@ -162,6 +278,29 @@ struct Anime4KMetalCAPITests {
         }
         precondition(Int(previewOutput.extent.width) == 16)
         precondition(Int(previewOutput.extent.height) == 12)
+
+        func previewAtExtent(_ dimensions: [String: Int]) throws -> Int32 {
+            let config = previewConfiguration.merging(dimensions) { _, rhs in rhs }
+            let data = try JSONSerialization.data(withJSONObject: config)
+            let json = String(decoding: data, as: UTF8.self)
+            return previewInputURL.path.withCString { inputPointer in
+                previewOutputURL.path.withCString { outputPointer in
+                    json.withCString { jsonPointer in
+                        animewitcherAnime4KMetalProcessPreview(
+                            inputPointer, outputPointer, jsonPointer
+                        )
+                    }
+                }
+            }
+        }
+        let doubled = try previewAtExtent(["outputWidth": 32, "outputHeight": 24])
+        precondition(doubled == 1, "comparison must run the same pipeline at 2×")
+        let doubleOutput = CIImage(contentsOf: previewOutputURL)
+        precondition(doubleOutput?.extent.size == CGSize(width: 32, height: 24))
+        let incompleteExtent = try previewAtExtent(["outputWidth": 32])
+        precondition(incompleteExtent == 0, "comparison requires both dimensions")
+        let mismatched = try previewAtExtent(["outputWidth": 32, "outputHeight": 12])
+        precondition(mismatched == 0, "comparison must keep the original aspect ratio")
         let missingInputResult = root.appendingPathComponent("missing.png").path
             .withCString { inputPointer in
                 previewOutputURL.path.withCString { outputPointer in
@@ -178,6 +317,15 @@ struct Anime4KMetalCAPITests {
             missingInputResult == 0,
             "one-shot preview must fail closed for an unreadable source"
         )
+
+        if CommandLine.arguments.count == 3 {
+            try checkOpaqueSample(
+                temporaryDirectory: root,
+                sample: URL(fileURLWithPath: CommandLine.arguments[1]),
+                shaderDirectory: URL(fileURLWithPath: CommandLine.arguments[2]),
+                identity: shaderURL, context: previewContext, colorSpace: previewColorSpace
+            )
+        }
 
         // Simulate a post-configure native failure/removal. The C API must not
         // keep reporting its cached configure-time `ready` value because Dart

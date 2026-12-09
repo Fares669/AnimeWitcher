@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -23,6 +24,41 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
+
+class _DrawerCatalogue extends ListBase<Episode> {
+  _DrawerCatalogue(this.source);
+  final List<Episode> source;
+  int reads = 0;
+
+  @override
+  int get length => source.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Episode snapshot');
+
+  @override
+  Episode operator [](int index) {
+    reads++;
+    return source[index];
+  }
+
+  @override
+  void operator []=(int index, Episode value) =>
+      throw UnsupportedError('Episode snapshot');
+}
+
+class _DrawerShow extends MultimediaItem {
+  _DrawerShow(this.episodes)
+    : super(
+        title: 'Local drawer fixture',
+        url: 'local-drawer-fixture',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+
+  @override
+  final List<Episode> episodes;
+}
 
 class _FixtureBackend extends mk.PlatformPlayer {
   _FixtureBackend() : super(configuration: const mk.PlayerConfiguration()) {
@@ -115,6 +151,19 @@ class _Files extends DownloadedFiles {
 class _History extends Fake implements HistoryRepository {
   int positions = 0;
   int durations = 0;
+  int timelines = 0;
+  int get total => positions + durations + timelines;
+
+  @override
+  ({int position, int duration}) getEpisodeTimeline(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) {
+    timelines++;
+    return (position: episode == 1 ? 25 : 0, duration: 100);
+  }
 
   @override
   int getEpisodePosition(
@@ -142,11 +191,13 @@ class _History extends Fake implements HistoryRepository {
 class _Watched extends Fake implements EpisodeWatchRepository {
   int reads = 0;
   bool firstWatched = false;
+  bool allWatched = false;
 
   @override
   bool isWatched(String mainUrl, Episode episode) {
     reads++;
-    return firstWatched && episode.season == 1 && episode.episode == 1;
+    return allWatched ||
+        (firstWatched && episode.season == 1 && episode.episode == 1);
   }
 }
 
@@ -204,6 +255,219 @@ class _NavigationPlayer extends _Player {
 }
 
 void main() {
+  testWidgets('watched drawer rows skip stale progress storage reads', (
+    tester,
+  ) async {
+    final episodes = [
+      for (var i = 1; i <= 4; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local-watched:$i',
+          season: 1,
+          episode: i,
+        ),
+    ];
+    final show = _DrawerShow(episodes);
+    final watched = _Watched()..allWatched = true;
+    final history = _History();
+    final container = ProviderContainer(
+      overrides: [
+        playerControllerProvider.overrideWith(
+          () => _Player(show, episodes.first),
+        ),
+        detailsControllerProvider(detailsControllerKey(show))
+            .overrideWith(_Details.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        historyRepositoryProvider.overrideWithValue(history),
+        episodeWatchRepositoryProvider.overrideWithValue(watched),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlayerEpisodesPanel(item: show, onClose: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final progress = find.byWidgetPredicate(
+      (w) => w is LinearProgressIndicator && w.value == 1,
+    );
+    expect(progress, findsNWidgets(4));
+    debugPrint(
+      'PLAYBACK0846_WATCHED_HISTORY_READS ${history.total}',
+    );
+    expect(history.total, 0);
+
+    final beforeRows = watched.reads;
+    watched.allWatched = false;
+    container.read(episodeWatchRevisionProvider.notifier).bump();
+    await tester.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is LinearProgressIndicator && w.value == .25,
+      ),
+      findsOneWidget,
+    );
+    final reads = history.total;
+    final rows = watched.reads - beforeRows;
+    debugPrint('PLAYBACK0925_DRAWER_TIMELINE_READS $reads rows=$rows');
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(rows, greaterThan(0));
+    expect(reads, rows);
+  });
+
+  testWidgets('same-dub episode change reuses sorted drawer rows', (
+    tester,
+  ) async {
+    final episodes = [
+      for (var i = 1; i <= 1200; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local-dub-switch:$i',
+          season: 1,
+          episode: i,
+          dubStatus: i == 1200 ? DubStatus.dubbed : DubStatus.subbed,
+        ),
+    ];
+    final catalogue = _DrawerCatalogue(episodes);
+    final show = _DrawerShow(catalogue);
+    final controller = _NavigationPlayer(show, episodes.first);
+    final container = ProviderContainer(
+      overrides: [
+        playerControllerProvider.overrideWith(() => controller),
+        detailsControllerProvider(detailsControllerKey(show))
+            .overrideWith(_Details.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        historyRepositoryProvider.overrideWithValue(_History()),
+        episodeWatchRepositoryProvider.overrideWithValue(_Watched()),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PlayerEpisodesPanel(item: show, onClose: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 1'), findsOneWidget);
+    expect(find.text('Local episode 2'), findsOneWidget);
+    catalogue.reads = 0;
+    controller.select(episodes[1]);
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 2'), findsOneWidget);
+    debugPrint('PLAYBACK0852_SAME_DUB_CATALOGUE_READS ${catalogue.reads}');
+    expect(catalogue.reads, 2);
+
+    controller.select(episodes.last);
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 2'), findsNothing);
+    expect(find.text('Local episode 1200'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('watch revisions do not project the full episode drawer again', (
+    tester,
+  ) async {
+    final episodes = <Episode>[
+      for (var i = 1; i <= 1200; i++)
+        Episode(
+          name: 'Local episode $i',
+          url: 'local-drawer:$i',
+          season: 1,
+          episode: i,
+        ),
+    ];
+    final catalogue = _DrawerCatalogue(episodes);
+    final show = _DrawerShow(catalogue);
+    final watched = _Watched();
+    final container = ProviderContainer(
+      overrides: [
+        playerControllerProvider.overrideWith(
+          () => _Player(show, episodes.first),
+        ),
+        detailsControllerProvider(detailsControllerKey(show))
+            .overrideWith(_Details.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        downloadedFilesProvider.overrideWith(_Files.new),
+        historyRepositoryProvider.overrideWithValue(_History()),
+        episodeWatchRepositoryProvider.overrideWithValue(watched),
+      ],
+    );
+    addTearDown(container.dispose);
+    final currentCatalogue = ValueNotifier<List<Episode>>(catalogue);
+    addTearDown(currentCatalogue.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: ValueListenableBuilder<List<Episode>>(
+              valueListenable: currentCatalogue,
+              builder: (context, episodes, _) => PlayerEpisodesPanel(
+                item: _DrawerShow(episodes),
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Local episode 1'), findsOneWidget);
+    expect(catalogue.reads, greaterThan(0));
+    catalogue.reads = 0;
+    for (var i = 0; i < 10; i++) {
+      watched.firstWatched = i.isEven;
+      container.read(episodeWatchRevisionProvider.notifier).bump();
+      await tester.pump();
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is LinearProgressIndicator && w.value == 1,
+        ),
+        watched.firstWatched ? findsOneWidget : findsNothing,
+      );
+    }
+    debugPrint(
+      'METRIC playback_episode_drawer_catalogue_reads=${catalogue.reads}',
+    );
+    expect(catalogue.reads, 0);
+
+    final replacement = _DrawerCatalogue([
+      Episode(
+        name: 'Refreshed episode',
+        url: episodes.first.url,
+        season: 1,
+        episode: 1,
+      ),
+      ...episodes.skip(1),
+    ]);
+    currentCatalogue.value = replacement;
+    await tester.pump();
+    expect(replacement.reads, greaterThan(0));
+    expect(find.text('Refreshed episode'), findsOneWidget);
+    expect(find.text('Local episode 1'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('player chrome refreshes neighbors and its filler prompt', (
     tester,
   ) async {
@@ -432,10 +696,9 @@ void main() {
             downloads.starts,
             files.checks,
             watched.reads,
-            history.positions,
-            history.durations,
+            history.total,
           ),
-          (0, 0, 0, 0, 0, 0),
+          (0, 0, 0, 0, 0),
         );
 
         // A tap over the closed drawer still reaches the player chrome.
@@ -479,8 +742,7 @@ void main() {
         expect(find.text('Story 1-2'), findsOneWidget);
         expect(find.text('Story 3-400'), findsNothing);
         expect(watched.reads - beforeOpen, inInclusiveRange(1, 80));
-        expect(history.positions, watched.reads);
-        expect(history.durations, watched.reads);
+        expect(history.total, watched.reads);
         expect(
           FocusManager.instance.primaryFocus?.debugLabel,
           anchorInViewport
@@ -540,6 +802,16 @@ void main() {
           container.read(playerControllerProvider).showEpisodeList,
           isFalse,
         );
+        final beforeClosedRevisions = watched.reads;
+        for (var i = 0; i < 10; i++) {
+          watched.firstWatched = i.isEven;
+          container.read(episodeWatchRevisionProvider.notifier).bump();
+          container.read(accountDataRevisionProvider.notifier).bump();
+          await tester.pump();
+        }
+        final hiddenReads = watched.reads - beforeClosedRevisions;
+        debugPrint('METRIC playback_closed_drawer_history_reads=$hiddenReads');
+        expect(hiddenReads, 0);
         await tester.tap(find.byTooltip(l10n.episodes));
         await tester.pumpAndSettle();
         expect(
@@ -557,6 +829,7 @@ void main() {
         expect(tester.element(panel), same(openingElement));
 
         if (anchorInViewport) {
+          expect(currentProgress, findsOneWidget);
           final next = show.episodes![1];
           await tester.tap(find.text(next.name));
           await tester.pumpAndSettle();

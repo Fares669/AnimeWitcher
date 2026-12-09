@@ -92,9 +92,8 @@ Episode? episodeAtOffsetInVariant(
   var index = 0;
   for (; index < episodes.length; index++) {
     final row = episodes[index];
-    final isAnchor = row.url == url;
     if (!inVariant(row)) continue;
-    if (isAnchor) break;
+    if (row.url == url) break;
     previous = row;
   }
   if (index == episodes.length) return empty;
@@ -113,4 +112,43 @@ Episode? episodeAtOffsetInVariant(
     }
   }
   return (previous: previous, next: next, story: story);
+}
+
+/// Chooses the Continue Watching entry after an episode completes.
+/// Match the full episode identity, not only its URL: some providers reuse a
+/// URL for different season/episode numbers in the same catalogue.
+Episode? nextEpisodeAfterCompleted(List<Episode>? episodes, Episode completed) {
+  if (episodes == null) return null;
+  final variant = completed.dubStatus;
+  var foundAnchor = false;
+  for (final episode in episodes) {
+    if (variant != DubStatus.none && episode.dubStatus != variant) continue;
+    if (foundAnchor) return episode;
+    foundAnchor = episode == completed;
+  }
+  return null;
+}
+
+/// Retain the completed-episode neighbor while pause and Back save the same
+/// route. The provider replaces catalogue snapshots when their order changes.
+class CompletedEpisodeLookup {
+  List<Episode>? _catalogue;
+  Episode? _completed;
+  Episode? _next;
+
+  Episode? next(List<Episode>? catalogue, Episode completed) {
+    if (!identical(catalogue, _catalogue) ||
+        !identical(completed, _completed)) {
+      _catalogue = catalogue;
+      _completed = completed;
+      _next = nextEpisodeAfterCompleted(catalogue, completed);
+    }
+    return _next;
+  }
+
+  void clear() {
+    _catalogue = null;
+    _completed = null;
+    _next = null;
+  }
 }

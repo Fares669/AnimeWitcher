@@ -11,14 +11,15 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/extensions/native_provider_resolution.dart';
+import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/utils/offset_pager.dart';
+import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../../shared/widgets/shimmer_placeholder.dart';
-import '../../../core/router/app_router.dart';
+import 'more_catalog_card.dart';
 
 class SeasonsScreen extends ConsumerStatefulWidget {
   const SeasonsScreen({super.key});
@@ -31,7 +32,8 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
     with SingleTickerProviderStateMixin {
   late Future<_SeasonsBootstrap> _bootstrapFuture;
   late final TabController _tabController;
-  int _reloadGeneration = 0;
+  final _bootstrapGeneration = RequestGeneration();
+  int get _reloadGeneration => _bootstrapGeneration.current;
   bool _hidesEcchiAtLoad = false;
 
   @override
@@ -43,6 +45,7 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
 
   @override
   void dispose() {
+    _bootstrapGeneration.begin();
     _tabController.dispose();
     super.dispose();
   }
@@ -53,6 +56,8 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
   }
 
   Future<_SeasonsBootstrap> _loadBootstrap() async {
+    final generationScope = _bootstrapGeneration;
+    final generation = generationScope.begin();
     final provider = _readCatalogProvider();
     _hidesEcchiAtLoad =
         provider is AnimeWitcherNativeProvider &&
@@ -61,13 +66,17 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
       throw StateError('Season catalog provider is unavailable');
     }
     final config = await provider.getSeasonConfig();
-    return _SeasonsBootstrap(provider: provider, config: config);
+    return _SeasonsBootstrap(
+      provider: provider,
+      config: config,
+      generationScope: generationScope,
+      generation: generation,
+    );
   }
 
   Future<void> _refreshSeasons({bool waitForArchive = false}) async {
     final future = _loadBootstrap();
     setState(() {
-      _reloadGeneration++;
       _bootstrapFuture = future;
     });
     final data = await future;
@@ -285,12 +294,21 @@ class _SeasonsLoadingBody extends StatelessWidget {
 class _SeasonsBootstrap {
   final AnimeWitcherProvider provider;
   final ProviderSeasonConfig config;
+  final RequestGeneration generationScope;
+  final int generation;
+
   // Parse and sort the archive once per config/provider generation, only
   // when Archive is opened. Tab visits can rebuild without scanning it again.
   late final Future<List<_SeasonArchiveYear>> allSeasons = _loadArchive();
 
-  Future<List<_SeasonArchiveYear>> _loadArchive() async =>
-      _groupArchiveYears(await provider.getAllSeasons());
+  Future<List<_SeasonArchiveYear>> _loadArchive() async {
+    final labels = await provider.getAllSeasons();
+    // Refresh or source changes can supersede an in-flight archive without
+    // invalidating the provider's cache. Skip the retired UI projection.
+    return generationScope.isCurrent(generation)
+        ? _groupArchiveYears(labels)
+        : const [];
+  }
 
   // Retain cheap paging/scroll data, not entire trees of offscreen cards.
   final _catalogs = <int, _SeasonCatalog>{};
@@ -298,7 +316,12 @@ class _SeasonsBootstrap {
   _SeasonCatalog catalog(int tab, String season) =>
       _catalogs.putIfAbsent(tab, () => _SeasonCatalog(provider, season));
 
-  _SeasonsBootstrap({required this.provider, required this.config});
+  _SeasonsBootstrap({
+    required this.provider,
+    required this.config,
+    required this.generationScope,
+    required this.generation,
+  });
 }
 
 class _SeasonTabs extends StatelessWidget {
@@ -334,15 +357,57 @@ const _archiveSeasonNames = <String>['شتاء', 'ربيع', 'صيف', 'خريف
 
 final _archiveSeasonPattern = RegExp(r'^(شتاء|ربيع|صيف|خريف)\s+عام\s+(\d{4})$');
 
+// The native provider generates a fixed Arabic label and four ASCII digits.
+// Leave custom or whitespace-variant labels to the existing parser.
+(int, int)? _archiveSeasonKey(String value) {
+  final canonical = _canonicalArchiveSeasonKey(value);
+  if (canonical != null) return canonical;
+  final match = _archiveSeasonPattern.firstMatch(value);
+  if (match == null) return null;
+  final year = int.tryParse(match.group(2)!);
+  if (year == null) return null;
+  return (_archiveSeasonNames.indexOf(match.group(1)!), year);
+}
+
+(int, int)? _canonicalArchiveSeasonKey(String value) {
+  final digitsStart = value.length - 4;
+  if (digitsStart != 9 && digitsStart != 8) return null;
+  final season = switch (value.codeUnitAt(0)) {
+    0x0634 when digitsStart == 9 && value.startsWith('شتاء عام ') => 0,
+    0x0631 when digitsStart == 9 && value.startsWith('ربيع عام ') => 1,
+    0x0635 when digitsStart == 8 && value.startsWith('صيف عام ') => 2,
+    0x062e when digitsStart == 9 && value.startsWith('خريف عام ') => 3,
+    _ => -1,
+  };
+  if (season < 0) return null;
+  var year = 0;
+  for (var index = digitsStart; index < value.length; index++) {
+    final digit = value.codeUnitAt(index) - 0x30;
+    if (digit < 0 || digit > 9) return null;
+    year = year * 10 + digit;
+  }
+  return (season, year);
+}
+
 class _SeasonArchiveYear {
-  _SeasonArchiveYear(this.year, List<String?> seasons)
-    : _winter = seasons[0],
-      _spring = seasons[1],
-      _summer = seasons[2],
-      _autumn = seasons[3];
+  _SeasonArchiveYear(this.year);
 
   final int year;
-  final String? _winter, _spring, _summer, _autumn;
+  String? _winter, _spring, _summer, _autumn;
+
+  // Only used while grouping, before the archive list is published.
+  void _storeSeason(int index, String value) {
+    switch (index) {
+      case 0:
+        _winter = value;
+      case 1:
+        _spring = value;
+      case 2:
+        _summer = value;
+      case 3:
+        _autumn = value;
+    }
+  }
 
   String? seasonAt(int index) => switch (index) {
     0 => _winter,
@@ -353,22 +418,19 @@ class _SeasonArchiveYear {
 }
 
 List<_SeasonArchiveYear> _groupArchiveYears(List<String> allSeasons) {
-  final grouped = <int, List<String?>>{};
+  final grouped = <int, _SeasonArchiveYear>{};
   for (final raw in allSeasons) {
     final value = raw.trim();
-    final match = _archiveSeasonPattern.firstMatch(value);
-    if (match == null) continue;
-    final year = int.tryParse(match.group(2)!);
-    if (year == null) continue;
-    final season = _archiveSeasonNames.indexOf(match.group(1)!);
+    final key = _archiveSeasonKey(value);
+    if (key == null) continue;
+    final (season, year) = key;
     // Preserve the exact supplied label and last occurrence for this slot.
-    grouped.putIfAbsent(year, () => List<String?>.filled(4, null))[season] =
-        value;
+    grouped
+        .putIfAbsent(year, () => _SeasonArchiveYear(year))
+        ._storeSeason(season, value);
   }
-  final years = [
-    for (final entry in grouped.entries)
-      _SeasonArchiveYear(entry.key, entry.value),
-  ]..sort((a, b) => b.year.compareTo(a.year));
+  final years = grouped.values.toList()
+    ..sort((a, b) => b.year.compareTo(a.year));
   return List<_SeasonArchiveYear>.unmodifiable(years);
 }
 
@@ -383,6 +445,17 @@ class _OtherSeasonsList extends StatelessWidget {
     if (years.isEmpty) {
       return Center(child: Text('لا توجد مواسم أخرى'));
     }
+
+    // Archive buttons differ in label and availability, not styling. One
+    // theme-bound style also serves rows that mount later during scrolling.
+    final colors = Theme.of(context).colorScheme;
+    final buttonStyle = FilledButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 13),
+      backgroundColor: colors.primary,
+      disabledBackgroundColor: colors.surfaceContainerHighest,
+      disabledForegroundColor: colors.onSurfaceVariant.withValues(alpha: 0.35),
+      shape: const StadiumBorder(),
+    );
 
     return ListView.separated(
       key: const PageStorageKey<String>('other-seasons'),
@@ -419,6 +492,7 @@ class _OtherSeasonsList extends StatelessWidget {
                       child: _SeasonYearButton(
                         label: _archiveSeasonNames[i],
                         enabled: group.seasonAt(i) != null,
+                        style: buttonStyle,
                         onTap: () {
                           final fullSeason = group.seasonAt(i);
                           if (fullSeason == null) return;
@@ -449,28 +523,21 @@ class _OtherSeasonsList extends StatelessWidget {
 class _SeasonYearButton extends StatelessWidget {
   final String label;
   final bool enabled;
+  final ButtonStyle style;
   final VoidCallback onTap;
 
   const _SeasonYearButton({
     required this.label,
     required this.enabled,
+    required this.style,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     return FilledButton(
       onPressed: enabled ? onTap : null,
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 13),
-        backgroundColor: colors.primary,
-        disabledBackgroundColor: colors.surfaceContainerHighest,
-        disabledForegroundColor: colors.onSurfaceVariant.withValues(
-          alpha: 0.35,
-        ),
-        shape: const StadiumBorder(),
-      ),
+      style: style,
       child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
     );
   }
@@ -671,16 +738,11 @@ class _SeasonGridState extends State<_SeasonGrid> {
                       return const RepaintBoundary(child: AnimePosterShimmer());
                     }
                     final item = _pager.items[index];
-                    return MultimediaCard.fromItem(
-                      key: ValueKey('season-$_season-${item.url}'),
+                    return MoreCatalogCard(
+                      key: ValueKey(multimediaItemPageKey(item)),
+                      scope: 'season-$_season',
                       item: item,
-                      heroTag: heroTagWithId(
-                        'season-$_season',
-                        item,
-                        index,
-                        dashed: true,
-                      ),
-                      onTap: () => item.openDetails(context),
+                      index: index,
                     );
                   },
                   // MultimediaCard is already a repaint boundary.

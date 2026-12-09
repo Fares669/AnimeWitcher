@@ -1,0 +1,139 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_page_cache.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+final class _ReadAudit extends IOOverrides {
+  int existsCalls = 0;
+  int loaded = 0;
+  @override
+  File createFile(String path) {
+    final real = super.createFile(path);
+    return path.endsWith('.json') ? _AuditedFile(real, this) : real;
+  }
+}
+
+class _AuditedFile implements File {
+  _AuditedFile(this.real, this.audit);
+  final File real;
+  final _ReadAudit audit;
+  @override
+  String get path => real.path;
+  @override
+  Future<bool> exists() {
+    audit.existsCalls++;
+    return real.exists();
+  }
+  @override
+  Future<Uint8List> readAsBytes() {
+    audit.loaded++;
+    return real.readAsBytes();
+  }
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  test('a previously read chapter still notices removal and refill', () async {
+    const baseline = bool.fromEnvironment('READER_MEASURE_0609_BASELINE');
+    final directory = await Directory.systemTemp.createTemp('reader-reread-');
+    final cache = MangaReaderPageCache(cacheDirectory: directory);
+    final audit = _ReadAudit();
+    addTearDown(() async {
+      await cache.waitForMaintenance();
+      await directory.delete(recursive: true);
+    });
+    const chapter = MangaChapter(
+      id: 'm1-c4', mangaId: 'm1', url: 'https://reader.test/4', name: '٤',
+    );
+    final pages = [
+      MangaPage(index: 0, imageUrl: 'https://reader.test/4/0.png'),
+    ];
+    await cache.put(chapter.mangaId, chapter, pages);
+    await cache.waitForMaintenance();
+    final file = await directory.list().single as File;
+    final original = await file.readAsBytes();
+    await IOOverrides.runWithIOOverrides(() async {
+      for (var index = 0; index < 6; index++) {
+        final loaded = await cache.get(chapter.mangaId, chapter);
+        expect(loaded?.single.imageUrl, pages.single.imageUrl);
+      }
+      final checks = audit.existsCalls;
+      // ignore: avoid_print
+      print('READER0609 EXISTS_PROBES $checks');
+      expect(checks, baseline ? 6 : 1);
+      expect(audit.loaded, 6);
+      await file.delete();
+      expect(await cache.get(chapter.mangaId, chapter), isNull);
+      expect(await cache.get(chapter.mangaId, chapter), isNull);
+      await file.writeAsBytes(original);
+      expect((await cache.get(chapter.mangaId, chapter))?.single.index, 0);
+    }, audit);
+  });
+
+  test(
+    'chapter cache keeps the same UTF-8 bytes and reopens its pages',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('reader-utf8-');
+      final cache = MangaReaderPageCache(cacheDirectory: directory);
+      addTearDown(() async {
+        await cache.waitForMaintenance();
+        await directory.delete(recursive: true);
+      });
+      const chapter = MangaChapter(
+        id: 'رابط',
+        mangaId: '雪',
+        url: 'https://example.test/رابط/雪"\\123',
+        name: 'رسوم 📚',
+      );
+      final pages = <MangaPage>[
+        for (var index = 0; index < 240; index++)
+          MangaPage(
+            index: index,
+            imageUrl: 'https://example.test/صفحة📚/$index.png?tag="\\雪',
+            headers: index.isEven
+                ? const {}
+                : {'Referer': chapter.url, 'Cookie': 'عنوان=$index\n雪'},
+          ),
+      ];
+      await cache.put(chapter.mangaId, chapter, pages);
+      final file = await directory.list().single as File;
+      final bytes = await file.readAsBytes();
+      final data = jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
+      final stockBytes = utf8.encode(
+        jsonEncode(<String, Object?>{
+          'timestamp': data['timestamp'],
+          'chapterUrl': chapter.url,
+          'pages': [
+            for (final page in pages)
+              <String, Object?>{
+                'index': page.index,
+                'imageUrl': page.imageUrl,
+                if (page.headers.isNotEmpty) 'headers': page.headers,
+              },
+          ],
+        }),
+      );
+      expect(data['timestamp'], isA<int>());
+      expect(bytes, stockBytes);
+
+      final reopened = (await MangaReaderPageCache(cacheDirectory: directory)
+          .get(chapter.mangaId, chapter))!;
+      expect(
+        reopened.map((page) => page.index),
+        pages.map((page) => page.index),
+      );
+      expect(
+        reopened.map((page) => page.imageUrl),
+        pages.map((page) => page.imageUrl),
+      );
+      expect(
+        reopened.map((page) => page.headers),
+        pages.map((page) => page.headers),
+      );
+    },
+  );
+}

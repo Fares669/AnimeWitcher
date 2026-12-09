@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_information_section.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/details_information_grid.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -56,6 +57,53 @@ Widget _app(
 }
 
 void main() {
+  testWidgets('information grid resize reuses existing metadata cells', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(620, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const entries = [
+      'Source',
+      'Status',
+      'Country',
+      'Studio',
+      'Started',
+      'Ended',
+    ];
+    var cellBuilds = 0;
+    Widget grid(List<String> labels) => buildDetailsInformationGrid(
+      surface: Colors.black,
+      outline: Colors.grey,
+      entries: labels,
+      buildCell: (entry) {
+        cellBuilds++;
+        return Text(entry, key: ValueKey(entry));
+      },
+    );
+    await tester.pumpWidget(_app(grid(entries)));
+    await tester.pumpAndSettle();
+    expect(cellBuilds, 6);
+    final before = tester.getSize(find.byKey(const ValueKey('Source'))).width;
+    cellBuilds = 0;
+    for (var i = 0; i < 8; i++) {
+      await tester.binding.setSurfaceSize(Size((610 - i * 22).toDouble(), 900));
+      await tester.pump();
+    }
+    final after = tester.getSize(find.byKey(const ValueKey('Source'))).width;
+    expect(after, lessThan(before));
+    for (final entry in entries) {
+      expect(find.byKey(ValueKey(entry)), findsOneWidget);
+    }
+    const stock = bool.fromEnvironment('AW_CYCLE0210_STOCK');
+    expect(cellBuilds, stock ? 48 : 0);
+    if (const bool.fromEnvironment('AW_CYCLE0210_INSTRUMENTED')) {
+      debugPrint('DETAILS0210 relayout cell creations=$cellBuilds');
+    }
+    await tester.pumpWidget(_app(grid([...entries, 'Duration'])));
+    await tester.pumpAndSettle();
+    expect(find.text('Duration'), findsOneWidget);
+  });
+
   test('hides the app name when no real source exists', () {
     expect(
       displayableAnimeSource(syncSource: null, itemSource: 'AnimeWitcher'),

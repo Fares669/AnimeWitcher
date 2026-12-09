@@ -10,15 +10,16 @@ import 'package:animewitcher/core/extensions/providers/anime3rb_provider.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/services/app_diagnostics.dart';
-import '../../../../core/storage/anime3rb_library_service.dart';
-import '../../../../core/storage/library_category.dart';
-import '../../../../core/storage/library_repository.dart';
-import '../../../../core/storage/storage_service.dart';
-import '../../../../core/storage/witanime_library_service.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/services/app_diagnostics.dart';
+import '../../../core/storage/anime3rb_library_service.dart';
+import '../../../core/storage/library_category.dart';
+import '../../../core/storage/library_repository.dart';
+import '../../../core/storage/storage_service.dart';
+import '../../../core/storage/witanime_library_service.dart';
 import './library_auth.dart';
 import './library_media_kind.dart';
+import './library_page_identity_index.dart';
 import './library_state.dart';
 
 part 'library_provider.g.dart';
@@ -40,6 +41,8 @@ class LibraryShelfPageInfo {
   final bool loadFailed;
 }
 
+enum _LibraryBadgeAuthority { localOrNative, witanime, anime3rb }
+
 class _LibraryShelfCursorState {
   int visibleLimit = Library.pageSize;
   int cachedLocalCount = 0;
@@ -58,6 +61,10 @@ class Library extends _$Library {
   static const int pageSize = 30;
 
   final _pages = <String, _LibraryShelfCursorState>{};
+  final _pageIdentityIndex = LibraryPageIdentityIndex<MultimediaItem>();
+  _LibraryShelfCursorState? _visiblePage;
+  int _visibleCount = 0;
+  List<MultimediaItem> _visibleSnapshot = const [];
   final _confirmedCounts = <String, Map<LibraryCategory, int>>{};
   final _countRequests = <String, Future<void>>{};
   final _inFlightCountDeltas = <String, Map<LibraryCategory, int>>{};
@@ -138,16 +145,31 @@ class Library extends _$Library {
   }
 
   String _pageKey(LibraryMediaKind kind, LibraryCategory category) =>
-      'native:${_accountUid ?? 'guest'}:${kind.storageKey}:${category.storageKey}';
+      _pageKeyForOwner(_accountUid, kind, category);
+
+  String _pageKeyForOwner(
+    String? owner,
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => 'native:${owner ?? 'guest'}:${kind.storageKey}:${category.storageKey}';
 
   String _countsKey(LibraryMediaKind kind) =>
-      '${_pageKey(kind, LibraryCategory.watching)}:counts';
+      _countsKeyForOwner(_accountUid, kind);
+
+  String _countsKeyForOwner(String? owner, LibraryMediaKind kind) =>
+      '${_pageKeyForOwner(owner, kind, LibraryCategory.watching)}:counts';
 
   _LibraryShelfCursorState _page(
     LibraryMediaKind kind,
     LibraryCategory category,
+  ) => _pageForOwner(_accountUid, kind, category);
+
+  _LibraryShelfCursorState _pageForOwner(
+    String? owner,
+    LibraryMediaKind kind,
+    LibraryCategory category,
   ) => _pages.putIfAbsent(
-    _pageKey(kind, category),
+    _pageKeyForOwner(owner, kind, category),
     _LibraryShelfCursorState.new,
   );
 
@@ -238,6 +260,36 @@ class Library extends _$Library {
     });
   }
 
+  List<MultimediaItem> _remoteSnapshot(_LibraryShelfCursorState page) {
+    final count = page.visibleLimit.clamp(0, page.items.length);
+    if (!identical(_visiblePage, page) || _visibleCount != count) {
+      // Retain one shelf across state changes such as loading and counts.
+      // Old state must not observe in-place mutations of the page.
+      _visiblePage = page;
+      _visibleCount = count;
+      _visibleSnapshot = List.unmodifiable(page.items.take(count));
+    }
+    return _visibleSnapshot;
+  }
+
+  /// Proof that these are the immutable rows of the current native account
+  /// and shelf. Local and third-party projections never return this identity.
+  Object? currentNativeSnapshotIdentity(LibrarySuccess shelf) {
+    if (!identical(shelf.items, _visibleSnapshot)) return null;
+    final owner = _accountUid;
+    if (owner == null) return null;
+    final page =
+        _pages[_pageKeyForOwner(owner, shelf.mediaKind, shelf.category)];
+    return page != null && identical(page, _visiblePage) ? page : null;
+  }
+
+  void _invalidateVisibleSnapshot(_LibraryShelfCursorState page) {
+    if (identical(_visiblePage, page)) {
+      _visiblePage = null;
+      _visibleSnapshot = const [];
+    }
+  }
+
   List<MultimediaItem> _visibleItems(
     LibraryMediaKind kind,
     LibraryCategory category,
@@ -265,7 +317,7 @@ class Library extends _$Library {
         return const <MultimediaItem>[];
       }
       page.cachedLocalCount = page.items.length;
-      return page.items.take(page.visibleLimit).toList(growable: false);
+      return _remoteSnapshot(page);
     }
     final local = ref
         .read(libraryRepositoryProvider)
@@ -278,7 +330,7 @@ class Library extends _$Library {
     // After a successful page, Firestore ordering is authoritative. Older
     // local caches can contain more cards than the requested server page.
     return page.receivedRemotePage
-        ? page.items.take(page.visibleLimit).toList(growable: false)
+        ? _remoteSnapshot(page)
         : local.items;
   }
 
@@ -291,10 +343,14 @@ class Library extends _$Library {
     LibraryCategory category, {
     int? loadedLocalCount,
   }) {
-    final page = _page(kind, category);
-    final total = _knownTotal(kind, category);
+    // Resolve the current account and cursor once: totals and visibility
+    // belong to the same account snapshot as this rendered shelf.
+    final owner = _accountUid;
+    final page = _pageForOwner(owner, kind, category);
+    final total = page.total ??
+        _confirmedCounts[_countsKeyForOwner(owner, kind)]?[category];
     final signedInNative =
-        _accountUid != null &&
+        owner != null &&
         !(_useWitanimeShelf(kind) && isWitanimeSyncedCategory(category)) &&
         !_useAnime3rbShelf(kind);
     final pendingInitialRemote =
@@ -328,9 +384,27 @@ class Library extends _$Library {
       _categoryCount(
         kind,
         category,
+        kind == LibraryMediaKind.anime
+            ? _animeBadgeAuthority()
+            : _LibraryBadgeAuthority.localOrNative,
         () => _localItems(kind, category).length,
         () => _cachedCategoryCount(kind, category),
       );
+
+  _LibraryBadgeAuthority _animeBadgeAuthority() {
+    try {
+      final provider = ref.read(activeProviderProvider);
+      if (provider is WitanimeProvider && _witanimeAccountSignedIn) {
+        return _LibraryBadgeAuthority.witanime;
+      }
+      if (provider is Anime3rbProvider && _anime3rbAccountSignedIn) {
+        return _LibraryBadgeAuthority.anime3rb;
+      }
+    } catch (_) {
+      // An unavailable provider leaves the local/native authority unchanged.
+    }
+    return _LibraryBadgeAuthority.localOrNative;
+  }
 
   /// Batch badge counts for the requested phone tabs without opening shelves.
   Map<LibraryCategory, int?> categoryCountsFor(
@@ -357,43 +431,59 @@ class Library extends _$Library {
     };
   }
 
-  // One local scan and at most one disk cache lookup per kind in a projection.
-  // Neither snapshot survives its caller, so writes and account switches stay
-  // visible the next time badges are requested.
+  // Reuse local, cached and Witanime counts only within this projection.
+  // Writes and account switches remain visible to the next caller.
   int? Function(LibraryMediaKind, LibraryCategory) _countProjection() {
     Map<String, ({int anime, int manga})>? local;
     final cached = <LibraryMediaKind, Map<String, int>>{};
-    return (kind, category) => _categoryCount(
-      kind,
-      category,
-      () {
-        final counts = (local ??= ref
-            .read(storageServiceProvider)
-            .getLocalLibraryCounts())[category.storageKey];
-        return (kind == LibraryMediaKind.manga
-                ? counts?.manga
-                : counts?.anime) ??
-            0;
-      },
-      () => cached.putIfAbsent(
+    Map<LibraryCategory, int>? witanime;
+    _LibraryBadgeAuthority? animeAuthority;
+    return (kind, category) {
+      final authority = kind == LibraryMediaKind.anime
+          ? (animeAuthority ??= _animeBadgeAuthority())
+          : _LibraryBadgeAuthority.localOrNative;
+      if (authority == _LibraryBadgeAuthority.witanime &&
+          isWitanimeSyncedCategory(category)) {
+        final counts = witanime ??= ref
+            .read(witanimeLibraryServiceProvider)
+            .badgeCounts();
+        return counts[category] ?? 0;
+      }
+      return _categoryCount(
         kind,
-        () => _cachedCategoryCounts(kind),
-      )[category.storageKey],
-    );
+        category,
+        authority,
+        () {
+          final counts = (local ??= ref
+              .read(storageServiceProvider)
+              .getLocalLibraryCounts())[category.storageKey];
+          return (kind == LibraryMediaKind.manga
+                  ? counts?.manga
+                  : counts?.anime) ??
+              0;
+        },
+        () => cached.putIfAbsent(
+          kind,
+          () => _cachedCategoryCounts(kind),
+        )[category.storageKey],
+      );
+    };
   }
 
   int? _categoryCount(
     LibraryMediaKind kind,
     LibraryCategory category,
+    _LibraryBadgeAuthority authority,
     int Function() getLocal,
     int? Function() getCached,
   ) {
-    if (_useWitanimeShelf(kind) && isWitanimeSyncedCategory(category)) {
+    if (authority == _LibraryBadgeAuthority.witanime &&
+        isWitanimeSyncedCategory(category)) {
       return ref
           .read(witanimeLibraryServiceProvider)
           .countForCategory(category);
     }
-    if (_useAnime3rbShelf(kind)) {
+    if (authority == _LibraryBadgeAuthority.anime3rb) {
       return ref
           .read(anime3rbLibraryServiceProvider)
           .countForCategory(category);
@@ -598,6 +688,8 @@ class Library extends _$Library {
         return;
       }
 
+      _invalidateVisibleSnapshot(page);
+      _pageIdentityIndex.invalidate(page.items);
       if (page.receivedRemotePage &&
           page.visibleLimit > pageSize &&
           page.items.length > pageSize) {
@@ -723,10 +815,14 @@ class Library extends _$Library {
           page.mutationVersion != mutationVersion) {
         return;
       }
-      final seen = page.items.map((item) => _mediaIdentity(item.url)).toSet();
-      for (final item in result.items) {
-        if (seen.add(_mediaIdentity(item.url))) page.items.add(item);
-      }
+      // Appending never changes the already visible prefix, and a changed
+      // visible length is detected when the snapshot is next read.
+      _pageIdentityIndex.append(
+        page.items,
+        result.items,
+        (item) => _mediaIdentity(item.url),
+        hasMore: result.hasMore,
+      );
       page.cursor = result.nextCursor;
       page.hasMore = result.hasMore;
       page.visibleLimit = page.items.length;
@@ -841,7 +937,11 @@ class Library extends _$Library {
     for (final category in LibraryCategory.primaryValues) {
       final page = _pages[_pageKey(kind, category)];
       if (page != null &&
-          page.items.any((item) => _mediaIdentity(item.url) == id)) {
+          _pageIdentityIndex.contains(
+            page.items,
+            id,
+            (item) => _mediaIdentity(item.url),
+          )) {
         yield category;
       }
     }
@@ -906,9 +1006,12 @@ class Library extends _$Library {
   ) {
     final page = _page(kind, category);
     final id = _mediaIdentity(item.url);
-    final hadItem = page.items.any((row) => _mediaIdentity(row.url) == id);
+    final previousLength = page.items.length;
+    _invalidateVisibleSnapshot(page);
+    _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
+    final hadItem = page.items.length != previousLength;
     page.items.insert(0, item);
     if (page.receivedRemotePage &&
         !hadItem &&
@@ -925,6 +1028,8 @@ class Library extends _$Library {
   ) {
     final page = _page(kind, category);
     final id = _mediaIdentity(url);
+    _invalidateVisibleSnapshot(page);
+    _pageIdentityIndex.invalidate(page.items);
     page.mutationVersion++;
     page.items.removeWhere((row) => _mediaIdentity(row.url) == id);
     _adjustCategoryCount(kind, category, -1);
@@ -938,7 +1043,10 @@ class Library extends _$Library {
     final page = _page(kind, category);
     final id = _mediaIdentity(item.url);
     final index = page.items.indexWhere((row) => _mediaIdentity(row.url) == id);
-    if (index >= 0) page.items[index] = item;
+    if (index >= 0) {
+      _invalidateVisibleSnapshot(page);
+      page.items[index] = item;
+    }
   }
 
   Future<void> addItem(

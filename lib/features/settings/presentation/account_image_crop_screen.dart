@@ -9,6 +9,8 @@ import 'package:image/image.dart' as img;
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/localized_text.dart';
+import 'account_crop_raster.dart';
+import 'account_crop_rgba.dart';
 
 const double _minimumCropScale = 0.2;
 const double _initialCropScale = 0.88;
@@ -18,22 +20,31 @@ Future<Uint8List?> showAnimeWitcherAccountImageCropper(
   required Uint8List bytes,
   required AnimeWitcherProfileImageKind kind,
 }) {
+  // The route builder can outlive the decode. Capture an owner whose bytes
+  // are released once the editor has the native frame it actually uses.
+  final input = _AccountCropInput(bytes);
   return Navigator.of(context).push<Uint8List>(
     MaterialPageRoute<Uint8List>(
       fullscreenDialog: true,
       builder: (_) =>
-          _AnimeWitcherAccountImageCropScreen(bytes: bytes, kind: kind),
+          _AnimeWitcherAccountImageCropScreen(input: input, kind: kind),
     ),
   );
 }
 
+class _AccountCropInput {
+  _AccountCropInput(this.bytes);
+
+  Uint8List? bytes;
+}
+
 class _AnimeWitcherAccountImageCropScreen extends StatefulWidget {
   const _AnimeWitcherAccountImageCropScreen({
-    required this.bytes,
+    required this.input,
     required this.kind,
   });
 
-  final Uint8List bytes;
+  final _AccountCropInput input;
   final AnimeWitcherProfileImageKind kind;
 
   @override
@@ -44,6 +55,7 @@ class _AnimeWitcherAccountImageCropScreen extends StatefulWidget {
 class _AnimeWitcherAccountImageCropScreenState
     extends State<_AnimeWitcherAccountImageCropScreen> {
   ui.Image? _image;
+  late Size _maximumCropSize;
   Object? _decodeError;
   bool _saving = false;
 
@@ -78,6 +90,8 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 
   Future<void> _decodeImage() async {
+    final bytes = widget.input.bytes;
+    if (bytes == null) return;
     if (mounted) {
       setState(() {
         _decodeError = null;
@@ -86,15 +100,25 @@ class _AnimeWitcherAccountImageCropScreenState
     }
 
     try {
-      final codec = await ui.instantiateImageCodec(widget.bytes);
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      if (!mounted) {
+        buffer.dispose();
+        return;
+      }
+      // Same default target and buffer ownership as instantiateImageCodec.
+      final codec = await ui.instantiateImageCodecWithSize(buffer);
       try {
+        if (!mounted) return;
         final frame = await codec.getNextFrame();
         if (!mounted) {
           frame.image.dispose();
           return;
         }
+        // Only failures offer another decode of the picked bytes.
+        widget.input.bytes = null;
         setState(() {
           _image = frame.image;
+          _maximumCropSize = _maximumNormalizedCropSize(frame.image);
           _cropCenter = const Offset(0.5, 0.5);
           _cropScale = _initialCropScale;
         });
@@ -112,25 +136,12 @@ class _AnimeWitcherAccountImageCropScreenState
     final image = _image;
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(
-          appText(
-            context,
-            english: _isAvatar ? 'Crop account picture' : 'Crop cover',
-            arabic: _isAvatar ? 'قص صورة الحساب' : 'قص الغلاف',
-          ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-            onPressed: _saving ? null : () => Navigator.of(context).pop(),
-            icon: const Icon(Icons.close_rounded),
-          ),
-        ],
-      ),
+      appBar: switch ((_isAvatar, _saving)) {
+        (true, false) => const _AccountCropAppBar(isAvatar: true),
+        (true, true) => const _AccountCropAppBar(isAvatar: true, saving: true),
+        (false, false) => const _AccountCropAppBar(),
+        (false, true) => const _AccountCropAppBar(saving: true),
+      },
       body: SafeArea(
         top: false,
         child: image == null
@@ -138,7 +149,7 @@ class _AnimeWitcherAccountImageCropScreenState
             : Column(
                 children: [
                   Expanded(child: _buildCropCanvas(image, colors)),
-                  _buildControls(image, colors),
+                  _buildControls(colors),
                 ],
               ),
       ),
@@ -188,7 +199,7 @@ class _AnimeWitcherAccountImageCropScreenState
     return LayoutBuilder(
       builder: (context, constraints) {
         final imageRect = _resolveImageRect(image, constraints);
-        final normalizedCrop = _normalizedCropRect(image);
+        final normalizedCrop = _normalizedCropRect();
         final cropRect = Rect.fromLTWH(
           imageRect.left + normalizedCrop.left * imageRect.width,
           imageRect.top + normalizedCrop.top * imageRect.height,
@@ -201,9 +212,7 @@ class _AnimeWitcherAccountImageCropScreenState
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onScaleStart: _saving ? null : _onScaleStart,
-          onScaleUpdate: _saving
-              ? null
-              : (details) => _onScaleUpdate(details, image),
+          onScaleUpdate: _saving ? null : _onScaleUpdate,
           onDoubleTap: _saving ? null : _resetCrop,
           child: Semantics(
             label: appText(
@@ -211,15 +220,24 @@ class _AnimeWitcherAccountImageCropScreenState
               english: 'Movable and resizable image crop frame',
               arabic: 'إطار تحديد صورة قابل للتحريك وتغيير الحجم',
             ),
-            child: CustomPaint(
-              painter: _AccountImageCropPainter(
-                image: image,
-                imageRect: imageRect,
-                cropRect: cropRect,
-                isCircle: _isAvatar,
-                accentColor: colors.primary,
-              ),
-              child: const SizedBox.expand(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Slider/gesture ticks change only the crop overlay. Keep the
+                // already filtered source picture out of those paint passes.
+                RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _AccountCropBackground(image, imageRect),
+                  ),
+                ),
+                CustomPaint(
+                  painter: _AccountImageCropPainter(
+                    cropRect: cropRect,
+                    isCircle: _isAvatar,
+                    accentColor: colors.primary,
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -227,7 +245,7 @@ class _AnimeWitcherAccountImageCropScreenState
     );
   }
 
-  Widget _buildControls(ui.Image image, ColorScheme colors) {
+  Widget _buildControls(ColorScheme colors) {
     final ratioText = _isAvatar ? '1:1' : '7:4';
     return ColoredBox(
       color: Colors.black,
@@ -265,16 +283,7 @@ class _AnimeWitcherAccountImageCropScreenState
                     value: _cropScale,
                     onChanged: _saving
                         ? null
-                        : (value) {
-                            setState(() {
-                              _cropScale = value;
-                              _cropCenter = _clampCropCenter(
-                                image,
-                                _cropCenter,
-                                value,
-                              );
-                            });
-                          },
+                        : (value) => _updateCrop(_cropCenter, value),
                   ),
                 ),
                 const Icon(Icons.add_rounded, color: Colors.white70),
@@ -341,10 +350,10 @@ class _AnimeWitcherAccountImageCropScreenState
     return Size(1, sourceAspect / _targetAspectRatio);
   }
 
-  Rect _normalizedCropRect(ui.Image image) {
-    final maximum = _maximumNormalizedCropSize(image);
+  Rect _normalizedCropRect() {
+    final maximum = _maximumCropSize;
     final size = Size(maximum.width * _cropScale, maximum.height * _cropScale);
-    final center = _clampCropCenter(image, _cropCenter, _cropScale);
+    final center = _clampCropCenter(_cropCenter, _cropScale);
     return Rect.fromCenter(
       center: center,
       width: size.width,
@@ -352,8 +361,8 @@ class _AnimeWitcherAccountImageCropScreenState
     );
   }
 
-  Offset _clampCropCenter(ui.Image image, Offset center, double scale) {
-    final maximum = _maximumNormalizedCropSize(image);
+  Offset _clampCropCenter(Offset center, double scale) {
+    final maximum = _maximumCropSize;
     final halfWidth = maximum.width * scale / 2;
     final halfHeight = maximum.height * scale / 2;
     return Offset(
@@ -377,7 +386,7 @@ class _AnimeWitcherAccountImageCropScreenState
         .any((point) => (details.localFocalPoint - point).distance <= 34);
   }
 
-  void _onScaleUpdate(ScaleUpdateDetails details, ui.Image image) {
+  void _onScaleUpdate(ScaleUpdateDetails details) {
     final imageRect = _gestureImageRect;
     final gestureCropRect = _gestureCropRect;
     if (!_gestureActive ||
@@ -404,9 +413,16 @@ class _AnimeWitcherAccountImageCropScreenState
                 focalDelta.dx / imageRect.width,
                 focalDelta.dy / imageRect.height,
               );
+    _updateCrop(nextCenter, nextScale);
+  }
+
+  void _updateCrop(Offset center, double scale) {
+    final clampedCenter = _clampCropCenter(center, scale);
+    // Pointer updates can continue once the crop has reached its limit.
+    if (scale == _cropScale && clampedCenter == _cropCenter) return;
     setState(() {
-      _cropScale = nextScale;
-      _cropCenter = _clampCropCenter(image, nextCenter, nextScale);
+      _cropScale = scale;
+      _cropCenter = clampedCenter;
     });
   }
 
@@ -435,11 +451,14 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 
   Future<void> _finishCrop() async {
+    // The disabled button is built next frame. Ignore a second submit that
+    // arrived before that frame, instead of starting another native raster.
+    if (_saving) return;
     final image = _image;
     if (image == null) return;
     setState(() => _saving = true);
     try {
-      final normalized = _normalizedCropRect(image);
+      final normalized = _normalizedCropRect();
       final source = Rect.fromLTWH(
         normalized.left * image.width,
         normalized.top * image.height,
@@ -457,23 +476,36 @@ class _AnimeWitcherAccountImageCropScreenState
         Paint()..filterQuality = FilterQuality.high,
       );
       final picture = recorder.endRecording();
-      final rendered = await picture.toImage(targetWidth, targetHeight);
-      picture.dispose();
-      late final Uint8List pngBytes;
+      final rendered = await rasterizeAccountCropPicture(
+        picture,
+        targetWidth,
+        targetHeight,
+      );
+      late final Uint8List pixels;
       try {
-        final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
-        if (data == null)
+        // The system can remove the route during native rasterization.
+        // Release the returned frame without producing unused upload bytes.
+        if (!mounted) return;
+        final data = await rendered.toByteData(
+          format: kIsWeb
+              ? ui.ImageByteFormat.png
+              : ui.ImageByteFormat.rawStraightRgba,
+        );
+        if (data == null) {
           throw const FormatException('Could not encode image.');
-        pngBytes = data.buffer.asUint8List(
+        }
+        pixels = data.buffer.asUint8List(
           data.offsetInBytes,
           data.lengthInBytes,
         );
       } finally {
         rendered.dispose();
       }
+      if (!mounted) return;
       final result = await compute(_encodeAccountCrop, <String, Object>{
-        'bytes': pngBytes,
+        'bytes': pixels,
         'kind': widget.kind.name,
+        if (!kIsWeb) ...{'width': targetWidth, 'height': targetHeight},
       });
       if (mounted) Navigator.of(context).pop(result);
     } catch (_) {
@@ -490,20 +522,48 @@ class _AnimeWitcherAccountImageCropScreenState
   }
 }
 
-class _AccountImageCropPainter extends CustomPainter {
-  const _AccountImageCropPainter({
-    required this.image,
-    required this.imageRect,
-    required this.cropRect,
-    required this.isCircle,
-    required this.accentColor,
-  });
+// Crop slider and gesture samples don't change the title or close action.
+// Keep this independent of the editor's live viewport state and controllers.
+final class _AccountCropAppBar extends StatelessWidget
+    implements PreferredSizeWidget {
+  const _AccountCropAppBar({this.isAvatar = false, this.saving = false});
+
+  final bool isAvatar;
+  final bool saving;
+
+  // Preserve AppBar's theme-aware preferred-height marker for Scaffold.
+  static final _stockPreferredSize = AppBar().preferredSize;
+
+  @override
+  Size get preferredSize => _stockPreferredSize;
+
+  @override
+  Widget build(BuildContext context) => AppBar(
+    automaticallyImplyLeading: false,
+    backgroundColor: Colors.black,
+    foregroundColor: Colors.white,
+    title: Text(
+      appText(
+        context,
+        english: isAvatar ? 'Crop account picture' : 'Crop cover',
+        arabic: isAvatar ? 'قص صورة الحساب' : 'قص الغلاف',
+      ),
+    ),
+    actions: [
+      IconButton(
+        tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+        onPressed: saving ? null : () => Navigator.of(context).pop(),
+        icon: const Icon(Icons.close_rounded),
+      ),
+    ],
+  );
+}
+
+class _AccountCropBackground extends CustomPainter {
+  const _AccountCropBackground(this.image, this.imageRect);
 
   final ui.Image image;
   final Rect imageRect;
-  final Rect cropRect;
-  final bool isCircle;
-  final Color accentColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -514,18 +574,52 @@ class _AccountImageCropPainter extends CustomPainter {
       imageRect,
       Paint()..filterQuality = FilterQuality.high,
     );
+  }
 
-    final mask = Path()
-      ..fillType = PathFillType.evenOdd
-      ..addRect(Offset.zero & size);
-    if (isCircle) {
-      mask.addOval(cropRect);
-    } else {
-      mask.addRect(cropRect);
-    }
-    canvas.drawPath(
-      mask,
-      Paint()..color = Colors.black.withValues(alpha: 0.68),
+  @override
+  bool shouldRepaint(covariant _AccountCropBackground oldDelegate) =>
+      oldDelegate.image != image || oldDelegate.imageRect != imageRect;
+}
+
+class _AccountImageCropPainter extends CustomPainter {
+  const _AccountImageCropPainter({
+    required this.cropRect,
+    required this.isCircle,
+    required this.accentColor,
+  });
+
+  final Rect cropRect;
+  final bool isCircle;
+  final Color accentColor;
+
+  // Canvas records each paint synchronously. Reuse the stroke/handle styles
+  // across crop frames; set the current theme colour just before drawing.
+  static final _dimmingPaint = Paint()
+    ..color = Colors.black.withValues(alpha: 0.68);
+  static final _gridPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.38)
+    ..strokeWidth = 1;
+  static final _borderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3;
+  static final _circleHandlePaint = Paint();
+  static final _cornerHandlePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 5
+    ..strokeCap = StrokeCap.square;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cropMask = isCircle
+        ? RRect.fromRectAndRadius(
+            cropRect,
+            Radius.elliptical(cropRect.width / 2, cropRect.height / 2),
+          )
+        : RRect.fromRectAndRadius(cropRect, Radius.zero);
+    canvas.drawDRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, Radius.zero),
+      cropMask,
+      _dimmingPaint,
     );
 
     canvas.save();
@@ -534,31 +628,25 @@ class _AccountImageCropPainter extends CustomPainter {
     } else {
       canvas.clipRect(cropRect);
     }
-    final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.38)
-      ..strokeWidth = 1;
     for (var index = 1; index < 3; index++) {
       final fraction = index / 3;
       canvas.drawLine(
         Offset(cropRect.left + cropRect.width * fraction, cropRect.top),
         Offset(cropRect.left + cropRect.width * fraction, cropRect.bottom),
-        gridPaint,
+        _gridPaint,
       );
       canvas.drawLine(
         Offset(cropRect.left, cropRect.top + cropRect.height * fraction),
         Offset(cropRect.right, cropRect.top + cropRect.height * fraction),
-        gridPaint,
+        _gridPaint,
       );
     }
     canvas.restore();
 
-    final borderPaint = Paint()
-      ..color = accentColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3;
+    final borderPaint = _borderPaint..color = accentColor;
     if (isCircle) {
       canvas.drawOval(cropRect, borderPaint);
-      final handlePaint = Paint()..color = accentColor;
+      final handlePaint = _circleHandlePaint..color = accentColor;
       for (final point in <Offset>[
         Offset(cropRect.center.dx, cropRect.top),
         Offset(cropRect.right, cropRect.center.dy),
@@ -569,17 +657,16 @@ class _AccountImageCropPainter extends CustomPainter {
       }
     } else {
       canvas.drawRect(cropRect, borderPaint);
-      _drawCornerHandles(canvas, cropRect, borderPaint);
+      _drawCornerHandles(
+        canvas,
+        cropRect,
+        _cornerHandlePaint..color = accentColor,
+      );
     }
   }
 
-  void _drawCornerHandles(Canvas canvas, Rect rect, Paint paint) {
+  void _drawCornerHandles(Canvas canvas, Rect rect, Paint handlePaint) {
     const length = 20.0;
-    final handlePaint = Paint()
-      ..color = paint.color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5
-      ..strokeCap = StrokeCap.square;
     canvas
       ..drawLine(
         rect.topLeft,
@@ -625,9 +712,7 @@ class _AccountImageCropPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AccountImageCropPainter oldDelegate) {
-    return oldDelegate.image != image ||
-        oldDelegate.imageRect != imageRect ||
-        oldDelegate.cropRect != cropRect ||
+    return oldDelegate.cropRect != cropRect ||
         oldDelegate.isCircle != isCircle ||
         oldDelegate.accentColor != accentColor;
   }
@@ -637,7 +722,11 @@ Uint8List _encodeAccountCrop(Map<String, Object> request) {
   final raw = request['bytes'];
   final kind = request['kind']?.toString();
   if (raw is! Uint8List) throw const FormatException('Missing image bytes.');
-  final decoded = img.decodeImage(raw);
+  final width = request['width'];
+  final height = request['height'];
+  final decoded = width is int && height is int
+      ? accountCropImageFromRgba(raw, width, height)
+      : img.decodeImage(raw);
   if (decoded == null) throw const FormatException('Invalid image.');
   final isAvatar = kind == AnimeWitcherProfileImageKind.avatar.name;
   return img.encodeJpg(decoded, quality: isAvatar ? 84 : 82);

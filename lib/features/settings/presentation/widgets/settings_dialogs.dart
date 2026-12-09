@@ -23,6 +23,60 @@ import '../../../../core/services/download_parallel.dart';
 
 import 'package:animewitcher/core/services/notification_service.dart';
 
+/// Redistribution notices belong under About, not among playback controls.
+/// No license text is read when the app, About, or video settings opens.
+Future<void> showComponentLicenses(BuildContext context) {
+  final strings = AppLocalizations.of(context)!;
+  final bundle = DefaultAssetBundle.of(context);
+  Future<String?> readLicense() async {
+    try {
+      return await bundle.loadString(
+        'assets/anime4k-preview/Anime4K-LICENSE.txt',
+        cache: false,
+      );
+    } catch (_) {
+      // The bundle can fail before the dialog's first build subscribes.
+      return null;
+    }
+  }
+
+  final document = readLicense();
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      key: const ValueKey('component-licenses-dialog'),
+      title: Text(strings.componentLicenses),
+      content: SizedBox(
+        width: 460,
+        child: FutureBuilder<String?>(
+          future: document,
+          builder: (_, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final license = snapshot.data;
+            if (license == null) {
+              return Text(strings.componentLicenseUnavailable);
+            }
+            return SingleChildScrollView(
+              child: Directionality(
+                textDirection: TextDirection.ltr,
+                child: SelectableText(license),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(strings.close),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Returns a localized label for a resize mode string.
 String getResizeModeLabel(String mode, AppLocalizations l10n) {
   switch (mode.toLowerCase()) {
@@ -809,7 +863,7 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
         ),
         (
           icon: Icons.auto_awesome_rounded,
-          label: t('Anime4K button', 'زر Anime4K'),
+          label: t('Video upscaling button', 'زر تكبير الفيديو'),
           value: settings.showAnime4kButton,
           set: notifier.setShowAnime4kButton,
         ),

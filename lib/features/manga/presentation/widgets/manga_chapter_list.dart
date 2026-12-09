@@ -2,6 +2,7 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/account/account_providers.dart';
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/providers/episode_sort_provider.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
@@ -21,6 +22,93 @@ import '../../../library/presentation/downloads_provider.dart';
 import 'manga_chapter_browse.dart';
 import 'manga_chapter_download_index.dart';
 import 'manga_chapter_row.dart';
+
+/// Keep only membership for the list filter, not every live byte tick.
+final class _ChapterProgressMembership {
+  const _ChapterProgressMembership(
+    this.complete,
+    this.incompleteLogical,
+    this.hasLogicalMangaProgress,
+  );
+
+  const _ChapterProgressMembership.empty() : this(const {}, const {}, false);
+
+  factory _ChapterProgressMembership.from(
+    Map<String, DownloadProgressData> progress,
+  ) {
+    if (progress.isEmpty) return const _ChapterProgressMembership.empty();
+    final complete = <String>{};
+    final incompleteLogical = <String>{};
+    var hasLogicalMangaProgress = false;
+    for (final entry in progress.entries) {
+      final logical = entry.key.startsWith('manga_');
+      if (logical) hasLogicalMangaProgress = true;
+      if (entry.value.status == TaskStatus.complete) {
+        complete.add(entry.key);
+      } else if (logical) {
+        incompleteLogical.add(entry.key);
+      }
+    }
+    if (complete.isEmpty) return const _ChapterProgressMembership.empty();
+    return _ChapterProgressMembership(
+      complete,
+      incompleteLogical,
+      hasLogicalMangaProgress,
+    );
+  }
+
+  final Set<String> complete;
+  final Set<String> incompleteLogical;
+  final bool hasLogicalMangaProgress;
+
+  bool contains(MangaChapter chapter) {
+    if (complete.isEmpty) return false;
+    if (hasLogicalMangaProgress &&
+        chapter.mangaId.trim().isNotEmpty &&
+        chapter.id.trim().isNotEmpty) {
+      final id = logicalDownloadIdForMangaChapter(
+        mangaId: chapter.mangaId,
+        chapterId: chapter.id,
+      ).value;
+      if (complete.contains(id)) return true;
+      // The logical record keeps authority over a legacy URL, even while
+      // incomplete. Do not accidentally promote an ancient complete alias.
+      if (incompleteLogical.contains(id)) return false;
+    }
+    return complete.contains(chapter.url);
+  }
+
+  static bool _sameKeys(Set<String> left, Set<String> right) =>
+      left.length == right.length && left.every(right.contains);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ChapterProgressMembership &&
+      _sameKeys(complete, other.complete) &&
+      _sameKeys(incompleteLogical, other.incompleteLogical);
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAllUnordered(complete),
+    Object.hashAllUnordered(incompleteLogical),
+  );
+}
+
+final _chapterActionProgressProvider = Provider.autoDispose(
+  (ref) => _ChapterActionProgress(ref.watch(downloadProgressProvider)),
+);
+
+final class _ChapterActionProgress {
+  _ChapterActionProgress(this.rows);
+
+  final Map<String, DownloadProgressData> rows;
+
+  // A small foreign-only map is common while downloading an episode. Check
+  // its keys once for all mounted chapter actions. Avoid walking a big
+  // download inventory just to prove the absence of one kind of key.
+  late final mayHaveLogicalManga =
+      rows.length > 16 || rows.keys.any((key) => key.startsWith('manga_'));
+}
 
 class MangaChapterSortButton extends ConsumerWidget {
   const MangaChapterSortButton({super.key});
@@ -77,38 +165,226 @@ class MangaChapterList extends ConsumerStatefulWidget {
   ConsumerState<MangaChapterList> createState() => _MangaChapterListState();
 }
 
+/// A mounted row observes only its own selection. The parent still rebuilds
+/// on entering or leaving selection so the tools and layout can change.
+class _EmbeddedChapterSelectionRow extends StatefulWidget {
+  const _EmbeddedChapterSelectionRow({
+    required this.changes,
+    required this.selecting,
+    required this.readSelected,
+    required this.buildRow,
+  });
+
+  final Listenable changes;
+  final bool selecting;
+  final bool Function() readSelected;
+  final Widget Function(bool selected) buildRow;
+
+  @override
+  State<_EmbeddedChapterSelectionRow> createState() =>
+      _EmbeddedChapterSelectionRowState();
+}
+
+class _EmbeddedChapterSelectionRowState
+    extends State<_EmbeddedChapterSelectionRow> {
+  late bool _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = widget.readSelected();
+    if (widget.selecting) widget.changes.addListener(_selectionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _EmbeddedChapterSelectionRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selecting != widget.selecting ||
+        !identical(oldWidget.changes, widget.changes)) {
+      if (oldWidget.selecting)
+        oldWidget.changes.removeListener(_selectionChanged);
+      if (widget.selecting) widget.changes.addListener(_selectionChanged);
+    }
+    _selected = widget.readSelected();
+  }
+
+  @override
+  void dispose() {
+    if (widget.selecting) widget.changes.removeListener(_selectionChanged);
+    super.dispose();
+  }
+
+  void _selectionChanged() {
+    final selected = widget.readSelected();
+    if (_selected != selected) setState(() => _selected = selected);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.buildRow(_selected);
+}
+
+enum _ChapterRangeAlignment { source, reversed, none }
+
 class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   final Set<String> _selectedChapterIds = <String>{};
+  final _embeddedSelectionChanges = ValueNotifier<int>(0);
   List<DownloadItem>? _indexedDownloads;
   List<DownloadItem> _completedRows = const <DownloadItem>[];
   late MangaChapterDownloadIndex _completedIndex = MangaChapterDownloadIndex(
     _completedRows,
   );
+  static const _publishedDaySlots = 24;
+  List<(int, String)?>? _recentPublishedDays;
+
+  String? _publishedDayLabel(DateTime? publishedAt) {
+    if (publishedAt == null) return null;
+    // Use the supplied civil fields, not the epoch or local time zone.
+    final year = publishedAt.year;
+    final month = publishedAt.month;
+    final day = publishedAt.day;
+    final key = year * 372 + (month - 1) * 31 + day - 1;
+    // Direct slots avoid map churn when scrolling new days. A collision can
+    // only replace a label, not give a different date's answer.
+    final recent =
+        _recentPublishedDays ??= List<(int, String)?>.filled(
+          _publishedDaySlots,
+          null,
+        );
+    final slot = key % _publishedDaySlots;
+    final previous = recent[slot];
+    if (previous != null && previous.$1 == key) return previous.$2;
+    final label = '${year.toString().padLeft(4, '0')}-'
+        '${month.toString().padLeft(2, '0')}-'
+        '${day.toString().padLeft(2, '0')}';
+    recent[slot] = (key, label);
+    return label;
+  }
+
   List<List<MangaChapter>>? _ranges;
-  ({int index, List<MangaChapter> chapters})? _rangeMembers;
-  ({int? range, String query, List<MangaChapter> chapters})? _narrowed;
+  ({MangaReadingRepository repository, int revision, List<int> counts})?
+  _rangeReadCache;
+  // Small enough for low-memory devices while supporting switches between
+  // adjacent ranges without rescanning the entire chapter catalog.
+  final _rangeMembers = <int, List<MangaChapter>>{};
+  ({
+    int? range,
+    String query,
+    MangaChapterSearch search,
+    List<MangaChapter> chapters,
+  })?
+  _narrowed;
+
+  ({
+    List<MangaChapter> source,
+    MangaReadingRepository repository,
+    int revision,
+    List<MangaChapter> chapters,
+  })?
+  _unread;
+
+  List<MangaChapter> _unreadChapters(
+    List<MangaChapter> source,
+    MangaReadingRepository repository,
+    int revision,
+  ) {
+    final cached = _unread;
+    if (cached != null &&
+        identical(cached.source, source) &&
+        identical(cached.repository, repository) &&
+        cached.revision == revision) {
+      return cached.chapters;
+    }
+    final chapters = source
+        .where(
+          (chapter) => !repository.isChapterRead(chapter.mangaId, chapter.id),
+        )
+        .toList(growable: false);
+    _unread = (
+      source: source,
+      repository: repository,
+      revision: revision,
+      chapters: chapters,
+    );
+    return chapters;
+  }
 
   List<List<MangaChapter>> get _chapterRanges =>
       _ranges ??= mangaChapterRanges(widget.chapters);
 
+  int _newRangeRequests = 0;
+  _ChapterRangeAlignment? _rangeAlignment;
+
+  _ChapterRangeAlignment _proveRangeAlignment() {
+    final source = widget.chapters;
+    final groups = _chapterRanges;
+    final firstOfRange = groups.first.first;
+    final reversed = !identical(source.first, firstOfRange);
+    if (reversed && !identical(source.last, firstOfRange)) {
+      return _ChapterRangeAlignment.none;
+    }
+
+    // Only keep the proof. A duplicate anywhere in the catalog still
+    // expands matching ranges exactly as the legacy membership scan did.
+    final ids = <String>{};
+    final count = source.length;
+    for (var i = 0; i < count; i++) {
+      final chapter = source[i];
+      final flat = reversed ? count - 1 - i : i;
+      if (!ids.add(chapter.id) ||
+          !identical(
+            chapter,
+            groups[flat ~/ mangaChapterRangeSize][flat % mangaChapterRangeSize],
+          )) {
+        return _ChapterRangeAlignment.none;
+      }
+    }
+    return reversed
+        ? _ChapterRangeAlignment.reversed
+        : _ChapterRangeAlignment.source;
+  }
+
   List<MangaChapter> _membersForRange(int range) {
-    final previous = _rangeMembers;
-    if (previous != null && previous.index == range) return previous.chapters;
-    final allowedIds = _chapterRanges[range]
-        .map((chapter) => chapter.id)
-        .toSet();
-    // The menu groups use reading order, but the list has always displayed
-    // membership in source order (including any repeated chapter IDs).
-    final chapters = <MangaChapter>[
-      for (final chapter in widget.chapters)
-        if (allowedIds.contains(chapter.id)) chapter,
-    ];
-    _rangeMembers = (index: range, chapters: chapters);
-    return chapters;
+    final previous = _rangeMembers.remove(range);
+    if (previous != null) {
+      _rangeMembers[range] = previous;
+      return previous;
+    }
+    final group = _chapterRanges[range];
+    // One or two visits are already served by the small recent cache.
+    // Prove the larger catalog only for more dispersed range navigation.
+    if (_rangeAlignment == null && ++_newRangeRequests >= 3) {
+      _rangeAlignment = _proveRangeAlignment();
+    }
+    final List<MangaChapter> chapters;
+    switch (_rangeAlignment) {
+      case _ChapterRangeAlignment.source:
+        chapters = group;
+      case _ChapterRangeAlignment.reversed:
+        chapters = group.reversed.toList(growable: false);
+      case _ChapterRangeAlignment.none:
+      case null:
+        final allowedIds = group.map((chapter) => chapter.id).toSet();
+        // Groups use reading order but visible membership uses source order,
+        // which also includes a duplicate ID from any other range.
+        chapters = <MangaChapter>[
+          for (final chapter in widget.chapters)
+            if (allowedIds.contains(chapter.id)) chapter,
+        ];
+    }
+    // Duplicate IDs can expand a nominal 50-row range. In that case
+    // retain only one group, as before, rather than a second large list.
+    if (chapters.length > mangaChapterRangeSize ||
+        _rangeMembers.values.any(
+          (entry) => entry.length > mangaChapterRangeSize,
+        )) {
+      _rangeMembers.clear();
+    } else if (_rangeMembers.length >= 2) {
+      _rangeMembers.remove(_rangeMembers.keys.first);
+    }
+    return _rangeMembers[range] = chapters;
   }
 
   List<MangaChapter> _chaptersForRangeAndQuery(int? range) {
-    if (range == null) _rangeMembers = null;
     final query = _query.trim();
     if (range == null && query.isEmpty) {
       _narrowed = null;
@@ -120,13 +396,24 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         previous.query == query) {
       return previous.chapters;
     }
-    final candidates = range == null
+    final search = MangaChapterSearch(query);
+    final candidates =
+        previous != null &&
+            previous.range == range &&
+            search.refines(previous.search)
+        ? previous.chapters
+        : range == null
         ? widget.chapters
         : _membersForRange(range);
     final chapters = query.isEmpty
         ? candidates
-        : candidates.where(mangaChapterMatcher(query)).toList(growable: false);
-    _narrowed = (range: range, query: query, chapters: chapters);
+        : candidates.where(search.matches).toList(growable: false);
+    _narrowed = (
+      range: range,
+      query: query,
+      search: search,
+      chapters: chapters,
+    );
     return chapters;
   }
 
@@ -198,8 +485,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.chapters, widget.chapters)) {
       _ranges = null;
-      _rangeMembers = null;
+      _rangeReadCache = null;
+      _rangeMembers.clear();
+      _newRangeRequests = 0;
+      _rangeAlignment = null;
       _narrowed = null;
+      _unread = null;
+      _downloaded = null;
     }
   }
 
@@ -232,6 +524,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     if (listener != null) {
       _routeSecondaryAnimation?.removeStatusListener(listener);
     }
+    _embeddedSelectionChanges.dispose();
     _goToController.dispose();
     _goToScrollController.dispose();
     _scrollController.dispose();
@@ -242,29 +535,78 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   /// search does, rather than jumping to one chapter.
   void _search(String raw) => setState(() => _query = raw);
 
-  DownloadProgressData? _progressFor(
-    MangaChapter chapter,
-    Map<String, DownloadProgressData> progressById,
+  ({
+    List<MangaChapter> source,
+    MangaChapterDownloadIndex completed,
+    _ChapterProgressMembership progress,
+    List<MangaChapter> chapters,
+  })?
+  _downloaded;
+
+  List<MangaChapter> _downloadedChapters(
+    List<MangaChapter> source,
+    _ChapterProgressMembership progress,
   ) {
-    if (progressById.isEmpty) return null;
-    DownloadProgressData? data;
-    final mangaId = chapter.mangaId.trim();
-    if (mangaId.isNotEmpty && chapter.id.trim().isNotEmpty) {
-      data =
-          progressById[logicalDownloadIdForMangaChapter(
-            mangaId: mangaId,
-            chapterId: chapter.id,
-          ).value];
+    final completed = _completedDownloads;
+    final cached = _downloaded;
+    if (cached != null &&
+        identical(cached.source, source) &&
+        identical(cached.completed, completed) &&
+        (identical(cached.progress, progress) || cached.progress == progress)) {
+      return cached.chapters;
     }
-    return data ?? progressById[chapter.url];
+    final chapters = _completedRows.isEmpty && progress.complete.isEmpty
+        ? const <MangaChapter>[]
+        : [
+            for (final chapter in source)
+              if (completed.completed(chapter) != null ||
+                  progress.contains(chapter))
+                chapter,
+          ];
+    _downloaded = (
+      source: source,
+      completed: completed,
+      progress: progress,
+      chapters: chapters,
+    );
+    return chapters;
   }
 
-  bool _isDownloaded(
-    MangaChapter chapter,
-    Map<String, DownloadProgressData> progressById,
-  ) =>
-      _completedDownloads.completed(chapter) != null ||
-      _progressFor(chapter, progressById)?.status == TaskStatus.complete;
+  List<int> _rangeReadCounts(
+    List<List<MangaChapter>> ranges,
+    MangaReadingRepository repository,
+    int revision,
+  ) {
+    // A pending cloud mutation may change read flags before the account
+    // revision reaches this widget. Guest flags are entirely local.
+    var canReuse = false;
+    try {
+      canReuse = !ref
+          .read(animeWitcherAccountServiceProvider)
+          .hasRestorableSession;
+    } catch (_) {
+      // If the account owner can't be established, take a fresh snapshot.
+    }
+    if (!canReuse) _rangeReadCache = null;
+    final existing = _rangeReadCache;
+    if (existing != null &&
+        identical(existing.repository, repository) &&
+        existing.revision == revision) {
+      return existing.counts;
+    }
+    final counts = <int>[
+      for (final range in ranges)
+        range.where((c) => repository.isChapterRead(c.mangaId, c.id)).length,
+    ];
+    if (canReuse) {
+      _rangeReadCache = (
+        repository: repository,
+        revision: revision,
+        counts: counts,
+      );
+    }
+    return counts;
+  }
 
   /// The range menu: every chapter, or one run of fifty, each with how many
   /// of it are read.
@@ -272,6 +614,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     BuildContext context,
     int? range,
     MangaReadingRepository repository,
+    int readingRevision,
   ) {
     final colors = Theme.of(context).colorScheme;
     const all = 'كل الفصول';
@@ -287,6 +630,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         // Hundreds of off-screen rows may arrive at once. Build the
         // reading-order groups only when this menu or a selection needs them.
         final ranges = _chapterRanges;
+        final counts = _rangeReadCounts(ranges, repository, readingRevision);
         return <PopupMenuEntry<int>>[
           const PopupMenuItem<int>(value: -1, child: Text(all)),
           for (var i = 0; i < ranges.length; i++)
@@ -298,12 +642,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
                   const SizedBox(width: 16),
                   Text(
                     () {
-                      final read = ranges[i]
-                          .where(
-                            (c) =>
-                                repository.get(c.mangaId, c.id)?.isRead == true,
-                          )
-                          .length;
+                      final read = counts[i];
                       if (read == ranges[i].length) {
                         return 'مكتمل';
                       }
@@ -448,6 +787,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     required int rangeCount,
     required int? range,
     required MangaReadingRepository repository,
+    required int readingRevision,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -457,7 +797,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            if (rangeCount > 1) _rangeMenu(context, range, repository),
+            if (rangeCount > 1)
+              _rangeMenu(context, range, repository, readingRevision),
             _goToField(context),
           ],
         ),
@@ -479,11 +820,15 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   void _toggleSelection(MangaChapter chapter) {
-    setState(() {
-      if (!_selectedChapterIds.add(chapter.id)) {
-        _selectedChapterIds.remove(chapter.id);
-      }
-    });
+    final wasSelecting = _selecting;
+    if (!_selectedChapterIds.add(chapter.id)) {
+      _selectedChapterIds.remove(chapter.id);
+    }
+    if (widget.embedded && wasSelecting == _selecting) {
+      _embeddedSelectionChanges.value++;
+    } else {
+      setState(() {});
+    }
     _syncSelectionSurface();
   }
 
@@ -509,14 +854,21 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   Future<void> _setSelectedRead(bool read) async {
     final repository = ref.read(mangaReadingRepositoryProvider);
-    final selected = widget.chapters
-        .where((chapter) => _selectedChapterIds.contains(chapter.id))
-        .toList(growable: false);
     final byManga = <String, List<String>>{};
-    for (final chapter in selected) {
-      final mangaId = chapter.mangaId.trim();
-      if (mangaId.isEmpty) continue;
-      byManga.putIfAbsent(mangaId, () => <String>[]).add(chapter.id);
+    String? lastRawManga;
+    List<String>? lastGroup;
+    for (final chapter in widget.chapters) {
+      final id = chapter.id;
+      if (!_selectedChapterIds.contains(id)) continue;
+      final rawManga = chapter.mangaId;
+      if (rawManga != lastRawManga) {
+        lastRawManga = rawManga;
+        final mangaId = rawManga.trim();
+        lastGroup = mangaId.isEmpty
+            ? null
+            : byManga.putIfAbsent(mangaId, () => <String>[]);
+      }
+      lastGroup?.add(id);
     }
 
     // Match Anime selection UX: close the selection surface immediately.
@@ -527,28 +879,63 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     }
   }
 
+  static int _strictMangaBatchDirection(List<MangaChapter> chapters) {
+    if (chapters.length < 2) return 1;
+    final first = chapters[0].number;
+    final second = chapters[1].number;
+    if (first == null || second == null) return 0;
+    final ascending = first < second;
+    if (!ascending && !(first > second)) return 0;
+    var previous = second;
+    for (var i = 2; i < chapters.length; i++) {
+      final number = chapters[i].number;
+      if (number == null ||
+          !(ascending ? previous < number : previous > number)) {
+        return 0;
+      }
+      previous = number;
+    }
+    return ascending ? 1 : -1;
+  }
+
   Future<void> _downloadSelected() async {
     final action = widget.onDownloadSelected;
     if (action == null) return;
-    final selected = widget.chapters
-        .where((chapter) => _selectedChapterIds.contains(chapter.id))
-        .toList();
     // Batch add also needs active and paused records, unlike row actions.
     // Use the current snapshot at the time of this user action.
     final existing = MangaChapterDownloadIndex(widget.downloads);
-    final chapters = selected
-        .where((chapter) => !existing.alreadyPresent(chapter))
-        .toList();
-    final skipped = selected.length - chapters.length;
-    chapters.sort((a, b) {
-      if (a.number != null && b.number == null) return -1;
-      if (a.number == null && b.number != null) return 1;
-      if (a.number != null && b.number != null) {
-        final result = a.number!.compareTo(b.number!);
-        if (result != 0) return result;
+    final chapters = <MangaChapter>[];
+    var skipped = 0;
+    for (final chapter in widget.chapters) {
+      if (!_selectedChapterIds.contains(chapter.id)) continue;
+      if (existing.alreadyPresent(chapter)) {
+        skipped++;
+      } else {
+        chapters.add(chapter);
       }
-      return a.displayName.compareTo(b.displayName);
-    });
+    }
+    final direction = _strictMangaBatchDirection(chapters);
+    if (direction < 0) {
+      for (
+        var left = 0, right = chapters.length - 1;
+        left < right;
+        left++, right--
+      ) {
+        final first = chapters[left];
+        chapters[left] = chapters[right];
+        chapters[right] = first;
+      }
+    } else if (direction == 0) {
+      chapters.sort((a, b) {
+        if (a.number != null && b.number == null) return -1;
+        if (a.number == null && b.number != null) return 1;
+        if (a.number != null && b.number != null) {
+          final result = a.number!.compareTo(b.number!);
+          if (result != 0) return result;
+        }
+        return a.displayName.compareTo(b.displayName);
+      });
+    }
     _clearSelection();
     var failed = 0;
     if (chapters.isNotEmpty) {
@@ -699,29 +1086,54 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
   }
 
-  Widget? _downloadAction(
-    BuildContext context,
-    MangaChapter chapter,
-    Map<String, DownloadProgressData> progressById,
-  ) {
+  Widget? _chapterDownloadAction(BuildContext context, MangaChapter chapter) {
     if (widget.onDownload == null) return null;
-    DownloadProgressData? data;
-    var progressIdentity = chapter.url;
-    final mangaId = chapter.mangaId.trim();
-    if (progressById.isNotEmpty &&
-        mangaId.isNotEmpty &&
-        chapter.id.trim().isNotEmpty) {
-      final logicalId = logicalDownloadIdForMangaChapter(
-        mangaId: mangaId,
-        chapterId: chapter.id,
-      ).value;
-      data = progressById[logicalId];
-      if (data != null) progressIdentity = logicalId;
+    final completed = _completedDownloads.completed(chapter);
+    if (completed != null) {
+      return _downloadAction(context, chapter, completedDownload: completed);
     }
-    data ??= progressById[chapter.url];
 
-    final completedDownload = _completedDownloads.completed(chapter);
-    final status = data?.status;
+    late final String? logicalId =
+        chapter.mangaId.trim().isNotEmpty && chapter.id.trim().isNotEmpty
+        ? logicalDownloadIdForMangaChapter(
+            mangaId: chapter.mangaId.trim(),
+            chapterId: chapter.id,
+          ).value
+        : null;
+
+    // Live progress affects this action, not the chapter row's reading state
+    // or the other chapters. Ignore unrelated downloads and byte-only ticks.
+    return Consumer(
+      builder: (context, ref, _) {
+        final action = ref.watch(
+          _chapterActionProgressProvider.select((snapshot) {
+            final map = snapshot.rows;
+            if (map.isEmpty) return null;
+            final id = snapshot.mayHaveLogicalManga ? logicalId : null;
+            final logical = id == null ? null : map[id];
+            final identity = logical != null ? id! : chapter.url;
+            final data = logical ?? map[identity];
+            return data == null
+                ? null
+                : (
+                    identity: identity,
+                    status: data.status,
+                    progress: data.progress,
+                  );
+          }),
+        );
+        return _downloadAction(context, chapter, action: action);
+      },
+    );
+  }
+
+  Widget _downloadAction(
+    BuildContext context,
+    MangaChapter chapter, {
+    DownloadItem? completedDownload,
+    ({String identity, TaskStatus status, double progress})? action,
+  }) {
+    final status = action?.status;
     final active =
         status == TaskStatus.running ||
         status == TaskStatus.enqueued ||
@@ -739,11 +1151,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       );
     }
 
-    if (data != null && active) {
+    if (action != null && active) {
       void showProgress() => DownloadProgressDialog.show(
         context,
         chapter.displayName,
-        progressIdentity,
+        action.identity,
       );
 
       if (status == TaskStatus.paused) {
@@ -757,7 +1169,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           ),
         );
       }
-      final value = data.progress.clamp(0.0, 1.0);
+      final value = action.progress.clamp(0.0, 1.0);
       return EpisodeActionChip(
         tooltip: 'جارٍ تنزيل الفصل',
         onPressed: showProgress,
@@ -793,9 +1205,19 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(mangaReadingRevisionProvider);
+    final readingRevision = ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
-    final progressById = ref.watch(downloadProgressProvider);
+    final rangeCache = _rangeReadCache;
+    if (rangeCache != null &&
+        (!identical(rangeCache.repository, repository) ||
+            rangeCache.revision != readingRevision)) {
+      _rangeReadCache = null;
+    }
+    final downloadedProgress = _filter == MangaChapterFilter.downloaded
+        ? ref.watch(
+            downloadProgressProvider.select(_ChapterProgressMembership.from),
+          )
+        : const _ChapterProgressMembership.empty();
     final l10n = AppLocalizations.of(context);
 
     final ascending = ref.watch(episodeSortAscendingProvider);
@@ -812,21 +1234,19 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         ? _rangeIndex
         : null;
     final narrowed = _chaptersForRangeAndQuery(range);
-    // Reading and download eligibility can change in-place. Only the
-    // chapter snapshot's range/query projection is safe to reuse.
+    if (_filter != MangaChapterFilter.unread) _unread = null;
+    if (_filter != MangaChapterFilter.downloaded) _downloaded = null;
     final chapters = switch (_filter) {
       MangaChapterFilter.all => narrowed,
-      MangaChapterFilter.unread =>
-        narrowed
-            .where(
-              (chapter) =>
-                  repository.get(chapter.mangaId, chapter.id)?.isRead != true,
-            )
-            .toList(growable: false),
-      MangaChapterFilter.downloaded =>
-        narrowed
-            .where((chapter) => _isDownloaded(chapter, progressById))
-            .toList(growable: false),
+      MangaChapterFilter.unread => _unreadChapters(
+        narrowed,
+        repository,
+        readingRevision,
+      ),
+      MangaChapterFilter.downloaded => _downloadedChapters(
+        narrowed,
+        downloadedProgress,
+      ),
     };
     // Slivers need random access to individual displayed rows, not a
     // second list holding all the same references just to reverse them.
@@ -846,20 +1266,19 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     );
 
     Widget row(MangaChapter chapter) {
-      final publishedAt = chapter.publishedAt;
-      final publishedLabel = publishedAt == null
-          ? null
-          : '${publishedAt.year.toString().padLeft(4, '0')}-'
-                '${publishedAt.month.toString().padLeft(2, '0')}-'
-                '${publishedAt.day.toString().padLeft(2, '0')}';
-      return MangaChapterRow(
+      final publishedLabel = _publishedDayLabel(chapter.publishedAt);
+      final progress = repository.get(chapter.mangaId, chapter.id);
+      final selecting = _selecting;
+      final action = _chapterDownloadAction(context, chapter);
+      bool readSelected() => _selectedChapterIds.contains(chapter.id);
+      Widget buildRow(bool selected) => MangaChapterRow(
         key: ValueKey<String>('manga-chapter-row-${chapter.id}'),
         chapter: chapter,
-        progress: repository.get(chapter.mangaId, chapter.id),
+        progress: progress,
         publishedLabel: publishedLabel,
-        selected: _selectedChapterIds.contains(chapter.id),
-        selecting: _selecting,
-        action: _downloadAction(context, chapter, progressById),
+        selected: selected,
+        selecting: selecting,
+        action: action,
         onLongPress: () => _beginSelection(chapter),
         onTap: () {
           if (_selecting) {
@@ -869,6 +1288,14 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
           }
         },
       );
+      return widget.embedded
+          ? _EmbeddedChapterSelectionRow(
+              changes: _embeddedSelectionChanges,
+              selecting: selecting,
+              readSelected: readSelected,
+              buildRow: buildRow,
+            )
+          : buildRow(readSelected());
     }
 
     final toolbar = _toolbar(
@@ -876,6 +1303,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       rangeCount: rangeCount,
       range: range,
       repository: repository,
+      readingRevision: readingRevision,
     );
 
     if (widget.embedded) {

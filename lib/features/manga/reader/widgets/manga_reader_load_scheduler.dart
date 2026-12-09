@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 
 List<List<int>> mangaReaderOrderedPreloadBatches({
@@ -36,31 +38,85 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
     final start = initialPage.clamp(0, _pageCount - 1).toInt();
     _forwardStart = start;
     _backwardEnd = start;
-    _unlockRange(_forwardStart, _forwardRangeEnd(_forwardStart));
-    _unlockRange(_backwardRangeStart(_backwardEnd), _backwardEnd);
+    _initialPage = start;
+    _unlockedStart = _backwardRangeStart(start);
+    _unlockedEnd = _forwardRangeEnd(start);
   }
 
   final int _pageCount;
   final int _width;
-  final Set<int> _unlocked = <int>{};
-  final Set<int> _settled = <int>{};
+  int _initialPage = 0;
+  int _unlockedStart = 0;
+  int _unlockedEnd = 0;
+
+  // Admission grows contiguously from the resume point, so canLoad only
+  // needs the interval. A compact direction journal preserves admission
+  // order for the testing snapshot without retaining one hash entry per page.
+  late final _admissionDirections = Uint8List(
+    ((_initialPage + _width - 1) ~/ _width +
+            (_pageCount - _initialPage + _width - 1) ~/ _width +
+            7) ~/
+        8,
+  );
+  int _admissionSteps = 0;
+  late final _settled = Uint8List((_pageCount + 7) ~/ 8);
 
   // The active batches are contiguous ranges. Keep only their frontiers
   // instead of materializing every batch in the chapter when the reader opens.
   int _forwardStart = 0;
   int _backwardEnd = 0;
 
-  bool canLoad(int pageIndex) => _unlocked.contains(pageIndex);
+  int get admittedPageCount => _unlockedEnd - _unlockedStart;
+
+  bool canLoad(int pageIndex) =>
+      pageIndex >= _unlockedStart && pageIndex < _unlockedEnd;
+
+  Iterable<int> _admissionsInOrder() sync* {
+    if (_pageCount <= 0) return;
+    var start = _backwardRangeStart(_initialPage);
+    var end = _forwardRangeEnd(_initialPage);
+    for (var page = _initialPage; page < end; page++) {
+      yield page;
+    }
+    for (var page = start; page < _initialPage; page++) {
+      yield page;
+    }
+    for (var step = 0; step < _admissionSteps; step++) {
+      if (_admissionDirections[step >> 3] & (1 << (step & 7)) != 0) {
+        final next = _backwardRangeStart(start);
+        for (var page = next; page < start; page++) {
+          yield page;
+        }
+        start = next;
+      } else {
+        final next = _forwardRangeEnd(end);
+        for (var page = end; page < next; page++) {
+          yield page;
+        }
+        end = next;
+      }
+    }
+  }
 
   @visibleForTesting
-  Set<int> get unlockedPages => Set<int>.unmodifiable(_unlocked);
+  Set<int> get unlockedPages => Set<int>.unmodifiable(_admissionsInOrder());
 
   void markSettled(int pageIndex) {
-    if (_pageCount <= 0 || !_settled.add(pageIndex)) return;
-    final previousCount = _unlocked.length;
-    _advanceBackward();
-    _advanceForward();
-    if (_unlocked.length != previousCount) notifyListeners();
+    if (pageIndex < 0 || pageIndex >= _pageCount) return;
+    final byte = pageIndex ~/ 8;
+    final bit = 1 << (pageIndex & 7);
+    if (_settled[byte] & bit != 0) return;
+    _settled[byte] |= bit;
+    final previousCount = admittedPageCount;
+    // A single new bit can only open the active batch containing it.
+    // Previously completed future batches are still replayed when their
+    // frontier arrives; unrelated completions do not need to rescan it.
+    if (pageIndex >= _forwardStart && pageIndex < _unlockedEnd) {
+      _advanceForward();
+    } else if (pageIndex >= _unlockedStart && pageIndex < _backwardEnd) {
+      _advanceBackward();
+    }
+    if (admittedPageCount != previousCount) notifyListeners();
   }
 
   int _forwardRangeEnd(int start) =>
@@ -69,16 +125,21 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
   int _backwardRangeStart(int end) => end < _width ? 0 : end - _width;
 
   bool _isRangeSettled(int start, int end) {
-    for (var index = start; index < end; index++) {
-      if (!_settled.contains(index)) return false;
+    // Check whole bytes instead of visiting the same byte for every page.
+    final bits = _settled;
+    while (start < end) {
+      final offset = start & 7;
+      final count = end - start < 8 - offset ? end - start : 8 - offset;
+      final needed = ((1 << count) - 1) << offset;
+      if (bits[start >> 3] & needed != needed) return false;
+      start += count;
     }
     return true;
   }
 
-  void _unlockRange(int start, int end) {
-    for (var index = start; index < end; index++) {
-      _unlocked.add(index);
-    }
+  void _recordAdmission({required bool backward}) {
+    final step = _admissionSteps++;
+    if (backward) _admissionDirections[step >> 3] |= 1 << (step & 7);
   }
 
   void _advanceForward() {
@@ -86,7 +147,10 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
       final end = _forwardRangeEnd(_forwardStart);
       if (!_isRangeSettled(_forwardStart, end)) return;
       _forwardStart = end;
-      _unlockRange(end, _forwardRangeEnd(end));
+      if (end < _pageCount) {
+        _unlockedEnd = _forwardRangeEnd(end);
+        _recordAdmission(backward: false);
+      }
     }
   }
 
@@ -95,7 +159,10 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
       final start = _backwardRangeStart(_backwardEnd);
       if (!_isRangeSettled(start, _backwardEnd)) return;
       _backwardEnd = start;
-      _unlockRange(_backwardRangeStart(start), start);
+      if (start > 0) {
+        _unlockedStart = _backwardRangeStart(start);
+        _recordAdmission(backward: true);
+      }
     }
   }
 }

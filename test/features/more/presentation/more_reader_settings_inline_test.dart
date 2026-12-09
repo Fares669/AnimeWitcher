@@ -198,6 +198,8 @@ void main() {
     await tester.pumpAndSettle();
 
     final preview = find.byType(SeasonsBarPagePreview);
+    final homePreview = find.byType(HomeLayoutPreview);
+    final oldHome = tester.widget<HomeLayoutPreview>(homePreview);
     expect(
       tester.widget<SeasonsBarPagePreview>(preview).style,
       SeasonsBarStyle.cards,
@@ -216,5 +218,13 @@ void main() {
       SeasonsBarStyle.pills,
     );
     expect(find.text(SeasonsBarStyle.pills.label()), findsOneWidget);
+    final homeReplaced = !identical(
+      tester.widget<HomeLayoutPreview>(homePreview),
+      oldHome,
+    );
+    debugPrint(
+      'NAV0753 seasons_preview_changed=true home_preview_replaced=$homeReplaced',
+    );
+    expect(homeReplaced, isFalse);
   });
 }

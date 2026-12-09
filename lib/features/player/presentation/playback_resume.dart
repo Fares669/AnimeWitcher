@@ -1,3 +1,5 @@
+import 'dart:async';
+
 /// Hold playback until a saved resume position has been seeked.
 ///
 /// Opening the stream and then seeking a second later flashes the start of
@@ -55,5 +57,62 @@ class PlaybackResume {
       return isNear(currentMs: currentMs, targetMs: pendingResumeMs);
     }
     return currentMs > 0;
+  }
+}
+
+/// Wait for a useful duration without leaving a subscription behind when the
+/// backend is silent. Zero/unknown events cannot extend the timeout.
+Future<Duration> waitForKnownPlaybackDuration(
+  Stream<Duration> durations,
+  Duration timeout,
+) => durations.where((value) => value != Duration.zero).timeout(timeout).first;
+
+/// MediaKit reports positions as events. A seek landing between polls can
+/// release the startup curtain immediately; snapshot polling still covers
+/// backends that update their state without emitting a corresponding event.
+Future<bool> waitForPlaybackSeekToSettle({
+  required Stream<Duration> positions,
+  required Duration Function() readPosition,
+  required bool Function() isCurrent,
+  required int targetMs,
+  Duration timeout = PlaybackResume.seekSettleTimeout,
+  Duration pollInterval = const Duration(milliseconds: 50),
+}) async {
+  bool near(Duration position) => PlaybackResume.isNear(
+    currentMs: position.inMilliseconds,
+    targetMs: targetMs,
+  );
+  if (!isCurrent()) return false;
+  if (near(readPosition())) return true;
+
+  final result = Completer<bool>();
+  void finish(bool value) {
+    if (!result.isCompleted) result.complete(value);
+  }
+
+  final subscription = positions.listen((sample) {
+    if (!isCurrent()) {
+      finish(false);
+    } else if (near(sample) && near(readPosition())) {
+      finish(true);
+    }
+  }, onError: (Object _, StackTrace _) {});
+  final poll = Timer.periodic(pollInterval, (_) {
+    if (!isCurrent()) {
+      finish(false);
+    } else if (near(readPosition())) {
+      finish(true);
+    }
+  });
+  final expiry = Timer(
+    timeout,
+    () => finish(isCurrent() && near(readPosition())),
+  );
+  try {
+    return await result.future;
+  } finally {
+    poll.cancel();
+    expiry.cancel();
+    unawaited(subscription.cancel());
   }
 }

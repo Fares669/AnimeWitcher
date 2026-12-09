@@ -4,6 +4,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/storage/settings_repository.dart';
 import '../../player/data/anime4k.dart';
+import '../../player/data/adaptive_line_source.dart';
+import '../../player/data/upscaling_preferences.dart';
 
 part 'player_settings_provider.g.dart';
 
@@ -153,6 +155,7 @@ class PlayerSettings {
   /// The size of network the Anime4K shaders use. Each step up roughly
   /// doubles the GPU time.
   final Anime4kQuality anime4kQuality;
+  final AdaptiveLines adaptiveLines;
 
   /// Where the viewer's Anime4K `.glsl` files live. Empty until they choose a
   /// folder, which is what keeps the mode from doing anything.
@@ -164,6 +167,7 @@ class PlayerSettings {
     this.anime4kEnabled = false,
     this.anime4kMode = Anime4kMode.off,
     this.anime4kQuality = Anime4kQuality.m,
+    this.adaptiveLines = AdaptiveLines.off,
     this.anime4kShaderDirectory = '',
     this.seekDuration = 10,
     this.defaultResizeMode = 'Fit',
@@ -258,6 +262,7 @@ class PlayerSettings {
     bool? anime4kEnabled,
     Anime4kMode? anime4kMode,
     Anime4kQuality? anime4kQuality,
+    AdaptiveLines? adaptiveLines,
     String? anime4kShaderDirectory,
     bool? autoSkipIntro,
     bool? autoSkipCredits,
@@ -319,6 +324,7 @@ class PlayerSettings {
       anime4kEnabled: anime4kEnabled ?? this.anime4kEnabled,
       anime4kMode: anime4kMode ?? this.anime4kMode,
       anime4kQuality: anime4kQuality ?? this.anime4kQuality,
+      adaptiveLines: adaptiveLines ?? this.adaptiveLines,
       anime4kShaderDirectory:
           anime4kShaderDirectory ?? this.anime4kShaderDirectory,
       autoSkipIntro: autoSkipIntro ?? this.autoSkipIntro,
@@ -563,6 +569,9 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
         defaultValue: Anime4kMode.off.name,
       ),
     );
+    final storedEngine = storage.getPlayerSetting<Object>(
+      UpscalingEngine.storageKey,
+    );
     final anime4kEnabled = anime4kEnabledFrom(
       stored: storage.getPlayerSetting<bool>('player_anime4k_enabled'),
       mode: anime4kMode,
@@ -641,9 +650,17 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
       fillerBehaviour: fillerBehaviour,
       prefetchNextEpisode: prefetchNextEpisode,
       autoSkipCredits: autoSkipCredits,
-      anime4kEnabled: anime4kEnabled,
+      anime4kEnabled:
+          UpscalingEngine.fromStored(
+            storedEngine,
+            legacyAnime4kEnabled: anime4kEnabled,
+          ) ==
+          UpscalingEngine.anime4k,
       anime4kMode: anime4kMode,
       anime4kQuality: anime4kQuality,
+      adaptiveLines: AdaptiveLines.parse(
+        storage.getPlayerSetting<Object>(AdaptiveLines.storageKey),
+      ),
       anime4kShaderDirectory: anime4kShaderDirectory,
     );
   }
@@ -831,14 +848,25 @@ class PlayerSettingsNotifier extends _$PlayerSettingsNotifier {
     state = AsyncData(state.requireValue.copyWith(prefetchNextEpisode: val));
   }
 
+  /// Keep the original switch and update the newer compatibility key so a
+  /// removed saved engine cannot override the user's next explicit choice.
   Future<void> setAnime4kEnabled(bool val) async {
     await _repository.setPlayerSetting('player_anime4k_enabled', val);
+    await _repository.setPlayerSetting(
+      UpscalingEngine.storageKey,
+      val ? UpscalingEngine.anime4k.name : UpscalingEngine.off.name,
+    );
     state = AsyncData(state.requireValue.copyWith(anime4kEnabled: val));
   }
 
   Future<void> setAnime4kMode(Anime4kMode val) async {
     await _repository.setPlayerSetting('player_anime4k_mode', val.name);
     state = AsyncData(state.requireValue.copyWith(anime4kMode: val));
+  }
+
+  Future<void> setAdaptiveLines(AdaptiveLines value) async {
+    await _repository.setPlayerSetting(AdaptiveLines.storageKey, value.name);
+    state = AsyncData(state.requireValue.copyWith(adaptiveLines: value));
   }
 
   Future<void> setAnime4kQuality(Anime4kQuality val) async {

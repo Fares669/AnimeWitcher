@@ -33,6 +33,15 @@ void applyArtworkFallbackEnabled(bool enabled) {
 
 bool isMalArtworkUrl(String url) {
   if (url.isEmpty) return false;
+  // The overwhelmingly common MAL poster host has an unambiguous authority
+  // with this exact prefix. Keep URI parsing for all noncanonical forms.
+  if (url.startsWith('https://cdn.myanimelist.net/')) return true;
+  // The catalog's AniList alternatives have a fixed authority too. A MAL
+  // mention in the remainder can still matter to the malformed-URI fallback.
+  if (url.startsWith('https://s4.anilist.co/file/') &&
+      !url.contains('myanimelist.net')) {
+    return false;
+  }
   final host = Uri.tryParse(url)?.host.toLowerCase();
   if (host == null || host.isEmpty) return url.contains('myanimelist.net');
   return host.endsWith('myanimelist.net');
@@ -45,15 +54,27 @@ bool isMalArtworkUrl(String url) {
 /// reordered, so this needs no setting: on a network that blocks the CDN, the
 /// AniList copy the catalog stores comes first.
 List<String> preferReachableArtwork(Iterable<String> candidates) {
-  final values = candidates.where((c) => c.trim().isNotEmpty).toList();
   if (!malArtworkUnreachable.value) {
-    return values;
+    return [
+      for (final url in candidates)
+        if (url.trim().isNotEmpty) url,
+    ];
   }
-  final reachable = values.where((c) => !isMalArtworkUrl(c)).toList();
-  final blocked = values.where(isMalArtworkUrl).toList();
+  final reachable = <String>[];
+  List<String>? blocked;
+  for (final url in candidates) {
+    if (url.trim().isEmpty) continue;
+    // Allocate a second group only if this title has a blocked source.
+    if (isMalArtworkUrl(url)) {
+      (blocked ??= <String>[]).add(url);
+    } else {
+      reachable.add(url);
+    }
+  }
   // Blocked URLs stay at the end rather than being dropped: they are better
   // than showing nothing if the probe was wrong or the block is partial.
-  return <String>[...reachable, ...blocked];
+  if (blocked != null) reachable.addAll(blocked);
+  return reachable;
 }
 
 /// A tiny asset on the same CDN as the posters. Fetching it is enough to know

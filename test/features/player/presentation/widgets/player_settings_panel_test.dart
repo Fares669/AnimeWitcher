@@ -463,21 +463,55 @@ class _RouteSettings extends PlayerSettingsNotifier {
   Future<PlayerSettings> build() async => const PlayerSettings();
 }
 
+class _CountedChoiceSource extends StreamResult {
+  _CountedChoiceSource({
+    required String url,
+    required this.rawSource,
+    required String quality,
+  }) : rawQuality = quality,
+       super(url: url, source: rawSource, quality: quality);
+
+  final String rawSource;
+  final String rawQuality;
+  int reads = 0;
+  int qualityReads = 0;
+
+  @override
+  String get quality {
+    qualityReads++;
+    return rawQuality;
+  }
+
+  @override
+  String get source {
+    reads++;
+    return rawSource;
+  }
+}
+
 class _RouteController extends PlayerController {
+  _RouteController({this.initial = active});
+
   static const active = StreamResult(
     url: 'https://offline.test/play',
     source: 'PD (عربي مترجم)',
     quality: '1080p',
   );
+  final StreamResult initial;
   final choices = Completer<List<StreamResult>>();
   final switched = <StreamResult>[];
   int reads = 0;
 
   @override
-  PlayerState build() => const PlayerState(
-    currentStream: active,
-    uiPhase: PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
+  PlayerState build() => PlayerState(
+    currentStream: initial,
+    uiPhase: const PlaybackUiPhase(kind: PlaybackUiPhaseKind.idle),
   );
+
+  void reportTitle(String title) => state = state.copyWith(playerTitle: title);
+
+  void reportSource(StreamResult source) =>
+      state = state.copyWith(currentStream: source);
 
   @override
   Future<List<StreamResult>> episodeSources() {
@@ -502,70 +536,80 @@ class _RouteMedia extends mk.PlatformPlayer {
   }
 }
 
-void _addPlayerRouteTest() {
-  testWidgets('Arabic production player gear delegates the original source', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final messenger = tester.binding.defaultBinaryMessenger;
-    for (final channel in const [
-      MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
-      MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
-    ]) {
-      messenger.setMockMethodCallHandler(channel, (_) async => null);
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    }
-    final media = mk.Player(platformPlayer: _RouteMedia());
-    addTearDown(media.dispose);
-    final controller = _RouteController();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          playerControllerProvider.overrideWith(() => controller),
-          playerSettingsProvider.overrideWith(_RouteSettings.new),
-        ],
-        child: MaterialApp(
-          theme: ThemeData.dark(),
-          locale: const Locale('ar'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(
-            body: PlayerLtr(
-              child: AnimeWitcherPlayerControls(
-                player: media,
-                platformService: PlayerPlatformService(nativePip: false),
-                title: 'اختبار المشغّل',
-                onBackPointer: () {},
-              ),
+Future<void> _openPlayerQuality(
+  WidgetTester tester,
+  _RouteController controller, {
+  bool openChoices = true,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(1280, 800));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final messenger = tester.binding.defaultBinaryMessenger;
+  for (final channel in const [
+    MethodChannel('com.yosemiteyss.flutter_volume_controller/method'),
+    MethodChannel('com.yosemiteyss.flutter_volume_controller/event'),
+  ]) {
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  }
+  final media = mk.Player(platformPlayer: _RouteMedia());
+  addTearDown(media.dispose);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        playerControllerProvider.overrideWith(() => controller),
+        playerSettingsProvider.overrideWith(_RouteSettings.new),
+      ],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: PlayerLtr(
+            child: AnimeWitcherPlayerControls(
+              player: media,
+              platformService: PlayerPlatformService(nativePip: false),
+              title: 'اختبار المشغّل',
+              onBackPointer: () {},
             ),
           ),
         ),
       ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tapAt(const Offset(250, 350));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
-    await tester.pumpAndSettle();
-    expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tapAt(const Offset(250, 350));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
+  await tester.pumpAndSettle();
+  expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+  if (openChoices) {
     await tester.tap(find.text('1080p · PD'));
     await tester.pump();
+  }
+}
+
+void _addPlayerRouteTest() {
+  testWidgets('Arabic production player gear delegates the original source', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
     expect(controller.reads, 1);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    const alternate = StreamResult(
+    final alternate = _CountedChoiceSource(
       url: 'https://offline.test/mf',
-      source: 'MF (عربي مترجم)',
+      rawSource: 'MF (عربي مترجم)',
       quality: '720p',
     );
-    controller.choices.complete(const [
+    controller.choices.complete([
       alternate,
-      StreamResult(
+      const StreamResult(
         url: 'https://offline.test/pd',
         source: 'PD (عربي مترجم)',
         quality: '1080p',
       ),
-      StreamResult(
+      const StreamResult(
         url: 'https://offline.test/dub',
         source: 'ST (عربي مدبلج)',
         quality: '480p',
@@ -575,6 +619,8 @@ void _addPlayerRouteTest() {
     expect(find.text('PD'), findsOneWidget);
     expect(find.text('MF'), findsOneWidget);
     expect(find.text('ST'), findsNothing);
+    final sourceReads = alternate.reads;
+    debugPrint('PLAYBACK0906_SOURCE_LABEL_READS $sourceReads');
     expect(
       tester.getTopLeft(find.text('PD')).dy,
       lessThan(tester.getTopLeft(find.text('MF')).dy),
@@ -587,5 +633,102 @@ void _addPlayerRouteTest() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+    expect(sourceReads, 2);
+  });
+
+  testWidgets('open gear reuses a steady source label during chrome updates', (
+    tester,
+  ) async {
+    final active = _CountedChoiceSource(
+      url: 'https://offline.test/active',
+      rawSource: 'PD (عربي مترجم)',
+      quality: '1080p',
+    );
+    final controller = _RouteController(initial: active);
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    expect(find.text('1080p · PD'), findsOneWidget);
+    active
+      ..reads = 0
+      ..qualityReads = 0;
+    for (var i = 0; i < 20; i++) {
+      controller.reportTitle('Player chrome title $i');
+      await tester.pump();
+    }
+    final reads = (active.reads, active.qualityReads);
+    debugPrint('PLAYBACK0917_VISIBLE_QUALITY_READS ${reads.$1}/${reads.$2}');
+    expect(find.text('Player chrome title 19'), findsOneWidget);
+    expect(find.text('1080p · PD'), findsOneWidget);
+    expect(controller.reads, 0);
+    // A replacement may display new metadata even if the stream URL is equal.
+    final changed = _CountedChoiceSource(
+      url: active.url,
+      rawSource: 'MF (عربي مترجم)',
+      quality: '720p',
+    );
+    controller.reportSource(changed);
+    await tester.pump();
+    expect(find.text('720p · MF'), findsOneWidget);
+    expect(find.text('1080p · PD'), findsNothing);
+    final gear = find.byKey(const ValueKey('playerSettingsButton'));
+    await tester.tap(gear);
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerSettingsPanel), findsNothing);
+    changed.reads = 0;
+    await tester.tap(gear);
+    await tester.pumpAndSettle();
+    expect(find.text('720p · MF'), findsOneWidget);
+    expect(changed.reads, greaterThan(0));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(reads, (0, 0));
+  });
+
+  testWidgets('quality rows share the active source match inputs', (
+    tester,
+  ) async {
+    final active = _CountedChoiceSource(
+      url: 'https://offline.test/active',
+      rawSource: 'PD (عربي مدبلج)',
+      quality: '1080p',
+    );
+    final controller = _RouteController(initial: active);
+    await _openPlayerQuality(tester, controller);
+    const target = StreamResult(
+      url: 'https://offline.test/1080',
+      source: ' PD (عربي مدبلج) ',
+      quality: ' 1080 P ',
+    );
+    active
+      ..reads = 0
+      ..qualityReads = 0;
+    controller.choices.complete([
+      target,
+      for (final quality in [1440, 960, 900, 840, 720, 660, 600, 540, 480])
+        StreamResult(
+          url: 'https://offline.test/$quality',
+          source: 'PD (عربي مدبلج)',
+          quality: '${quality}p',
+        ),
+      const StreamResult(
+        url: 'https://offline.test/sub',
+        source: 'SF (عربي مترجم)',
+        quality: '2160p',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    final count = (active.reads, active.qualityReads);
+    debugPrint('PLAYBACK0911_ACTIVE_CHOICE_READS ${count.$1}/${count.$2}');
+    // Without a matching 1080p entry the default would be the subtitle tab,
+    // which is ordered first. The exact whitespace/digit match must prevail.
+    expect(find.text('SF'), findsNothing);
+    expect(find.text('PD'), findsWidgets);
+    expect(find.text('1080p'), findsOneWidget);
+    final targetButton = find.text('PD').at(1); // 1440p then 1080p.
+    await tester.tap(targetButton);
+    await tester.pumpAndSettle();
+    expect(controller.switched, [same(target)]);
+    expect(controller.reads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+    expect(count, (1, 1));
   });
 }

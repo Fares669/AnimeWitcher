@@ -7,6 +7,11 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
+import '../data/anime4k_mpv_audit.dart';
+import '../data/adaptive_line_source.dart';
+import '../data/upscaling_runtime.dart';
+import '../data/video_display_geometry.dart';
+import '../data/anime4k_performance.dart';
 import '../data/anime4k_color_signal.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
@@ -16,16 +21,17 @@ import 'player_controller_base.dart' as base;
 export 'player_controller_base.dart'
     hide PlayerController, playerControllerProvider;
 
-/// Apple-specific safety wrapper around the established player.
+part 'player_anime4k_runtime.dart';
+
+/// Serializes enhancement selection around the established playback controller.
 ///
 /// The native Anime4K path remains SDR-only until HDR output is
 /// validated end-to-end. HDR or ambiguous color metadata therefore
 /// restores the exact resolved mpv GLSL pipeline before native Metal
 /// can process a frame.
-class PlayerController extends base.PlayerController {
+class PlayerController extends base.PlayerController with _Anime4kRendering {
   Anime4kMetalBridge? _anime4kMetalBridge;
-  int _anime4kApplySerial = 0;
-
+  @override
   bool get _isApplePlatform => Platform.isIOS || Platform.isMacOS;
 
   @override
@@ -43,7 +49,8 @@ class PlayerController extends base.PlayerController {
   bool _anime4kSettingsChanged(PlayerSettings? previous, PlayerSettings? next) {
     if (identical(previous, next)) return false;
     if (previous == null || next == null) return previous != next;
-    return previous.anime4kEnabled != next.anime4kEnabled ||
+    return previous.adaptiveLines != next.adaptiveLines ||
+        previous.anime4kEnabled != next.anime4kEnabled ||
         previous.anime4kMode != next.anime4kMode ||
         previous.anime4kQuality != next.anime4kQuality ||
         previous.anime4kShaderDirectory != next.anime4kShaderDirectory;
@@ -113,7 +120,8 @@ class PlayerController extends base.PlayerController {
         width = 0;
       }
       try {
-        height = num.tryParse((await platform.getProperty('height')).trim()) ?? 0;
+        height =
+            num.tryParse((await platform.getProperty('height')).trim()) ?? 0;
       } catch (_) {
         height = 0;
       }
@@ -141,38 +149,67 @@ class PlayerController extends base.PlayerController {
         applySerial: applySerial,
         sourceSessionId: sourceSessionId,
       ),
-      read: () async {
-        String? gamma;
-        String? colorSystem;
-
+      read: () => probeAnime4kColorSignal((name) async {
         try {
-          gamma = (await platform.getProperty('video-params/gamma')).trim();
+          return await platform.getProperty(name);
         } catch (_) {
-          gamma = null;
+          return null;
         }
-        try {
-          colorSystem =
-              (await platform.getProperty('video-params/colormatrix')).trim();
-        } catch (_) {
-          colorSystem = null;
-        }
-
-        return classifyAnime4kColorSignal(
-          transfer: gamma,
-          colorSystem: colorSystem,
-        );
-      },
+      }),
     );
   }
 
   @override
-  Future<void> applyAnime4kShaders() async {
+  Future<void> applyAnime4kShaders() {
+    if (isDisposed || !hasInitializedPlayer || !_mediaOpen) {
+      return Future.value();
+    }
     final applySerial = ++_anime4kApplySerial;
     final sourceSessionId = currentState.sourceSessionId;
+    return _effects.run((current) async {
+      bool live() =>
+          current() &&
+          _mediaOpen &&
+          _isCurrentAnime4kApply(
+            applySerial: applySerial,
+            sourceSessionId: sourceSessionId,
+          );
+      try {
+        final settings = await _readAnime4kSettingsReady();
+        if (!live()) return;
+        _watchAdaptiveTransfer(
+          settings != null &&
+              settings.adaptiveLines != AdaptiveLines.off &&
+              !_isApplePlatform &&
+              !currentState.useExoPlayer &&
+              player.platform is NativePlayer,
+        );
+        if (_isApplePlatform &&
+            !currentState.useExoPlayer &&
+            settings != null &&
+            ((settings.anime4kEnabled &&
+                    settings.anime4kMode != Anime4kMode.off) ||
+                settings.adaptiveLines != AdaptiveLines.off)) {
+          _observeEnhancementGeometry(player);
+        } else {
+          _stopAnime4kObservations();
+        }
+        if (!live()) return;
+        await _applyClassic(applySerial, sourceSessionId, settings);
+      } catch (error) {
+        if (kDebugMode)
+          debugPrint('Optional video enhancement unavailable: $error');
+      }
+    });
+  }
 
+  Future<void> _applyClassic(
+    int applySerial,
+    int sourceSessionId,
+    PlayerSettings? settings,
+  ) async {
     try {
       if (_isApplePlatform && !currentState.useExoPlayer) {
-        final settings = await _readAnime4kSettingsReady();
         if (!_isCurrentAnime4kApply(
           applySerial: applySerial,
           sourceSessionId: sourceSessionId,
@@ -182,8 +219,9 @@ class PlayerController extends base.PlayerController {
 
         final platform = player.platform;
         if (settings != null &&
-            settings.anime4kEnabled &&
-            settings.anime4kMode != Anime4kMode.off &&
+            ((settings.anime4kEnabled &&
+                    settings.anime4kMode != Anime4kMode.off) ||
+                settings.adaptiveLines != AdaptiveLines.off) &&
             platform is NativePlayer) {
           final playbackReady = await _waitForAnime4kPlaybackReadiness(
             platform,
@@ -215,7 +253,16 @@ class PlayerController extends base.PlayerController {
           )) {
             return;
           }
-          if (colorSignal != Anime4kColorSignal.sdr) {
+          // mpv's video-params are the decoder's parameters, not BGRA8
+          // inherited from the presentation texture. A P010 SDR source also
+          // requires the pre-render GLSL path, not just PQ/HLG sources.
+          final decoded = player.state.videoParams;
+          if (colorSignal != Anime4kColorSignal.sdr ||
+              !anime4kCanRestoreOnBgra8(
+                pixelFormat: decoded.pixelformat,
+                hwPixelFormat: decoded.hwPixelformat,
+                alpha: decoded.alpha,
+              )) {
             await _applyResolvedMpvFallback(
               platform: platform,
               settings: settings,
@@ -252,6 +299,12 @@ class PlayerController extends base.PlayerController {
             ? player.platform as NativePlayer
             : null);
     if (nativePlatform == null) return;
+    final generation = _anime4kApplySerial;
+    final sessionId = currentState.sourceSessionId;
+    bool current() => _isCurrentAnime4kApply(
+      applySerial: generation,
+      sourceSessionId: sessionId,
+    );
     final resolvedSettings =
         settings ??
         ref.read(playerSettingsProvider).asData?.value ??
@@ -266,10 +319,12 @@ class PlayerController extends base.PlayerController {
           directory: resolvedSettings.anime4kShaderDirectory,
         );
 
+    if (!current()) return;
     final metalBridge = _metalBridge();
     if (metalBridge != null) {
       try {
         final handle = await nativePlatform.handle;
+        if (!current()) return;
         if (handle > 0) metalBridge.disable(handle: handle);
       } catch (_) {
         // The native backend is optional; continue with mpv fallback.
@@ -287,21 +342,33 @@ class PlayerController extends base.PlayerController {
     } catch (_) {
       currentVo = '';
     }
+    if (!current()) return;
     if (!anime4kGpuRendererSupportsShaders(currentVo)) {
       await nativePlatform.setProperty('glsl-shaders', '');
       return;
     }
 
-    await nativePlatform.setProperty('glsl-shaders', pipeline.value);
+    final mpvValue = await pipeline.valueForMpv();
+    if (!current()) return;
+    await nativePlatform.setProperty('glsl-shaders', mpvValue);
     final applied = (await nativePlatform.getProperty('glsl-shaders')).trim();
     if (pipeline.value.isNotEmpty && applied.isEmpty) return;
 
     final gpuDumbMode = (await nativePlatform.getProperty('gpu-dumb-mode'))
         .trim()
         .toLowerCase();
+    if (!current()) return;
     if (gpuDumbMode == 'yes') {
       await nativePlatform.setProperty('glsl-shaders', '');
+      return;
     }
+    auditClassicMpvShader(
+      player: nativePlatform,
+      vo: currentVo,
+      requestedShaders: applied,
+      files: pipeline.files,
+      isCurrent: current,
+    );
   }
 }
 

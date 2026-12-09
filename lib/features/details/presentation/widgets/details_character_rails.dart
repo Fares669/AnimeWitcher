@@ -22,22 +22,23 @@ double detailsCharacterRailTitleBlockHeight(
   String title, {
   double maxWidth = double.infinity,
 }) {
-  final style = Theme.of(
-    context,
-  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800);
-  final painter =
-      TextPainter(
-        text: TextSpan(text: title, style: style),
-        textDirection: Directionality.maybeOf(context) ?? TextDirection.rtl,
-        textScaler: MediaQuery.textScalerOf(context),
-        locale: Localizations.maybeLocaleOf(context),
-        maxLines: 2,
-      )..layout(
-        maxWidth: maxWidth.isFinite && maxWidth > 0
-            ? maxWidth
-            : double.infinity,
-      );
-  return detailsCharacterRailTitleVerticalPadding * 2 + painter.height;
+  final style = Theme.of(context).textTheme.titleLarge
+      ?.copyWith(fontWeight: FontWeight.w800);
+  final painter = TextPainter(
+    text: TextSpan(text: title, style: style),
+    textDirection: Directionality.maybeOf(context) ?? TextDirection.rtl,
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+    maxLines: 2,
+  );
+  try {
+    painter.layout(
+      maxWidth: maxWidth.isFinite && maxWidth > 0 ? maxWidth : double.infinity,
+    );
+    return detailsCharacterRailTitleVerticalPadding * 2 + painter.height;
+  } finally {
+    painter.dispose();
+  }
 }
 
 /// Intrinsic height of [DetailsCharacterRails] so extra-tabs can size the
@@ -72,7 +73,7 @@ double detailsCharacterRailsHeight(
   return height;
 }
 
-class DetailsCharacterRails extends StatelessWidget {
+class DetailsCharacterRails extends StatefulWidget {
   const DetailsCharacterRails({
     super.key,
     required this.cast,
@@ -80,26 +81,63 @@ class DetailsCharacterRails extends StatelessWidget {
     this.onShowMore,
   });
 
+  /// Published cast snapshot; replace the list when its actors change.
   final List<Actor> cast;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
 
-  static List<Actor> mainCast(List<Actor> cast) {
-    return cast
-        .where((actor) => actor.role == 'شخصية رئيسية')
-        .toList(growable: false);
+  static bool isMainCast(Actor actor) => actor.role == 'شخصية رئيسية';
+
+  @override
+  State<DetailsCharacterRails> createState() => _DetailsCharacterRailsState();
+}
+
+typedef _CastRailPreview = ({
+  List<Actor> main,
+  List<Actor> supporting,
+  int mainCount,
+  int supportingCount,
+});
+
+class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
+  _CastRailPreview? _preview;
+
+  @override
+  void didUpdateWidget(covariant DetailsCharacterRails oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.cast, widget.cast)) _preview = null;
   }
 
-  static List<Actor> supportingCast(List<Actor> cast) {
-    return cast
-        .where((actor) => actor.role != 'شخصية رئيسية')
-        .toList(growable: false);
+  _CastRailPreview _projectCast(List<Actor> cast) {
+    // A provider can supply its complete cast. Keep the rendered prefix,
+    // but count every role to preserve Show More and the rail's reset rules.
+    final main = <Actor>[];
+    final supporting = <Actor>[];
+    var mainCount = 0;
+    var supportingCount = 0;
+    for (final actor in cast) {
+      if (DetailsCharacterRails.isMainCast(actor)) {
+        mainCount++;
+        if (main.length < animeWitcherAnimeCastStripLimit) main.add(actor);
+      } else {
+        supportingCount++;
+        if (supporting.length < animeWitcherAnimeCastStripLimit) {
+          supporting.add(actor);
+        }
+      }
+    }
+    return (
+      main: main,
+      supporting: supporting,
+      mainCount: mainCount,
+      supportingCount: supportingCount,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final main = mainCast(cast);
-    final supporting = supportingCast(cast);
+    final (:main, :supporting, :mainCount, :supportingCount) = _preview ??=
+        _projectCast(widget.cast);
     if (main.isEmpty && supporting.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -111,9 +149,10 @@ class DetailsCharacterRails extends StatelessWidget {
           _CharacterRoleRail(
             title: animeWitcherMainCharactersHeader,
             characters: main,
+            fetchedCount: mainCount,
             role: 'Main',
-            onCharacterTap: onCharacterTap,
-            onShowMore: onShowMore,
+            onCharacterTap: widget.onCharacterTap,
+            onShowMore: widget.onShowMore,
           ),
         if (main.isNotEmpty && supporting.isNotEmpty)
           const SizedBox(height: detailsCharacterRailSectionGap),
@@ -121,9 +160,10 @@ class DetailsCharacterRails extends StatelessWidget {
           _CharacterRoleRail(
             title: animeWitcherSupportingCharactersHeader,
             characters: supporting,
+            fetchedCount: supportingCount,
             role: 'Supporting',
-            onCharacterTap: onCharacterTap,
-            onShowMore: onShowMore,
+            onCharacterTap: widget.onCharacterTap,
+            onShowMore: widget.onShowMore,
           ),
       ],
     );
@@ -134,6 +174,7 @@ class _CharacterRoleRail extends StatefulWidget {
   const _CharacterRoleRail({
     required this.title,
     required this.characters,
+    required this.fetchedCount,
     required this.role,
     required this.onCharacterTap,
     this.onShowMore,
@@ -141,6 +182,7 @@ class _CharacterRoleRail extends StatefulWidget {
 
   final String title;
   final List<Actor> characters;
+  final int fetchedCount;
   final String role;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
@@ -155,6 +197,8 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   late final ScrollController _controller;
   var _acceptScroll = false;
   Timer? _unlockTimer;
+  List<Widget?>? _cardConfigs;
+
 
   @override
   void initState() {
@@ -169,7 +213,11 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   @override
   void didUpdateWidget(covariant _CharacterRoleRail oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.characters.length != widget.characters.length ||
+    if (!identical(oldWidget.characters, widget.characters) ||
+        oldWidget.role != widget.role) {
+      _cardConfigs = null;
+    }
+    if (oldWidget.fetchedCount != widget.fetchedCount ||
         oldWidget.role != widget.role) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _pinToRtlStart());
     }
@@ -205,11 +253,9 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   @override
   Widget build(BuildContext context) {
     final showMore =
-        animeWitcherCastStripShowsMore(widget.characters.length) &&
+        animeWitcherCastStripShowsMore(widget.fetchedCount) &&
         widget.onShowMore != null;
-    final visibleCount = animeWitcherCastStripVisibleCount(
-      widget.characters.length,
-    );
+    final visibleCount = widget.characters.length;
     const cardWidth = detailsCharacterRailCardWidth;
     const rowHeight = detailsCharacterRailRowHeight;
     const cardStride = cardWidth + 12;
@@ -225,9 +271,8 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
             widget.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+            style: Theme.of(context).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.w800),
           ),
         ),
         SizedBox(
@@ -259,27 +304,44 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
                     ),
                   );
                 }
-                return SizedBox(
-                  width: cardWidth,
-                  height: rowHeight,
-                  child: CharacterPosterCard(
-                    key: ValueKey('details-character-${widget.role}-$index'),
-                    character: AnimeWitcherCharacterHit(
-                      id: widget.characters[index].id?.trim() ?? '',
-                      name: widget.characters[index].name,
-                      imageUrl: widget.characters[index].image,
-                      likes: widget.characters[index].likes,
-                    ),
-                    onTap: (widget.characters[index].id?.trim() ?? '').isEmpty
-                        ? () {}
-                        : () => widget.onCharacterTap(widget.characters[index]),
-                  ),
-                );
+                return _cardAt(index);
               },
             ),
           ),
         ),
       ],
     );
+  }
+
+  Widget _cardAt(int index) {
+    final actor = widget.characters[index];
+    // Plain Actor fields are final. A custom subtype can still supply
+    // changing getters, so it must rebuild rather than reuse a card.
+    final cache = actor.runtimeType == Actor
+        ? _cardConfigs ??= List<Widget?>.filled(
+            widget.characters.length,
+            null,
+            growable: false,
+          )
+        : null;
+    final cached = cache?[index];
+    if (cached != null) return cached;
+    final id = actor.id?.trim() ?? '';
+    final card = SizedBox(
+      width: detailsCharacterRailCardWidth,
+      height: detailsCharacterRailRowHeight,
+      child: CharacterPosterCard(
+        key: ValueKey('details-character-${widget.role}-$index'),
+        character: AnimeWitcherCharacterHit(
+          id: id,
+          name: actor.name,
+          imageUrl: actor.image,
+          likes: actor.likes,
+        ),
+        onTap: id.isEmpty ? () {} : () => widget.onCharacterTap(actor),
+      ),
+    );
+    if (cache != null) cache[index] = card;
+    return card;
   }
 }

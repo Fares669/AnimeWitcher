@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -112,6 +113,9 @@ void _expectImagePath(
   expect(source.url, url);
   expect(source.cacheManager, same(posterCacheManager));
   expect(source is QueuedPosterImageProvider, queued);
+  if (source is QueuedPosterImageProvider) {
+    expect(source.reportProgress, decodeWidth == null);
+  }
   expect(
     find.byType(CachedNetworkImage),
     queued ? findsNothing : findsOneWidget,
@@ -144,6 +148,30 @@ void _expectImagePath(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('a constrained Android profile queues resized catalog posters', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0088_BASELINE');
+    _configure(tester, size: const Size(400, 600), highQuality: true);
+    configureArtworkMemoryClass(lowRamAndroid: true);
+    try {
+      expect(
+        PaintingBinding.instance.imageCache.maximumSizeBytes,
+        96 * 1024 * 1024,
+      );
+      await _seedDecodedPoster(_url, width: 384);
+      await tester.pumpWidget(_app(_card()));
+      final mountedPoster = tester.widget<FallbackPosterImage>(
+        find.byType(FallbackPosterImage),
+      );
+      expect(mountedPoster.memCacheWidth, 384);
+      expect(mountedPoster.queueStaticPosterDecode, !baseline);
+      _expectImagePath(tester, queued: !baseline, decodeWidth: 384);
+    } finally {
+      configureArtworkMemoryClass(lowRamAndroid: false);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   late Directory directory;
   late PathProviderPlatform originalPaths;
 
@@ -163,6 +191,131 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  testWidgets(
+    'failed poster rebuilds keep one pending retry for the same URL',
+    (tester) async {
+      _configure(tester);
+      const url = 'https://fixture.invalid/retry-paint.png';
+      final encoded = CachedNetworkImageProvider(
+        url,
+        cacheManager: posterCacheManager,
+      );
+      final frame = Completer<ImageInfo>();
+      PaintingBinding.instance.imageCache.putIfAbsent(
+        encoded,
+        () => OneFrameImageStreamCompleter(frame.future),
+        onError: (exception, stack) {},
+      );
+      final revision = ValueNotifier<int>(0);
+      addTearDown(revision.dispose);
+      await tester.pumpWidget(
+        _app(
+          ValueListenableBuilder<int>(
+            valueListenable: revision,
+            builder: (_, value, _) => FallbackPosterImage(
+              imageUrl: url,
+              malId: null,
+              width: 100,
+              height: 100,
+              placeholder: (_) => const SizedBox.shrink(),
+              errorWidget: (_) => Text('Failed tile $value'),
+            ),
+          ),
+        ),
+      );
+      frame.completeError(StateError('fixture no media'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Failed tile 0'), findsOneWidget);
+      debugPrint('ARTWORK_0048_REPAINT_BEGIN');
+      for (var i = 1; i <= 8; i++) {
+        revision.value = i;
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.text('Failed tile $i'), findsOneWidget);
+      }
+      debugPrint('ARTWORK_0048_REPAINT_END');
+      expect(find.byKey(const ValueKey<String>('$url#0')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('unchanged poster rows retain equal providers and frames', (
+    tester,
+  ) async {
+    const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0068_BASELINE');
+    _configure(tester);
+    final urls = List.generate(
+      12,
+      (i) => 'https://fixture.invalid/poster-68-$i.png',
+    );
+    for (final url in urls) {
+      await _seedDecodedPoster(url, width: 240);
+    }
+    final revision = ValueNotifier<int>(0);
+    addTearDown(revision.dispose);
+    final instances = Set<CachedNetworkImageProvider>.identity();
+    final baselineKeys = <Object>[];
+    Future<void> read() async {
+      final octos = tester
+          .widgetList<OctoImage>(find.byType(OctoImage))
+          .toList();
+      expect(octos, hasLength(12));
+      for (var i = 0; i < octos.length; i++) {
+        final image = octos[i];
+        final source = _source(image);
+        expect(source.url, urls[i]);
+        expect(source, isA<QueuedPosterImageProvider>());
+        expect((source as QueuedPosterImageProvider).reportProgress, isFalse);
+        instances.add(source);
+        final key = await image.image.obtainKey(ImageConfiguration.empty);
+        if (revision.value == 0) {
+          baselineKeys.add(key);
+        } else {
+          expect(key, baselineKeys[i]);
+        }
+      }
+      final frames = tester.widgetList<RawImage>(find.byType(RawImage));
+      expect(frames.map((f) => (f.image?.width, f.image?.height)), [
+        for (var i = 0; i < 12; i++) (2, 3),
+      ]);
+    }
+
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<int>(
+          valueListenable: revision,
+          builder: (_, value, _) => Wrap(
+            children: [
+              for (final url in urls)
+                FallbackPosterImage(
+                  key: ValueKey(url),
+                  imageUrl: url,
+                  malId: null,
+                  width: 72,
+                  height: 105,
+                  queueStaticPosterDecode: true,
+                  memCacheWidth: 240,
+                  placeholder: (_) => const SizedBox.shrink(),
+                  errorWidget: (_) => Text('Failed tile $value'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await read();
+    for (var i = 1; i < 5; i++) {
+      revision.value = i;
+      await tester.pump(const Duration(milliseconds: 16));
+      await read();
+    }
+    expect(instances.length, baseline ? 60 : 12);
+    debugPrint('ARTWORK_0068_PROVIDERS ${instances.length}');
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('standard desktop cards use the queued resized provider', (
     tester,
   ) async {
@@ -181,20 +334,22 @@ void main() {
     expect(title.textDirection, TextDirection.ltr);
   }, variant: TargetPlatformVariant.desktop());
 
-  testWidgets('high-quality desktop cards resize without changing the source or queue', (
-    tester,
-  ) async {
-    _configure(tester, highQuality: true);
-    await _seedDecodedPoster(_url, width: 512);
-    await tester.pumpWidget(_app(_card()));
+  testWidgets(
+    'high-quality desktop cards resize without changing the source or queue',
+    (tester) async {
+      _configure(tester, highQuality: true);
+      await _seedDecodedPoster(_url, width: 512);
+      await tester.pumpWidget(_app(_card()));
 
-    final poster = tester.widget<FallbackPosterImage>(
-      find.byType(FallbackPosterImage),
-    );
-    expect(poster.queueStaticPosterDecode, isFalse);
-    expect(poster.memCacheWidth, 512);
-    _expectImagePath(tester, queued: false, decodeWidth: 512);
-  }, variant: TargetPlatformVariant.desktop());
+      final poster = tester.widget<FallbackPosterImage>(
+        find.byType(FallbackPosterImage),
+      );
+      expect(poster.queueStaticPosterDecode, isFalse);
+      expect(poster.memCacheWidth, 512);
+      _expectImagePath(tester, queued: false, decodeWidth: 512);
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
 
   testWidgets(
     'standard handset cards keep the original resized provider',

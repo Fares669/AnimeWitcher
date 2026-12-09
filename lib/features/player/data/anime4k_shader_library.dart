@@ -12,6 +12,8 @@ import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'anime4k.dart';
+import 'anime4k_lanczos_assets.dart';
+import 'anime4k_secondary_restore.dart';
 import 'anime4k_shader_manifest.dart';
 
 part 'anime4k_shader_library.g.dart';
@@ -23,13 +25,17 @@ class Anime4kPipeline {
     required this.files,
     required this.missing,
     this.pipelineHash = '',
+    this.mpvPathOverrides = const {},
+    this.sourcePaths = const [],
   });
 
   const Anime4kPipeline.none()
     : value = '',
       files = const <String>[],
       missing = const <String>[],
-      pipelineHash = '';
+      pipelineHash = '',
+      sourcePaths = const [],
+      mpvPathOverrides = const {};
 
   /// The `glsl-shaders` string, empty when nothing should run.
   final String value;
@@ -47,14 +53,56 @@ class Anime4kPipeline {
   /// whenever no pipeline is active.
   final String pipelineHash;
 
+  /// Render paths including the guarded secondary Restore, when applicable.
+  /// Only mpv needs the alternate GLSL implementation of geometric passes.
+  final List<String> sourcePaths;
+  final Map<String, String> mpvPathOverrides;
+
+  Future<String> valueForMpv({
+    Future<String> Function(String) materialize = materializeAnime4kAutoPre,
+  }) async {
+    if (mpvPathOverrides.isEmpty) return value;
+    return anime4kGlslShadersValue(
+      await pathsForMpv(materialize: materialize),
+      onWindows: Platform.isWindows,
+    );
+  }
+
+  /// Paths prior to mpv platform-specific escaping; never split a serialized
+  /// list containing drive letters, escaped separators or user filenames.
+  Future<List<String>> pathsForMpv({
+    Future<String> Function(String) materialize = materializeAnime4kAutoPre,
+  }) async {
+    if (mpvPathOverrides.isEmpty) return sourcePaths;
+    final paths = <String>[];
+    for (final path in sourcePaths) {
+      final asset = mpvPathOverrides[path];
+      if (asset == null) {
+        paths.add(path);
+      } else {
+        try {
+          paths.add(await materialize(asset));
+        } catch (_) {
+          // Optional optimization unavailable. Let mpv's configured Lanczos
+          // scaler own the final conversion; never load the bilinear helper.
+        }
+      }
+    }
+    return List.unmodifiable(paths);
+  }
+
   bool get isEmpty => value.isEmpty;
 }
 
 class Anime4kShaderLibrary {
-  const Anime4kShaderLibrary({Anime4kShaderManifestCache? manifestCache})
-    : _manifestCacheOverride = manifestCache;
+  const Anime4kShaderLibrary({
+    Anime4kShaderManifestCache? manifestCache,
+    Directory? secondaryRestoreCache,
+  }) : _manifestCacheOverride = manifestCache,
+       _secondaryRestoreCache = secondaryRestoreCache;
 
   final Anime4kShaderManifestCache? _manifestCacheOverride;
+  final Directory? _secondaryRestoreCache;
 
   Anime4kShaderManifestCache get _manifestCache =>
       _manifestCacheOverride ?? Anime4kShaderManifestCache.shared;
@@ -84,11 +132,7 @@ class Anime4kShaderLibrary {
     // and leave the hash detached from the exact manifest used to resolve the
     // chain if the folder changed between those two calls.
     final manifest = await _manifestCache.load(directory);
-    final chain = resolveAnime4kChain(
-      mode: mode,
-      quality: quality,
-      available: manifest.names,
-    );
+    final chain = manifest.resolveChain(mode, quality);
     if (chain.files.isEmpty) {
       return Anime4kPipeline(
         value: '',
@@ -96,14 +140,37 @@ class Anime4kShaderLibrary {
         missing: chain.missing,
       );
     }
-    final paths = chain.files
-        .map((name) => p.join(directory.trim(), name))
-        .toList(growable: false);
+    final folder = directory.trim();
+    final secondary = chain.secondaryRestore;
+    final guarded = secondary == null
+        ? null
+        : await materializeAnime4kSecondaryRestore(
+            name: secondary.name,
+            sourceDigest: secondary.sha256,
+            sourcePath: p.join(folder, secondary.name),
+            cacheRoot: _secondaryRestoreCache,
+          );
+    final paths = List<String>.unmodifiable([
+      for (final name in chain.files)
+        if (guarded != null && name == secondary?.name)
+          guarded.path
+        else
+          p.join(folder, name),
+    ]);
     return Anime4kPipeline(
       value: anime4kGlslShadersValue(paths, onWindows: Platform.isWindows),
       files: chain.files,
       missing: chain.missing,
-      pipelineHash: manifest.pipelineHash(chain.files),
+      pipelineHash: guarded == null
+          ? chain.hash
+          : '${chain.hash}/secondary-restore/${guarded.digest}',
+      sourcePaths: paths,
+      mpvPathOverrides: {
+        for (final e in manifest.entries)
+          if (chain.files.contains(e.name))
+            if (autoPreLanczosAsset(e.name, e.sha256) case final asset?)
+              p.join(folder, e.name): asset,
+      },
     );
   }
 }

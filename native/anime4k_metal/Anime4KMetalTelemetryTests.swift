@@ -5,6 +5,7 @@ struct Anime4KMetalTelemetryTests {
     static func main() {
         testRollingTelemetry()
         testRollingWindowWraps()
+        testReconfigurationKeepsCountersButNotStaleTiming()
         testSourceFrameCadence(sourceFrames: 24, displayRefreshFramesPerSourceFrame: 5)
         testSourceFrameCadence(sourceFrames: 30, displayRefreshFramesPerSourceFrame: 4)
         testRuntimeIsolationAndReset()
@@ -73,6 +74,29 @@ struct Anime4KMetalTelemetryTests {
                 precondition(snapshot.p95FrameTimeMs == window.sorted()[rank])
             }
         }
+    }
+
+    private static func testReconfigurationKeepsCountersButNotStaleTiming() {
+        var telemetry = Anime4KMetalTelemetryAccumulator(windowCapacity: 2)
+        for milliseconds in [40.0, 60.0, 80.0] {
+            telemetry.recordCompletedFrame(milliseconds: milliseconds)
+        }
+        telemetry.recordLateOrDroppedFrame()
+        telemetry.recordSkippedDuplicateFrame()
+        telemetry.resetTimingWindow()
+        // An older command can complete after the new configuration is ready.
+        telemetry.recordCompletedFrame(milliseconds: 100, includeInTimingWindow: false)
+        var snapshot = telemetry.snapshot
+        precondition(snapshot.processedFrames == 4)
+        precondition(snapshot.averageFrameTimeMs == 0 && snapshot.p95FrameTimeMs == 0)
+        precondition(snapshot.lateOrDroppedFrames == 1 && snapshot.skippedDuplicateFrames == 1)
+
+        telemetry.recordCompletedFrame(milliseconds: 2)
+        telemetry.recordCompletedFrame(milliseconds: 5)
+        telemetry.recordCompletedFrame(milliseconds: 3)
+        snapshot = telemetry.snapshot
+        precondition(snapshot.processedFrames == 7)
+        precondition(snapshot.averageFrameTimeMs == 4 && snapshot.p95FrameTimeMs == 5)
     }
 
     private static func testSourceFrameCadence(

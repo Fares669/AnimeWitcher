@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -16,6 +17,8 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 /// Redesigned static widescreen/desktop search control bar.
 class SearchHeaderBar extends ConsumerStatefulWidget {
   final TextEditingController textController;
+  // The screen can supply its text-only projection to ignore caret updates.
+  final ValueListenable<String>? displayText;
   final FocusNode searchFocusNode;
   final FocusNode clearButtonFocusNode;
   final ValueChanged<String> onSubmitted;
@@ -29,6 +32,7 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
   final String sortTooltip;
   final int activeFilterCount;
   final bool isFilterLoading;
+  final ValueListenable<bool>? filterLoading;
   final bool showSort;
   final bool showFilter;
   final bool isCompact;
@@ -36,6 +40,7 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
   const SearchHeaderBar({
     super.key,
     required this.textController,
+    this.displayText,
     required this.searchFocusNode,
     required this.clearButtonFocusNode,
     required this.onSubmitted,
@@ -48,7 +53,8 @@ class SearchHeaderBar extends ConsumerStatefulWidget {
     required this.sortSystemImage,
     required this.sortTooltip,
     required this.activeFilterCount,
-    required this.isFilterLoading,
+    this.isFilterLoading = false,
+    this.filterLoading,
     required this.showSort,
     required this.showFilter,
     this.isCompact = false,
@@ -82,6 +88,42 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
     final fullActionWidth = SearchActionButtons.groupWidthForHeight(
       SearchGlassSurface.height,
     );
+    Widget buildField(BuildContext context, String text, Widget? child) {
+      Widget? suffix;
+      if (searching) {
+        suffix = Padding(
+          padding: const EdgeInsets.all(12),
+          child: AppLoadingIndicator(
+            color: theme.colorScheme.primary,
+            constraints: BoxConstraints.tight(const Size(18, 18)),
+          ),
+        );
+      } else if (text.isNotEmpty) {
+        suffix = IconButton(
+          focusNode: widget.clearButtonFocusNode,
+          tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
+          icon: const Icon(Icons.close_rounded, size: 18),
+          onPressed: () {
+            widget.textController.clear();
+            ref.read(searchSuggestionControllerProvider.notifier).clear();
+            ref.read(searchQueryProvider.notifier).set('');
+            widget.searchFocusNode.requestFocus();
+          },
+        );
+      }
+
+      return AppSearchField(
+        controller: widget.textController,
+        focusNode: widget.searchFocusNode,
+        hintText: searchHint,
+        textDirection: searchTextDirection(text, fallback: fieldDirection),
+        onChanged: widget.onChanged,
+        onSubmitted: widget.onSubmitted,
+        suffixIcon: suffix,
+      );
+    }
+
+    final displayText = widget.displayText;
     return Padding(
       padding: EdgeInsets.symmetric(
         horizontal: 24 + windowControlsSymmetricInset,
@@ -98,56 +140,16 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
               child: Row(
                 children: [
                   Expanded(
-                    child: ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: widget.textController,
-                      builder: (context, value, child) {
-                        Widget? suffix;
-                        if (searching) {
-                          suffix = Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: AppLoadingIndicator(
-                              color: theme.colorScheme.primary,
-                              constraints: BoxConstraints.tight(
-                                const Size(18, 18),
-                              ),
-                            ),
-                          );
-                        } else if (value.text.isNotEmpty) {
-                          suffix = IconButton(
-                            focusNode: widget.clearButtonFocusNode,
-                            tooltip: appText(
-                              context,
-                              english: 'Clear',
-                              arabic: 'مسح',
-                            ),
-                            icon: const Icon(Icons.close_rounded, size: 18),
-                            onPressed: () {
-                              widget.textController.clear();
-                              ref
-                                  .read(
-                                    searchSuggestionControllerProvider.notifier,
-                                  )
-                                  .clear();
-                              ref.read(searchQueryProvider.notifier).set('');
-                              widget.searchFocusNode.requestFocus();
-                            },
-                          );
-                        }
-
-                        return AppSearchField(
-                          controller: widget.textController,
-                          focusNode: widget.searchFocusNode,
-                          hintText: searchHint,
-                          textDirection: searchTextDirection(
-                            value.text,
-                            fallback: fieldDirection,
+                    child: displayText == null
+                        ? ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: widget.textController,
+                            builder: (context, value, child) =>
+                                buildField(context, value.text, child),
+                          )
+                        : ValueListenableBuilder<String>(
+                            valueListenable: displayText,
+                            builder: buildField,
                           ),
-                          onChanged: widget.onChanged,
-                          onSubmitted: widget.onSubmitted,
-                          suffixIcon: suffix,
-                        );
-                      },
-                    ),
                   ),
                   if (!isCompact) ...[
                     const SizedBox(width: 4),
@@ -158,6 +160,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
                           ? widget.activeFilterCount
                           : 0,
                       isFilterLoading: widget.isFilterLoading,
+                      filterLoading: widget.filterLoading,
                       sortValue: widget.sortValue,
                       sortItems: widget.sortItems,
                       onSortSelected: widget.onSortSelected,

@@ -15,8 +15,7 @@ import 'player_key_activation.dart';
 /// Displays a contextual "Skip Intro / Skip Recap / Skip Outro" button
 /// when the current playback position falls inside a known [SkipSegment].
 ///
-/// Position tracking is fully self-contained via [StreamBuilder] (media_kit)
-/// or [ValueListenableBuilder] (video_view) — no parent rebuilds occur.
+/// Position tracking is self-contained for both playback backends.
 class SkipSegmentOverlay extends ConsumerStatefulWidget {
   final Player player;
   final vv.VideoController? videoViewController;
@@ -50,6 +49,12 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   late final FocusNode _focusNode;
 
   SkipSegment? _activeSegment;
+
+  // A segment can only enter or leave at one of its boundaries, including
+  // overlaps. Between adjacent boundaries the first matching segment is
+  // unchanged, so normal playback ticks can avoid reading the list.
+  double _windowStart = double.infinity;
+  double _windowEnd = double.negativeInfinity;
 
   /// Segments already auto-skipped this session, so seeking back into one
   /// doesn't immediately fling the viewer forward again.
@@ -91,6 +96,8 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
       _setupListeners();
     }
     if (old.skipSegments != widget.skipSegments) {
+      _windowStart = double.infinity;
+      _windowEnd = double.negativeInfinity;
       _checkPosition(_currentPositionSec);
     }
   }
@@ -123,15 +130,33 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   }
 
   void _checkPosition(double positionSec) {
-    if (_isSkipping) return;
+    if (_isSkipping ||
+        (positionSec >= _windowStart && positionSec < _windowEnd)) {
+      return;
+    }
 
+    var lower = double.negativeInfinity;
+    var upper = double.infinity;
     SkipSegment? newSegment;
     for (final seg in widget.skipSegments) {
-      if (positionSec >= seg.startTime && positionSec < seg.endTime) {
+      final start = seg.startTime;
+      final end = seg.endTime;
+      if (start <= positionSec) {
+        if (start > lower) lower = start;
+      } else if (start < upper) {
+        upper = start;
+      }
+      if (end <= positionSec) {
+        if (end > lower) lower = end;
+      } else if (end < upper) {
+        upper = end;
+      }
+      if (newSegment == null && positionSec >= start && positionSec < end) {
         newSegment = seg;
-        break;
       }
     }
+    _windowStart = lower;
+    _windowEnd = upper;
 
     if (newSegment != _activeSegment) {
       if (newSegment == null && _focusNode.hasFocus) {

@@ -8,9 +8,255 @@ import 'package:animewitcher/core/services/download_v2/download_source_resolver_
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
+import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('held admission reservations skip worker reads and preserve FIFO', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-held-slot-');
+    addTearDown(() => directory.delete(recursive: true));
+    final worker = DownloadPersistenceWorker.forDirectory(directory.path);
+    addTearDown(worker.close);
+    final store = _AdmissionReadStore(
+      HiveLogicalDownloadStoreV2(worker: worker),
+    );
+    final gateway = _ConcurrencyGateway();
+    final arrived = Completer<void>();
+    final allowSource = Completer<void>();
+    final resolver = _Resolver()
+      ..beforeResolve = (descriptor) async {
+        if (descriptor['episode'] != 'owner') return;
+        arrived.complete();
+        await allowSource.future;
+      };
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: resolver,
+      maxConcurrentDownloads: () => 1,
+    );
+    addTearDown(manager.dispose);
+    await manager.initialize();
+
+    for (var index = 0; index < 180; index++) {
+      final label = 'paused-$index';
+      final request = _request(episode: label, chunks: 1);
+      await store.put(
+        LogicalDownloadRecordV2(
+          schemaVersion: kLogicalDownloadSchemaVersionV2,
+          logicalId: request.logicalId,
+          mediaId: request.mediaId,
+          unitKey: request.unitKey,
+          variantKey: request.variantKey,
+          generation: 1,
+          taskId: taskIdForGeneration(request.logicalId, 1),
+          destinationPath: '${directory.path}/$label.mp4',
+          sourceDescriptor: request.sourceDescriptor,
+          intent: DownloadUserIntent.paused,
+          updatedAtMillis: 100,
+        ),
+      );
+    }
+    DownloadStartRequestV2 episode(String key) => _request(
+      episode: key,
+      chunks: 1,
+      destinationPath: '${directory.path}/$key.mp4',
+    );
+    final owner = episode('owner');
+    final queued = [
+      for (var index = 0; index < 4; index++) episode('wait-$index'),
+    ];
+    final starting = manager.start(owner);
+    addTearDown(() async {
+      if (!allowSource.isCompleted) allowSource.complete();
+      await starting;
+    });
+    await arrived.future.timeout(const Duration(seconds: 8));
+    store.measuring = true;
+    final startWatch = Stopwatch()..start();
+    for (final request in queued) {
+      final result = await manager.start(request);
+      final durable = await store.get(request.logicalId);
+      expect(result.status, DownloadTransportStatus.queued);
+      expect(durable?.awaitingAdmission, isTrue);
+      expect(result.taskId, taskIdForGeneration(request.logicalId, 1));
+    }
+    await manager.reconcileAdmission();
+    startWatch.stop();
+    store.measuring = false;
+    expect(gateway.startedSpecs, isEmpty);
+    expect(resolver.calls, 1);
+    print(
+      'DL06_ADMISSION reads=${store.admissionReads} rows=${store.admissionRows} '
+      'elapsed_us=${startWatch.elapsedMicroseconds}',
+    );
+    const baseline = bool.fromEnvironment('DL06_STOCK');
+    if (baseline) {
+      expect(store.admissionReads, greaterThanOrEqualTo(4));
+      expect(store.admissionRows, greaterThanOrEqualTo(720));
+    } else {
+      expect(store.admissionReads, 0);
+      expect(store.admissionRows, 0);
+    }
+
+    allowSource.complete();
+    await starting;
+    await manager.reconcileAdmission();
+    expect(gateway.startedSpecs.map((item) => item.taskId), [
+      taskIdForGeneration(owner.logicalId, 1),
+    ]);
+    for (final (index, request) in queued.indexed) {
+      gateway.emit(
+        gateway.startedSpecs.last.taskId,
+        DownloadTransportStatus.failed,
+      );
+      await gateway.waitForStarts(
+        index + 2,
+        timeout: const Duration(seconds: 12),
+      );
+      await manager.reconcileAdmission();
+      expect(
+        gateway.startedSpecs.last.taskId,
+        taskIdForGeneration(request.logicalId, 1),
+      );
+      expect(await store.get(request.logicalId), isNotNull);
+      expect((await store.get(request.logicalId))?.awaitingAdmission, isFalse);
+    }
+    expect(resolver.calls, 5);
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  test('a saturated admission pass does not scan parked owners', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-v2-full-slot-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = InMemoryLogicalDownloadStoreV2();
+    final gateway = _ConcurrencyGateway();
+    var parkedAccessChecks = 0;
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: _Resolver(),
+      maxConcurrentDownloads: () => 1,
+      sourceAllowed: (descriptor) {
+        if (descriptor['parked'] == true) parkedAccessChecks++;
+        return true;
+      },
+    );
+    addTearDown(manager.dispose);
+    final owner = _request(
+      episode: 'owner',
+      chunks: 1,
+      destinationPath: '${directory.path}/owner.mp4',
+    );
+    await manager.start(owner);
+    await manager.reconcileAdmission();
+
+    Future<void> put(String name, {required bool parked}) async {
+      final request = _request(episode: name, chunks: 1);
+      await store.put(LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: request.logicalId,
+        mediaId: request.mediaId,
+        unitKey: request.unitKey,
+        variantKey: request.variantKey,
+        generation: 1,
+        taskId: taskIdForGeneration(request.logicalId, 1),
+        destinationPath: '${directory.path}/$name.mp4',
+        sourceDescriptor: {
+          ...request.sourceDescriptor,
+          if (parked) 'parked': true,
+        },
+        intent: parked ? DownloadUserIntent.paused : DownloadUserIntent.active,
+        awaitingAdmission: !parked,
+        updatedAtMillis: 100,
+      ));
+    }
+
+    for (var index = 0; index < 150; index++) {
+      await put('parked-$index', parked: true);
+    }
+    await put('next-waiter', parked: false);
+    await manager.stageQueuedDownloadsForBackground();
+
+    expect(gateway.startedSpecs, hasLength(1));
+    expect(parkedAccessChecks, 0);
+  });
+
+  test('background admission ignores completed active rows before entitlement', () async {
+    final directory = await Directory.systemTemp.createTemp('aw-v2-no-admit-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = InMemoryLogicalDownloadStoreV2();
+    final gateway = _ConcurrencyGateway();
+    var completedChecks = 0;
+    var waitingChecks = 0;
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: _Resolver(),
+      maxConcurrentDownloads: () => 1,
+      sourceAllowed: (descriptor) {
+        if (descriptor['auditCompleted'] == true) completedChecks++;
+        if (descriptor['auditWaiter'] == true) waitingChecks++;
+        return true;
+      },
+    );
+    addTearDown(manager.dispose);
+    final owner = _request(
+      episode: 'owner',
+      chunks: 1,
+      destinationPath: '${directory.path}/owner.mp4',
+    );
+    await manager.start(owner);
+    await manager.reconcileAdmission();
+
+    Future<LogicalDownloadRecordV2> put(
+      String name, {
+      required bool done,
+    }) async {
+      final request = _request(episode: name, chunks: 1);
+      final record = LogicalDownloadRecordV2(
+        schemaVersion: kLogicalDownloadSchemaVersionV2,
+        logicalId: request.logicalId,
+        mediaId: request.mediaId,
+        unitKey: request.unitKey,
+        variantKey: request.variantKey,
+        generation: 1,
+        taskId: taskIdForGeneration(request.logicalId, 1),
+        destinationPath: '${directory.path}/$name.mp4',
+        sourceDescriptor: {
+          ...request.sourceDescriptor,
+          if (done) 'auditCompleted': true else 'auditWaiter': true,
+        },
+        intent: DownloadUserIntent.active,
+        awaitingAdmission: !done,
+        completedAtMillis: done ? 1 : null,
+        updatedAtMillis: 100,
+      );
+      await store.put(record);
+      return record;
+    }
+
+    for (var index = 0; index < 150; index++) {
+      await put('completed-$index', done: true);
+    }
+    final waiter = await put('waiter', done: false);
+    await manager.stageQueuedDownloadsForBackground();
+
+    const baseline = bool.fromEnvironment('DOWNLOAD_MEASURE_0448_BASELINE');
+    print(
+      'DOWNLOAD0448 completed_checks=$completedChecks waiting_checks=$waitingChecks',
+    );
+    if (baseline) {
+      expect(completedChecks, greaterThanOrEqualTo(150));
+    } else {
+      expect(completedChecks, 0);
+    }
+    expect(waitingChecks, greaterThan(0));
+    expect((await store.get(waiter.logicalId))?.awaitingAdmission, isTrue);
+    expect(gateway.startedSpecs.map((spec) => spec.taskId), [
+      taskIdForGeneration(owner.logicalId, 1),
+    ]);
+  });
+
   test(
     'deep persisted queue preserves fresh head, legacy ties and blocked rows',
     () async {
@@ -505,6 +751,44 @@ final class _Resolver implements DownloadSourceResolverV2 {
       expectedBytes: 100,
     );
   }
+}
+
+final class _AdmissionReadStore implements LogicalDownloadStoreV2 {
+  _AdmissionReadStore(this.inner);
+  final LogicalDownloadStoreV2 inner;
+  bool measuring = false;
+  int admissionReads = 0;
+  int admissionRows = 0;
+
+  @override
+  Future<LogicalDownloadRecordV2?> get(DownloadLogicalId id) => inner.get(id);
+
+  @override
+  Future<List<LogicalDownloadRecordV2>> all() async {
+    final fromAdmission =
+        measuring &&
+        StackTrace.current.toString().contains(
+          'DownloadManagerV2._hasAdmissionSlot',
+        );
+    final rows = await inner.all();
+    if (fromAdmission) {
+      admissionReads++;
+      admissionRows += rows.length;
+    }
+    return rows;
+  }
+
+  @override
+  Future<void> put(LogicalDownloadRecordV2 record) => inner.put(record);
+
+  @override
+  Future<void> remove(DownloadLogicalId id) => inner.remove(id);
+
+  @override
+  Future<LogicalDownloadRecordV2?> mutate(
+    DownloadLogicalId id,
+    LogicalDownloadRecordV2? Function(LogicalDownloadRecordV2?) change,
+  ) => inner.mutate(id, change);
 }
 
 final class _CompletionBlockedStore implements LogicalDownloadStoreV2 {

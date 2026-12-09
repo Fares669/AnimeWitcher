@@ -11,7 +11,7 @@ import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
-import '../../../../core/extensions/native_provider_resolution.dart';
+import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
@@ -25,6 +25,13 @@ typedef _RankingPageLoader = Future<ProviderMediaPage> Function(
   required int limit,
 });
 
+typedef _NativeRankingInputs = ({
+  AnimeWitcherNativeProvider provider,
+  String? accountUid,
+  String? profileDocumentId,
+  ({bool hideEcchi, bool highQualityPosters}) preferences,
+});
+
 class GlobalStatisticsScreen extends ConsumerStatefulWidget {
   const GlobalStatisticsScreen({super.key});
 
@@ -36,6 +43,11 @@ class GlobalStatisticsScreen extends ConsumerStatefulWidget {
 class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  _NativeRankingInputs? _inputsAtLoad;
+  int _rankingGeneration = 0;
+  int _pendingLoads = 0;
+  final _failedRankings = <AnimeWitcherGlobalRanking>{};
+  final _latestLoads = <AnimeWitcherGlobalRanking, Object>{};
 
   @override
   void initState() {
@@ -44,6 +56,7 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
       length: AnimeWitcherGlobalRanking.values.length,
       vsync: this,
     );
+    _inputsAtLoad = _readNativeInputs();
   }
 
   @override
@@ -52,23 +65,82 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
     super.dispose();
   }
 
+  _NativeRankingInputs? _readNativeInputs() {
+    final provider = ref.nativeProvider;
+    // Alternate implementations may use broader account-dependent inputs.
+    if (provider == null ||
+        provider.runtimeType != AnimeWitcherNativeProvider) {
+      return null;
+    }
+    final profile = ref
+        .read(animeWitcherAccountServiceProvider)
+        .snapshot
+        .profile;
+    return (
+      provider: provider,
+      accountUid: profile?.uid,
+      profileDocumentId: profile?.documentId,
+      // Both native public catalogues use the same card projection settings.
+      preferences: provider.broadcastScheduleInputs,
+    );
+  }
+
   Future<ProviderMediaPage> _loadPage(
     AnimeWitcherGlobalRanking ranking, {
     required int offset,
     required int limit,
-  }) {
+  }) async {
     final provider = ref.nativeProvider;
-    if (provider == null) {
-      return Future<ProviderMediaPage>.error(
-        StateError('AnimeWitcher Native provider is unavailable'),
+    final request = Object();
+    _latestLoads[ranking] = request;
+    _pendingLoads++;
+    try {
+      if (provider == null) {
+        throw StateError('AnimeWitcher Native provider is unavailable');
+      }
+      final page = await provider.getGlobalRankingPage(
+        ranking,
+        offset: offset,
+        limit: limit,
       );
+      if (mounted && identical(_latestLoads[ranking], request)) {
+        _failedRankings.remove(ranking);
+      }
+      return page;
+    } catch (_) {
+      // Preserve the child's original error/retry path.
+      if (mounted && identical(_latestLoads[ranking], request)) {
+        _failedRankings.add(ranking);
+      }
+      rethrow;
+    } finally {
+      if (identical(_latestLoads[ranking], request)) {
+        _latestLoads.remove(ranking);
+      }
+      _pendingLoads--;
     }
-    return provider.getGlobalRankingPage(ranking, offset: offset, limit: limit);
   }
 
   @override
   Widget build(BuildContext context) {
-    final accountRevision = ref.watch(accountDataRevisionProvider);
+    ref.listen<int>(accountDataRevisionProvider, (_, next) {
+      final inputs = _readNativeInputs();
+      final sameInputs = inputs != null && inputs == _inputsAtLoad;
+      if (sameInputs &&
+          _pendingLoads == 0 &&
+          _failedRankings.isEmpty &&
+          ref
+              .read(accountDataRevisionProvider.notifier)
+              .isProfileUpdate(next)) {
+        // Profile metadata does not change a settled native public ranking.
+        return;
+      }
+      _inputsAtLoad = inputs;
+      _failedRankings.clear();
+      _latestLoads.clear();
+      setState(() => _rankingGeneration++);
+    });
+    final rankingGeneration = _rankingGeneration;
 
     return buildMoreCatalogTabs(
       context,
@@ -90,7 +162,7 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
               final ranking = AnimeWitcherGlobalRanking.values[index];
               return _RankingPage(
                 key: ValueKey<String>(
-                  'global-ranking-page-${ranking.queryType}-$accountRevision',
+                  'global-ranking-page-${ranking.queryType}-$rankingGeneration',
                 ),
                 ranking: ranking,
                 loadPage: _loadPage,
@@ -133,6 +205,7 @@ class _RankingPageState extends State<_RankingPage>
   final List<MultimediaItem> _items = <MultimediaItem>[];
   Set<String>? _appendKeys;
   late final ValueNotifier<bool> _tabTickerEnabled;
+  int _loadGeneration = 0;
   int _nextOffset = 0;
   bool _hasMore = true;
   bool _initialLoading = true;
@@ -200,6 +273,12 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   void _appendItems(List<MultimediaItem> incoming, {required bool hasMore}) {
+    if (incoming.isEmpty) {
+      // An exhausted (or short filtered) page adds no keys. Keep an existing
+      // reusable index for a nonterminal page, but never build one just for it.
+      if (!hasMore) _appendKeys = null;
+      return;
+    }
     final saved = _appendKeys;
     _appendKeys = null;
     final existing = saved ?? <String>{};
@@ -230,20 +309,22 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   Future<void> _loadInitial() async {
-    if (mounted) {
-      setState(() {
-        _initialLoading = true;
-        _initialError = null;
-        _loadMoreError = null;
-      });
-    }
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
+    setState(() {
+      _initialLoading = true;
+      // A fresh first page supersedes any append already in flight.
+      _loadingMore = false;
+      _initialError = null;
+      _loadMoreError = null;
+    });
     try {
       final page = await widget.loadPage(
         widget.ranking,
         offset: 0,
         limit: _pageSize,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _replaceItems(page.items);
         _nextOffset = page.nextOffset;
@@ -252,7 +333,7 @@ class _RankingPageState extends State<_RankingPage>
       });
       _maybeFillViewport();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _initialLoading = false;
         _initialError = error;
@@ -262,6 +343,7 @@ class _RankingPageState extends State<_RankingPage>
 
   Future<void> _loadMore() async {
     if (_initialLoading || _loadingMore || !_hasMore) return;
+    final generation = _loadGeneration;
     final requestedOffset = _nextOffset;
     setState(() {
       _loadingMore = true;
@@ -273,7 +355,7 @@ class _RankingPageState extends State<_RankingPage>
         offset: requestedOffset,
         limit: _pageSize,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       final nextOffset = page.nextOffset > requestedOffset
           ? page.nextOffset
           : requestedOffset + _pageSize;
@@ -286,7 +368,7 @@ class _RankingPageState extends State<_RankingPage>
       });
       _maybeFillViewport();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loadingMore = false;
         _loadMoreError = error;

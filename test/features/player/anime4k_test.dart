@@ -35,6 +35,19 @@ Anime4kChain _chain(
 }
 
 void main() {
+  test('stored shader names keep case/whitespace and fallback compatibility', () {
+    for (final mode in Anime4kMode.values) {
+      expect(Anime4kModeName.fromName(' ${mode.name.toUpperCase()} '), mode);
+    }
+    for (final quality in Anime4kQuality.values) {
+      expect(Anime4kQualitySuffix.fromName(' ${quality.name.toUpperCase()} '), quality);
+    }
+    expect(Anime4kModeName.fromName(null), Anime4kMode.off);
+    expect(Anime4kModeName.fromName('unsupported'), Anime4kMode.off);
+    expect(Anime4kQualitySuffix.fromName(null), Anime4kQuality.m);
+    expect(Anime4kQualitySuffix.fromName('unsupported'), Anime4kQuality.m);
+  });
+
   group('mode off', () {
     test('resolves to nothing at all', () {
       final chain = _chain(Anime4kMode.off);

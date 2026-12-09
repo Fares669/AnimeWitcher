@@ -14,19 +14,24 @@ import 'package:video_view/video_view.dart' as vv;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/utils/immersive_mode.dart';
-import '../../../../core/utils/window_controls_visibility.dart';
-import '../../../../core/providers/device_info_provider.dart';
-import '../../../../core/storage/settings_repository.dart';
-import '../../../../features/settings/presentation/player_settings_provider.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/immersive_mode.dart';
+import '../../../core/utils/window_controls_visibility.dart';
+import '../../../core/providers/device_info_provider.dart';
+import '../../../core/storage/settings_repository.dart';
+import '../../../features/settings/presentation/player_settings_provider.dart';
 import '../data/anime4k.dart';
+import '../data/adaptive_line_source.dart';
+import '../data/upscaling_preferences.dart';
+import '../data/upscaling_runtime.dart';
+import '../data/video_display_geometry.dart';
 import 'widgets/animewitcher_player_controls.dart';
 import 'widgets/player_ltr.dart';
 import 'widgets/player_subtitle_overlay.dart';
 import 'player_controller.dart';
 import 'player_shortcuts.dart';
 import 'player_teardown.dart';
+import 'player_startup_watchdog.dart';
 import 'player_platform_service.dart';
 import 'player_gesture_handler.dart';
 import 'subtitle_typography.dart';
@@ -96,11 +101,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _spaceHeldForSpeed = false;
   double? _speedBeforeSpaceHold;
   Timer? _spaceHoldTimer;
-  Timer? _startupTimeoutTimer;
+  late final PlayerStartupWatchdog _startupWatchdog;
 
   late final PlayerController _playerController;
+  StreamSubscription<(int?, int?, int?)>? _displayParams;
+  final _displayWrites = UpscalingMutations();
+  bool _displayScheduled = false;
+  bool _displayHidden = false;
+  ({int session, VideoPixelSize decoded, VideoPixelSize target})?
+  _lastDisplayWrite;
   ProviderSubscription<AsyncValue<PlayerSettings>>? _settingsSub;
-  ProviderSubscription<PlayerState>? _playerStateSub;
 
   @override
   void initState() {
@@ -173,8 +183,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       stored: settingsStorage.getPlayerSetting<bool>('player_anime4k_enabled'),
       mode: storedAnime4kMode,
     );
+    final storedEngine = UpscalingEngine.fromStored(
+      settingsStorage.getPlayerSetting<Object>(UpscalingEngine.storageKey),
+      legacyAnime4kEnabled: storedAnime4kEnabled,
+    );
     final forceAnime4kGpuPath =
-        storedAnime4kEnabled &&
+        (storedEngine == UpscalingEngine.anime4k ||
+            AdaptiveLines.parse(
+                  settingsStorage.getPlayerSetting<Object>(
+                    AdaptiveLines.storageKey,
+                  ),
+                ) !=
+                AdaptiveLines.off) &&
         (Platform.isWindows ||
             Platform.isMacOS ||
             Platform.isLinux ||
@@ -193,7 +213,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     // Phase 8: Initialize video_view engine (ExoPlayer on Android, AVPlayer on iOS/macOS)
-    _videoViewController = vv.VideoController(autoPlay: true);
+    _videoViewController = _platformService.createAdaptiveController();
 
     _settingsSub = ref.listenManual<AsyncValue<PlayerSettings>>(
       playerSettingsProvider,
@@ -210,18 +230,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
 
     _playerController = ref.read(playerControllerProvider.notifier);
-    _playerStateSub = ref.listenManual<PlayerState>(playerControllerProvider, (
-      _,
-      next,
-    ) {
-      // The startup timeout is only for the period before the first real
-      // playback frame. Once position advances, runtime buffering/source
-      // switching must never be allowed to eject the user from the player.
-      if (_playerController.hasConfirmedPlaybackFrame) {
-        _startupTimeoutTimer?.cancel();
-        _startupTimeoutTimer = null;
-      }
-    });
+    // Geometry notifications, not a frame callback or a playback-position
+    // observer. The plugin may recreate its source-sized surface on ABR.
+    _displayParams = _player.stream.videoParams
+        .map((p) => (p.dw, p.dh, p.rotate))
+        .distinct()
+        .listen((_) {
+          _lastDisplayWrite = null;
+          _scheduleDisplayGeometry();
+        });
+    ref.listenManual(
+      playerControllerProvider.select(
+        (s) => (s.useExoPlayer, s.sourceSessionId, s.isLive),
+      ),
+      (_, _) {
+        _lastDisplayWrite = null;
+        _scheduleDisplayGeometry();
+      },
+    );
+    _videoFit.addListener(_scheduleDisplayGeometry);
+    _startupWatchdog = PlayerStartupWatchdog(
+      listen: (onChange) {
+        final subscription = ref.listenManual<PlayerState>(
+          playerControllerProvider,
+          (_, _) => onChange(),
+        );
+        return subscription.close;
+      },
+      hasConfirmed: () => _playerController.hasConfirmedPlaybackFrame,
+      onTimeout: () {
+        if (mounted) unawaited(_handleBack());
+      },
+    );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isExiting) return;
@@ -236,22 +276,131 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         videoViewController: _videoViewController,
         localPlaybackReady: localPlaybackReady,
       );
+      _scheduleDisplayGeometry();
+      _playerController.bindUpscalingSurface(_player, _readAnime4kViewport);
     });
+  }
 
-    // Do not leave the user trapped on a source that never becomes playable.
-    // This timer is strictly a FIRST-FRAME timeout. It is cancelled as soon as
-    // real playback is confirmed, so later buffering/retries cannot pop the route.
-    _startupTimeoutTimer = Timer(const Duration(seconds: 30), () {
-      if (!mounted) return;
-      _startupTimeoutTimer = null;
-      if (!_playerController.hasConfirmedPlaybackFrame) {
-        unawaited(_handleBack());
-      }
+  Anime4kViewport? _readAnime4kViewport() {
+    if (!mounted || _isExiting) return null;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    final dpr = View.of(context).devicePixelRatio;
+    return (
+      width: (box.size.width * dpr).round(),
+      height: (box.size.height * dpr).round(),
+      cover: _videoFit.value == BoxFit.cover,
+    );
+  }
+
+  // libmpv has to own the final scale. Its stock Flutter surface normally
+  // follows decoded dimensions, so merely setting scale=lanczos is not enough.
+  // Subscribe only to source/geometry changes. Do not copy pixels into Dart.
+  void _scheduleDisplayGeometry() {
+    if (!mounted || _isExiting || _displayHidden || _displayScheduled) return;
+    _displayScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _displayScheduled = false;
+      if (!mounted || _isExiting || _displayHidden) return;
+      unawaited(
+        _applyDisplayGeometry().catchError((Object error) {
+          if (kDebugMode)
+            debugPrint('Video display sizing unavailable: $error');
+        }),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _applyDisplayGeometry() => _displayWrites.run((current) async {
+    bool open() => current() && mounted && !_isExiting && !_displayHidden;
+    if (!open()) return;
+    final state = ref.read(playerControllerProvider);
+    final native = _player.platform;
+    if (state.useExoPlayer || native is! NativePlayer) return;
+    final p = _player.state.videoParams;
+    final swap = p.rotate == 90 || p.rotate == 270;
+    final decoded = (
+      width: (swap ? p.dh : p.dw) ?? 0,
+      height: (swap ? p.dw : p.dh) ?? 0,
+    );
+    final vp = _readAnime4kViewport();
+    if (vp == null || decoded.width <= 0 || decoded.height <= 0) return;
+    final target = fittedVideoPixels(
+      videoWidth: decoded.width,
+      videoHeight: decoded.height,
+      viewportWidth: vp.width,
+      viewportHeight: vp.height,
+      cover: vp.cover,
+    );
+    if (target == null) return;
+    final key = (
+      session: state.sourceSessionId,
+      decoded: decoded,
+      target: target,
+    );
+    if (_lastDisplayWrite == key) return;
+    bool sameSource() =>
+        open() &&
+        !ref.read(playerControllerProvider).useExoPlayer &&
+        ref.read(playerControllerProvider).sourceSessionId == key.session &&
+        _player.state.videoParams == p;
+    // The pinned Android plugin tears down the old WID and seeks when it
+    // changes SurfaceProducer size. Never do this to a live/nonseekable feed.
+    if (Platform.isAndroid) {
+      if (state.isLive ||
+          (await native.getProperty('seekable')).trim() != 'yes')
+        return;
+      if (!sameSource()) return;
+    }
+    await _videoController.platform.future;
+    if (!sameSource()) return;
+    final handle = await _player.handle;
+    if (!sameSource()) return;
+    if (_videoController.rect.value?.width != target.width ||
+        _videoController.rect.value?.height != target.height) {
+      // setSize's Dart-side cache misses source-size resets on ABR. Use the
+      // version-pinned native channel and current rect; no VO/WID mutation.
+      await const MethodChannel('com.alexmercerind/media_kit_video')
+          .invokeMethod<void>(
+            Platform.isAndroid
+                ? 'VideoOutputManager.SetSurfaceSize'
+                : 'VideoOutputManager.SetSize',
+            {
+              'handle': handle.toString(),
+              'width': target.width.toString(),
+              'height': target.height.toString(),
+            },
+          );
+    }
+    if (sameSource()) _lastDisplayWrite = key;
+  });
+
+  @override
+  void didChangeMetrics() {
+    _scheduleDisplayGeometry();
+    // Defer reading actual render bounds until the layout after a resize.
+    if (!_playerController.observesAnime4kViewport) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isExiting)
+        _playerController.upscalingViewportChanged(_player);
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.resumed) {
+      _displayHidden = state != AppLifecycleState.resumed;
+      if (_displayHidden) {
+        _displayWrites.invalidate();
+      } else {
+        _lastDisplayWrite = null;
+        _scheduleDisplayGeometry();
+      }
+      if (!_displayHidden) _playerController.upscalingViewportChanged(_player);
+    }
     // Desktop platforms (Windows, macOS, Linux) do not have mobile OS background
     // restrictions or socket freezes when minimized/unfocused; users expect playback
     // to continue in the background on desktop.
@@ -330,7 +479,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _updateResizeMode(BoxFit mode) {
-    if (mounted) _videoFit.value = mode;
+    if (mounted) {
+      _videoFit.value = mode;
+      _playerController.upscalingViewportChanged(_player);
+    }
   }
 
   @override
@@ -358,8 +510,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }),
     );
 
+    _displayWrites.invalidate();
+    unawaited(_displayParams?.cancel());
+    _videoFit.removeListener(_scheduleDisplayGeometry);
     _settingsSub?.close();
-    _playerStateSub?.close();
+    _startupWatchdog.close();
     _playerController.disposeController(player: _player);
 
     unawaited(disposePlayerAfterExit(_player));
@@ -387,7 +542,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         if (kDebugMode) debugPrint('PlayerScreen.dispose: $e');
       }
     }
-    _startupTimeoutTimer?.cancel();
     super.dispose();
   }
 
@@ -674,7 +828,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!context.mounted || _isExiting) return;
     _isExiting = true;
     final orientationRestored = _restoreOrientation();
-    _startupTimeoutTimer?.cancel();
+    _startupWatchdog.close();
     // Invalidate startup/resume work BEFORE stop yields. A late cloud bookmark
     // must not reopen the engine after stop, or target a subsequently opened route.
     _playerController.disposeController(player: _player);
@@ -864,6 +1018,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             return Video(
                               controller: _videoController,
                               fit: fit,
+                              // The drawable is already sized in physical
+                              // pixels; do not blur it again in Flutter.
+                              filterQuality: FilterQuality.none,
                               subtitleViewConfiguration:
                                   const SubtitleViewConfiguration(
                                     visible: false,

@@ -12,6 +12,45 @@ Episode _episode(int number, {DubStatus dubStatus = DubStatus.none}) {
 }
 
 void main() {
+  test('completed progress chooses the next exact episode and variant', () {
+    final priorSeason = Episode(
+      name: 'Earlier season uses this URL',
+      url: 'local:duplicate',
+      season: 1,
+      episode: 1,
+      dubStatus: DubStatus.subbed,
+    );
+    final completed = Episode(
+      name: 'Viewed episode',
+      url: priorSeason.url,
+      season: 2,
+      episode: 1,
+      dubStatus: DubStatus.subbed,
+    );
+    final dubbed = Episode(
+      name: 'Next episode, dubbed',
+      url: 'local:dubbed',
+      season: 2,
+      episode: 2,
+      dubStatus: DubStatus.dubbed,
+    );
+    final next = Episode(
+      name: 'Next episode, subtitled',
+      url: 'local:subbed',
+      season: 2,
+      episode: 2,
+      dubStatus: DubStatus.subbed,
+    );
+    final episodes = [priorSeason, completed, dubbed, next];
+    expect(nextEpisodeAfterCompleted(episodes, completed), same(next));
+    expect(nextEpisodeAfterCompleted(episodes, next), isNull);
+    expect(
+      nextEpisodeAfterCompleted(episodes, completed.copyWith(season: 3)),
+      isNull,
+    );
+    expect(nextEpisodeAfterCompleted(null, completed), isNull);
+  });
+
   test('returns no previous episode at the beginning of the sequence', () {
     final first = _episode(1);
 

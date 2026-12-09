@@ -12,9 +12,9 @@ it is shaped the way it is.
 ## The chain
 
 1. **A MyAnimeList id.** AniSkip is keyed by it and nothing else. The catalog
-   sometimes carries one; when it does not, `MalIdResolver` finds it from the
-   title through AniList, Kitsu, ani.zip and Jikan in that order, with the
-   answer cached on disk.
+   sometimes carries one. Otherwise, `MalIdResolver` tries known AniList or
+   AniDB ids via ani.zip, then searches the title in AniList and Kitsu. Kitsu
+   can also lead to ani.zip. Successful mappings are cached on disk.
 2. **AniSkip**, the primary cross-provider source — crowd-sourced opening and ending times,
    no client id needed, so it works in every build.
 3. **ani.zip → IntroDB**, the fallback. IntroDB is keyed by TMDB or IMDb id,

@@ -10,6 +10,7 @@ import '../../../core/storage/library_category.dart';
 import '../../../core/storage/storage_service.dart';
 import 'history_provider.dart';
 import 'library_media_kind.dart';
+import 'library_title_sort.dart';
 
 /// The name of [category] as the [kind] half of the library says it.
 String libraryCategoryLabel(
@@ -74,6 +75,16 @@ Iterable<HistoryItem> libraryRecentEntries(
     ? history.where((entry) => kind.accepts(entry.item))
     : const <HistoryItem>[];
 
+/// Count the anime tab's history without constructing a filtered iterable
+/// and a predicate for every published progress snapshot.
+int animeLibraryRecentCount(Iterable<HistoryItem> history) {
+  var count = 0;
+  for (final entry in history) {
+    if (LibraryMediaKind.anime.accepts(entry.item)) count++;
+  }
+  return count;
+}
+
 /// How a shelf orders its titles.
 enum LibrarySort { added, name, year }
 
@@ -85,18 +96,13 @@ List<MultimediaItem> sortLibraryItems(
   List<MultimediaItem> items,
   LibrarySort sort,
 ) {
-  final sorted = List<MultimediaItem>.of(items);
-  switch (sort) {
-    case LibrarySort.added:
-      break;
-    case LibrarySort.name:
-      sorted.sort(
-        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-      );
-    case LibrarySort.year:
-      sorted.sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0));
-  }
-  return sorted;
+  return switch (sort) {
+    LibrarySort.added => List<MultimediaItem>.of(items),
+    LibrarySort.name => sortLibraryRowsByTitle(items, (item) => item.title),
+    LibrarySort.year => List<MultimediaItem>.of(
+      items,
+    )..sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0)),
+  };
 }
 
 /// [history] in [sort] order; "latest added" is latest watched.
@@ -104,19 +110,48 @@ List<HistoryItem> sortLibraryHistory(
   List<HistoryItem> history,
   LibrarySort sort,
 ) {
-  final sorted = List<HistoryItem>.of(history);
-  switch (sort) {
-    case LibrarySort.added:
-      sorted.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    case LibrarySort.name:
-      sorted.sort(
-        (a, b) =>
-            a.item.title.toLowerCase().compareTo(b.item.title.toLowerCase()),
-      );
-    case LibrarySort.year:
-      sorted.sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0));
+  return switch (sort) {
+    LibrarySort.added => List<HistoryItem>.of(
+      history,
+    )..sort((a, b) => b.timestamp.compareTo(a.timestamp)),
+    LibrarySort.name => sortLibraryRowsByTitle(
+      history,
+      (entry) => entry.item.title,
+    ),
+    LibrarySort.year => List<HistoryItem>.of(
+      history,
+    )..sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0)),
+  };
+}
+
+/// Search groups the latest-watched entries before applying the shelf sort.
+List<HistoryItem> sortLibrarySearchHistory(
+  Iterable<HistoryItem> entries,
+  LibrarySort sort,
+) {
+  final rows = entries.toList();
+  var strictlyLatestFirst = true;
+  for (var index = 1; index < rows.length; index++) {
+    // List.sort need not preserve equal keys. Keep the existing sort path
+    // when timestamps are tied so search order stays unchanged in that case.
+    if (rows[index - 1].timestamp <= rows[index].timestamp) {
+      strictlyLatestFirst = false;
+      break;
+    }
   }
-  return sorted;
+  if (strictlyLatestFirst && sort == LibrarySort.added) return rows;
+  if (!strictlyLatestFirst) {
+    rows.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+  }
+  // The search owns this list. Keep the two default sorts on tied input
+  // (the sort is not stable), but avoid copying it for the second pass.
+  return switch (sort) {
+    LibrarySort.added =>
+      rows..sort((a, b) => b.timestamp.compareTo(a.timestamp)),
+    LibrarySort.name => sortLibraryHistory(rows, sort),
+    LibrarySort.year =>
+      rows..sort((a, b) => (b.item.year ?? 0).compareTo(a.item.year ?? 0)),
+  };
 }
 
 /// Search all shelf titles with the same case-insensitive query words.
@@ -137,15 +172,37 @@ class LibraryTitleQuery {
 
   /// If each old word occurs inside a new word, every new match must have
   /// been an old match. Widening or replacing a term may restore other titles.
-  bool narrows(LibraryTitleQuery previous) =>
-      previous._words.every((old) => _words.any((word) => word.contains(old)));
+  bool narrows(LibraryTitleQuery previous) {
+    final words = _words;
+    oldTerms:
+    for (final old in previous._words) {
+      for (final word in words) {
+        if (word.contains(old)) continue oldTerms;
+      }
+      return false;
+    }
+    return true;
+  }
 
   List<MultimediaItem> filter(Iterable<MultimediaItem> items) {
     if (_words.isEmpty) return items.toList();
-    return items.where((item) {
+    final matches = <MultimediaItem>[];
+    if (_words.length == 1) {
+      final word = _words.single;
+      for (final item in items) {
+        if (item.title.toLowerCase().contains(word)) matches.add(item);
+      }
+      return matches;
+    }
+    candidate:
+    for (final item in items) {
       final title = item.title.toLowerCase();
-      return _words.every(title.contains);
-    }).toList();
+      for (final word in _words) {
+        if (!title.contains(word)) continue candidate;
+      }
+      matches.add(item);
+    }
+    return matches;
   }
 }
 
@@ -156,8 +213,9 @@ class LibraryShelfPrefs extends ChangeNotifier {
     _hidden = hidden == null
         ? <String>{}
         : hidden.split(',').where((key) => key.isNotEmpty).toSet();
+    final storedSort = _storage.getString(_sortKey);
     _sort = LibrarySort.values.firstWhere(
-      (value) => value.name == _storage.getString(_sortKey),
+      (value) => value.name == storedSort,
       orElse: () => LibrarySort.added,
     );
     _hideEmpty = _storage.getString(_hideEmptyKey) == 'true';

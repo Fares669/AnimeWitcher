@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/network/poster_cache.dart';
@@ -11,7 +13,9 @@ import '../../../../shared/widgets/multimedia_card.dart';
 import '../view_all_screen.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
+import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/image_utils.dart';
+import '../../../../core/utils/responsive_breakpoints.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
 
@@ -65,11 +69,10 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
       LinkedHashMap<String, bool>();
 
   static bool? _lookupCached(String url) {
-    if (!_aspectRatioCache.containsKey(url)) return null;
-    // Move to most-recently-used.
-    final v = _aspectRatioCache.remove(url)!;
-    _aspectRatioCache[url] = v;
-    return v;
+    // Remove also reports a miss; cached bools are never null.
+    final cached = _aspectRatioCache.remove(url);
+    if (cached != null) _aspectRatioCache[url] = cached;
+    return cached;
   }
 
   static void _storeCached(String url, bool isPortrait) {
@@ -161,6 +164,23 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
     final isPortrait = widget.forcePortrait || _isPortrait;
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
+    // Warmed poster rails already fetch ahead. A low-RAM handset need not
+    // also mount and decode a full 1200 logical pixels on each side.
+    final cacheExtent =
+        !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            artworkUsesLowRamAndroid &&
+            context.isHandset &&
+            widget.warmProviderPosters &&
+            isPortrait
+        ? math.min(
+            1200.0,
+            math.max(
+              600.0,
+              MediaQuery.sizeOf(context).width + cardWidth + spacing,
+            ),
+          )
+        : 1200.0;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -197,6 +217,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
               child: PagedRail(
                 controller: _scrollController,
                 itemExtent: cardWidth + spacing,
+                cacheExtent: cacheExtent,
                 clipBehavior: Clip.none,
                 padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
                 itemCount: widget.mediaList.length,

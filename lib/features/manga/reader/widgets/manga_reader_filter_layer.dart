@@ -6,7 +6,7 @@ import '../manga_reader_settings.dart';
 /// The page as the reader's filter tab sets it, the way Mihon draws it: in
 /// grey or with its colours inverted, under a tint mixed in by the chosen
 /// blend, and dimmed below the screen's own brightness.
-class MangaReaderFilterLayer extends StatelessWidget {
+class MangaReaderFilterLayer extends StatefulWidget {
   const MangaReaderFilterLayer({
     super.key,
     required this.settings,
@@ -31,27 +31,56 @@ class MangaReaderFilterLayer extends StatelessWidget {
   ];
 
   @override
+  State<MangaReaderFilterLayer> createState() => _MangaReaderFilterLayerState();
+}
+
+class _MangaReaderFilterLayerState extends State<MangaReaderFilterLayer> {
+  ({int color, MangaReaderColorBlend blend, ColorFilter effect})? _tint;
+  double? _dimAlpha;
+  Color? _dimColor;
+
+  ColorFilter _tintFor(MangaReaderSettings settings) {
+    final color = settings.colorFilterValue;
+    final blend = settings.colorFilterMode;
+    final cached = _tint;
+    if (cached != null && cached.color == color && cached.blend == blend) {
+      return cached.effect;
+    }
+    final effect = ColorFilter.mode(Color(color), mangaReaderBlendMode(blend));
+    _tint = (color: color, blend: blend, effect: effect);
+    return effect;
+  }
+
+  Color _dimFor(double alpha) {
+    if (_dimAlpha != alpha) {
+      _dimAlpha = alpha;
+      _dimColor = Colors.black.withValues(alpha: alpha);
+    }
+    return _dimColor!;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    var page = child;
+    final settings = widget.settings;
+    var page = widget.child;
     if (settings.grayscale) {
       page = ColorFiltered(
-        colorFilter: const ColorFilter.matrix(_grayscale),
+        colorFilter: const ColorFilter.matrix(
+          MangaReaderFilterLayer._grayscale,
+        ),
         child: page,
       );
     }
     if (settings.invertedColors) {
       page = ColorFiltered(
-        colorFilter: const ColorFilter.matrix(_invert),
+        colorFilter: const ColorFilter.matrix(MangaReaderFilterLayer._invert),
         child: page,
       );
     }
     if (settings.colorFilter) {
       page = ColorFiltered(
         key: const ValueKey<String>('manga-reader-color-filter'),
-        colorFilter: ColorFilter.mode(
-          Color(settings.colorFilterValue),
-          mangaReaderBlendMode(settings.colorFilterMode),
-        ),
+        colorFilter: _tintFor(settings),
         child: page,
       );
     }
@@ -65,7 +94,7 @@ class MangaReaderFilterLayer extends StatelessWidget {
           child: IgnorePointer(
             child: ColoredBox(
               key: const ValueKey<String>('manga-reader-dim'),
-              color: Colors.black.withValues(alpha: dim),
+              color: _dimFor(dim),
             ),
           ),
         ),

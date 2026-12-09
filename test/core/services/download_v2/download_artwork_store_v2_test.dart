@@ -26,6 +26,60 @@ void main() {
     fetchBytes: fetchBytes ?? (_) async => throw StateError('offline'),
   );
 
+  test('cached artwork stat keeps exact type, size and image header selection', () async {
+    const max = 1024;
+    final good = await File('${root.path}/cached.png').writeAsBytes(tinyMangaPng);
+    final empty = await File('${root.path}/empty.img').create();
+    final tooLong = await File('${root.path}/limit.png')
+        .writeAsBytes([...tinyMangaPng, ...List<int>.filled(max, 1)]);
+    final invalid = await File('${root.path}/bad.png').writeAsString('<html>offline</html>');
+    final missing = File('${root.path}/missing.png');
+    expect(await matchesDownloadArtworkCacheFile(good, max), isTrue);
+    for (final rejected in [empty, tooLong, invalid, missing, File(root.path)]) {
+      expect(await matchesDownloadArtworkCacheFile(rejected, max), isFalse);
+    }
+    if (!Platform.isWindows) {
+      final linked = await Link('${root.path}/alias.png').create(good.path);
+      final dangling = await Link('${root.path}/broken.png').create(missing.path);
+      expect(await matchesDownloadArtworkCacheFile(File(linked.path), max), isTrue);
+      expect(await matchesDownloadArtworkCacheFile(File(dangling.path), max), isFalse);
+    }
+  });
+
+  test('artwork observation still separates capture generations, completion, and deletion', () async {
+    final art = store();
+    var reads = 0;
+    final observer = DownloadArtworkObserverV2(store: art, sourceFor: (_) async {
+      reads++;
+      return const DownloadArtworkSourceV2();
+    });
+    addTearDown(observer.dispose);
+    final row = LogicalDownloadRecordV2(
+      schemaVersion: kLogicalDownloadSchemaVersionV2, logicalId: const DownloadLogicalId('episode:7:1'),
+      mediaId: 'show', unitKey: 'ep', variantKey: 'sub', generation: 1,
+      taskId: 'episode-g1', intent: DownloadUserIntent.active,
+      destinationPath: 'unused', sourceDescriptor: const {}, updatedAtMillis: 0,
+    );
+    Future<void> run(LogicalDownloadRecordV2 record, DownloadTransportStatus status) =>
+        observer.observe(record, DownloadTransportSnapshot(
+          taskId: record.taskId, status: status, progress: .5,
+        ));
+    for (var i=0; i<10; i++) {
+      await run(row, DownloadTransportStatus.running);
+    }
+    expect(reads, 1);
+    final next = row.copyWith(generation: 2, taskId: 'episode-g2');
+    await run(next, DownloadTransportStatus.running);
+    expect(reads, 2);
+    final complete = next.copyWith(completedAtMillis: 1);
+    await run(complete, DownloadTransportStatus.complete);
+    await run(complete, DownloadTransportStatus.complete);
+    expect(reads, 3);
+    await art.delete(row.logicalId.value);
+    await run(complete, DownloadTransportStatus.complete);
+    expect(reads, 4);
+  });
+
   test('logical copies survive cache eviction and restart; deleting one retains the other poster', () async {
     final cache = await File('${root.path}/cache.img')
         .writeAsBytes(tinyMangaPng);
@@ -54,6 +108,66 @@ void main() {
       final remaining = await restarted.existing('episode-two', kind);
       expect(await remaining!.readAsBytes(), tinyMangaPng);
     }
+  });
+
+  test('large cached artwork is preserved byte for byte without fetching', () async {
+    final cache = File('${root.path}/large-cache.png');
+    final output = await cache.open(mode: FileMode.writeOnly);
+    const length = 10 * 1024 * 1024;
+    try {
+      await output.writeFrom(tinyMangaPng);
+      await output.truncate(length);
+      await output.setPosition(length - 1);
+      await output.writeByte(0x9a);
+    } finally {
+      await output.close();
+    }
+    var fetches = 0;
+    final artwork = store(
+      cachedFileForUrl: (_) async => cache,
+      fetchBytes: (_) async {
+        fetches++;
+        return null;
+      },
+    );
+    final saved = await artwork.ensure(
+      logicalId: 'large-cached-artwork',
+      kind: DownloadArtworkKindV2.episode,
+      url: 'https://fixture.invalid/large-cache.png',
+    );
+    expect(saved, isNotNull);
+    expect(await saved!.length(), length);
+    expect(await saved.readAsBytes(), await cache.readAsBytes());
+    expect(fetches, 0);
+  });
+
+  test('a successful pending artwork write does not try later callers’ fallbacks', () async {
+    final entered = Completer<void>();
+    final release = Completer<List<int>>();
+    final fetched = <Uri>[];
+    final artwork = store(fetchBytes: (url) {
+      fetched.add(url);
+      if (!entered.isCompleted) entered.complete();
+      return release.future;
+    });
+    final first = artwork.ensure(
+      logicalId: 'same-artwork', kind: DownloadArtworkKindV2.episode,
+      url: 'http://127.0.0.1/first.png',
+    );
+    await entered.future;
+    final more = List.generate(24, (index) => artwork.ensure(
+      logicalId: 'same-artwork', kind: DownloadArtworkKindV2.episode,
+      url: 'http://127.0.0.1/distinct-$index.png',
+      fallbackUrls: ['  NULL ', 'http://127.0.0.1/fallback-$index.png'],
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 12));
+    release.complete(tinyMangaPng);
+    final published = (await first)!;
+    for (final result in await Future.wait(more)) {
+      expect(result?.path, published.path);
+    }
+    expect(fetched, [Uri.parse('http://127.0.0.1/first.png')]);
+    expect(await published.readAsBytes(), tinyMangaPng);
   });
 
   test('a richer caller retains its cached fallback after an older shared write fails', () async {
@@ -516,6 +630,137 @@ void main() {
       isNull,
     );
     await served.future.timeout(const Duration(seconds: 5));
+  });
+
+  test('default HTTP fallback replaces invalid staged bytes exactly', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final paths = <String>[];
+    server.listen((request) async {
+      final path = request.uri.path;
+      paths.add(path);
+      if (path == '/invalid') {
+        request.response.write('<html>${'x' * 256}</html>');
+      } else {
+        for (final byte in tinyMangaPng) {
+          request.response.add([byte]);
+        }
+      }
+      await request.response.close();
+    });
+    final url = 'http://127.0.0.1:${server.port}';
+    final artwork = DownloadArtworkStoreV2(
+      supportDirectory: () async => root,
+      cachedFileForUrl: (_) async => null,
+    );
+    final saved = await artwork.ensure(
+      logicalId: 'default-fallback',
+      kind: DownloadArtworkKindV2.poster,
+      url: '$url/invalid',
+      fallbackUrls: ['$url/image'],
+    );
+    expect(paths, ['/invalid', '/image']);
+    expect(await saved!.readAsBytes(), tinyMangaPng);
+  });
+
+  test('deletion fences a default HTTP response that is still streaming', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final started = Completer<void>();
+    final proceed = Completer<void>();
+    final responseFinished = Completer<void>();
+    server.listen((request) async {
+      try {
+        request.response
+          ..bufferOutput = false
+          ..add(tinyMangaPng);
+        await request.response.flush();
+        started.complete();
+        await proceed.future;
+        request.response.add(tinyMangaPng);
+        await request.response.close();
+      } catch (_) {
+        // The obsolete request may be closed before its trailing bytes arrive.
+      } finally {
+        if (!started.isCompleted) started.complete();
+        responseFinished.complete();
+      }
+    });
+    final artwork = DownloadArtworkStoreV2(
+      supportDirectory: () async => root,
+      cachedFileForUrl: (_) async => null,
+    );
+    final capture = artwork.ensure(
+      logicalId: 'stream-deleted',
+      kind: DownloadArtworkKindV2.poster,
+      url: 'http://127.0.0.1:${server.port}/image',
+    );
+    try {
+      await started.future.timeout(const Duration(seconds: 5));
+      await artwork.delete('stream-deleted').timeout(const Duration(seconds: 5));
+    } finally {
+      proceed.complete();
+    }
+    expect(await capture.timeout(const Duration(seconds: 5)), isNull);
+    await responseFinished.future.timeout(const Duration(seconds: 5));
+    expect(await artwork.existing('stream-deleted', DownloadArtworkKindV2.poster), isNull);
+    final ownedFiles = await root.list(recursive: true).where((entity) => entity is File).toList();
+    expect(ownedFiles, isEmpty);
+  });
+
+  test('disposed observer drains queued work without late metadata or fetches',
+      () async {
+    var network = 0;
+    var metadata = 0;
+    final held = Completer<DownloadArtworkSourceV2?>();
+    final allHeld = Completer<void>();
+    var running = 0;
+    final artwork = store(fetchBytes: (_) async {
+      network++;
+      return tinyMangaPng;
+    });
+    final observer = DownloadArtworkObserverV2(
+      store: artwork,
+      sourceFor: (record) async {
+        metadata++;
+        if (record.unitKey.startsWith('retry-')) return null;
+        if (record.unitKey.startsWith('pending-')) {
+          if (++running == 2) allHeld.complete();
+          return held.future;
+        }
+        return const DownloadArtworkSourceV2();
+      },
+    );
+    addTearDown(() {
+      if (!held.isCompleted) held.complete(null);
+    });
+    Future<void> observe(String id) {
+      final record = _record(id);
+      return observer.observe(record, _snapshot(record));
+    }
+
+    await Future.wait([
+      for (var index = 0; index < 120; index++) observe('completed-$index'),
+      for (var index = 0; index < 7; index++) observe('retry-$index'),
+    ]);
+    // Deduplication and retry cooling remain active before disposal.
+    await observe('completed-0');
+    await observe('retry-0');
+    expect(metadata, 127);
+
+    final captures = [
+      for (var index = 0; index < 5; index++) observe('pending-$index'),
+    ];
+    await allHeld.future.timeout(const Duration(seconds: 2));
+    expect(metadata, 129);
+    await observer.dispose();
+    await Future.wait(captures.skip(2)).timeout(const Duration(seconds: 2));
+    await observe('after-dispose');
+    held.complete(const DownloadArtworkSourceV2(
+        posterUrl: 'https://example.test/never-fetch'));
+    await Future.wait(captures).timeout(const Duration(seconds: 2));
+    expect(metadata, 129);
+    expect(network, 0);
   });
 
   test(

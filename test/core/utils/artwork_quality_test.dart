@@ -44,6 +44,63 @@ void main() {
   );
 
   testWidgets(
+    'full-source posters skip DPI-only rebuilds until downsampling is requested',
+    (tester) async {
+      const baseline = bool.fromEnvironment('ARTWORK_0011_BASELINE');
+      final originalQuality = highQualityArtwork.value;
+      highQualityArtwork.value = true;
+      addTearDown(() => highQualityArtwork.value = originalQuality);
+      final fullWidths = <int?>[];
+      final sizedWidths = <int?>[];
+      final stableChild = Directionality(
+        textDirection: TextDirection.ltr,
+        child: Row(
+          children: [
+            ArtworkDecode(
+              paintedWidth: 140,
+              builder: (_, width) {
+                fullWidths.add(width);
+                return const SizedBox.shrink();
+              },
+            ),
+            ArtworkDecode(
+              paintedWidth: 140,
+              sizeHighQualityToDisplay: true,
+              builder: (_, width) {
+                sizedWidths.add(width);
+                return const SizedBox.shrink();
+              },
+            ),
+          ],
+        ),
+      );
+      for (final ratio in [1.0, 1.5, 2.0, 3.0]) {
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(devicePixelRatio: ratio),
+            child: stableChild,
+          ),
+        );
+      }
+      expect(fullWidths, List<int?>.filled(baseline ? 4 : 1, null));
+      expect(sizedWidths, [192, 320, 384, 576]);
+
+      highQualityArtwork.value = false;
+      await tester.pump();
+      expect(fullWidths.last, 420);
+      expect(sizedWidths.last, 420);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(devicePixelRatio: 2),
+          child: stableChild,
+        ),
+      );
+      expect(fullWidths.last, 280);
+      expect(sizedWidths.last, 280);
+    },
+  );
+
+  testWidgets(
     'native display decode preserves source ratio and never upscales',
     (tester) async {
       Future<ui.Size> decodedSize(ui.Size size, int width) async {

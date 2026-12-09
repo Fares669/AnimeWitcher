@@ -22,10 +22,21 @@ final accountDataRevisionProvider = NotifierProvider<AccountDataRevision, int>(
 );
 
 class AccountDataRevision extends Notifier<int> {
-  @override
-  int build() => 0;
+  int? _profileRevision;
 
-  void bump() => state++;
+  @override
+  int build() {
+    _profileRevision = null;
+    return 0;
+  }
+
+  bool isProfileUpdate(int revision) => revision == _profileRevision;
+
+  void bump({bool fromProfileUpdate = false}) {
+    final next = state + 1;
+    _profileRevision = fromProfileUpdate ? next : null;
+    state = next;
+  }
 }
 
 final animeWitcherAccountControllerProvider =
@@ -130,6 +141,7 @@ class AnimeWitcherAccountController
         avatarBytes: avatarBytes,
         coverBytes: coverBytes,
       ),
+      fromProfileUpdate: true,
     );
   }
 
@@ -187,6 +199,7 @@ class AnimeWitcherAccountController
   Future<void> _run(
     Future<AnimeWitcherAccountSnapshot> Function() operation, {
     bool bumpData = true,
+    bool fromProfileUpdate = false,
   }) async {
     _operationGeneration++;
     final previous = state.asData?.value ?? _service.snapshot;
@@ -200,7 +213,9 @@ class AnimeWitcherAccountController
       final value = await operation();
       state = AsyncData(value);
       if (bumpData) {
-        ref.read(accountDataRevisionProvider.notifier).bump();
+        ref
+            .read(accountDataRevisionProvider.notifier)
+            .bump(fromProfileUpdate: fromProfileUpdate);
       }
     } catch (error, stackTrace) {
       state = previous.isSignedIn

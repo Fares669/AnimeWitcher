@@ -245,6 +245,75 @@ Map<String, String> _ratedSync({
 }
 
 void main() {
+  testWidgets(
+    'rate and review metadata only projects once per signed-in build',
+    (tester) async {
+      final service = _FakeAccountService(signedIn: true, userRating: 8);
+      final item = _item(syncData: _ratedSync());
+      Future<void> paint() async {
+        await tester.pumpWidget(
+          _app(
+            service: service,
+            child: DetailsRatingsRow(item: item),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await paint();
+      var projections = 0;
+      final original = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message == 'DETAILS0205_RATINGS_PROJECTION') projections++;
+      };
+      try {
+        for (var i = 0; i < 8; i++) await paint();
+      } finally {
+        debugPrint = original;
+      }
+      expect(find.text('8/10'), findsOneWidget);
+      expect(find.text('المراجعات'), findsOneWidget);
+      expect(service.reads, ['test-anime']);
+      if (const bool.fromEnvironment('AW_CYCLE0205_INSTRUMENTED')) {
+        const stock = bool.fromEnvironment('AW_CYCLE0205_STOCK');
+        expect(projections, stock ? 16 : 8);
+        debugPrint('DETAILS0205 ratings projections=$projections');
+      }
+    },
+  );
+
+  testWidgets('a signed in rating row reads once per opened title', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(signedIn: true, userRating: 8);
+    final first = _item(syncData: _ratedSync())
+        .copyWith(url: 'https://animewitcher.com/anime/123');
+    final second = first.copyWith(url: 'https://animewitcher.com/anime/456');
+    Future<void> show(MultimediaItem item) async {
+      await tester.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(item: item),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    const stock = bool.fromEnvironment('AW_CYCLE0202_STOCK');
+    await show(first);
+    expect(service.reads, stock ? ['123', '123'] : ['123']);
+    expect(find.text('8/10'), findsOneWidget);
+    await show(first);
+    expect(service.reads.length, stock ? 2 : 1);
+    service.userRating = 9;
+    await show(second);
+    expect(service.reads, stock ? ['123', '123', '456'] : ['123', '456']);
+    expect(find.text('9/10'), findsOneWidget);
+    if (const bool.fromEnvironment('AW_CYCLE0202_INSTRUMENTED')) {
+      debugPrint('DETAILS0202 signed-in rating lookups=${service.reads}');
+    }
+  });
+
   testWidgets('sits between the adult warning and the story card', (
     tester,
   ) async {

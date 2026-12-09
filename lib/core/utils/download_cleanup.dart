@@ -15,28 +15,38 @@ const List<String> kDownloadTempSuffixes = [
 String _normalizedAbsoluteDownloadPath(String value) =>
     p.normalize(p.absolute(value));
 
-String _downloadPathComparisonKey(String value) {
-  final normalized = _normalizedAbsoluteDownloadPath(value);
-  return Platform.isWindows ? normalized.toLowerCase() : normalized;
-}
+String _normalizedDownloadPathKey(String absolute) =>
+    Platform.isWindows ? absolute.toLowerCase() : absolute;
+
+String _downloadPathComparisonKey(String value) =>
+    _normalizedDownloadPathKey(_normalizedAbsoluteDownloadPath(value));
 
 bool _downloadPathsEqual(String a, String b) =>
     _downloadPathComparisonKey(a) == _downloadPathComparisonKey(b);
 
-bool _downloadPathIsWithin(String root, String candidate) {
-  final normalizedRoot = _downloadPathComparisonKey(root);
-  final normalizedCandidate = _downloadPathComparisonKey(candidate);
-  return normalizedCandidate == normalizedRoot ||
-      p.isWithin(normalizedRoot, normalizedCandidate);
-}
+bool _normalizedDownloadPathIsWithin(String root, String candidate) =>
+    candidate == root || p.isWithin(root, candidate);
+
+bool _downloadPathIsWithin(String root, String candidate) =>
+    _normalizedDownloadPathIsWithin(
+      _downloadPathComparisonKey(root),
+      _downloadPathComparisonKey(candidate),
+    );
 
 bool pathIsInsideConfiguredAppDownloads(
   String path,
   Iterable<String> appDownloadRoots,
 ) {
+  String? candidate;
   for (final root in appDownloadRoots) {
     if (root.trim().isEmpty) continue;
-    if (_downloadPathIsWithin(root, path)) return true;
+    candidate ??= _downloadPathComparisonKey(path);
+    if (_normalizedDownloadPathIsWithin(
+      _downloadPathComparisonKey(root),
+      candidate,
+    )) {
+      return true;
+    }
   }
   return false;
 }
@@ -45,10 +55,16 @@ String? _configuredAppDownloadsRootForPath(
   String path,
   Iterable<String> appDownloadRoots,
 ) {
+  String? candidate;
   for (final root in appDownloadRoots) {
     if (root.trim().isEmpty) continue;
-    if (_downloadPathIsWithin(root, path)) {
-      return _normalizedAbsoluteDownloadPath(root);
+    final absoluteRoot = _normalizedAbsoluteDownloadPath(root);
+    candidate ??= _downloadPathComparisonKey(path);
+    if (_normalizedDownloadPathIsWithin(
+      _normalizedDownloadPathKey(absoluteRoot),
+      candidate,
+    )) {
+      return absoluteRoot;
     }
   }
   return null;
@@ -171,6 +187,23 @@ Directory? seriesFolderForDownloadedFile(
   }
 }
 
+enum _PruneDirectoryState { missing, blocked, owned }
+
+Future<_PruneDirectoryState> _inspectPruneDirectory(
+  Directory directory,
+  List<String> roots,
+) => runLocalFileIo(() {
+  final type = FileSystemEntity.typeSync(directory.path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) {
+    return _PruneDirectoryState.missing;
+  }
+  if (type != FileSystemEntityType.directory ||
+      !_resolvesInsideConfiguredAppDownloadsSync(directory, roots)) {
+    return _PruneDirectoryState.blocked;
+  }
+  return _PruneDirectoryState.owned;
+});
+
 /// Prune only the deleted artifact's empty ancestors, up to its title folder.
 /// Nonrecursive deletes preserve files arriving between the checks and rmdir.
 Future<void> deleteSeriesFolderIfNoVideosRemain(
@@ -190,13 +223,12 @@ Future<void> deleteSeriesFolderIfNoVideosRemain(
   while (_downloadPathIsWithin(series.path, directory.path)) {
     try {
       final candidate = directory;
-      final type = await localPathType(candidate.path);
-      if (type != FileSystemEntityType.notFound) {
-        if (type != FileSystemEntityType.directory ||
-            !await _resolvesInsideConfiguredAppDownloads(candidate, roots) ||
-            isProtected?.call(directory.path) == true) {
-          return;
-        }
+      // Both read-only filesystem checks can run on the same worker hop.
+      // Keep the current writer guard immediately before nonrecursive delete.
+      final state = await _inspectPruneDirectory(candidate, roots);
+      if (state == _PruneDirectoryState.blocked) return;
+      if (state == _PruneDirectoryState.owned) {
+        if (isProtected?.call(candidate.path) == true) return;
         await localDelete(candidate);
       }
     } on FileSystemException {

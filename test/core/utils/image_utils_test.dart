@@ -7,11 +7,13 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/utils/image_utils.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _Paths extends PathProviderPlatform {
@@ -62,6 +64,7 @@ void main() {
   late PathProviderPlatform originalPaths;
   late BaseCacheManager defaultCache;
   final requests = <String, int>{};
+  late Uint8List animatedGif;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('portrait_probe_cache_');
@@ -81,6 +84,17 @@ void main() {
       image.dispose();
     }
 
+    final first = img.Image(width: 44, height: 27);
+    img.fill(first, color: img.ColorRgb8(32, 96, 142));
+    first.frameDuration = 100;
+    for (var i = 0; i < 3; i++) {
+      final next = img.Image(width: 44, height: 27);
+      img.fill(next, color: img.ColorRgb8(208 - i * 7, 86 + i, 113));
+      next.frameDuration = 100;
+      first.addFrame(next);
+    }
+    animatedGif = img.encodeGif(first);
+
     // Each real cache manager captures its HTTP client on initialization;
     // supply only synthetic responses, without opening a network socket.
     await http.runWithClient(
@@ -93,12 +107,13 @@ void main() {
       () => MockClient((request) async {
         final url = request.url.toString();
         requests.update(url, (count) => count + 1, ifAbsent: () => 1);
+        final isGif = url.endsWith('.gif');
         return http.Response.bytes(
-          png,
+          isGif ? animatedGif : png,
           200,
           headers: {
             HttpHeaders.cacheControlHeader: 'max-age=3600',
-            HttpHeaders.contentTypeHeader: 'image/png',
+            HttpHeaders.contentTypeHeader: isGif ? 'image/gif' : 'image/png',
           },
         );
       }),
@@ -118,6 +133,112 @@ void main() {
     }
   });
 
+  test(
+    'a valid static probe frame stays cached without its retained native codec',
+    () async {
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+      const url = 'https://unused.invalid/codec-release-fixture.png';
+      debugPrint('ARTWORK_0054_NATIVE_BEGIN');
+      expect(await ImageUtils.isImagePortrait(url), isFalse);
+      expect(await ImageUtils.isImagePortrait(url), isFalse);
+      debugPrint('ARTWORK_0054_NATIVE_END');
+      expect(imageCache.currentSize, 1);
+      expect(requests[url], 1);
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+    },
+  );
+
+  test(
+    'orientation releases a static codec only after a successful frame',
+    () async {
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0054_BASELINE');
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder)
+          .drawColor(const ui.Color(0xff372a44), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final frame = picture.toImageSync(2, 1);
+      picture.dispose();
+      addTearDown(frame.dispose);
+      final native = _FixtureProbeCodec(frame);
+      final codec = ImageUtils.releaseProbeCodecAfterFirstFrame(native);
+      await expectLater(codec.getNextFrame(), throwsStateError);
+      expect(native.disposals, 0);
+      final result = await codec.getNextFrame();
+      expect((result.image.width, result.image.height), (2, 1));
+      expect(result.image.debugDisposed, isFalse);
+      expect(native.disposals, baseline ? 0 : 1);
+      result.image.dispose();
+      codec.dispose();
+      expect(native.disposals, 1);
+      final animated = _FixtureProbeCodec(frame, frameCount: 2);
+      final bounded = ImageUtils.releaseProbeCodecAfterFirstFrame(animated);
+      const animatedBaseline = bool.fromEnvironment(
+        'ARTWORK_MEASURE_0080_BASELINE',
+      );
+      if (animatedBaseline) {
+        expect(bounded, same(animated));
+      } else {
+        expect(bounded.frameCount, 1);
+      }
+      bounded.dispose();
+      expect(animated.disposals, 1);
+    },
+  );
+
+  testWidgets('animated orientation markers use exactly their first frame', (
+    tester,
+  ) async {
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+    const url = 'https://unused.invalid/animated-orientation-marker.gif';
+    await tester.runAsync(() async {
+      final normal = await ui.instantiateImageCodec(animatedGif);
+      expect(normal.frameCount, 4, reason: 'original files remain animated');
+      normal.dispose();
+    });
+
+    Future<bool> probe() async {
+      bool? orientation;
+      await tester.runAsync(() async {
+        unawaited(
+          ImageUtils.isImagePortrait(url).then((value) {
+            orientation = value;
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 12));
+      });
+      for (var i = 0; i < 300 && orientation == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+        await tester.pump(const Duration(milliseconds: 17));
+      }
+      expect(orientation, isNotNull);
+      return orientation!;
+    }
+
+    debugPrint('ARTWORK_0080_ANIM_BEGIN');
+    expect(await probe(), isFalse);
+    expect(await probe(), isFalse);
+    // Let any second animated-frame callback finish before reading counters.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 45)),
+    );
+    await tester.pump(const Duration(milliseconds: 17));
+    debugPrint('ARTWORK_0080_ANIM_END');
+    expect(requests[url], 1);
+    expect(imageCache.currentSize, 1);
+    expect(tester.takeException(), isNull);
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+  });
+
   for (final (url, warm) in [(_coldUrl, false), (_warmUrl, true)]) {
     test(
       'probe and resized thumbnail share the original (warm: $warm)',
@@ -135,6 +256,43 @@ void main() {
       },
     );
   }
+
+  test(
+    'overlapping orientation clients share a single image-stream listener',
+    () async {
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_BASELINE');
+      const url = 'https://unused.invalid/shared-orientation-cache-entry.png';
+      const key = CachedNetworkImageProvider(url);
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder)
+          .drawColor(const ui.Color(0xff134682), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(32, 21);
+      picture.dispose();
+      addTearDown(() {
+        imageCache.evict(key);
+        image.dispose();
+      });
+
+      final frame = Completer<ImageInfo>();
+      final counting = _ListenerCountingCompleter(frame.future);
+      imageCache.putIfAbsent(key, () => counting);
+      final bookkeeping = counting.added;
+      final probes = List.generate(24, (_) => ImageUtils.isImagePortrait(url));
+      expect(counting.added - bookkeeping, baseline ? 24 : 1);
+      expect(probes.toSet(), hasLength(baseline ? 24 : 1));
+      frame.complete(ImageInfo(image: image.clone()));
+      expect(await Future.wait(probes), List.filled(24, false));
+      final afterOneFlight = counting.added;
+      expect(await ImageUtils.isImagePortrait(url), isFalse);
+      expect(
+        counting.added - afterOneFlight,
+        1,
+        reason: 'flight must clear on completion',
+      );
+      expect(requests[url], isNull);
+    },
+  );
 
   test('near square and one-pixel posters preserve orientation', () async {
     for (final (width, height, portrait) in [
@@ -248,4 +406,43 @@ void main() {
       );
     },
   );
+}
+
+final class _ListenerCountingCompleter extends OneFrameImageStreamCompleter {
+  _ListenerCountingCompleter(super.image);
+  int added = 0;
+  @override
+  void addListener(ImageStreamListener listener) {
+    added++;
+    super.addListener(listener);
+  }
+}
+
+class _FixtureProbeFrame implements ui.FrameInfo {
+  _FixtureProbeFrame(this.image);
+  @override
+  final ui.Image image;
+  @override
+  Duration get duration => Duration.zero;
+}
+
+class _FixtureProbeCodec implements ui.Codec {
+  _FixtureProbeCodec(this._image, {this.frameCount = 1});
+
+  final ui.Image _image;
+  @override
+  final int frameCount;
+  @override
+  int get repetitionCount => frameCount == 1 ? 0 : -1;
+  int reads = 0;
+  int disposals = 0;
+
+  @override
+  Future<ui.FrameInfo> getNextFrame() async {
+    if (reads++ == 0) throw StateError('Retry native first frame.');
+    return _FixtureProbeFrame(_image.clone());
+  }
+
+  @override
+  void dispose() => disposals++;
 }

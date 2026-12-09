@@ -251,8 +251,10 @@ abstract class AnimeWitcherProvider {
     int limit = 30,
   }) async => throw UnsupportedError('المواسم غير مدعومة.');
   bool get supportsUpcoming => false;
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async =>
-      throw UnsupportedError('الأعمال القادمة غير مدعومة.');
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async => throw UnsupportedError('الأعمال القادمة غير مدعومة.');
   bool get supportsBroadcastSchedule => false;
   Future<ProviderMediaPage> getBroadcastSchedulePage(
     String day, {
@@ -273,6 +275,7 @@ abstract class AnimeWitcherProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) {
     return getCharacterPage(page: page);
   }

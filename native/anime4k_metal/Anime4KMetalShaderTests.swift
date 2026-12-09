@@ -4,10 +4,91 @@ import Foundation
 struct Anime4KMetalShaderTests {
     static func main() throws {
         try testSyntheticFixture()
+        try testHookScheduleAcrossShaderFiles()
         try testMixedFP16PrecisionContract()
         try testCRLFLineEndings()
         try emitCorpusMetalSourcesIfRequested()
         print("Anime4KMetalShaderTests: PASS")
+    }
+
+    private static func testHookScheduleAcrossShaderFiles() throws {
+        // A file can register work at more than one rendering stage. Its
+        // early statistic must be available to its deferred clamp after the
+        // other file's MAIN pass has changed the picture.
+        let clampFile = try Anime4KMetalShader.parse("""
+        //!DESC HorizontalStats
+        //!HOOK MAIN
+        //!BIND HOOKED
+        //!SAVE STATSMAX
+        vec4 hook() {
+            return MAIN_texOff(vec2(1, 0));
+        }
+        //!DESC VerticalStats
+        //!HOOK MAIN
+        //!BIND STATSMAX
+        //!SAVE STATSMAX
+        vec4 hook() {
+            return STATSMAX_tex(STATSMAX_pos);
+        }
+        //!DESC Clamp
+        //!HOOK PREKERNEL
+        //!BIND HOOKED
+        //!BIND STATSMAX
+        vec4 hook() {
+            return min(PREKERNEL_tex(PREKERNEL_pos), STATSMAX_tex(HOOKED_pos));
+        }
+        """)
+        let cnnFile = try Anime4KMetalShader.parse("""
+        //!DESC Restore
+        //!HOOK MAIN
+        //!BIND MAIN
+        //!SAVE MAIN
+        vec4 hook() {
+            return MAIN_tex(MAIN_pos);
+        }
+        //!DESC LateMonitor
+        //!HOOK PREKERNEL
+        //!BIND HOOKED
+        vec4 hook() {
+            return HOOKED_tex(HOOKED_pos);
+        }
+        """)
+        let order = try Anime4KMetalShader.executionOrder(clampFile + cnnFile) { $0.hook }
+        precondition(order.map(\.name) == [
+            "HorizontalStats", "VerticalStats", "Restore", "Clamp", "LateMonitor"
+        ], "register all files, then execute MAIN and PREKERNEL in stable order")
+        precondition(order.map(\.outputTextureName) == [
+            "STATSMAX", "STATSMAX", "MAIN", "PREKERNEL", "PREKERNEL"
+        ])
+        precondition(order[0].inputTextureNames == ["HOOKED"])
+        precondition(order[1].inputTextureNames == ["STATSMAX"])
+        precondition(order[3].inputTextureNames == ["HOOKED", "STATSMAX"])
+        // mpv's BIND HOOKED exposes both HOOKED_* and <stage>_* macros for
+        // one read slot, even where the accepted input has already been saved.
+        for policy in Anime4KMetalPrecisionPolicy.allCases {
+            let originalStage = order[0].metalSource(precision: policy)
+            precondition(originalStage.contains("#define MAIN_texOff(off) HOOKED_texOff(off)"))
+            precondition(originalStage.contains("output [[texture(1)]]"))
+            let deferredStage = order[3].metalSource(precision: policy)
+            precondition(deferredStage.contains("#define PREKERNEL_tex(pos) HOOKED_tex(pos)"))
+            precondition(deferredStage.contains("output [[texture(2)]]"))
+        }
+        for unsupported in ["LUMA", "LINEAR", "OUTPUT"] {
+            do {
+                _ = try Anime4KMetalShader.executionOrder([unsupported]) { $0 }
+                preconditionFailure("unsupported stage \(unsupported) must not be remapped")
+            } catch Anime4KMetalShaderError.parseFailure { }
+        }
+        do {
+            _ = try Anime4KMetalShader.parse("""
+            //!DESC Unsupported multi-hook pass
+            //!HOOK MAIN
+            //!HOOK PREKERNEL
+            //!BIND HOOKED
+            vec4 hook() { return HOOKED_tex(HOOKED_pos); }
+            """)
+            preconditionFailure("cannot silently discard a shader's first hook")
+        } catch Anime4KMetalShaderError.parseFailure { }
     }
 
     private static func testSyntheticFixture() throws {
@@ -70,6 +151,10 @@ struct Anime4KMetalShaderTests {
         precondition(fp32.contains("texture2d<float, access::sample> MAIN"))
         precondition(fp32.contains("texture2d<float, access::write> output"))
 
+        let reference = shader.metalSource(precision: .fp32, manualFloatFiltering: true)
+        precondition(reference.contains("awRefSample(MAIN, (pos))"))
+        precondition(reference.contains("texture2d<float, access::read> MAIN"))
+        precondition(!reference.contains(".sample(textureSampler"))
         let mixed = shader.metalSource(precision: .mixedFP16)
         precondition(
             mixed.contains("using vec2 = float2;"),
@@ -167,7 +252,7 @@ struct Anime4KMetalShaderTests {
                         pass.functionName
                     )
                     let output = outputDirectory.appendingPathComponent(filename)
-                    try pass.metalSource(precision: precision).write(
+                    try pass.metalSource(precision: precision, manualFloatFiltering: precision == .fp32).write(
                         to: output,
                         atomically: true,
                         encoding: .utf8

@@ -195,11 +195,12 @@ Future<File?> findPartialDownloadFile({
 
   Future<void> consider(File file) async {
     try {
-      if (!await file.exists()) return;
-      final bytes = await file.length();
-      if (bytes <= bestBytes) return;
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file || stat.size <= bestBytes) {
+        return;
+      }
       best = file;
-      bestBytes = bytes;
+      bestBytes = stat.size;
     } catch (_) {}
   }
 

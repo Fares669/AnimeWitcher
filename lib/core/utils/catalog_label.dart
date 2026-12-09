@@ -45,7 +45,7 @@ int? multimediaCardYear(MultimediaItem item) {
 }
 
 String? dubbedPosterBadge(MultimediaItem item) {
-  if (_hasLatestEpisodeBadge(item) || !item.isDubbed) return null;
+  if (!item.isDubbed || _hasLatestEpisodeBadge(item)) return null;
   return 'مدبلج';
 }
 
@@ -88,6 +88,21 @@ String? _relationPosterBadge(MultimediaItem item) {
     'موسم سابق',
     'موسم لاحق',
   };
+  // Old catalog rows can put a full synopsis in description. Accepted
+  // legacy labels have at most two spaces; case conversion preserves spaces.
+  if (legacy.length > 24) {
+    final leadingUnit = legacy.codeUnitAt(0);
+    // Consider Arabic and Latin prose before normalizing a long synopsis.
+    // Skip these extra scans for scripts that usually do not separate words
+    // with an ASCII space; they retain the original lookup.
+    if (leadingUnit <= 0x7f || (leadingUnit >= 0x600 && leadingUnit <= 0x6ff)) {
+      final first = legacy.indexOf(' ');
+      if (first >= 0) {
+        final second = legacy.indexOf(' ', first + 1);
+        if (second >= 0 && legacy.indexOf(' ', second + 1) >= 0) return null;
+      }
+    }
+  }
   if (knownLegacyLabels.contains(legacy.toLowerCase())) return legacy;
   return null;
 }

@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef _WIN32
 #define DECODER_EXPORT __declspec(dllexport)
@@ -20,6 +21,8 @@ DECODER_EXPORT ImageDecoderContext* init_decoder(const char* file_path, bool cro
 DECODER_EXPORT bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int bottom, int sample_size, unsigned char* out_rgba_buffer);
 
 DECODER_EXPORT void free_decoder(ImageDecoderContext* ctx);
+
+DECODER_EXPORT size_t decoder_retained_buffer_bytes(const ImageDecoderContext* ctx);
 
 #ifdef __cplusplus
 }

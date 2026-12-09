@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -11,13 +12,19 @@ import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/latest_episodes_provider.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
+import 'package:animewitcher/features/home/presentation/widgets/news_section.dart';
+import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -138,6 +145,147 @@ class _FakeHomeSource extends AnimeWitcherNativeProvider {
   }
 }
 
+final class _ObservedRailMap extends MapBase<String, List<MultimediaItem>> {
+  _ObservedRailMap(int count)
+    : data = {
+        'Trending': [_item('Hero Show')],
+        'Animation most watched': [_item('Most Watched')],
+        for (var rail = 0; rail < count; rail++)
+          'Catalog rail $rail': [
+            for (var item = 0; item < 14; item++)
+              _item('Rail $rail item $item'),
+          ],
+      };
+
+  final Map<String, List<MultimediaItem>> data;
+  final reads = <String, int>{};
+
+  @override
+  Iterable<String> get keys => data.keys;
+
+  @override
+  List<MultimediaItem>? operator [](Object? key) {
+    if (key is String && key.startsWith('Catalog rail ')) {
+      reads.update(key, (count) => count + 1, ifAbsent: () => 1);
+    }
+    return data[key];
+  }
+
+  @override
+  void operator []=(String key, List<MultimediaItem> value) =>
+      throw UnsupportedError('Fixture uses immutable snapshots');
+  @override
+  void clear() => throw UnsupportedError('Fixture uses immutable snapshots');
+  @override
+  List<MultimediaItem>? remove(Object? key) =>
+      throw UnsupportedError('Fixture uses immutable snapshots');
+}
+
+final class _ObservedRailSource extends _FakeHomeSource {
+  _ObservedRailSource(int count) : catalogue = _ObservedRailMap(count);
+  final _ObservedRailMap catalogue;
+  final news = Completer<ProviderNewsPage>();
+  int newsRequests = 0;
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async => catalogue;
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) {
+    newsRequests++;
+    return news.future;
+  }
+}
+
+final class _RefreshingNewsSource extends _FakeHomeSource {
+  final newsRequests = <Completer<ProviderNewsPage>>[];
+  final catalogues = <_ObservedRailMap>[];
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async {
+    // Match the native/external apps: actual refreshes produce a new
+    // catalogue map. Only the later news arrival retains that new map.
+    final catalogue = _ObservedRailMap(8);
+    catalogues.add(catalogue);
+    return catalogue;
+  }
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) {
+    final request = Completer<ProviderNewsPage>();
+    newsRequests.add(request);
+    return request.future;
+  }
+
+  @override
+  Future<ProviderNewsPage> getNewsPage({int offset = 0, int limit = 20}) async {
+    return const ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+  }
+
+  void finishNews(String? title) {
+    newsRequests.last.complete(
+      ProviderNewsPage(
+        items: [
+          if (title != null)
+            NewsItem(id: 'same-news-id', title: title, imageUrl: ''),
+        ],
+        nextOffset: title == null ? 0 : 1,
+        hasMore: false,
+      ),
+    );
+  }
+}
+
+class _CapabilityProbeSource extends _FakeHomeSource {
+  _CapabilityProbeSource(this.packageName);
+
+  @override
+  final String packageName;
+
+  @override
+  String get name => packageName;
+
+  int capabilityReads = 0;
+  int latestRequests = 0;
+
+  @override
+  Set<ProviderType> get supportedTypes {
+    capabilityReads++;
+    return const {ProviderType.anime};
+  }
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>> getLatestHomeEpisodes() async {
+    latestRequests++;
+    return MapEntry('الحلقات الجديدة', [_item('Secondary $packageName')]);
+  }
+}
+
+class _HeldNativeHome extends _FakeHomeSource {
+  final release = Completer<void>();
+  int calls = 0;
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async {
+    calls++;
+    await release.future;
+    return super.getHome();
+  }
+}
+
+class _HeldSecondaryEpisodes extends _CapabilityProbeSource {
+  _HeldSecondaryEpisodes(super.packageName);
+
+  final release = Completer<void>();
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>> getLatestHomeEpisodes() async {
+    latestRequests++;
+    await release.future;
+    return MapEntry('الحلقات الجديدة', [_item('Secondary $packageName')]);
+  }
+}
+
 class _EmptyContinueWatching extends ContinueWatchingNotifier {
   @override
   List<HistoryItem> build() => const <HistoryItem>[];
@@ -152,32 +300,44 @@ Widget _app({
   int rankingOffset = 10,
   ProviderMediaPage Function(MalRanking)? loadRanking,
   AnimeWitcherProvider? secondarySource,
+  bool startOnSecondary = false,
+  void Function(MalRanking, AnimeWitcherProvider?)? recordRankingInit,
+  List<AnimeWitcherProvider> otherSources = const [],
+  bool mangaOnOwnTab = false,
+  Future<DeviceProfile>? profile,
+  _FakeHomeSource? nativeSource,
 }) {
-  final source = _FakeHomeSource();
+  final source = nativeSource ?? _FakeHomeSource();
   final storage = MemoryStorageService();
   return ProviderScope(
     overrides: [
       storageServiceProvider.overrideWithValue(storage),
       extensionManagerProvider.overrideWithValue(<AnimeWitcherProvider>[
+        if (startOnSecondary) ?secondarySource,
         source,
-        ?secondarySource,
+        if (!startOnSecondary) ?secondarySource,
+        ...otherSources,
       ]),
       if (secondarySource == null)
         activeProviderProvider.overrideWithValue(source),
-      mangaHasOwnTabProvider.overrideWithValue(false),
+      mangaHasOwnTabProvider.overrideWithValue(mangaOnOwnTab),
       continueWatchingProvider.overrideWith(_EmptyContinueWatching.new),
-      homeMalRankingPageProvider.overrideWith(
-        (ref, ranking) async =>
-            loadRanking?.call(ranking) ??
+      homeMalRankingPageProvider.overrideWith((ref, ranking) async {
+        if (recordRankingInit != null) {
+          recordRankingInit(ranking, ref.watch(activeProviderProvider));
+        }
+        return loadRanking?.call(ranking) ??
             ProviderMediaPage(
               items: withRankings && !emptyRankings
                   ? [for (var i = 0; i < 10; i++) _item('${ranking.name} $i')]
                   : [],
               nextOffset: rankingOffset,
               hasMore: withRankings,
-            ),
+            );
+      }),
+      deviceProfileProvider.overrideWith(
+        (ref) => profile ?? Future.value(const DeviceProfile()),
       ),
-      deviceProfileProvider.overrideWith((ref) async => const DeviceProfile()),
     ],
     child: MaterialApp(
       locale: const Locale('ar'),
@@ -208,6 +368,27 @@ Future<void> _loadHomeSuccess(WidgetTester tester) async {
   await tester.pump();
 }
 
+class _CountedHomeRanking extends ListBase<MultimediaItem> {
+  _CountedHomeRanking(this.items);
+  final List<MultimediaItem> items;
+  int reads = 0;
+
+  @override
+  int get length => items.length;
+  @override
+  set length(int value) => throw UnsupportedError('read-only provider list');
+
+  @override
+  MultimediaItem operator [](int index) {
+    reads++;
+    return items[index];
+  }
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('read-only provider list');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   VisibilityDetectorController.instance.updateInterval = Duration.zero;
@@ -215,6 +396,510 @@ void main() {
   tearDown(() {
     VisibilityDetectorController.instance.notifyNow();
   });
+
+  for (final count in [4, 40]) {
+    testWidgets('Home lazy rails $count: late news keeps the mounted rail', (
+      tester,
+    ) async {
+      const stock = bool.fromEnvironment('HOME_RAILS_EXACT_STOCK');
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final source = _ObservedRailSource(count);
+      await tester.pumpWidget(_app(nativeSource: source, mangaOnOwnTab: true));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      final vertical = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CustomScrollView),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      vertical.jumpTo(400);
+      await tester.pump(const Duration(milliseconds: 16));
+      final first = find.byKey(const ValueKey(('fake.home', 'Catalog rail 0')));
+      final firstElement = tester.element(first);
+      final horizontal = tester
+          .state<ScrollableState>(
+            find.descendant(of: first, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      horizontal.jumpTo(90);
+      await tester.pump(const Duration(milliseconds: 16));
+
+      source.catalogue.reads.clear();
+      source.news.complete(
+        const ProviderNewsPage(
+          items: [NewsItem(id: 'late-news', title: 'خبر متأخر', imageUrl: '')],
+          nextOffset: 1,
+          hasMore: false,
+        ),
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      final reads = source.catalogue.reads;
+      debugPrint(
+        'HOME_LAZY_RAILS $count mounted/seen=${reads.length} reads=$reads',
+      );
+      expect(reads['Catalog rail 0'], greaterThanOrEqualTo(1));
+      if (count == 40) {
+        expect(reads.containsKey('Catalog rail 39'), stock);
+        if (!stock) expect(reads.length, lessThan(10));
+      }
+      expect(source.newsRequests, 1);
+      expect(find.text('خبر متأخر'), findsOneWidget);
+      expect(tester.element(first), same(firstElement));
+      expect(
+        tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: first, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position,
+        same(horizontal),
+      );
+      expect(horizontal.pixels, 90);
+      expect(vertical.pixels, 400);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Home reuses the capped ranking while window metrics change', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final counted = _CountedHomeRanking([
+      for (var index = 0; index < 13; index++) _item('Ranked $index'),
+    ]);
+    final replacement = _CountedHomeRanking([
+      for (var index = 0; index < 13; index++) _item('Refreshed rank $index'),
+    ]);
+    final requests = <MalRanking>[];
+    var useNewPage = false;
+    await tester.pumpWidget(
+      _app(
+        loadRanking: (ranking) {
+          requests.add(ranking);
+          return ranking == MalRanking.airing
+              ? ProviderMediaPage(
+                  items: useNewPage ? replacement : counted,
+                  nextOffset: 20,
+                  hasMore: true,
+                )
+              : const ProviderMediaPage(
+                  items: [],
+                  nextOffset: 0,
+                  hasMore: false,
+                );
+        },
+      ),
+    );
+    for (var index = 0; index < 12; index++) {
+      await tester.pump(const Duration(milliseconds: 45));
+    }
+    expect(
+      requests,
+      unorderedEquals([MalRanking.airing, MalRanking.top, MalRanking.popular]),
+    );
+    final initialReads = counted.reads;
+    for (var index = 0; index < 6; index++) {
+      tester.view.viewPadding = FakeViewPadding(
+        top: (14 + index * 6).toDouble(),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    final rereads = counted.reads - initialReads;
+    debugPrint(
+      'NAV0764 ranking_metric_ticks=6 repeated_source_rows=$rereads ranking_requests=${requests.length}',
+    );
+    expect(rereads, 0);
+    expect(requests, hasLength(3));
+
+    final home = find.byType(HomeScreen);
+    final scope = ProviderScope.containerOf(
+      tester.element(home),
+      listen: false,
+    );
+    useNewPage = true;
+    scope.invalidate(homeMalRankingPageProvider(MalRanking.airing));
+    for (var index = 0; index < 8; index++) {
+      await tester.pump(const Duration(milliseconds: 45));
+    }
+    final rail = find.byKey(const ValueKey<String>('home-mal-airing'));
+    if (rail.evaluate().isEmpty) {
+      final scroll = find
+          .descendant(of: home, matching: find.byType(Scrollable))
+          .first;
+      await tester.scrollUntilVisible(
+        rail,
+        240,
+        scrollable: scroll,
+        maxScrolls: 9,
+      );
+    }
+    final current = tester.widget<MediaHorizontalList>(rail);
+    expect(current.mediaList, hasLength(10));
+    expect(current.mediaList.first.title, 'Refreshed rank 0');
+    expect(current.initialViewAllOffset, 20);
+    expect(current.initialViewAllHasMore, isTrue);
+    expect(requests, hasLength(4));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('phone keeps unrelated Home rails when held headlines update', (
+    tester,
+  ) async {
+    const stock = bool.fromEnvironment('HOME_NEWS_ROUTE_STOCK');
+    const capture = bool.fromEnvironment('HOME_NEWS_ROUTE_RASTER');
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = _RefreshingNewsSource();
+    await tester.pumpWidget(_app(nativeSource: source, mangaOnOwnTab: true));
+
+    Future<void> draw() async {
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    Future<void> grab(int phase) async {
+      if (!capture) return;
+      await tester.runAsync(() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('home-no-new-chapters')),
+        );
+        final image = await boundary.toImage();
+        try {
+          final pixels = (await image.toByteData())!.buffer.asUint8List();
+          debugPrint(
+            'HOME_NEWS_RASTER phase=$phase sha256=${sha256.convert(pixels)}',
+          );
+        } finally {
+          image.dispose();
+        }
+      });
+    }
+
+    await draw();
+    expect(source.catalogues, hasLength(1));
+    expect(source.newsRequests, hasLength(1));
+    final home = find.byType(HomeScreen);
+    final scope = ProviderScope.containerOf(
+      tester.element(home),
+      listen: false,
+    );
+    // The hero's SliverToBoxAdapter still has a widget configuration when
+    // scrolled past; ViewportElement omits it from visible-only finders.
+    final hero = find.byType(HomeHeroCarousel, skipOffstage: false);
+    final rail = find.byKey(const ValueKey(('fake.home', 'Catalog rail 0')));
+    final news = find.byType(NewsSection);
+    expect(news, findsNothing);
+    final initialHero = tester.widget<HomeHeroCarousel>(hero);
+    source.finishNews('خبر أول');
+    await draw();
+    expect(news, findsOneWidget);
+    expect(tester.widget<NewsSection>(news).items.single.title, 'خبر أول');
+    // Empty → present still changes the catalogue's sliver structure.
+    expect(tester.widget<HomeHeroCarousel>(hero), isNot(same(initialHero)));
+
+    final vertical = tester
+        .state<ScrollableState>(
+          find.descendant(of: home, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    vertical.jumpTo(400);
+    await draw();
+    expect(rail, findsOneWidget);
+    final horizontal = tester
+        .state<ScrollableState>(
+          find.descendant(of: rail, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    horizontal.jumpTo(90);
+    await draw();
+
+    var heroReplacements = 0;
+    var railReplacements = 0;
+    var railReads = 0;
+    for (var step = 0; step < 4; step++) {
+      final oldCatalogue = source.catalogues.last;
+      await scope.read(homeDataProvider.notifier).fetch(keepCurrent: true);
+      await draw();
+      expect(source.catalogues.last, isNot(same(oldCatalogue)));
+      expect(source.newsRequests, hasLength(step + 2));
+      final beforeHero = tester.widget<HomeHeroCarousel>(hero);
+      final beforeRail = tester.widget<MediaHorizontalList>(rail);
+      final beforeNews = tester.element(news);
+      source.catalogues.last.reads.clear();
+      final title = 'خبر اليوم $step';
+      source.finishNews(title);
+      await draw();
+      if (!identical(tester.widget<HomeHeroCarousel>(hero), beforeHero)) {
+        heroReplacements++;
+      }
+      if (!identical(tester.widget<MediaHorizontalList>(rail), beforeRail)) {
+        railReplacements++;
+      }
+      railReads += source.catalogues.last.reads['Catalog rail 0'] ?? 0;
+      expect(tester.widget<NewsSection>(news).items.single.title, title);
+      expect(tester.element(news), same(beforeNews));
+      expect(vertical.pixels, 400);
+      expect(horizontal.pixels, 90);
+      if (step == 0 || step == 3) await grab(step);
+    }
+    debugPrint(
+      'HOME_NEWS_COUNTS hero=$heroReplacements rail=$railReplacements '
+      'reads=$railReads requests=${source.newsRequests.length}',
+    );
+    expect(heroReplacements, stock ? 4 : 0);
+    expect(railReplacements, stock ? 4 : 0);
+    if (stock) {
+      expect(railReads, greaterThanOrEqualTo(4));
+    } else {
+      expect(railReads, 0);
+    }
+
+    // The local child callback must take the latest headline, not the
+    // list last seen by the parent catalogue when the refresh began.
+    final viewAll = find.descendant(
+      of: news,
+      matching: find.byType(HomeViewAllButton),
+    );
+    await tester.ensureVisible(viewAll);
+    await tester.tap(viewAll);
+    await draw();
+    await tester.pump(const Duration(milliseconds: 400));
+    final list = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+    expect(list.initialItems.single.title, 'خبر اليوم 3');
+    Navigator.of(tester.element(find.byType(NewsListScreen))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await draw();
+    expect(news, findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await scope.read(homeDataProvider.notifier).fetch(keepCurrent: true);
+    await draw();
+    expect(news, findsOneWidget);
+    source.finishNews(null);
+    await draw();
+    expect(news, findsNothing);
+    expect(source.newsRequests, hasLength(6));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('wide Home still ignores its separately presented headlines', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1260, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = _RefreshingNewsSource();
+    await tester.pumpWidget(_app(nativeSource: source, mangaOnOwnTab: true));
+    await tester.pump();
+    await tester.pump();
+    final finder = find.byType(HomeHeroCarousel);
+    final previous = tester.widget<HomeHeroCarousel>(finder);
+
+    source.finishNews('أخبار للتصميم العريض');
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<HomeHeroCarousel>(finder), same(previous));
+    expect(find.byType(NewsSection), findsNothing);
+    expect(source.newsRequests, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('phone profile discovery keeps the loaded Home hero untouched', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final profile = Completer<DeviceProfile>();
+    await tester.pumpWidget(_app(profile: profile.future));
+    await tester.pump();
+    await tester.pump();
+    final finder = find.byType(HomeHeroCarousel);
+    expect(finder, findsOneWidget);
+    final previous = tester.widget<HomeHeroCarousel>(finder);
+
+    profile.complete(const DeviceProfile());
+    await tester.pump();
+    await tester.pump();
+    final replaced = !identical(
+      tester.widget<HomeHeroCarousel>(finder),
+      previous,
+    );
+    debugPrint('NAV0677 phone_profile_replaced_hero=$replaced');
+    expect(replaced, isFalse);
+    expect(
+      find.descendant(of: finder, matching: find.text('Hero Show')),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('external Home starts no idle native-only ranking providers', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final external = WitanimeProvider(
+      (uri, {cancelToken}) async =>
+          '<main><section><h2>أحدث الحلقات</h2>'
+          '<a href="/watch/new/7"><h3>External Home episode</h3></a></section></main>',
+    );
+    final rankLoads = <(MalRanking, AnimeWitcherProvider?)>[];
+    await tester.pumpWidget(
+      _app(
+        secondarySource: external,
+        startOnSecondary: true,
+        mangaOnOwnTab: true,
+        withRankings: true,
+        recordRankingInit: (rank, source) => rankLoads.add((rank, source)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final unusedOnExternal = rankLoads.length;
+    expect(find.text('External Home episode'), findsWidgets);
+    expect(find.byKey(const ValueKey('home-mal-airing')), findsNothing);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    final native = container
+        .read(extensionManagerProvider)
+        .whereType<AnimeWitcherNativeProvider>()
+        .single;
+    await container.read(activeProviderProvider.notifier).set(native);
+    await tester.pumpAndSettle();
+    final nativeRankLoads = rankLoads
+        .where((entry) => identical(entry.$2, native))
+        .toList();
+    debugPrint(
+      'NAV0727 external_rank_initializations=$unusedOnExternal '
+      'native_rank_initializations=${nativeRankLoads.length}',
+    );
+    expect(nativeRankLoads.map((entry) => entry.$1).toSet(), {
+      MalRanking.airing,
+      MalRanking.top,
+      MalRanking.popular,
+    });
+    expect(nativeRankLoads, hasLength(3));
+    expect(find.byKey(const ValueKey('home-mal-airing')), findsOneWidget);
+    expect(find.text('الحلقات الجديدة'), findsOneWidget);
+    expect(unusedOnExternal, 0);
+  });
+
+  testWidgets('Home only checks capability of enabled secondary sources', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final disabled = [
+      for (var index = 0; index < 8; index++)
+        _CapabilityProbeSource('disabled-$index'),
+    ];
+    final enabled = _CapabilityProbeSource('enabled');
+    await tester.pumpWidget(
+      _app(otherSources: [...disabled, enabled], mangaOnOwnTab: true),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('الحلقات الجديدة'), findsOneWidget);
+    final initialCapabilityReads = disabled.fold<int>(
+      0,
+      (sum, source) => sum + source.capabilityReads,
+    );
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomeScreen)),
+    );
+    await container
+        .read(latestEpisodesSettingsProvider.notifier)
+        .setEnabled(enabled.packageName, true);
+    await tester.pumpAndSettle();
+    expect(find.text('أحدث الحلقات (enabled)'), findsOneWidget);
+    expect(enabled.latestRequests, 1);
+    expect(disabled.every((source) => source.latestRequests == 0), isTrue);
+    final totalCapabilityReads = disabled.fold<int>(
+      0,
+      (sum, source) => sum + source.capabilityReads,
+    );
+    debugPrint(
+      'NAV0721 disabled_capability_reads_initial=$initialCapabilityReads '
+      'disabled_capability_reads_total=$totalCapabilityReads '
+      'enabled_latest_requests=${enabled.latestRequests}',
+    );
+    expect(initialCapabilityReads, 0);
+    expect(totalCapabilityReads, 0);
+  });
+
+  testWidgets(
+    'hidden secondary episodes warm without rebuilding the Home loader',
+    (tester) async {
+      const baseline = bool.fromEnvironment('NAV_MEASURE_0779_BASELINE');
+      await tester.binding.setSurfaceSize(const Size(430, 2500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final primary = _HeldNativeHome();
+      final sources = [
+        for (var index = 0; index < 3; index++)
+          _HeldSecondaryEpisodes('held-$index'),
+      ];
+      await tester.pumpWidget(
+        _app(nativeSource: primary, otherSources: sources, mangaOnOwnTab: true),
+      );
+      await tester.pump();
+      expect(primary.calls, 1);
+      expect(find.byType(HomeHeroCarousel), findsNothing);
+      final settings = ProviderScope.containerOf(
+        tester.element(find.byType(HomeScreen)),
+      ).read(latestEpisodesSettingsProvider.notifier);
+      for (final source in sources) {
+        await settings.setEnabled(source.packageName, true);
+      }
+      await tester.pump();
+      await tester.pump();
+      expect(sources.map((source) => source.latestRequests), everyElement(1));
+      int capabilityTotal() =>
+          sources.fold(0, (total, source) => total + source.capabilityReads);
+      final before = capabilityTotal();
+      for (final source in sources) {
+        source.release.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(HomeHeroCarousel), findsNothing);
+      }
+      final released = capabilityTotal() - before;
+      debugPrint('NAV0779 loading capability_reads=$released');
+      expect(released, baseline ? greaterThanOrEqualTo(9) : 0);
+      primary.release.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeHeroCarousel), findsOneWidget);
+      for (final source in sources) {
+        expect(
+          find.text('أحدث الحلقات (${source.packageName})'),
+          findsOneWidget,
+        );
+        expect(source.latestRequests, 1);
+      }
+    },
+  );
 
   testWidgets('optional latest episodes follow the active rail and source', (
     tester,

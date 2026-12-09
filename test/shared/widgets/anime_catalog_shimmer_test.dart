@@ -1,8 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shimmer/shimmer.dart';
 
@@ -66,11 +70,7 @@ void main() {
       MaterialApp(
         theme: ThemeData(colorScheme: scheme),
         home: const Scaffold(
-          body: SizedBox(
-            width: 120,
-            height: 240,
-            child: AnimePosterShimmer(),
-          ),
+          body: SizedBox(width: 120, height: 240, child: AnimePosterShimmer()),
         ),
       ),
     );
@@ -126,6 +126,250 @@ void main() {
     expect(find.byType(Shimmer), findsNothing);
   });
 
+  testWidgets(
+    'shimmer parent rebuilds preserve accessibility and timer behavior',
+    (tester) async {
+      final changes = ValueNotifier<(double, bool)>((40, false));
+      addTearDown(changes.dispose);
+      debugPrint('ARTWORK_0038_MOUNT_BEGIN');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<(double, bool)>(
+              valueListenable: changes,
+              builder: (_, settings, _) => MediaQuery(
+                data: MediaQueryData(disableAnimations: settings.$2),
+                child: Wrap(
+                  children: [
+                    for (var i = 0; i < 18; i++)
+                      ShimmerPlaceholder.rectangular(
+                        key: ValueKey(i),
+                        width: settings.$1,
+                        height: 20,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Shimmer), findsNWidgets(18));
+      for (final width in [52.0, 60.0, 68.0]) {
+        changes.value = (width, false);
+        await tester.pump();
+        expect(tester.getSize(find.byKey(const ValueKey(0))).width, width);
+        expect(find.byType(Shimmer), findsNWidgets(18));
+      }
+      debugPrint('ARTWORK_0038_MOUNT_END');
+      changes.value = (68, true);
+      await tester.pump();
+      expect(find.byType(Shimmer), findsNothing);
+      changes.value = (68, false);
+      await tester.pump();
+      expect(find.byType(Shimmer), findsNWidgets(18));
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(find.byType(Shimmer), findsNWidgets(18));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(Shimmer), findsNothing);
+      expect(tester.getSize(find.byKey(const ValueKey(0))), const Size(68, 20));
+    },
+  );
+
+  testWidgets(
+    'unchanged shimmer surfaces are retained across parent refreshes',
+    (tester) async {
+      const baseline = bool.fromEnvironment('ARTWORK_MEASURE_0050_BASELINE');
+      const original = Color(0xff345a78);
+      const newer = Color(0xff896723);
+      final style = ValueNotifier<(int, double?, Color, bool)>((
+        0,
+        40,
+        original,
+        false,
+      ));
+      addTearDown(style.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<(int, double?, Color, bool)>(
+              valueListenable: style,
+              builder: (context, entry, _) => MediaQuery(
+                data: const MediaQueryData(disableAnimations: true),
+                child: Theme(
+                  data: Theme.of(context).copyWith(
+                    colorScheme: Theme.of(context).colorScheme
+                        .copyWith(surfaceContainerHighest: entry.$3),
+                  ),
+                  child: Wrap(
+                    children: [
+                      for (var i = 0; i < 18; i++)
+                        entry.$4
+                            ? ShimmerPlaceholder.circular(
+                                key: ValueKey(i),
+                                width: entry.$2,
+                                height: 20,
+                              )
+                            : ShimmerPlaceholder.rectangular(
+                                key: ValueKey(i),
+                                width: entry.$2,
+                                height: 20,
+                                borderRadius: 4,
+                              ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      List<Container> surfaces() => tester
+          .widgetList<Container>(
+            find.descendant(
+              of: find.byType(ShimmerPlaceholder),
+              matching: find.byType(Container),
+            ),
+          )
+          .toList();
+      final distinct = Set<Container>.identity();
+      for (var i = 0; i < 4; i++) {
+        if (i > 0) {
+          style.value = (i, 40, original, false);
+          await tester.pump();
+        }
+        final current = surfaces();
+        expect(current, hasLength(18));
+        distinct.addAll(current);
+        expect((current.first.decoration as ShapeDecoration).color, original);
+      }
+      expect(distinct, hasLength(baseline ? 72 : 18));
+      final prior = surfaces().first;
+      style.value = (4, 64, newer, true);
+      await tester.pump();
+      final changed = surfaces().first;
+      final shape = changed.decoration as ShapeDecoration;
+      expect(changed, isNot(same(prior)));
+      expect(shape.shape, isA<CircleBorder>());
+      expect(shape.color, newer);
+      expect(tester.getSize(find.byKey(const ValueKey(0))), const Size(64, 20));
+
+      style.value = (5, 0, newer, true);
+      await tester.pump();
+      expect(surfaces().first.constraints!.hasTightWidth, isTrue);
+      expect(tester.getSize(find.byKey(const ValueKey(0))).width, 0);
+      style.value = (6, null, newer, true);
+      await tester.pump();
+      expect(surfaces().first.constraints!.hasTightWidth, isFalse);
+    },
+  );
+
+  testWidgets('animated catalog shimmer keeps its motion on parent refresh', (
+    tester,
+  ) async {
+    const stock = bool.fromEnvironment('STOCK_ACTIVE_CATALOG_SHIMMER');
+    const blue = Color(0xff3754d1);
+    const gold = Color(0xffad6a1e);
+    const surface = Color(0xff425263);
+    final input = ValueNotifier<(int, Color, bool)>((0, blue, false));
+    addTearDown(input.dispose);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final frame = GlobalKey();
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: frame,
+        child: MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<(int, Color, bool)>(
+              valueListenable: input,
+              builder: (context, data, _) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(disableAnimations: data.$3),
+                child: Theme(
+                  data: Theme.of(context).copyWith(
+                    colorScheme: Theme.of(context).colorScheme.copyWith(
+                      primary: data.$2,
+                      surfaceContainerHighest: surface,
+                    ),
+                  ),
+                  child: AnimeCatalogShimmer(
+                    itemCount: 6,
+                    physics: const NeverScrollableScrollPhysics(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final render =
+        frame.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    Future<String> viewportDigest() async => (await tester.runAsync(() async {
+      final image = await render.toImage();
+      try {
+        return sha256
+            .convert(Uint8List.sublistView((await image.toByteData())!))
+            .toString();
+      } finally {
+        image.dispose();
+      }
+    }))!;
+    Future<void> advance([int ms = 100]) =>
+        tester.pump(Duration(milliseconds: ms));
+    List<Shimmer> wrappers() =>
+        tester.widgetList<Shimmer>(find.byType(Shimmer)).toList();
+    await advance();
+    final initialGeometry = tester.getRect(_posterInCard(0));
+    var prior = wrappers();
+    expect(prior, hasLength(18));
+    var replacements = 0;
+    final pixels = <String>[await viewportDigest()];
+    for (var sample = 1; sample <= 12; sample++) {
+      input.value = (sample, blue, false);
+      await advance();
+      final current = wrappers();
+      expect(current, hasLength(18));
+      for (var i = 0; i < current.length; i++) {
+        if (!identical(prior[i], current[i])) replacements++;
+      }
+      prior = current;
+      if (sample % 4 == 0) pixels.add(await viewportDigest());
+      expect(tester.getRect(_posterInCard(0)), initialGeometry);
+    }
+    expect(replacements, stock ? 216 : 0);
+    expect(pixels.toSet(), hasLength(4), reason: 'highlight is still moving');
+    input.value = (13, gold, false);
+    await advance();
+    final changed = wrappers();
+    expect(changed, hasLength(18));
+    expect(changed.first, isNot(same(prior.first)));
+    expect(
+      (changed.first.gradient as LinearGradient).colors,
+      contains(Color.alphaBlend(gold.withValues(alpha: 0.16), surface)),
+    );
+    pixels.add(await viewportDigest());
+    input.value = (14, gold, true);
+    await advance();
+    expect(wrappers(), isEmpty);
+    expect(tester.getRect(_posterInCard(0)), initialGeometry);
+    pixels.add(await viewportDigest());
+    input.value = (15, gold, false);
+    await advance();
+    expect(wrappers(), hasLength(18));
+    await advance(2900);
+    expect(wrappers(), hasLength(18));
+    await advance(100);
+    expect(wrappers(), isEmpty);
+    expect(tester.getRect(_posterInCard(0)), initialGeometry);
+    expect(tester.takeException(), isNull);
+    debugPrint('ARTWORK08_MOTION replacements=$replacements');
+    debugPrint('ARTWORK08_PIXELS ${pixels.join(' ')}');
+  });
+
   testWidgets('anime skeleton renders poster, name and metadata lines', (
     tester,
   ) async {
@@ -134,10 +378,7 @@ void main() {
 
     final firstCard = find.byType(AnimePosterShimmer).first;
     expect(
-      find.descendant(
-        of: firstCard,
-        matching: find.byType(ShimmerPlaceholder),
-      ),
+      find.descendant(of: firstCard, matching: find.byType(ShimmerPlaceholder)),
       findsNWidgets(3),
     );
   });

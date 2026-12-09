@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,37 +12,36 @@ import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:video_view/video_view.dart'
-    show VideoController, SubtitleTrackConfig, VideoControllerPlaybackState;
+    show VideoController, VideoControllerPlaybackState;
 
-import '../../../../core/account/account_providers.dart';
-import '../../../../core/logger/app_logger.dart';
+import '../../../core/account/account_providers.dart';
+import '../../../core/logger/app_logger.dart';
 
-import '../../../../core/providers/anime_data_source_settings_provider.dart';
+import '../../../core/providers/anime_data_source_settings_provider.dart';
 
 import '../../details/presentation/downloaded_file_provider.dart';
-import '../../../../core/domain/entity/multimedia_item.dart';
-import '../../../../core/extensions/base_provider.dart';
-import '../../../../core/extensions/item_provider_resolution.dart';
-import '../../../../core/extensions/providers/anime3rb_provider.dart';
-import '../../../../core/extensions/providers/animewitcher_episode_intro.dart';
-import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
-import '../../../../core/extensions/providers/witanime_provider.dart';
-import '../../../../core/extensions/provider_stream_exception.dart';
-import '../../../../core/storage/history_repository.dart';
-import '../../../../core/storage/episode_watch_repository.dart';
+import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/item_provider_resolution.dart';
+import '../../../core/extensions/providers/anime3rb_provider.dart';
+import '../../../core/extensions/providers/animewitcher_episode_intro.dart';
+import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/extensions/providers/witanime_provider.dart';
+import '../../../core/extensions/provider_stream_exception.dart';
+import '../../../core/storage/history_repository.dart';
+import '../../../core/storage/episode_watch_repository.dart';
 import '../../library/presentation/history_provider.dart';
-import '../../../../core/providers/device_info_provider.dart';
-import '../../../../core/utils/app_utils.dart';
-import '../../../../core/utils/local_video_payload_probe.dart';
-import '../../../../core/utils/playback_log_redaction.dart';
+import '../../../core/providers/device_info_provider.dart';
+import '../../../core/utils/app_utils.dart';
+import '../../../core/utils/local_video_payload_probe.dart';
+import '../../../core/utils/playback_log_redaction.dart';
 import '../../../core/utils/episode_label.dart';
 import 'episode_navigation.dart';
 import '../../details/presentation/stream_source_prefetch.dart';
-import '../../../../core/utils/image_fallbacks.dart';
-import '../../../../core/utils/stream_response_validator.dart';
+import '../../../core/utils/image_fallbacks.dart';
+import '../../../core/utils/stream_response_validator.dart';
 import '../../settings/presentation/player_settings_provider.dart';
-import '../../../../core/services/local_proxy_service.dart';
-import '../../../../core/network/http_defaults.dart';
+import '../../../core/services/local_proxy_service.dart';
 import '../../skip/data/intro_db_service.dart';
 import '../../skip/data/aniskip_service.dart';
 import '../../skip/data/chapter_skip_source.dart';
@@ -50,14 +50,25 @@ import '../../skip/data/mal_id_resolver.dart';
 import '../../skip/data/skip_segment_cache.dart';
 import '../../skip/data/skip_service.dart';
 import '../../skip/data/native_episode_opening.dart';
-import '../../../../core/storage/settings_repository.dart';
+import '../../../core/storage/settings_repository.dart';
 import 'playback_recovery_policy.dart';
 import 'playback_resume.dart';
 import 'player_platform_service.dart';
 import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
+import '../data/anime4k_mpv_audit.dart';
+import '../data/anime4k_color_signal.dart';
+import '../data/adaptive_line_source.dart';
+import '../data/adaptive_line_assets.dart';
 import '../data/anime4k_shader_library.dart';
 import '../data/anime4k_performance.dart';
+import '../data/hls_master_rewriter.dart';
+import '../data/playback_live_url.dart';
+import '../data/mpv_playback_headers.dart';
+import '../data/playback_headers.dart';
+import '../data/playback_stream_format.dart';
+import '../data/playback_native_subtitle_configs.dart';
+import '../data/playback_subtitle_format.dart';
 import '../data/anime4k_metal_bridge.dart';
 import '../data/anime4k_metal_ffi.dart';
 
@@ -89,6 +100,34 @@ class SourceAttemptEntry {
 
   SourceAttemptEntry copyWith({SourceAttemptStatus? status}) {
     return SourceAttemptEntry(index: index, status: status ?? this.status);
+  }
+}
+
+/// Controller-owned catalogues have exactly one entry per index. The
+/// read-only view protects that invariant between state publications.
+final class _DenseSourceAttempts
+    extends UnmodifiableListView<SourceAttemptEntry> {
+  _DenseSourceAttempts(this._entries) : super(_entries);
+
+  static const minLength = 8;
+  final List<SourceAttemptEntry> _entries;
+
+  _DenseSourceAttempts replace(int index, SourceAttemptEntry entry) {
+    final copy = List<SourceAttemptEntry>.of(_entries, growable: false);
+    copy[index] = entry;
+    return _DenseSourceAttempts(copy);
+  }
+
+  _DenseSourceAttempts markTrying(Set<int> indices) {
+    final copy = List<SourceAttemptEntry>.of(_entries, growable: false);
+    // Dense entries are indexed by source. Copy the snapshot once, then
+    // touch only the candidates being probed (normally two or three).
+    for (final index in indices) {
+      if (index >= 0 && index < copy.length) {
+        copy[index] = copy[index].copyWith(status: SourceAttemptStatus.trying);
+      }
+    }
+    return _DenseSourceAttempts(copy);
   }
 }
 
@@ -307,6 +346,8 @@ class PlayerController extends Notifier<PlayerState> {
   bool _isInitialized = false;
   bool _isDisposed = false;
   int _sourceSessionSerial = 0;
+  Set<VoidCallback>? _healthProbeBatches;
+  Set<Completer<void>>? _hlsMasterAborts;
   Future<void>? _localPlaybackReady;
 
   bool _hasMarkedWatched = false;
@@ -316,6 +357,19 @@ class PlayerController extends Notifier<PlayerState> {
   Player get player => _player;
   VideoController? get videoViewController => _videoViewController;
   bool get isDisposed => _isDisposed;
+  bool get hasInitializedPlayer => _isInitialized;
+
+  /// Optional enhanced-playback implementations use these ownership boundaries.
+  /// The stock player adds no asynchronous work, listeners or property reads.
+  @protected
+  Future<void>? beforeUpscalingSourceChange() => null;
+  @protected
+  void upscalingPlaybackOpened() {}
+  @protected
+  void releaseOptionalUpscaling() {}
+  @protected
+  void disableActiveAnime4kMetal() => _disableAnime4kMetal();
+
   bool get hasConfirmedPlaybackFrame => _hasConfirmedPlaybackFrame;
   bool get isInPip => _isInPip;
 
@@ -335,14 +389,6 @@ class PlayerController extends Notifier<PlayerState> {
 
   String _playerText({required String english, required String arabic}) {
     return arabic;
-  }
-
-  bool _isDashStreamUrl(String url) {
-    final lower = url.toLowerCase();
-    return lower.contains('.mpd') ||
-        lower.contains('/dash/') ||
-        lower.contains('format=mpd') ||
-        lower.contains('type=mpd');
   }
 
   bool _streamRequiresNativeDrm(StreamResult stream) {
@@ -370,7 +416,8 @@ class PlayerController extends Notifier<PlayerState> {
     // Check both the resolved URL and the original stream URL to catch proxied
     // or query-param-based MPD streams that lack a .mpd extension in the resolved URL.
     if ((Platform.isMacOS || Platform.isIOS || Platform.isWindows) &&
-        (_isDashStreamUrl(playUrl) || _isDashStreamUrl(stream.url))) {
+        (isPlaybackDashStreamUrl(playUrl) ||
+            (playUrl != stream.url && isPlaybackDashStreamUrl(stream.url)))) {
       return false;
     }
 
@@ -382,21 +429,9 @@ class PlayerController extends Notifier<PlayerState> {
     return true;
   }
 
-  /// Build the header map handed to the player (mpv + video_view). Clones
-  /// the plugin's headers so we never mutate the StreamResult, and injects a
-  /// real browser User-Agent when the plugin didn't supply one — see
-  /// http_defaults.dart for why this matters (resolve/playback identity
-  /// match + per-platform libmpv default-UA divergence).
-  Map<String, String> _buildPlaybackHeaders(StreamResult stream) {
-    final headers = <String, String>{...?stream.headers};
-    final hasUserAgent = headers.keys.any(
-      (k) => k.toLowerCase() == 'user-agent',
-    );
-    if (!hasUserAgent) {
-      headers['User-Agent'] = kDefaultBrowserUserAgent;
-    }
-    return headers;
-  }
+  /// Build request-owned headers without changing the source's cookies or UA.
+  Map<String, String> _buildPlaybackHeaders(StreamResult stream) =>
+      copyPlaybackHeaders(stream.headers);
 
   bool get _videoViewSupportsMergedExternalSubtitles => Platform.isAndroid;
 
@@ -420,7 +455,7 @@ class PlayerController extends Notifier<PlayerState> {
   StreamSubscription<dynamic>? _rateSub;
   StreamSubscription<dynamic>? _logSub;
   StreamSubscription<dynamic>? _trackSub;
-  StreamSubscription<dynamic>? _autoSubtitleSub;
+  VoidCallback? _autoSubtitleOnTrack;
   Timer? _autoSubtitleTimer;
   int _autoSubtitleGeneration = 0;
 
@@ -437,7 +472,8 @@ class PlayerController extends Notifier<PlayerState> {
   // recovery (H-PLAYER-2).
   Timer? _stallRecoveryGuardTimer;
 
-  final List<DateTime> _bufferDepletionTimes = [];
+  DateTime? _latestBufferDepletionTime;
+  final _liveUrlClassifier = PlaybackLiveUrl();
 
   // Seek/buffer watchdog. The silent-stall watchdog below deliberately ignores
   // buffering, so a seek that lands outside the cache could sit on the
@@ -511,6 +547,8 @@ class PlayerController extends Notifier<PlayerState> {
 
   bool _suppressNextEpisodeDetection = false;
   bool _isNextEpisodeOverlayForced = false;
+  final _completedEpisodeLookup = CompletedEpisodeLookup();
+  final _externalSubtitleInventory = PlaybackExternalSubtitleInventory();
   bool _userDismissedOverlay = false;
   ({
     List<Episode>? episodes,
@@ -520,6 +558,7 @@ class PlayerController extends Notifier<PlayerState> {
   })? _nextEpisodeOverlayLookup;
   ({
     int sourceSessionId,
+    Episode next,
     String nextUrl,
     bool skipsFiller,
     List<Episode>? fillerEpisodes,
@@ -605,6 +644,11 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _setUiPhase(PlaybackUiPhase phase) {
+    final current = state.uiPhase;
+    if (current.kind == phase.kind &&
+        current.fullscreenBlocking == phase.fullscreenBlocking) {
+      return;
+    }
     state = state.copyWith(uiPhase: phase);
   }
 
@@ -634,6 +678,8 @@ class PlayerController extends Notifier<PlayerState> {
   int _beginSourceSession({bool resetAttempts = false}) {
     _cancelAutoSubtitleSelection();
     final nextSessionId = ++_sourceSessionSerial;
+    _retireHealthProbeBatches();
+    _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
     if (_skipLookupStarted) _skipSourceSession = nextSessionId;
     _userDismissedOverlay = false;
@@ -661,16 +707,54 @@ class PlayerController extends Notifier<PlayerState> {
               : SourceAttemptStatus.pending,
         ),
     ];
-    state = state.copyWith(sourceAttempts: attempts);
+    state = state.copyWith(
+      sourceAttempts: attempts.length >= _DenseSourceAttempts.minLength
+          ? _DenseSourceAttempts(attempts)
+          : attempts,
+    );
   }
 
   void _markSourceAttempt(int index, SourceAttemptStatus status) {
-    if (index < 0 || index >= state.sourceAttempts.length) return;
-    final updated = [
-      for (final entry in state.sourceAttempts)
-        if (entry.index == index) entry.copyWith(status: status) else entry,
-    ];
+    final attempts = state.sourceAttempts;
+    if (index < 0 || index >= attempts.length) return;
+    final existing = attempts[index];
+    // The health check and the immediate open can both mark it trying.
+    // Avoid copying and broadcasting an identical ordered catalogue.
+    if (existing.index == index && existing.status == status) return;
+    final updated = attempts is _DenseSourceAttempts
+        ? attempts.replace(index, existing.copyWith(status: status))
+        : [
+            for (final entry in attempts)
+              if (entry.index == index)
+                entry.copyWith(status: status)
+              else
+                entry,
+          ];
     state = state.copyWith(sourceAttempts: updated);
+  }
+
+  void _markParallelSourceAttempts(Set<int> indices) {
+    final attempts = state.sourceAttempts;
+    final updated = attempts is _DenseSourceAttempts
+        ? attempts.markTrying(indices)
+        : attempts
+              .map(
+                (entry) => indices.contains(entry.index)
+                    ? entry.copyWith(status: SourceAttemptStatus.trying)
+                    : entry,
+              )
+              .toList();
+    state = state.copyWith(sourceAttempts: updated);
+  }
+
+  SourceAttemptEntry? _sourceAttemptAt(int index) {
+    final entries = state.sourceAttempts;
+    if (index >= 0 && index < entries.length) {
+      final entry = entries[index];
+      // Source attempts are created in stream order.
+      if (entry.index == index) return entry;
+    }
+    return entries.firstWhereOrNull((entry) => entry.index == index);
   }
 
   void _confirmPlaybackStarted() {
@@ -705,12 +789,19 @@ class PlayerController extends Notifier<PlayerState> {
     // Safety net: if the provider is somehow disposed without
     // disposeController() being called, clean up subscriptions.
     ref.onDispose(() {
+      _liveUrlClassifier.clear();
+      _completedEpisodeLookup.clear();
+      _externalSubtitleInventory.clear();
       _isDisposed = true;
+      releaseOptionalUpscaling();
+      _clearVideoViewListeners();
       _skipDuration.cancel();
       _pendingContinueCheckpoint = null;
       _cancelAutoSubtitleSelection();
       _disableAnime4kMetal();
       ++_sourceSessionSerial;
+      _retireHealthProbeBatches();
+      _cancelHlsMasterRequests();
       _stallTimer?.cancel();
       _bufferWatchdogTimer?.cancel();
       _bufferingHideTimer?.cancel();
@@ -786,11 +877,18 @@ class PlayerController extends Notifier<PlayerState> {
     VideoController? videoViewController,
     Future<void>? localPlaybackReady,
   }) async {
+    _liveUrlClassifier.clear();
+    _completedEpisodeLookup.clear();
+    _externalSubtitleInventory.clear();
     _localPlaybackReady = localPlaybackReady;
     _cancelAutoSubtitleSelection();
+    if (_isInitialized && !_isDisposed) releaseOptionalUpscaling();
     _isDisposed = false;
     // The provider survives routes. Never reuse a previous route's source ID.
-    state = PlayerState(sourceSessionId: ++_sourceSessionSerial);
+    final initialSourceSessionId = ++_sourceSessionSerial;
+    _retireHealthProbeBatches();
+    _cancelHlsMasterRequests();
+    state = PlayerState(sourceSessionId: initialSourceSessionId);
     unawaited(_logSub?.cancel());
     _logSub = null;
     _logRedactor = PlaybackLogRedactor();
@@ -817,6 +915,7 @@ class PlayerController extends Notifier<PlayerState> {
     _nextEpisodeOverlayLookup = null;
     _nextEpisodeWarmAttempt = null;
     _player = player;
+    _clearVideoViewListeners();
     _videoViewController = videoViewController;
     _videoUrl = videoUrl;
     _episode = episode;
@@ -871,14 +970,15 @@ class PlayerController extends Notifier<PlayerState> {
     _refreshEpisodeCatalog();
     _maybeFetchSkipSegments();
 
+    final int openSessionId;
     if (selectedSource != null && !selectedSource.requiresResolution) {
-      final sourceSessionId = _beginSourceSession(resetAttempts: true);
+      openSessionId = _beginSourceSession(resetAttempts: true);
       state = state.copyWith(
         streams: <StreamResult>[selectedSource],
         currentStreamIndex: 0,
       );
       _setSourceAttemptsFromStreams(<StreamResult>[selectedSource]);
-      await _loadStreamAtIndex(0, sourceSessionId: sourceSessionId);
+      await _loadStreamAtIndex(0, sourceSessionId: openSessionId);
     } else {
       // Some picker entries are intermediate provider URLs. Preserve the
       // user's exact selection and let the provider resolve that one entry
@@ -886,15 +986,22 @@ class PlayerController extends Notifier<PlayerState> {
       if (selectedSource?.requiresResolution ?? false) {
         _videoUrl = selectedSource!.url;
       }
-      await _initStream(sourceResolution: sourceResolution);
+      openSessionId = _beginSourceSession(resetAttempts: true);
+      await _initStream(
+        forceNewSourceSession: false,
+        sourceResolution: sourceResolution,
+      );
     }
-    if (_isDisposed ||
+    if (!_isCurrentSourceSession(openSessionId) ||
         !identical(_player, player) ||
         state.uiPhase.kind == PlaybackUiPhaseKind.error) {
       return;
     }
     await applySubtitleSettings();
-    if (_isDisposed || !identical(_player, player)) return;
+    if (!_isCurrentSourceSession(openSessionId) ||
+        !identical(_player, player)) {
+      return;
+    }
 
     // Restore the persisted default playback speed for this session.
     // Skipped at 1.0× (engine default — no-op) and on live streams (rate
@@ -924,35 +1031,55 @@ class PlayerController extends Notifier<PlayerState> {
 
     void publish() {
       if (!isCurrent()) return;
-      final updated = episodes
-          .map((episode) {
-            final poster = posters[episode.url];
-            return poster == null
-                ? episode
-                : episode.copyWith(posterUrl: poster);
-          })
-          .toList(growable: false);
-      _item = _item.copyWith(episodes: updated);
+      var updated = episodes;
+      if (posters.isNotEmpty) {
+        for (var i = 0; i < episodes.length; i++) {
+          final episode = episodes[i];
+          final poster = posters[episode.url];
+          if (poster == null || poster == episode.posterUrl) continue;
+          if (identical(updated, episodes)) {
+            updated = List.of(episodes, growable: false);
+          }
+          updated[i] = episode.copyWith(posterUrl: poster);
+        }
+      }
+      if (!identical(updated, _item.episodes)) {
+        _completedEpisodeLookup.clear();
+        _item = _item.copyWith(episodes: updated);
+      }
       // Reconcile the episode that is active now, never the one that started
       // this request or a same-number entry from a different dub/server.
-      _episode =
-          updated.firstWhereOrNull((e) => e.url == _currentProgressUrl) ??
-          _episode;
-      // Item/episode equality omits artwork; a new list notifies the drawer.
-      state = state.copyWith(episodes: updated);
+      final progressUrl = _currentProgressUrl;
+      _episode = updated.firstWhereOrNull((e) => e.url == progressUrl) ?? _episode;
+      // Item/episode equality omits artwork; an actual new list notifies
+      // the drawer, but an unchanged metadata response has nothing to publish.
+      if (!identical(updated, state.episodes)) {
+        state = state.copyWith(episodes: updated);
+      }
     }
 
     Future<void> loadCatalog() async {
       try {
         final fetched = await provider.getEpisodes(url);
         if (!isCurrent() || fetched.isEmpty) return;
-        final saved = {for (final episode in episodes) episode.url: episode};
-        final merged = <String, Episode>{
-          for (final episode in fetched)
-            episode.url: episode.copyWith(
-              posterUrl: episode.posterUrl ?? saved[episode.url]?.posterUrl,
-            ),
-        };
+        Map<String, Episode>? saved;
+        final merged = <String, Episode>{};
+        for (final episode in fetched) {
+          String? fallback;
+          if (episode.posterUrl == null) {
+            // A complete artwork response does not need a second map of the
+            // saved catalogue. Keep cold/offline fallback behavior unchanged.
+            final savedByUrl = saved ??= {
+              for (final previous in episodes) previous.url: previous,
+            };
+            fallback = savedByUrl[episode.url]?.posterUrl;
+          }
+          // The provider already supplies an immutable episode object.
+          // Only a missing poster needs a replacement.
+          merged[episode.url] = fallback == null
+              ? episode
+              : episode.copyWith(posterUrl: fallback);
+        }
         // An unavailable server entry must not hide its saved offline variant.
         for (final episode in episodes) {
           merged.putIfAbsent(episode.url, () => episode);
@@ -1474,12 +1601,30 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  final _videoViewListenerCancels = <VoidCallback>[];
+
+  void _clearVideoViewListeners() {
+    for (final cancel in _videoViewListenerCancels) {
+      cancel();
+    }
+    _videoViewListenerCancels.clear();
+  }
+
   void _setupVideoViewListeners() {
     final controller = _videoViewController;
     if (controller == null) return;
 
-    controller.mediaInfo.addListener(() {
-      if (_isDisposed || !identical(_videoViewController, controller)) return;
+    void listen(Listenable source, VoidCallback callback) {
+      void accepted() {
+        if (_isDisposed || !identical(_videoViewController, controller)) return;
+        callback();
+      }
+
+      source.addListener(accepted);
+      _videoViewListenerCancels.add(() => source.removeListener(accepted));
+    }
+
+    listen(controller.mediaInfo, () {
       final info = controller.mediaInfo.value;
       if (info != null) {
         final detectedIsLive =
@@ -1513,8 +1658,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.loading.addListener(() {
-      final isLoading = _videoViewController!.loading.value;
+    listen(controller.loading, () {
+      final isLoading = controller.loading.value;
       _onBufferingChanged(isLoading);
       if (isLoading) {
         _handleBufferStall();
@@ -1549,8 +1694,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.error.addListener(() {
-      final error = _videoViewController!.error.value;
+    listen(controller.error, () {
+      final error = controller.error.value;
       if (error != null) {
         if (_isReconnectingCurrentStream || _isRecoveringFromStall) return;
         if (kDebugMode) _debugPrint("VideoView Player Error: $error");
@@ -1612,9 +1757,9 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.playbackState.addListener(() {
+    listen(controller.playbackState, () {
       final playing =
-          _videoViewController!.playbackState.value ==
+          controller.playbackState.value ==
           VideoControllerPlaybackState.playing;
       if (!playing) {
         saveProgress();
@@ -1633,8 +1778,8 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.finishedTimes.addListener(() {
-      final completions = _videoViewController!.finishedTimes.value;
+    listen(controller.finishedTimes, () {
+      final completions = controller.finishedTimes.value;
       if (completions > 0) {
         final isLive =
             _item.contentType == MultimediaContentType.livestream ||
@@ -1646,11 +1791,11 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    _videoViewController!.position.addListener(() {
+    listen(controller.position, () {
       if (!state.useExoPlayer) return;
 
-      final posMs = _videoViewController!.position.value;
-      final durationMs = _videoViewController!.mediaInfo.value?.duration ?? 0;
+      final posMs = controller.position.value;
+      final durationMs = controller.mediaInfo.value?.duration ?? 0;
       if (posMs > 0) _lastKnownPlaybackPositionMs = posMs;
       if (durationMs >= 30000) _lastKnownPlaybackDurationMs = durationMs;
 
@@ -1661,7 +1806,7 @@ class PlayerController extends Notifier<PlayerState> {
               _recoveryPositionMs != null) &&
           !_isReconnectingCurrentStream &&
           posMs > (_recoveryPositionMs ?? 0) &&
-          _videoViewController!.playbackState.value ==
+          controller.playbackState.value ==
               VideoControllerPlaybackState.playing) {
         _midPlaybackRetryCount = 0;
         _recoveryPositionMs = null;
@@ -1767,9 +1912,15 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupRateListener() {
     _rateSub?.cancel();
-    _rateSub = _player.stream.rate.listen((rate) {
+    _rateSub = _player.stream.rate.listen(_publishPlaybackSpeed);
+  }
+
+  void _publishPlaybackSpeed(double rate) {
+    // The engine often echoes a user rate change before setRate completes.
+    // Avoid publishing a second full state snapshot for the same speed.
+    if (state.playbackSpeed != rate) {
       state = state.copyWith(playbackSpeed: rate);
-    });
+    }
   }
 
   void _setupDurationListener() {
@@ -1841,6 +1992,10 @@ class PlayerController extends Notifier<PlayerState> {
       _resetBufferWatchdog();
       return;
     }
+    // The catalogue's explicit live type cannot turn into VOD within this
+    // item. Live reconnect already owns it, so do not schedule VOD recovery.
+    // A URL/backend live guess can change mid-buffer; keep its original phase.
+    if (_item.contentType == MultimediaContentType.livestream) return;
     _bufferingSince ??= DateTime.now();
     _bufferingStartPosition ??= _currentPosition;
     _bufferWatchdogTimer ??= Timer.periodic(
@@ -1930,14 +2085,16 @@ class PlayerController extends Notifier<PlayerState> {
     if (_isLiveStream(_videoUrl)) return;
 
     final now = DateTime.now();
-    _bufferDepletionTimes.add(now);
+    final previous = _latestBufferDepletionTime;
+    // We only need to know whether any earlier stall is in the window.
+    // Keep the latest timestamp, including when the wall clock moved back.
+    if (previous == null || now.isAfter(previous)) {
+      _latestBufferDepletionTime = now;
+    }
 
-    // Keep only stalls in the last 60 seconds
-    _bufferDepletionTimes.removeWhere(
-      (t) => now.difference(t) > const Duration(seconds: 60),
-    );
-
-    if (_bufferDepletionTimes.length >= 2 && !state.isAdaptiveBufferingActive) {
+    if (!state.isAdaptiveBufferingActive &&
+        previous != null &&
+        now.difference(previous) <= const Duration(seconds: 60)) {
       if (kDebugMode) {
         _debugPrint(
           "Multiple buffer stalls detected. Activating adaptive buffering.",
@@ -1964,10 +2121,15 @@ class PlayerController extends Notifier<PlayerState> {
     // error fires (mpv resets state.track.audio to "no" before the error
     // event propagates, making state.track.audio unreliable at error time).
     _trackSub?.cancel();
-    _trackSub = _player.stream.track.listen((track) {
+    final trackPlayer = _player;
+    _trackSub = trackPlayer.stream.track.listen((track) {
       final id = track.audio.id;
       if (id != 'no' && id != 'auto') {
         _lastKnownAudioTrackId = id;
+      }
+      final subtitleReady = _autoSubtitleOnTrack;
+      if (subtitleReady != null && identical(trackPlayer, _player)) {
+        subtitleReady();
       }
     });
 
@@ -2440,13 +2602,14 @@ class PlayerController extends Notifier<PlayerState> {
       _maybeConfirmPlaybackStarted(pos.inMilliseconds);
 
       final now = DateTime.now();
+      var playback = _player.state;
       // A buffering overlay may outlive actual playback progress. Do not let
       // that stale UI phase retain an obsolete offline recovery checkpoint.
       if ((_midPlaybackRetryCount > 0 ||
               _waitingForNetworkRecovery ||
               _recoveryPositionMs != null) &&
           !_isReconnectingCurrentStream &&
-          _player.state.playing &&
+          playback.playing &&
           pos.inMilliseconds > (_recoveryPositionMs ?? 0)) {
         _midPlaybackRetryCount = 0;
         _recoveryPositionMs = null;
@@ -2456,7 +2619,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
 
       // --- Stall Watchdog Logic ---
-      if (_player.state.playing && !state.isBuffering && !state.isLoading) {
+      if (playback.playing && !state.isBuffering && !state.isLoading) {
         if (_lastPosition != null && _lastPosition == pos) {
           final stallDuration = _lastPositionUpdateTime != null
               ? now.difference(_lastPositionUpdateTime!)
@@ -2484,6 +2647,9 @@ class PlayerController extends Notifier<PlayerState> {
               _beginStallRecovery();
               _player.play();
             }
+            // Recovery may reset the engine snapshot synchronously. Read its
+            // duration after that transition, as the normal clock path did.
+            playback = _player.state;
           }
         } else {
           _lastPosition = pos;
@@ -2498,7 +2664,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (pos.inMilliseconds > 0) {
         _lastKnownPlaybackPositionMs = pos.inMilliseconds;
       }
-      final duration = _player.state.duration;
+      final duration = playback.duration;
       if (duration.inMilliseconds >= 30000) {
         _lastKnownPlaybackDurationMs = duration.inMilliseconds;
       }
@@ -2552,8 +2718,6 @@ class PlayerController extends Notifier<PlayerState> {
         _enterStartupPhase(kind: requestedPhaseKind);
     }
 
-    state = state.copyWith();
-
     if (await _handleSpecialProviders()) return;
 
     final activeProvider = _resolveProvider();
@@ -2569,7 +2733,6 @@ class PlayerController extends Notifier<PlayerState> {
 
     try {
       if (_videoUrl.isNotEmpty) {
-        state = state.copyWith();
         final rawStreams =
             await (sourceResolution ?? activeProvider.loadStreams(_videoUrl));
         if (!_isCurrentSourceSession(sourceSessionId)) return;
@@ -2600,14 +2763,7 @@ class PlayerController extends Notifier<PlayerState> {
               for (int i = 0; i < checkCount; i++)
                 (initialIndex + i) % streams.length,
             };
-            final updated = state.sourceAttempts
-                .map(
-                  (e) => batchIndices.contains(e.index)
-                      ? e.copyWith(status: SourceAttemptStatus.trying)
-                      : e,
-                )
-                .toList();
-            state = state.copyWith(sourceAttempts: updated);
+            _markParallelSourceAttempts(batchIndices);
           } else {
             _markSourceAttempt(initialIndex, SourceAttemptStatus.trying);
           }
@@ -2705,8 +2861,10 @@ class PlayerController extends Notifier<PlayerState> {
       }
       playable = streams.first;
     }
-    // A manual choice must invalidate an initial open still waiting at entry.
-    if (!_hasConfirmedPlaybackFrame) {
+    // Supersede an initial open or a pending recovery health batch. A normal
+    // switch during confirmed playback needs no extra source generation.
+    if (!_hasConfirmedPlaybackFrame ||
+        (_healthProbeBatches?.isNotEmpty ?? false)) {
       sourceSessionId = _beginSourceSession();
     }
     await _changeStream(playable, manualSelection: true);
@@ -2730,16 +2888,9 @@ class PlayerController extends Notifier<PlayerState> {
 
       if (lastUrl == null) {
         final continueList = ref.read(continueWatchingProvider);
-        final previousState = continueList.firstWhere(
-          (h) => h.item.url == _item.url,
-          orElse: () => HistoryItem(
-            item: _item,
-            position: 0,
-            duration: 0,
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-        lastUrl = previousState.lastStreamUrl;
+        lastUrl = continueList
+            .firstWhereOrNull((h) => h.item.url == _item.url)
+            ?.lastStreamUrl;
       }
 
       if (lastUrl != null) {
@@ -2765,37 +2916,6 @@ class PlayerController extends Notifier<PlayerState> {
     if (episodeUrl.isNotEmpty) return episodeUrl;
     final canonical = _progressUrl.trim();
     return canonical.isNotEmpty ? canonical : _videoUrl;
-  }
-
-  List<SubtitleFile> _effectiveExternalSubtitles(
-    List<SubtitleFile>? streamSubtitles,
-  ) {
-    final merged = <SubtitleFile>[];
-    final seenUrls = <String>{};
-
-    for (final sub in streamSubtitles ?? const <SubtitleFile>[]) {
-      if (seenUrls.add(sub.url)) {
-        merged.add(sub);
-      }
-    }
-
-    return merged;
-  }
-
-  List<SubtitleTrackConfig> _buildSubtitleConfigs(
-    List<SubtitleFile> subtitles,
-  ) {
-    return subtitles
-        .map(
-          (subtitle) => SubtitleTrackConfig(
-            uri: subtitle.url,
-            mimeType: subtitle.url.toLowerCase().endsWith('.vtt')
-                ? 'text/vtt'
-                : 'application/x-subrip',
-            language: subtitle.lang ?? 'und',
-          ),
-        )
-        .toList();
   }
 
   Future<void> _checkLocalVideoPayload(String url) async {
@@ -2862,6 +2982,11 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
     final player = _player;
+    final retiring = beforeUpscalingSourceChange();
+    if (retiring != null) {
+      await retiring;
+      if (!_isCurrentSourceSession(sourceSessionId)) return;
+    }
     if (useVideoView) {
       // Pause media_kit so it stops consuming bandwidth while video_view plays.
       // (media_kit.open() will replace it if the user switches back.)
@@ -2913,7 +3038,7 @@ class PlayerController extends Notifier<PlayerState> {
         _videoViewController!.openWithSubtitles(
           finalUrl,
           headers: headers,
-          subtitles: _buildSubtitleConfigs(subs),
+          subtitles: buildNativeSubtitleConfigs(subs),
           drmKey: stream.drmKey,
           drmKid: stream.drmKid,
         );
@@ -2928,6 +3053,7 @@ class PlayerController extends Notifier<PlayerState> {
       // This backend dispatches open; position is the later readiness signal.
       final isLivePlayback = state.isLive || _detectResolvedLiveState(playUrl);
       state = state.copyWith(useExoPlayer: true, isSeekable: !isLivePlayback);
+      upscalingPlaybackOpened();
       _scheduleAutoSubtitleSelection();
       return;
     }
@@ -2953,13 +3079,11 @@ class PlayerController extends Notifier<PlayerState> {
     final isHlsUrl =
         lowerPlayUrl.contains('.m3u8') ||
         (lowerPlayUrl.contains('/hls/') && !lowerPlayUrl.startsWith('file'));
-    final lowerHdrs = headers.map((k, v) => MapEntry(k.toLowerCase(), v));
-    if (isHlsUrl && lowerHdrs.containsKey('cookie')) {
-      final cookieNames = lowerHdrs['cookie']!
-          .split(';')
-          .map((c) => c.trim().split('=').first.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
+    final lowerHdrs = isHlsUrl
+        ? headers.map((k, v) => MapEntry(k.toLowerCase(), v))
+        : null;
+    if (lowerHdrs?['cookie'] case final cookie?) {
+      final cookieNames = hlsProxyCookieNames(cookie);
       final proxyOptions = ProxyOptions(
         mirrorHosts: const [],
         keepCookies: cookieNames,
@@ -2968,6 +3092,7 @@ class PlayerController extends Notifier<PlayerState> {
         playUrl,
         headers,
         proxyOptions,
+        sourceSessionId: sourceSessionId,
       );
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (simplified != null) {
@@ -3017,13 +3142,13 @@ class PlayerController extends Notifier<PlayerState> {
       }
     }
     state = state.copyWith(useExoPlayer: false, isSeekable: true);
+    upscalingPlaybackOpened();
     unawaited(applyAnime4kShaders());
     _scheduleAutoSubtitleSelection();
   }
 
-  /// What mpv reported for `glsl-shaders` after the last apply, for the
-  /// debug line below: a value mpv rejected and one it accepted are
-  /// indistinguishable from the outside otherwise.
+  /// What mpv reported after applying a nonempty `glsl-shaders` chain.
+  /// Clearing it has no acceptance probe; its awaited write still runs.
   String _anime4kApplied = '';
   Anime4kMetalBridge? _anime4kMetalBridge;
   int? _anime4kMetalHandle;
@@ -3039,58 +3164,12 @@ class PlayerController extends Notifier<PlayerState> {
     _anime4kProcessingDimensions = null;
   }
 
-  /// Hands the selected Anime4K pipeline to the platform backend, or clears it.
-  ///
-  /// Apple media_kit playback prefers the native Metal renderer. Metal and
-  /// mpv's `glsl-shaders` are mutually exclusive: a ready Metal runtime clears
-  /// the mpv property, while any unavailable/failed Metal setup falls back to
-  /// the exact same resolved GLSL pipeline. Non-Apple behavior is unchanged.
-  Future<
-    ({Anime4kProcessingDimensions source, Anime4kProcessingDimensions output})?
-  >
-  _resolveAnime4kMetalDimensions(NativePlayer platform) async {
-    Future<int?> positiveProperty(String name) async {
-      try {
-        final value = num.tryParse((await platform.getProperty(name)).trim());
-        final rounded = value?.round();
-        return rounded != null && rounded > 0 ? rounded : null;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    int? sourceWidth;
-    int? sourceHeight;
-    int? drawableWidth;
-    int? drawableHeight;
-    // mpv may expose dimensions a few frames after open(). Anime4K setup is
-    // already unawaited by playback, so a short bounded retry avoids treating
-    // normal decoder startup as permanent Metal unavailability.
-    for (var attempt = 0; attempt < 5; attempt++) {
-      sourceWidth = await positiveProperty('width');
-      sourceHeight = await positiveProperty('height');
-      drawableWidth = await positiveProperty('dwidth');
-      drawableHeight = await positiveProperty('dheight');
-      if (sourceWidth != null && sourceHeight != null) break;
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      if (_isDisposed) return null;
-    }
-    if (sourceWidth == null || sourceHeight == null) return null;
-
-    final sourceDimensions = Anime4kProcessingDimensions(
-      width: sourceWidth,
-      height: sourceHeight,
-    );
-    final resolved = resolveAnime4kProcessingDimensions(
-      sourceWidth: sourceWidth,
-      sourceHeight: sourceHeight,
-      drawableWidth: drawableWidth ?? sourceWidth,
-      drawableHeight: drawableHeight ?? sourceHeight,
-      previous: _anime4kProcessingDimensions,
-    );
-    _anime4kProcessingDimensions = resolved;
-    return (source: sourceDimensions, output: resolved);
-  }
+  /// Overridden by the presentation owner. mpv dwidth/dheight report video
+  /// display geometry (SAR), NOT the Flutter drawable. Missing or unsupported
+  /// geometry must leave source sampling under mpv's control.
+  @protected
+  ({Anime4kProcessingDimensions source, Anime4kProcessingDimensions output})?
+  get classicMetalGeometry => null;
 
   Anime4kMetalBridge? _appleAnime4kMetalBridge() {
     if (!Platform.isIOS && !Platform.isMacOS) return null;
@@ -3125,6 +3204,9 @@ class PlayerController extends Notifier<PlayerState> {
       return;
     }
 
+    final sourceOwner = _sourceSessionSerial;
+    bool ownsRenderer() => !_isDisposed &&
+        _sourceSessionSerial == sourceOwner && identical(_player.platform, platform);
     try {
       final settings = ref.read(playerSettingsProvider).asData?.value;
       final anime4kEnabled = settings?.anime4kEnabled ?? false;
@@ -3138,43 +3220,71 @@ class PlayerController extends Notifier<PlayerState> {
             quality: settings?.anime4kQuality ?? Anime4kQuality.m,
             directory: shaderDirectory,
           );
-      if (_isDisposed) return;
+      if (!ownsRenderer()) return;
 
+      final chosenLines = settings?.adaptiveLines ?? AdaptiveLines.off;
+      String? linePath;
+      if (chosenLines != AdaptiveLines.off) {
+        final signal = await probeAnime4kColorSignal((name) async {
+          try { return await platform.getProperty(name); } catch (_) { return null; }
+        });
+        if (!ownsRenderer()) return;
+        // Never reinterpret PQ/HLG or unknown luma as a normalized SDR intensity.
+        if (signal == Anime4kColorSignal.sdr) linePath = await adaptiveLinePath(chosenLines);
+        if (!ownsRenderer()) return;
+      }
+
+      final hasEffect = !pipeline.isEmpty || linePath != null;
       final isApple = Platform.isIOS || Platform.isMacOS;
       var metalState = Anime4kNativeMetalState.unavailable;
       Anime4kMetalBridge? metalBridge;
       int? metalHandle;
-      if (isApple && anime4kEnabled && !pipeline.isEmpty) {
+      if (isApple && hasEffect) {
         metalBridge = _appleAnime4kMetalBridge();
         if (metalBridge != null) {
           metalHandle = await platform.handle;
-          final dimensions = await _resolveAnime4kMetalDimensions(platform);
-          if (_isDisposed) return;
-          if (dimensions != null && shaderDirectory.isNotEmpty) {
-            final shaderPaths = pipeline.files
-                .map((name) => p.join(shaderDirectory, name))
-                .toList(growable: false);
-            metalState = metalBridge.configure(
+          final dimensions = classicMetalGeometry;
+          if (!ownsRenderer()) return;
+          if (dimensions != null && (shaderDirectory.isNotEmpty || linePath != null) &&
+              anime4kHasHardwareSurface(metalHandle)) {
+            final shaderPaths = insertAdaptiveLine(pipeline.sourcePaths, pipeline.files, linePath);
+            // A GLSL fallback from the preceding source may still own mpv's
+            // pre-FBO stage. Clear it before Metal is allowed to see frames.
+            if ((await platform.getProperty('glsl-shaders')).trim().isNotEmpty) {
+              if (!ownsRenderer()) return;
+              await platform.setProperty('glsl-shaders', '');
+              if (!ownsRenderer()) return;
+              if ((await platform.getProperty('glsl-shaders')).trim().isNotEmpty) {
+                return;
+              }
+            }
+            if (!ownsRenderer()) return;
+            metalState = await compute(configureClassicMetalWorker, (
               handle: metalHandle,
               shaderPaths: shaderPaths,
-              pipelineHash: pipeline.pipelineHash,
+              pipelineHash: adaptivePipelineIdentity(pipeline.pipelineHash, linePath == null ? AdaptiveLines.off : chosenLines),
               source: dimensions.source,
               output: dimensions.output,
-            );
+            ));
+            // The async compile may outlive playback or a source switch.
+            if (!ownsRenderer()) {
+              metalBridge.disable(handle: metalHandle);
+              return;
+            }
+            _anime4kProcessingDimensions = dimensions.output;
           }
         }
       }
 
       final route = resolveAnime4kBackendRoute(
         isApplePlatform: isApple,
-        anime4kEnabled: anime4kEnabled,
-        hasResolvedPipeline: !pipeline.isEmpty,
+        anime4kEnabled: anime4kEnabled || linePath != null,
+        hasResolvedPipeline: hasEffect,
         metalState: metalState,
       );
 
       if (route.enableMetal && metalBridge != null && metalHandle != null) {
-        // Never run both implementations for the same frame.
-        await platform.setProperty('glsl-shaders', '');
+        // The mpv slot was verified empty before native admission.
         _anime4kApplied = '';
         _anime4kMetalHandle = metalHandle;
         if (kDebugMode) {
@@ -3205,8 +3315,9 @@ class PlayerController extends Notifier<PlayerState> {
       _anime4kProcessingDimensions = null;
 
       String currentVo = '';
-      if (route.enableMpvShaders && !pipeline.isEmpty) {
+      if (route.enableMpvShaders && hasEffect) {
         currentVo = (await platform.getProperty('current-vo')).trim();
+        if (!ownsRenderer()) return;
         if (!anime4kGpuRendererSupportsShaders(currentVo)) {
           await platform.setProperty('glsl-shaders', '');
           _anime4kApplied = '';
@@ -3219,10 +3330,19 @@ class PlayerController extends Notifier<PlayerState> {
         }
       }
 
-      final glslValue = route.enableMpvShaders ? pipeline.value : '';
+      final glslValue = !route.enableMpvShaders
+          ? ''
+          : linePath == null
+               ? await pipeline.valueForMpv()
+               : anime4kGlslShadersValue(
+                   insertAdaptiveLine(await pipeline.pathsForMpv(), pipeline.files, linePath),
+                   onWindows: Platform.isWindows,
+                 );
+      if (!ownsRenderer()) return;
       await platform.setProperty('glsl-shaders', glslValue);
-      final applied = await platform.getProperty('glsl-shaders');
-      _anime4kApplied = applied.trim();
+      _anime4kApplied = glslValue.isEmpty
+          ? ''
+          : (await platform.getProperty('glsl-shaders')).trim();
       if (glslValue.isNotEmpty && _anime4kApplied.isEmpty) {
         if (kDebugMode) {
           _debugPrint('Anime4K: mpv did not accept the shader chain');
@@ -3230,7 +3350,7 @@ class PlayerController extends Notifier<PlayerState> {
         return;
       }
 
-      if (route.enableMpvShaders && !pipeline.isEmpty) {
+      if (route.enableMpvShaders && hasEffect) {
         final gpuDumbMode = (await platform.getProperty('gpu-dumb-mode'))
             .trim()
             .toLowerCase();
@@ -3246,6 +3366,14 @@ class PlayerController extends Notifier<PlayerState> {
           return;
         }
       }
+      auditClassicMpvShader(
+        player: platform,
+        vo: currentVo,
+        requestedShaders: _anime4kApplied,
+        files: pipeline.files,
+        withAdaptive: linePath != null,
+        isCurrent: ownsRenderer,
+      );
       if (kDebugMode) {
         _debugPrint(
           'Anime4K: backend=${route.backend.name}, asked for '
@@ -3256,7 +3384,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     } catch (e) {
       // Metal/GLSL setup is optional and must never take playback down.
-      _disableAnime4kMetal();
+      if (ownsRenderer()) _disableAnime4kMetal();
       if (kDebugMode) _debugPrint('Anime4K shaders not applied: $e');
     }
   }
@@ -3398,13 +3526,7 @@ class PlayerController extends Notifier<PlayerState> {
         (sub) => sub.url == url,
       );
       if (subtitle != null) {
-        await player.setSubtitleTrack(
-          SubtitleTrack.uri(
-            subtitle.url,
-            title: subtitle.label,
-            language: subtitle.lang,
-          ),
-        );
+        await _setMediaKitExternalSubtitle(player, subtitle);
       }
       return;
     }
@@ -3416,6 +3538,16 @@ class PlayerController extends Notifier<PlayerState> {
     if (track != null) {
       await player.setSubtitleTrack(track);
     }
+  }
+
+  Future<void> _setMediaKitExternalSubtitle(Player player, SubtitleFile subtitle) {
+    return player.setSubtitleTrack(
+      SubtitleTrack.uri(
+        subtitle.url,
+        title: subtitle.label,
+        language: subtitle.lang,
+      ),
+    );
   }
 
   SubtitleTrack? _findEmbeddedSubtitleTrack(String key, Player player) {
@@ -3435,8 +3567,7 @@ class PlayerController extends Notifier<PlayerState> {
     ++_autoSubtitleGeneration;
     _autoSubtitleTimer?.cancel();
     _autoSubtitleTimer = null;
-    unawaited(_autoSubtitleSub?.cancel());
-    _autoSubtitleSub = null;
+    _autoSubtitleOnTrack = null;
   }
 
   void _scheduleAutoSubtitleSelection() {
@@ -3454,8 +3585,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (!isActive()) return;
       _autoSubtitleTimer?.cancel();
       _autoSubtitleTimer = null;
-      unawaited(_autoSubtitleSub?.cancel());
-      _autoSubtitleSub = null;
+      _autoSubtitleOnTrack = null;
       unawaited(_autoSelectFirstSubtitleIfNeeded(player, isActive: isActive));
     }
 
@@ -3463,7 +3593,8 @@ class PlayerController extends Notifier<PlayerState> {
       _autoSubtitleTimer = Timer(const Duration(milliseconds: 800), select);
       return;
     }
-    _autoSubtitleSub = player.stream.track.listen((_) => select());
+    // Reuse the playback route's existing track listener.
+    _autoSubtitleOnTrack = select;
     _autoSubtitleTimer = Timer(const Duration(seconds: 2), select);
   }
 
@@ -3473,23 +3604,40 @@ class PlayerController extends Notifier<PlayerState> {
   }) async {
     if (!isActive()) return;
     try {
-      final currentId = state.useExoPlayer
+      final adaptive = state.useExoPlayer;
+      final mediaKitState = adaptive ? null : player.state;
+      final currentId = adaptive
           ? _videoViewController?.overrideSubtitle.value
-          : player.state.track.subtitle.id;
+          : mediaKitState!.track.subtitle.id;
       final hasSelection =
           currentId != null && currentId != 'no' && currentId != 'auto';
       if (hasSelection) return;
 
       final external = state.externalSubtitles;
       if (external.isNotEmpty) {
-        await _selectSubtitleTrack('external:${external.first.url}', player);
+        final subtitle = external.first;
+        if (adaptive) {
+          await _selectSubtitleTrack('external:${subtitle.url}', player);
+        } else {
+          // The first track is already known. Avoid encoding and looking it up
+          // again as a synthetic selector ID.
+          await _setMediaKitExternalSubtitle(player, subtitle);
+        }
         return;
       }
 
-      if (!state.useExoPlayer) {
-        final embedded = player.state.tracks.subtitle;
+      if (mediaKitState != null) {
+        final embedded = mediaKitState.tracks.subtitle;
         if (embedded.isNotEmpty) {
-          await _selectSubtitleTrack(embedded.first.id, player);
+          final first = embedded.first;
+          final id = first.id;
+          // Native IDs already identify this track. Keep the existing selector
+          // rules for synthetic or prefixed IDs.
+          if (id.startsWith('embedded:') || id.startsWith('external:')) {
+            await _selectSubtitleTrack(id, player);
+          } else {
+            await player.setSubtitleTrack(first);
+          }
         }
       }
     } catch (error) {
@@ -3499,7 +3647,11 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  Future<bool> _isStreamCandidateHealthy(StreamResult stream) async {
+  Future<bool> _isStreamCandidateHealthy(
+    StreamResult stream,
+    http.Client client,
+    bool Function() isAbandoned,
+  ) async {
     if (AppUtils.isLocalFile(stream.url)) {
       return true;
     }
@@ -3508,7 +3660,7 @@ class PlayerController extends Notifier<PlayerState> {
     final headers = <String, String>{...?stream.headers};
 
     try {
-      final resp = await http
+      final resp = await client
           .head(uri, headers: headers)
           .timeout(const Duration(seconds: 3));
       final contentType = resp.headers['content-type'];
@@ -3525,7 +3677,7 @@ class PlayerController extends Notifier<PlayerState> {
       // Fall back to a ranged GET below.
     }
 
-    final client = http.Client();
+    if (isAbandoned()) return false;
     try {
       final request = http.Request('GET', uri);
       request.headers.addAll(headers);
@@ -3533,6 +3685,12 @@ class PlayerController extends Notifier<PlayerState> {
       final resp = await client
           .send(request)
           .timeout(const Duration(seconds: 3));
+      if (!isPlayableHttpProbeStatus(resp.statusCode)) {
+        // The rejected status cannot become playable. Release this response
+        // without waiting for a body or delaying the other candidates.
+        resp.stream.listen(null, onError: (Object _) {}).cancel().ignore();
+        return false;
+      }
       final prefix = <int>[];
       await for (final chunk in resp.stream) {
         final remaining = 512 - prefix.length;
@@ -3549,8 +3707,6 @@ class PlayerController extends Notifier<PlayerState> {
       );
     } catch (_) {
       return false;
-    } finally {
-      client.close();
     }
   }
 
@@ -3568,7 +3724,9 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
 
     final stream = state.streams[index];
-    final subtitles = _effectiveExternalSubtitles(stream.subtitles);
+    // Ordinary source startup should not pay the cost of a repeat cache.
+    _externalSubtitleInventory.clear();
+    final subtitles = deduplicateExternalSubtitles(stream.subtitles);
     _markSourceAttempt(
       index,
       manualSelection
@@ -3699,11 +3857,11 @@ class PlayerController extends Notifier<PlayerState> {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
-    final matchingIndex = state.streams.indexWhere(
-      (candidate) =>
-          candidate.url == stream.url && candidate.source == stream.source,
-    );
     if (!isRevert) {
+      final matchingIndex = state.streams.indexWhere(
+        (candidate) =>
+            candidate.url == stream.url && candidate.source == stream.source,
+      );
       state = state.copyWith(
         previousStream: state.currentStream,
         currentStreamIndex: matchingIndex == -1
@@ -3731,7 +3889,7 @@ class PlayerController extends Notifier<PlayerState> {
       final playUrl = await _resolveStreamUrl(stream);
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (playUrl == null) throw Exception("Failed to resolve stream URL");
-      final subtitles = _effectiveExternalSubtitles(stream.subtitles);
+      final subtitles = _externalSubtitleInventory.project(stream.subtitles);
 
       final resolvedIsLive = _detectResolvedLiveState(playUrl);
       final useVideoView = _canUseVideoViewForStream(
@@ -3813,36 +3971,29 @@ class PlayerController extends Notifier<PlayerState> {
 
     // Find the next index that isn't already failed
     int nextIndex = state.currentStreamIndex + 1;
+    SourceAttemptEntry? nextAttempt;
     while (nextIndex < state.streams.length) {
-      final attempt = state.sourceAttempts.firstWhereOrNull(
-        (e) => e.index == nextIndex,
-      );
-      if (attempt == null || attempt.status != SourceAttemptStatus.failed) {
-        break;
-      }
+      nextAttempt = _sourceAttemptAt(nextIndex);
+      if (nextAttempt?.status != SourceAttemptStatus.failed) break;
       nextIndex++;
     }
 
     if (nextIndex < state.streams.length) {
-      final nextAttempt = state.sourceAttempts.firstWhereOrNull(
-        (e) => e.index == nextIndex,
-      );
       // If nextIndex already passed the health check in a prior batch (status=trying),
       // reuse it directly — no need to re-check.
       final alreadyHealthChecked =
           nextAttempt?.status == SourceAttemptStatus.trying;
-
-      // Whether any candidate beyond nextIndex has already been health-checked.
-      final hasNextChecked = state.sourceAttempts.any(
-        (e) => e.index > nextIndex && e.status != SourceAttemptStatus.pending,
-      );
 
       int targetIndex = nextIndex;
 
       if (alreadyHealthChecked) {
         // Fast path: nextIndex was already confirmed healthy in the previous batch.
         _enterStartupPhase(kind: PlaybackUiPhaseKind.checkingSources);
-      } else if (!hasNextChecked && state.streams.length > nextIndex + 1) {
+      } else if (state.streams.length > nextIndex + 1 &&
+          !state.sourceAttempts.any(
+            (e) =>
+                e.index > nextIndex && e.status != SourceAttemptStatus.pending,
+          )) {
         // Batch path: entering a new, unchecked window — run parallel health check.
         final checkCount = (state.streams.length - nextIndex) > 3
             ? 3
@@ -3855,14 +4006,7 @@ class PlayerController extends Notifier<PlayerState> {
           for (int i = 0; i < checkCount; i++)
             (nextIndex + i) % state.streams.length,
         };
-        final updatedAttempts = state.sourceAttempts
-            .map(
-              (e) => batchIndices.contains(e.index)
-                  ? e.copyWith(status: SourceAttemptStatus.trying)
-                  : e,
-            )
-            .toList();
-        state = state.copyWith(sourceAttempts: updatedAttempts);
+        _markParallelSourceAttempts(batchIndices);
         _enterStartupPhase(kind: PlaybackUiPhaseKind.checkingSources);
 
         targetIndex = await _findFirstWorkingStream(
@@ -3871,6 +4015,10 @@ class PlayerController extends Notifier<PlayerState> {
           limit: checkCount,
           sourceSessionId: sourceSessionId,
         );
+        if (sourceSessionId != null &&
+            !_isCurrentSourceSession(sourceSessionId)) {
+          return;
+        }
       } else {
         // Single next source (last in list, or all others already checked).
         _enterStartupPhase(kind: PlaybackUiPhaseKind.checkingSources);
@@ -3968,16 +4116,18 @@ class PlayerController extends Notifier<PlayerState> {
           settings?.fillerBehaviour == FillerBehaviour.skip && next.isFiller;
       final fillerEpisodes = skipsFiller ? _item.episodes : null;
       final previous = _nextEpisodeWarmAttempt;
+      late final nextUrl = next.url;
       if (previous != null &&
           previous.sourceSessionId == state.sourceSessionId &&
-          previous.nextUrl == next.url &&
           previous.skipsFiller == skipsFiller &&
-          identical(previous.fillerEpisodes, fillerEpisodes)) {
+          identical(previous.fillerEpisodes, fillerEpisodes) &&
+          (identical(previous.next, next) || previous.nextUrl == nextUrl)) {
         return;
       }
 
       final target = skipsFiller ? (nextStoryEpisodeOrNull ?? next) : next;
-      if (target.url.trim().isEmpty) return;
+      final targetUrl = identical(target, next) ? nextUrl : target.url;
+      if (targetUrl.trim().isEmpty) return;
 
       final provider = _resolveProvider();
       if (provider == null) return;
@@ -3986,11 +4136,12 @@ class PlayerController extends Notifier<PlayerState> {
       // work again on every tick when the viewer is offline or a server fails.
       _nextEpisodeWarmAttempt = (
         sourceSessionId: state.sourceSessionId,
-        nextUrl: next.url,
+        next: next,
+        nextUrl: nextUrl,
         skipsFiller: skipsFiller,
         fillerEpisodes: fillerEpisodes,
       );
-      ref.read(streamSourcePrefetchProvider).warm(provider, target.url);
+      ref.read(streamSourcePrefetchProvider).warm(provider, targetUrl);
     } catch (e) {
       if (kDebugMode) _debugPrint('Next-episode prefetch skipped: $e');
     }
@@ -4005,17 +4156,16 @@ class PlayerController extends Notifier<PlayerState> {
     final behaviour =
         ref.read(playerSettingsProvider).asData?.value.fillerBehaviour ??
         FillerBehaviour.note;
-    final skipsFiller = behaviour == FillerBehaviour.skip;
+    final adjacent = this.nextEpisode;
+    if (adjacent == null) return;
     final nextEpisode =
-        (skipsFiller && (this.nextEpisode?.isFiller ?? false)
-            ? nextStoryEpisodeOrNull
-            : null) ??
-        this.nextEpisode;
-    if (nextEpisode == null) return;
+        behaviour == FillerBehaviour.skip && adjacent.isFiller
+        ? nextStoryEpisodeOrNull ?? adjacent
+        : adjacent;
 
     // A source chosen for the episode we were about to play does not apply
     // to the one filler-skipping landed on.
-    if (nextEpisode.url != this.nextEpisode?.url) selectedSource = null;
+    if (nextEpisode.url != adjacent.url) selectedSource = null;
 
     // Smart Next Episode: downloaded files bypass network source selection.
     final localFile = await ref
@@ -4173,8 +4323,9 @@ class PlayerController extends Notifier<PlayerState> {
         pos = _videoViewController!.position.value;
         dur = _videoViewController!.mediaInfo.value?.duration ?? 0;
       } else {
-        pos = _player.state.position.inMilliseconds;
-        dur = _player.state.duration.inMilliseconds;
+        final playback = _player.state;
+        pos = playback.position.inMilliseconds;
+        dur = playback.duration.inMilliseconds;
       }
 
       // Closing a downloaded/local file can clear the engine timeline before
@@ -4214,7 +4365,6 @@ class PlayerController extends Notifier<PlayerState> {
       final currentEpisode = _resolveCurrentEpisode();
       // Mark watched locally once playback reaches 90%.
       if (progressPercent >= 90) {
-        _pendingContinueCheckpoint = null;
         if (!_hasMarkedWatched) {
           if (isSeries && currentEpisode != null) {
             unawaited(
@@ -4231,48 +4381,37 @@ class PlayerController extends Notifier<PlayerState> {
           _hasMarkedWatched = true;
         }
 
-        final continueNotifier = ref.read(continueWatchingProvider.notifier);
-
         if (!isSeries) {
-          unawaited(continueNotifier.removeForItem(_item));
+          _pendingContinueCheckpoint = null;
+          unawaited(
+            ref.read(continueWatchingProvider.notifier).removeForItem(_item),
+          );
           return;
         } else if (currentEpisode != null) {
-          // Find next episode
-          List<Episode> episodes = _item.episodes ?? const <Episode>[];
-          if (currentEpisode.dubStatus != DubStatus.none) {
-            episodes = episodes
-                .where((e) => e.dubStatus == currentEpisode.dubStatus)
-                .toList();
-          }
-          final currentIndex = episodes.indexOf(currentEpisode);
-          if (currentIndex != -1 && currentIndex < episodes.length - 1) {
-            final nextEpisode = episodes[currentIndex + 1];
-            // Save NEXT episode as current progress (reset to 0)
-            continueNotifier.saveProgress(
-              _item,
-              0,
-              0,
-              lastStreamUrl: null,
-              lastEpisodeUrl: nextEpisode.url,
-              season: nextEpisode.season,
-              episode: nextEpisode.episode,
-              episodeTitle: episodeTitleForStorage(
-                episode: nextEpisode.episode,
-                title: nextEpisode.name,
-                isFinal: nextEpisode.isFinal,
-                serverName: nextEpisode.serverName,
-              ),
-              episodeServerName: nextEpisode.serverName,
-              episodeServerNumber: nextEpisode.serverNumber,
-              episodePosterUrl: _episodeArtwork(nextEpisode),
+          final nextEpisode = _completedEpisodeLookup.next(
+            _item.episodes,
+            currentEpisode,
+          );
+          if (nextEpisode != null) {
+            // The final clock checkpoint, pause and exit can all request
+            // this same next-episode bookmark while its write is in flight.
+            _writeContinueCheckpoint(
+              position: 0,
+              duration: 0,
+              episodeUrl: nextEpisode.url,
+              episode: nextEpisode,
             );
             return;
           } else {
-            // Last episode of the series completed
-            continueNotifier.removeForItem(_item);
+            // Last episode of the series completed.
+            _pendingContinueCheckpoint = null;
+            unawaited(
+              ref.read(continueWatchingProvider.notifier).removeForItem(_item),
+            );
             return;
           }
         }
+        _pendingContinueCheckpoint = null;
       }
 
       // 3. Normal local progress saving.
@@ -4372,11 +4511,18 @@ class PlayerController extends Notifier<PlayerState> {
     // A departing route can finish its animation after another player opens.
     if (player != null && _isInitialized && !identical(_player, player)) return;
     if (_isDisposed) return;
+    _liveUrlClassifier.clear();
+    _completedEpisodeLookup.clear();
+    _externalSubtitleInventory.clear();
     _isDisposed = true;
+    releaseOptionalUpscaling();
+    _clearVideoViewListeners();
     _skipDuration.cancel();
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();
     final closingSession = ++_sourceSessionSerial;
+    _retireHealthProbeBatches();
+    _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
     _nextEpisodeWarmAttempt = null;
     _pendingResumeSeekPosition = null;
@@ -4418,6 +4564,15 @@ class PlayerController extends Notifier<PlayerState> {
     });
   }
 
+  void _retireHealthProbeBatches() {
+    final batches = _healthProbeBatches;
+    _healthProbeBatches = null;
+    if (batches == null) return;
+    for (final retire in batches) {
+      retire();
+    }
+  }
+
   Future<int> _findFirstWorkingStream(
     List<StreamResult> streams, {
     required int startIndex,
@@ -4438,6 +4593,10 @@ class PlayerController extends Notifier<PlayerState> {
 
     if (candidates.length <= 1) return start;
 
+    Set<VoidCallback>? owner;
+    VoidCallback? closeBatch;
+    var abandoned = false;
+    bool isAbandoned() => abandoned;
     try {
       if (sourceSessionId != null &&
           !_isCurrentSourceSession(sourceSessionId)) {
@@ -4453,12 +4612,28 @@ class PlayerController extends Notifier<PlayerState> {
       // Example with [0,1,2]: if 0 passes → done immediately (don't wait for 1,2).
       // If 0 fails and 1 passes → done (don't wait for 2).
       // If 0 and 2 have results but 1 is still in flight → wait (1 outranks 2).
+      final client = http.Client();
       final completer = Completer<int>();
       final results = <int, bool>{}; // idx → isHealthy
+      void release() {
+        if (abandoned) return;
+        abandoned = true;
+        if (!completer.isCompleted) completer.complete(start);
+        try {
+          client.close();
+        } catch (_) {
+          // A retiring batch must not delay or break a replacement source.
+        }
+      }
+
+      closeBatch = release;
+      final currentOwner = _healthProbeBatches ??= <VoidCallback>{};
+      owner = currentOwner;
+      currentOwner.add(release);
 
       for (final idx in candidates) {
         unawaited(
-          _isStreamCandidateHealthy(streams[idx])
+          _isStreamCandidateHealthy(streams[idx], client, isAbandoned)
               .then((isHealthy) {
                 if (completer.isCompleted) return;
                 if (!isHealthy) {
@@ -4505,6 +4680,17 @@ class PlayerController extends Notifier<PlayerState> {
       return winner;
     } catch (e) {
       if (kDebugMode) _debugPrint("Parallel check failed: $e");
+    } finally {
+      // Old asynchronous cleanup can only remove its own registration.
+      if (closeBatch != null) {
+        final registered = owner!;
+        registered.remove(closeBatch);
+        if (registered.isEmpty &&
+            identical(_healthProbeBatches, registered)) {
+          _healthProbeBatches = null;
+        }
+        closeBatch();
+      }
     }
 
     return start; // Fallback to initial
@@ -4610,23 +4796,13 @@ class PlayerController extends Notifier<PlayerState> {
 
       final lowerHeaders = headers.map((k, v) => MapEntry(k.toLowerCase(), v));
 
-      // Propagate ALL provided headers to MPV (Critical for cookies/auth)
+      // Propagate ALL provided headers to MPV (Critical for cookies/auth).
       if (lowerHeaders.isNotEmpty) {
-        final List<String> headerFields = [];
-        lowerHeaders.forEach((key, value) {
-          // FFmpeg/libavformat "headers" option standard is CRLF terminated strings.
-          // Comma-separated list is also accepted by MPV but CRLF is more robust.
-          headerFields.add('$key: $value');
-        });
-
-        if (headerFields.isNotEmpty) {
-          // Join with \r\n and ensure it ends with \r\n
-          final fields = '${headerFields.join('\r\n')}\r\n';
-          if (kDebugMode) {
-            _debugPrint('Player: Setting http-header-fields: $fields');
-          }
-          await native.setProperty('http-header-fields', fields);
+        final fields = encodeMpvPlaybackHeaders(lowerHeaders);
+        if (kDebugMode) {
+          _debugPrint('Player: Setting http-header-fields: $fields');
         }
+        await native.setProperty('http-header-fields', fields);
       }
 
       // Also set dedicated properties for better compatibility
@@ -4637,21 +4813,20 @@ class PlayerController extends Notifier<PlayerState> {
         await native.setProperty('referrer', lowerHeaders['referer']!);
       }
 
-      // 0. Hardware decoding preference
-      // Use auto-safe on Windows: 'auto' enables D3D11VA which can crash during
-      // DASH manifest negotiation before codec parameters are fully known.
-      // RC1: once a decode/codec failure has forced software decoding for this
-      // session (weak TV decoder etc.), always use 'no' regardless of setting.
-      final settings = ref.read(playerSettingsProvider).asData?.value;
-      if (_forceSoftwareDecode) {
-        await native.setProperty('hwdec', 'no');
-      } else if (settings?.hardwareDecoding ?? true) {
+      final isLivePattern =
+          _isLiveStream(stream.url) ||
+          _item.contentType == MultimediaContentType.livestream;
+
+      // Live playback sets its own hardware policy below. Avoid first
+      // writing the VOD preference that the live path would overwrite.
+      if (!isLivePattern) {
+        final settings = ref.read(playerSettingsProvider).asData?.value;
+        final allowHardware =
+            !_forceSoftwareDecode && (settings?.hardwareDecoding ?? true);
         await native.setProperty(
           'hwdec',
-          Platform.isWindows ? 'auto-safe' : 'auto',
+          allowHardware ? (Platform.isWindows ? 'auto-safe' : 'auto') : 'no',
         );
-      } else {
-        await native.setProperty('hwdec', 'no');
       }
 
       // 1. Performance tuning & Anti-Looping
@@ -4680,9 +4855,6 @@ class PlayerController extends Notifier<PlayerState> {
         demuxerLavfOpts.add('headers=Cookie: ${lowerHeaders['cookie']!}\r\n');
       }
 
-      final isLivePattern =
-          _isLiveStream(stream.url) ||
-          _item.contentType == MultimediaContentType.livestream;
       if (kDebugMode) {
         _debugPrint(
           'Stream Type (isLivePattern): $isLivePattern, URL: ${stream.url}',
@@ -4692,7 +4864,6 @@ class PlayerController extends Notifier<PlayerState> {
         // Live TV: small buffer to absorb network jitter, not the large VOD buffer
         await native.setProperty('demuxer-readahead-secs', '8');
         await native.setProperty('cache-secs', '8');
-        await native.setProperty('cache', 'yes');
         await native.setProperty('cache-pause-initial', 'yes');
         await native.setProperty('cache-pause-wait', '2');
 
@@ -4720,7 +4891,6 @@ class PlayerController extends Notifier<PlayerState> {
         final readahead = settings?.readaheadSeconds ?? 180;
         await native.setProperty('demuxer-readahead-secs', '$readahead');
         await native.setProperty('cache-secs', '$readahead');
-        await native.setProperty('cache', 'yes');
         await native.setProperty('cache-pause', 'yes');
         await native.setProperty('cache-pause-wait', '2');
         await native.setProperty('network-timeout', '30');
@@ -4763,9 +4933,7 @@ class PlayerController extends Notifier<PlayerState> {
         // tags, so FFmpeg doesn't need deep probing to detect streams. The
         // global 32MB/30s values cause ~27s delay when all audio renditions are
         // probed through the local proxy before video starts.
-        final isHlsStream =
-            stream.url.toLowerCase().contains('.m3u8') ||
-            stream.url.toLowerCase().contains('/hls/');
+        final isHlsStream = isPlaybackNativeHlsStreamUrl(stream.url);
         if (isHlsStream) {
           // 5 MB covers a full 1080p fMP4 video segment for codec detection.
           // 2 s per rendition keeps startup fast even with many audio tracks
@@ -4785,7 +4953,7 @@ class PlayerController extends Notifier<PlayerState> {
       // DASH streams on desktop are capped lower to prevent OOM from aggressive
       // segment pre-fetch combined with high-bitrate representations.
       final profile = ref.read(deviceProfileProvider).asData?.value;
-      final isDashStream = _isDashStreamUrl(stream.url);
+      final isDashStream = isPlaybackDashStreamUrl(stream.url);
       // Bound mpv memory aggressively enough for iOS/phones while preserving
       // a larger desktop cache. High-bitrate streams are still protected by
       // mpv's adaptive read-ahead; this only caps the maximum resident cache.
@@ -4883,136 +5051,71 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
-  /// Fetches [masterUrl], proxies all audio rendition URIs and variant stream
-  /// URLs through localhost, and returns a rewritten playlist.
-  ///
-  /// Keeps up to [_kMaxProxiedAudioTracks] audio renditions. When there are
-  /// more renditions than that limit, only the highest-priority ones are kept —
-  /// which prevents FFmpeg from probing every rendition (11 tracks × ~5 s =
-  /// 55 s startup delay).
-  ///
-  /// Priority scoring:
-  ///   lang param match  +4   (e.g. URL has ?lang=eng → prefer LANGUAGE="en*")
-  ///   DEFAULT=YES       +2
-  ///   AUTOSELECT=YES    +1
-  ///
-  /// The top-ranked track is emitted first and forced to DEFAULT=YES so mpv
-  /// selects it automatically. This prevents picking an HE-AAC/5.1 original-
-  /// language track when the user requested a stereo AAC-LC dubbed track.
-  ///
-  /// Returns null if the master playlist can't be fetched.
+  void _cancelHlsMasterRequests() {
+    // Detach first; an old request's cleanup cannot touch its replacement.
+    final pending = _hlsMasterAborts;
+    _hlsMasterAborts = null;
+    if (pending == null) return;
+    for (final abort in pending) {
+      abort.complete();
+    }
+  }
+
+  /// Fetches and rewrites an HLS master with its existing local proxy policy.
+  /// Every audio rendition is retained so auth reaches each playlist.
   Future<String?> _buildSimplifiedMasterPlaylist(
     String masterUrl,
     Map<String, String> headers,
-    ProxyOptions proxyOptions,
-  ) async {
-    // No hard limit on audio tracks — we proxy ALL renditions so auth cookies
-    // reach every track. Probe time is controlled by demuxer-lavf-analyzeduration
-    // (set to 2 s for HLS below); worst case N tracks × 2 s = manageable startup.
-
+    ProxyOptions proxyOptions, {
+    required int sourceSessionId,
+  }) async {
+    if (!_isCurrentSourceSession(sourceSessionId)) return null;
+    final pending = _hlsMasterAborts ??= <Completer<void>>{};
+    final abort = Completer<void>();
+    pending.add(abort);
     try {
-      final response = await http.get(Uri.parse(masterUrl), headers: headers);
-      if (response.statusCode < 200 || response.statusCode >= 300) return null;
-
       final baseUri = Uri.parse(masterUrl);
-      final lines = response.body.split('\n');
-
-      // Extract the lang hint from the URL (e.g. ?lang=eng → 'eng').
-      final langHint = baseUri.queryParameters['lang']?.toLowerCase();
-
-      // Score every audio rendition line so we can rank them.
-      final allAudio = <(String line, int score)>[];
-      for (final line in lines) {
-        final t = line.trim();
-        if (!t.startsWith('#EXT-X-MEDIA:') || !t.contains('TYPE=AUDIO')) {
-          continue;
-        }
-        int score = 0;
-        if (t.contains('DEFAULT=YES')) score += 2;
-        if (t.contains('AUTOSELECT=YES')) score += 1;
-        if (langHint != null) {
-          final m = RegExp(
-            r'LANGUAGE="([^"]*)"',
-            caseSensitive: false,
-          ).firstMatch(t);
-          if (m != null) {
-            // Match across ISO 639-1/2 variants: 'eng' matches 'en' and vice-versa.
-            final lang = m.group(1)!.toLowerCase();
-            if (lang.startsWith(langHint) || langHint.startsWith(lang)) {
-              score += 4;
-            }
-          }
-        }
-        allAudio.add((t, score));
+      final client = http.Client();
+      final http.Response response;
+      try {
+        final request = http.AbortableRequest(
+          'GET',
+          baseUri,
+          abortTrigger: abort.future,
+        )..headers.addAll(headers);
+        response = await http.Response.fromStream(await client.send(request));
+      } finally {
+        client.close();
+      }
+      if (!_isCurrentSourceSession(sourceSessionId) ||
+          response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        return null;
       }
 
-      // Sort descending by score; keep all (lang-preferred first, then DEFAULT)
-      allAudio.sort((a, b) => b.$2.compareTo(a.$2));
-      final kept = allAudio;
-
-      // Rebuild the playlist, replacing audio lines in score-sorted order.
-      final result = <String>[];
-      int audioEmitted = 0;
-      for (final line in lines) {
-        final t = line.trim();
-
-        if (t.startsWith('#EXT-X-MEDIA:') && t.contains('TYPE=AUDIO')) {
-          if (audioEmitted < kept.length) {
-            // Proxy the URI= attribute.
-            var out = kept[audioEmitted].$1.replaceAllMapped(
-              RegExp(r'URI="([^"]+)"'),
-              (m) {
-                final resolved = baseUri.resolve(m.group(1)!).toString();
-                return 'URI="${LocalProxyService.instance.getChildProxyUrl(resolved, parentUrl: baseUri, headers: headers, options: proxyOptions)}"';
-              },
-            );
-            if (audioEmitted == 0) {
-              // Top-ranked track must be DEFAULT so mpv picks it first.
-              out = out.contains('DEFAULT=')
-                  ? out.replaceFirst(RegExp(r'DEFAULT=\w+'), 'DEFAULT=YES')
-                  : out.replaceFirst(
-                      '#EXT-X-MEDIA:',
-                      '#EXT-X-MEDIA:DEFAULT=YES,',
-                    );
-            } else {
-              // Non-primary tracks must not override the top track as default.
-              out = out.replaceFirst(RegExp(r'DEFAULT=YES'), 'DEFAULT=NO');
-            }
-            result.add(out);
-            audioEmitted++;
-          }
-          // Any audio line beyond our limit is dropped.
-          continue;
-        }
-
-        // Non-comment, non-empty lines are variant stream URLs — proxy them.
-        if (t.isNotEmpty && !t.startsWith('#')) {
-          final resolved = baseUri.resolve(t).toString();
-          result.add(
-            LocalProxyService.instance.getChildProxyUrl(
-              resolved,
-              parentUrl: baseUri,
-              headers: headers,
-              options: proxyOptions,
-            ),
-          );
-          continue;
-        }
-
-        result.add(line);
-      }
-
+      final (:playlist, :audioTracks) = rewriteHlsMasterPlaylist(
+        response.body,
+        baseUri,
+        (url) => LocalProxyService.instance.getChildProxyUrl(
+          url,
+          parentUrl: baseUri,
+          headers: headers,
+          options: proxyOptions,
+        ),
+      );
       if (kDebugMode) {
         _debugPrint(
-          '[PLAYER] Simplified HLS master: kept ${kept.length}/${allAudio.length} audio tracks',
+          '[PLAYER] Simplified HLS master: kept $audioTracks audio tracks',
         );
       }
-      return result.join('\n');
+      return playlist;
     } catch (e) {
-      if (kDebugMode) {
+      if (kDebugMode && _isCurrentSourceSession(sourceSessionId)) {
         _debugPrint('[PLAYER] _buildSimplifiedMasterPlaylist error: $e');
       }
       return null;
+    } finally {
+      pending.remove(abort);
     }
   }
 
@@ -5088,32 +5191,8 @@ class PlayerController extends Notifier<PlayerState> {
     // Items explicitly marked as livestream in provider metadata
     if (_item.contentType == MultimediaContentType.livestream) return true;
 
-    final lower = url.toLowerCase();
-
-    // Local files are definitely VOD.
-    if (lower.startsWith('/')) {
-      return false;
-    }
-
-    // Live protocols
-    if (lower.startsWith('rtmp://') ||
-        lower.startsWith('rtsp://') ||
-        lower.startsWith('mms://') ||
-        lower.startsWith('udp://') ||
-        lower.startsWith('rtp://')) {
-      return true;
-    }
-
-    // IPTV specific path/query patterns
-    if (lower.contains('/live/') || lower.contains('/iptv/')) {
-      return true;
-    }
-
-    // HLS file names and output formats describe a transport, not whether
-    // an episode is live. In particular stream.m3u8/chunklist are also VOD.
-
-    // Default to VOD for bandwidth protection
-    return false;
+    // HLS filenames themselves describe transport, not a live program.
+    return _liveUrlClassifier.isLive(url);
   }
 
   Future<int?> _safeSeekTo(int position) async {
@@ -5161,9 +5240,10 @@ class PlayerController extends Notifier<PlayerState> {
     try {
       var duration = _player.state.duration;
       if (duration == Duration.zero) {
-        duration = await _player.stream.duration
-            .firstWhere((d) => d != Duration.zero)
-            .timeout(const Duration(seconds: 8));
+        duration = await waitForKnownPlaybackDuration(
+          _player.stream.duration,
+          const Duration(seconds: 8),
+        );
       }
 
       if (!_isCurrentSourceSession(sourceSessionId)) return null;
@@ -5264,6 +5344,17 @@ class PlayerController extends Notifier<PlayerState> {
   Future<bool> _waitUntilNearResumePosition(int targetMs) async {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
+    if (!state.useExoPlayer) {
+      final player = _player;
+      return waitForPlaybackSeekToSettle(
+        positions: player.stream.position,
+        readPosition: () => player.state.position,
+        isCurrent: () => _isCurrentSourceSession(sourceSessionId) &&
+            identical(_player, player),
+        targetMs: targetMs,
+      );
+    }
+
     bool near() => PlaybackResume.isNear(
       currentMs: _currentPosition.inMilliseconds,
       targetMs: targetMs,
@@ -5307,11 +5398,10 @@ class PlayerController extends Notifier<PlayerState> {
 
     if (state.useExoPlayer && _videoViewController != null) {
       _videoViewController!.setSpeed(appliedRate);
-      state = state.copyWith(playbackSpeed: appliedRate);
     } else {
       await _player.setRate(appliedRate);
-      state = state.copyWith(playbackSpeed: appliedRate);
     }
+    _publishPlaybackSpeed(appliedRate);
 
     if (persist) {
       unawaited(
@@ -5381,9 +5471,17 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   Future<void> _setEngineVolumeLevel(double value) async {
-    // Reset both engines so switching sources cannot restore app attenuation.
-    _videoViewController?.setVolume(value);
-    await _player.setVolume(value * 100);
+    // Reset either attenuated engine so switching sources cannot restore app
+    // gain. Unity is already the default: an OS slider drag need not call
+    // into the media engines again for an unchanged gain.
+    final videoView = _videoViewController;
+    if (videoView != null && videoView.volume.value != value) {
+      videoView.setVolume(value);
+    }
+    final mediaKitGain = value * 100;
+    if (_player.state.volume != mediaKitGain) {
+      await _player.setVolume(mediaKitGain);
+    }
   }
 
   Future<double> getVolumeLevel() async {

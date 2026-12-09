@@ -98,6 +98,12 @@ extension AnimeWitcherGlobalRankingInfo on AnimeWitcherGlobalRanking {
   };
 }
 
+typedef NativeAnimeSearchScope = ({
+  DateTime configuration,
+  bool hideEcchi,
+  bool highQualityPosters,
+});
+
 typedef AnimeWitcherMalIdResolver = Future<List<Map<String, dynamic>>> Function(
   Iterable<int> malIds,
 );
@@ -135,6 +141,29 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     hideEcchi: hidesEcchiInDiscovery,
     highQualityPosters: _useHighQualityPosters,
   );
+
+  /// Only a still-warm native search configuration can transfer a page. The
+  /// expiration changes on refresh/retry; private credentials stay here.
+  NativeAnimeSearchScope? get _committedAnimeSearchScope {
+    final configuration = _remoteConstantsExpiresAt;
+    if (!_isSearchActive ||
+        _remoteConstantsRequest != null ||
+        !configuration.isAfter(DateTime.now())) {
+      return null;
+    }
+    return (
+      configuration: configuration,
+      hideEcchi: hidesEcchiInDiscovery,
+      highQualityPosters: _useHighQualityPosters,
+    );
+  }
+
+  bool canTransferCommittedAnimePage(NativeAnimeSearchScope scope) {
+    final current = _committedAnimeSearchScope;
+    return current != null &&
+        identical(current.configuration, scope.configuration) &&
+        current == scope;
+  }
 
   static const String _baseUrl = 'https://animewitcher.com';
   static const String _firestoreProjectId = 'animewitcher-1c66d';
@@ -199,6 +228,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   String _seasonNext = '';
   List<String>? _allSeasonsCache;
   DateTime _allSeasonsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Future<List<String>>? _allSeasonsRequest;
   Map<String, List<MultimediaItem>>? _broadcastScheduleCache;
   DateTime _broadcastScheduleExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   Future<Map<String, List<MultimediaItem>>>? _broadcastScheduleRequest;
@@ -759,6 +789,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required String apiKey,
     required String path,
     Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
   }) async {
     if (!_validAlgoliaAppId.hasMatch(appId) || apiKey.trim().isEmpty) {
       return null;
@@ -769,6 +800,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         final response = await _dio.get<dynamic>(
           'https://$host$path',
           queryParameters: queryParameters,
+          cancelToken: cancelToken,
           options: _algoliaHttpOptions(headers),
         );
         final status = response.statusCode ?? 0;
@@ -777,7 +809,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           return json.isEmpty ? null : json;
         }
         if (_algoliaGiveUp(status)) return null;
-      } on DioException {
+      } on DioException catch (error) {
+        if (cancelToken != null && CancelToken.isCancel(error)) rethrow;
         continue;
       }
     }
@@ -873,11 +906,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     String filters = '',
     List<String>? attributes,
     bool throwOnFailure = false,
+    CancelToken? cancelToken,
   }) async {
     final payload = await _algoliaSdkGet(
       appId: appId,
       apiKey: apiKey,
       path: '/1/indexes/${Uri.encodeComponent(index)}/browse',
+      cancelToken: cancelToken,
       queryParameters: _algoliaParams(
         query: query,
         page: page,
@@ -1003,12 +1038,23 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return _characterPageFromAlgolia(payload, requestedPage: safePage);
   }
 
-  Future<AnimeWitcherCharacterPage> searchCharacters(String query) async {
+  Future<AnimeWitcherCharacterPage> searchCharacters(String query) =>
+      _searchCharacters(query);
+
+  Future<AnimeWitcherCharacterPage> _searchCharacters(
+    String query, {
+    CancelToken? cancelToken,
+  }) async {
     final text = query.trim();
     if (text.isEmpty) {
       return getCharactersPage();
     }
+    // The shared settings request serves independent consumers. Cancel only
+    // this typing request, not the configuration load or submitted search.
     await _refreshRemoteConstants();
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     if (!_isSearchActive) {
       throw const AnimeWitcherSearchDisabledException('لا يوجد بيانات');
     }
@@ -1024,6 +1070,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
             hitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             maxHitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             attributes: animeWitcherCharacterAlgoliaAttributes,
+            cancelToken: cancelToken,
             throwOnFailure: true,
           )
         : await _algoliaBrowseGet(
@@ -1035,8 +1082,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
             hitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             maxHitsPerPage: animeWitcherCharacterSearchHitsPerPage,
             attributes: animeWitcherCharacterAlgoliaAttributes,
+            cancelToken: cancelToken,
             throwOnFailure: true,
           );
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     return _characterPageFromAlgolia(payload, requestedPage: 0, isSearch: true);
   }
 
@@ -1050,6 +1101,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   Future<ProviderCharacterPage> searchCharacterPage(
     String query, {
     int page = 0,
+    CancelToken? cancelToken,
   }) async {
     if (page > 0 && query.trim().isNotEmpty) {
       return ProviderCharacterPage(
@@ -1060,7 +1112,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
     final legacy = query.trim().isEmpty
         ? await getCharactersPage(page: page)
-        : await searchCharacters(query);
+        : cancelToken == null
+        ? await searchCharacters(query)
+        : await _searchCharacters(query, cancelToken: cancelToken);
     return _providerCharacterPage(legacy);
   }
 
@@ -1384,7 +1438,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   // The News feed only reads its decoded records and timestamps. Reuse typed
   // JSON maps while preserving normalization for legacy payloads.
   DateTime? _newsDate(dynamic raw) {
-    final source = _readHitMap(raw);
+    // Only objects can supply timestamp fields. Ordinary ISO and numeric
+    // timestamps go straight to date parsing without a failed JSON decode.
+    final source = raw is Map<String, dynamic>
+        ? raw
+        : raw is Map || (raw is String && raw.contains('{'))
+        ? _map(raw)
+        : const <String, dynamic>{};
     dynamic value = source.isEmpty
         ? raw
         : source['_seconds'] ??
@@ -1406,10 +1466,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (timestamp.abs() < 100000000000) {
         timestamp *= 1000;
       }
-      return DateTime.fromMillisecondsSinceEpoch(
-        timestamp,
-        isUtc: true,
-      ).toLocal();
+      return DateTime.fromMillisecondsSinceEpoch(timestamp);
     }
 
     final parsed = DateTime.tryParse(_text(value));
@@ -2284,22 +2341,41 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   Future<List<String>> getAllSeasons({bool refresh = false}) async {
     final now = DateTime.now();
-    final cached = _allSeasonsCache;
-    if (!refresh && cached != null && _allSeasonsExpiresAt.isAfter(now)) {
-      return List<String>.unmodifiable(cached);
+    if (refresh) {
+      // A force starts an independent read. Callers already attached to the
+      // older ordinary read keep it; new callers cannot join across the force.
+      _allSeasonsRequest = null;
+      return _loadAllSeasons(now);
     }
+    final cached = _allSeasonsCache;
+    if (cached != null && _allSeasonsExpiresAt.isAfter(now)) {
+      return cached;
+    }
+    final pending = _allSeasonsRequest;
+    if (pending != null) return pending;
 
+    final request = _loadAllSeasons(now);
+    _allSeasonsRequest = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_allSeasonsRequest, request)) _allSeasonsRequest = null;
+    }
+  }
+
+  Future<List<String>> _loadAllSeasons(DateTime now) async {
     final fields = await _firestoreDocumentFields('Settings/all_seasons');
-    final values = _list(fields['all_seasons'])
-        .map<String>(_text)
-        .where((value) => value.isNotEmpty)
-        .toSet()
-        .toList(growable: false);
+    final values = List<String>.unmodifiable(
+      _list(fields['all_seasons'])
+          .map<String>(_text)
+          .where((value) => value.isNotEmpty)
+          .toSet(),
+    );
     if (values.isNotEmpty) {
       _allSeasonsCache = values;
       _allSeasonsExpiresAt = now.add(_remoteConstantsTtl);
     }
-    return List<String>.unmodifiable(values);
+    return values;
   }
 
   Future<ProviderMediaPage> getSeasonPage(
@@ -2415,8 +2491,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required String equalTo,
     required int offset,
     required int limit,
+    CancelToken? cancelToken,
   }) async {
-    final raw = await _firestoreRestRunQueryIfOk(<String, dynamic>{
+    final query = <String, dynamic>{
       'from': const <Map<String, dynamic>>[
         <String, dynamic>{'collectionId': 'anime_list'},
       ],
@@ -2435,7 +2512,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       ],
       if (offset > 0) 'offset': offset,
       'limit': limit + 1,
-    });
+    };
+    final raw = await _firestoreRestRunQueryIfOk(
+      query,
+      cancelToken: cancelToken,
+    );
+    // If disposal or refresh won the race after the body reached Dio,
+    // don't project a retired page into catalogue items.
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     if (raw == null) {
       throw StateError('AnimeWitcher catalog request failed.');
     }
@@ -2623,6 +2709,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       equalTo: normalizedDay,
       offset: safeOffset,
       limit: safeLimit,
+      cancelToken: cancelToken,
     );
   }
 
@@ -2687,6 +2774,41 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     int offset = 0,
     int limit = 30,
     CancelToken? cancelToken,
+  }) => _searchAnimePage(
+    query,
+    filters,
+    offset: offset,
+    limit: limit,
+    cancelToken: cancelToken,
+  );
+
+  /// Same page zero as [searchPage]. Also observes the policy under which it
+  /// was read, so the consuming Search All screen can hand it off safely.
+  Future<({ProviderMediaPage page, NativeAnimeSearchScope? scope})>
+  readCommittedAnimePreview(
+    String query,
+    ProviderSearchFilters filters, {
+    CancelToken? cancelToken,
+  }) async {
+    NativeAnimeSearchScope? scope;
+    final page = await _searchAnimePage(
+      query,
+      filters,
+      offset: 0,
+      limit: searchPageSize,
+      cancelToken: cancelToken,
+      recordScope: (value) => scope = value,
+    );
+    return (page: page, scope: scope);
+  }
+
+  Future<ProviderMediaPage> _searchAnimePage(
+    String query,
+    ProviderSearchFilters filters, {
+    required int offset,
+    required int limit,
+    CancelToken? cancelToken,
+    void Function(NativeAnimeSearchScope)? recordScope,
   }) async {
     await _refreshRemoteConstants();
     if (!_isSearchActive) {
@@ -2701,6 +2823,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     // drawer "قائمة الأنمي" browses `series_name_asc` instead; this app has
     // no equivalent drawer screen, so an empty search stays on `series`.
     final searchIndex = _searchIndexForSort(filters.sort);
+    final scope = recordScope == null ? null : _committedAnimeSearchScope;
     final payload = await _algoliaQuery(
       searchIndex,
       query: text,
@@ -2712,7 +2835,14 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       throwOnFailure: true,
     );
     final rawHits = _list(payload['hits']);
+    final matchesBeforeMapping =
+        scope != null && canTransferCommittedAnimePage(scope);
     final items = await _dedupeHits(rawHits);
+    if (scope != null &&
+        matchesBeforeMapping &&
+        canTransferCommittedAnimePage(scope)) {
+      recordScope!(scope);
+    }
     final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
     final hasMore = nbPages > 0
         ? pageNumber + 1 < nbPages
@@ -3981,12 +4111,19 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   /// `Index.browse` on `series` with `details.state:"لم يتم بثه بعد"`.
   /// There is no Firestore fallback when browse fails.
   @override
-  Future<ProviderMediaPage> getUpcomingPage({int offset = 0}) async {
+  Future<ProviderMediaPage> getUpcomingPage({
+    int offset = 0,
+    CancelToken? cancelToken,
+  }) async {
     const unairedStatus = 'لم يتم بثه بعد';
     final safeOffset = offset < 0 ? 0 : offset;
     const hitsPerPage = _comingSoonHitsPerPage;
     final pageNumber = safeOffset ~/ hitsPerPage;
+    // Constants are shared by other routes; never cancel their refresh.
     await _refreshRemoteConstants();
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     if (_algoliaBrowseApiKey.isEmpty) {
       throw StateError('AnimeWitcher catalog request failed.');
     }
@@ -4002,7 +4139,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       filters: filters,
       attributes: _comingSoonBrowseAttributes,
       throwOnFailure: true,
+      cancelToken: cancelToken,
     );
+    // Disposal may win after the HTTP body completes, before mapping it.
+    if (cancelToken?.cancelError case final cancellation?) {
+      throw cancellation;
+    }
     return _mediaPageFromAlgolia(
       payload,
       pageNumber: pageNumber,
@@ -4161,6 +4303,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       maxHitsPerPage: _newsListHitsPerPage,
       attributes: _newsAttributes,
       apiKey: _algoliaBrowseApiKey,
+      highlight: false,
       throwOnFailure: true,
     );
     final items = _dedupeNews(_list(payload['hits']));

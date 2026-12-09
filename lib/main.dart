@@ -194,6 +194,8 @@ class _IosKeyboardEdgeSwipeDismissState
 class AppRoot extends StatefulWidget {
   const AppRoot({super.key})
     : _storage = null,
+      _setupDisplay = null,
+      _setupAlwaysOnTop = null,
       _probeArtwork = probeMalArtworkUnreachable,
       _application = const MyApp();
 
@@ -203,9 +205,14 @@ class AppRoot extends StatefulWidget {
     this._probeArtwork,
     this._application, {
     super.key,
-  });
+    Future<void> Function()? setupDisplay,
+    Future<void> Function(bool)? setupAlwaysOnTop,
+  }) : _setupDisplay = setupDisplay,
+       _setupAlwaysOnTop = setupAlwaysOnTop;
 
   final StorageService? _storage;
+  final Future<void> Function()? _setupDisplay;
+  final Future<void> Function(bool)? _setupAlwaysOnTop;
   final Future<bool?> Function({required Duration timeout}) _probeArtwork;
   final Widget _application;
 
@@ -230,13 +237,20 @@ class _AppRootState extends State<AppRoot> {
     final started = Stopwatch()..start();
     appDiagnostics.record('app.storage.init.start');
     try {
-      await Future.wait([
-        _storageService.init(),
-        if (Platform.isAndroid)
-          FlutterDisplayMode.setHighRefreshRate().catchError((Object e) {
+      final storageReady = _storageService.init();
+      final setupDisplay =
+          widget._setupDisplay ??
+          (Platform.isAndroid ? FlutterDisplayMode.setHighRefreshRate : null);
+      if (setupDisplay != null) {
+        // Request the preferred Android mode, but a delayed display service
+        // must not hold startup once storage and artwork settings are ready.
+        unawaited(
+          Future<void>.sync(setupDisplay).catchError((Object e) {
             if (kDebugMode) debugPrint("Error setting high refresh rate: $e");
           }),
-      ]);
+        );
+      }
+      await storageReady;
       if (!mounted) return;
 
       // Image widgets read the artwork quality switch directly, so publish it
@@ -252,20 +266,35 @@ class _AppRootState extends State<AppRoot> {
       // short deadline so a slow connection cannot hold startup indefinitely.
       final artworkFallback = _storageService.isArtworkFallbackEnabled();
       applyArtworkFallbackEnabled(artworkFallback);
-      seedMalArtworkReachability(_storageService.isMalArtworkUnreachable());
-      if (_storageService.malArtworkProbedAt() == null) {
+      final wasUnreachable = _storageService.isMalArtworkUnreachable();
+      seedMalArtworkReachability(wasUnreachable);
+      final probedAt = _storageService.malArtworkProbedAt();
+      if (probedAt == null) {
         await _refreshArtworkHostReachability(
+          probedAt,
+          wasUnreachable,
           timeout: const Duration(milliseconds: 1500),
           preferFallbackOnTimeout: true,
         );
       } else {
-        unawaited(_refreshArtworkHostReachability());
+        unawaited(_refreshArtworkHostReachability(probedAt, wasUnreachable));
       }
       if (!mounted) return;
 
-      if (Platform.isMacOS || Platform.isWindows) {
-        final alwaysOnTop = _storageService.isAlwaysOnTop();
-        await windowManager.setAlwaysOnTop(alwaysOnTop);
+      final setupAlwaysOnTop =
+          widget._setupAlwaysOnTop ??
+          (Platform.isMacOS || Platform.isWindows
+              ? windowManager.setAlwaysOnTop
+              : null);
+      if (setupAlwaysOnTop != null) {
+        // Applying a saved optional window mode need not hold the first UI.
+        unawaited(
+          Future<void>.sync(
+            () => setupAlwaysOnTop(_storageService.isAlwaysOnTop()),
+          ).catchError((Object error) {
+            appDiagnostics.recordException('desktopStartupWindowMode', error);
+          }),
+        );
       }
 
       if (mounted) {
@@ -289,14 +318,15 @@ class _AppRootState extends State<AppRoot> {
 
   /// Re-checks whether the MyAnimeList CDN answers. Only first launch waits
   /// (briefly) for the probe; no launch needs to wait for persistence.
-  Future<void> _refreshArtworkHostReachability({
+  Future<void> _refreshArtworkHostReachability(
+    DateTime? probedAt,
+    bool wasUnreachable, {
     Duration timeout = const Duration(seconds: 3),
     bool preferFallbackOnTimeout = false,
   }) async {
-    final probedAt = _storageService.malArtworkProbedAt();
     if (probedAt != null &&
         DateTime.now().difference(probedAt) < probeTtl &&
-        !_storageService.isMalArtworkUnreachable()) {
+        !wasUnreachable) {
       // Recently confirmed reachable; nothing to re-check. A previous
       // "unreachable" is always re-probed so the app recovers on its own.
       return;

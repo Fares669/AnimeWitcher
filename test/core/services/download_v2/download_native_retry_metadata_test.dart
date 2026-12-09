@@ -69,6 +69,25 @@ void main() {
     },
   );
 
+  test('raw invalid JSON remains fail-closed only for a parsed app owner', () async {
+    var calls = 0;
+    handler((_) async {
+      calls++;
+      return null;
+    });
+    TaskStatusUpdate withMetadata(String data) =>
+        failure.copyWith(task: task.copyWith(metaData: data));
+    final absent = withMetadata('{bad');
+    final foreign = withMetadata('\u00a0{"parentTaskId":"other"}');
+    expect(await resolve(absent), same(absent));
+    expect(await resolve(foreign), same(foreign));
+    await expectLater(
+      resolve(withMetadata('\u00a0${task.metaData}')),
+      throwsA(isA<FormatException>()),
+    );
+    expect(calls, 0);
+  });
+
   test(
     'mismatched generation fails closed rather than granting an early retry',
     () async {

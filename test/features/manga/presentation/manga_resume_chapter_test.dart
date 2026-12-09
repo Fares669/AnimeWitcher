@@ -1,6 +1,7 @@
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/features/manga/presentation/manga_resume_chapter.dart';
+import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_browse.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 MangaChapter _chapter(String id, double? number) => MangaChapter(
@@ -25,6 +26,36 @@ MangaReadingProgress _progress(
 );
 
 void main() {
+  test('resume can walk source and reverse views without copying rows', () {
+    final chapters = [
+      for (var i = 1; i < 50; i++)
+        MangaChapter(
+          id: '$i',
+          mangaId: 'm',
+          url: '$i',
+          name: '$i',
+          number: i.toDouble(),
+        ),
+    ];
+    expect(mangaChapterReadingOrderView(chapters), same(chapters));
+    expect(mangaChaptersInReadingOrder(chapters), isNot(same(chapters)));
+    expect(
+      mangaChapterReadingOrderView(chapters.reversed.toList()),
+      orderedEquals(chapters),
+    );
+  });
+
+  test('a tied reading-order plan does not retain a sorted catalog', () {
+    final first = _chapter('a', 1);
+    final second = _chapter('b', 1);
+    final later = _chapter('z', 2);
+    final source = [later, first, second];
+    final expected = mangaChaptersInReadingOrder(source);
+    final readOrder = planMangaChapterReadingOrder(source);
+    expect(readOrder(), orderedEquals(expected));
+    expect(readOrder(), isNot(same(readOrder())));
+  });
+
   // Listed newest first, the way sources often do.
   final chapters = <MangaChapter>[
     _chapter('3', 3),
@@ -83,6 +114,17 @@ void main() {
     final unnumbered = <MangaChapter>[_chapter('a', null), _chapter('b', 2)];
     final target = mangaResumeTarget(unnumbered, (_) => null);
     expect(target?.chapter.id, 'a');
+  });
+
+  test('resume keeps mixed numbering in source order even when descending', () {
+    final firstListed = _chapter('later', 9);
+    final target = mangaResumeTarget([
+      firstListed,
+      _chapter('special', null),
+      _chapter('earlier', 1),
+    ], (_) => null);
+    expect(target?.chapter, same(firstListed));
+    expect(target?.kind, MangaResumeKind.start);
   });
 
   test('resume only queries progress until the target is definitive', () {

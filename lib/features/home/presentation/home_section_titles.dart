@@ -1,16 +1,20 @@
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/home_section_titles.dart';
 
-bool isLatestAddedSectionTitle(String title) {
-  final normalized = normalizeHomeSectionTitle(title);
+bool isLatestAddedSectionTitle(String title) =>
+    _isLatestAddedNormalized(normalizeHomeSectionTitle(title));
+
+bool _isLatestAddedNormalized(String normalized) {
   return normalized.contains('اخر الاعمال المضافه') ||
       normalized.contains('الاعمال المضافه حديثا') ||
       normalized.contains('latest additions') ||
       normalized.contains('recently added');
 }
 
-bool isMostWatchedAnimationSectionTitle(String title) {
-  final normalized = normalizeHomeSectionTitle(title);
+bool isMostWatchedAnimationSectionTitle(String title) =>
+    _isMostWatchedAnimationNormalized(normalizeHomeSectionTitle(title));
+
+bool _isMostWatchedAnimationNormalized(String normalized) {
   final isAnimation =
       normalized.contains('انميشن') ||
       normalized.contains('انيميشن') ||
@@ -26,8 +30,10 @@ bool isMostWatchedAnimationSectionTitle(String title) {
 ///
 /// Distinct from **الحلقات الجديدة** (new anime episodes), which must stay
 /// on home. Matching requires a chapters word plus a "new/latest" word.
-bool isNewChaptersHomeSectionTitle(String title) {
-  final normalized = normalizeHomeSectionTitle(title);
+bool isNewChaptersHomeSectionTitle(String title) =>
+    _isNewChaptersHomeNormalized(normalizeHomeSectionTitle(title));
+
+bool _isNewChaptersHomeNormalized(String normalized) {
   final hasChapters =
       normalized.contains('فصول') ||
       normalized.contains('فصل') ||
@@ -45,6 +51,41 @@ bool isNewChaptersHomeSectionTitle(String title) {
 /// `Trending` is the hero carousel. New Chapters is a broken catalog rail.
 bool isHiddenHomeRailTitle(String title) {
   return title == 'Trending' || isNewChaptersHomeSectionTitle(title);
+}
+
+/// The flags used to lay out visible Home sections. One display label can
+/// match multiple rules, all of which use the same normalized text.
+({bool hidden, bool latestAdded, bool latestEpisodes, bool mostWatched})
+classifyHomeRailTitle(
+  String title, {
+  required bool checkLatestEpisodes,
+  required bool checkMostWatched,
+}) {
+  if (title == 'Trending') {
+    return (
+      hidden: true,
+      latestAdded: false,
+      latestEpisodes: false,
+      mostWatched: false,
+    );
+  }
+  final normalized = normalizeHomeSectionTitle(title);
+  if (_isNewChaptersHomeNormalized(normalized)) {
+    return (
+      hidden: true,
+      latestAdded: false,
+      latestEpisodes: false,
+      mostWatched: false,
+    );
+  }
+  return (
+    hidden: false,
+    latestAdded: _isLatestAddedNormalized(normalized),
+    latestEpisodes:
+        checkLatestEpisodes && isLatestEpisodesNormalizedTitle(normalized),
+    mostWatched:
+        checkMostWatched && _isMostWatchedAnimationNormalized(normalized),
+  );
 }
 
 Iterable<MapEntry<String, List<MultimediaItem>>> visibleHomeRailEntries(

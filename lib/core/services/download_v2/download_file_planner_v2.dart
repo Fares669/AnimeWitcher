@@ -179,10 +179,35 @@ String? _safeServerFilenameV2(String? value) {
         caseSensitive: false,
       ).hasMatch(value))
     return null;
-  final bytes = utf8.encode(value);
   // Existing staging paths append ".assembling" to this leaf (11 bytes).
-  if (bytes.length > 244 || utf8.decode(bytes) != value) return null;
-  return value;
+  return _fitsRoundTripUtf8Leaf(value, 244) ? value : null;
+}
+
+// Match strict UTF-8 round-trip validation without encoding into a temporary
+// byte buffer and decoding a second String. The decoder strips a leading BOM.
+bool _fitsRoundTripUtf8Leaf(String value, int maxBytes) {
+  final length = value.length;
+  if (length > maxBytes || (length > 0 && value.codeUnitAt(0) == 0xfeff)) {
+    return false;
+  }
+  var bytes = length;
+  for (var index = 0; index < length; index++) {
+    final unit = value.codeUnitAt(index);
+    if (unit <= 0x7f) continue;
+    if (unit <= 0x7ff) {
+      bytes++;
+    } else if (unit < 0xd800 || unit > 0xdfff) {
+      bytes += 2;
+    } else {
+      // Only a well-formed pair is preserved by UTF-8 encoding.
+      if (unit > 0xdbff || ++index == length) return false;
+      final low = value.codeUnitAt(index);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+      bytes += 2; // The two UTF-16 code units were already counted.
+    }
+    if (bytes > maxBytes) return false;
+  }
+  return true;
 }
 
 String _downloadFolderName(String value, {required String fallback}) {
@@ -207,16 +232,18 @@ String _legacyDownloadFolderNameV2(String value, {required String fallback}) {
   return stem.isEmpty ? fallback : stem;
 }
 
-bool _safeLegacyDownloadLeafV2(String value) =>
-    value.isNotEmpty &&
-    value != '.' &&
-    value != '..' &&
-    !value.contains('/') &&
-    !value.contains('\\') &&
-    !RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(value) &&
-    p.windows.basename(value) == value &&
-    utf8.encode(value).length <= 255 &&
-    utf8.decode(utf8.encode(value)) == value;
+bool _safeLegacyDownloadLeafV2(String value) {
+  if (value.isEmpty ||
+      value == '.' ||
+      value == '..' ||
+      value.contains('/') ||
+      value.contains('\\') ||
+      RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(value) ||
+      p.windows.basename(value) != value) {
+    return false;
+  }
+  return _fitsRoundTripUtf8Leaf(value, 255);
+}
 
 /// Keep the preferred location when it permits actual writes. Scoped Android
 /// storage can expose a public directory while refusing new files within it.
@@ -411,16 +438,25 @@ String _filenameForLogicalDownloadV2(
 
 String _utf8Prefix(String value, int maxBytes) {
   if (maxBytes <= 0) return '';
-  final buffer = StringBuffer();
+  final iterator = RuneIterator(value);
   var used = 0;
-  for (final rune in value.runes) {
-    final part = String.fromCharCode(rune);
-    final bytes = utf8.encode(part).length;
+  var end = 0;
+  while (iterator.moveNext()) {
+    final rune = iterator.current;
+    final bytes = rune < 0x80
+        ? 1
+        : rune < 0x800
+        ? 2
+        : rune < 0x10000
+        ? 3
+        : 4;
     if (used + bytes > maxBytes) break;
-    buffer.write(part);
+    // A lone surrogate is a single code unit here. The old byte count
+    // charged three UTF-8 bytes for its replacement but returned it verbatim.
     used += bytes;
+    end = iterator.rawIndex + iterator.currentSize;
   }
-  return buffer.toString();
+  return value.substring(0, end);
 }
 
 /// Produces a readable chapter directory:
@@ -459,6 +495,16 @@ Future<String> mangaChapterDestinationDirectoryV2(
     <String>[title, chapterFolder],
   ];
   final roots = await _downloadMediaRootsV2('manga');
+  String? documentsRoot;
+  Future<String> checkedAbsolutePath(String path) async {
+    if (p.isAbsolute(path)) return path;
+    // Relative iOS paths all belong to one app sandbox. Resolve that sandbox
+    // once per placement, never persist the absolute location across launches.
+    final root = documentsRoot ??=
+        (await getApplicationDocumentsDirectory()).path;
+    return p.join(root, path);
+  }
+
   // Existing chapter checkpoints retain their paths; new chapters have no ID suffix.
   for (final root in roots) {
     for (final segments in candidates) {
@@ -467,11 +513,13 @@ Future<String> mangaChapterDestinationDirectoryV2(
       }
       final path = _pathBelowDownloadDirectoryV2(root, segments);
       try {
-        if (!await _mangaChapterPathIsUnlinkedV2(root, path)) {
+        final absoluteRoot = await checkedAbsolutePath(root);
+        final absolutePath = await checkedAbsolutePath(path);
+        if (!await _mangaChapterPathIsUnlinkedV2(absoluteRoot, absolutePath)) {
           continue;
         }
         final manifest = await MangaChapterManifestV2.readFrom(
-          Directory(await absoluteDownloadDestinationPathV2(path)),
+          Directory(absolutePath),
         );
         if (manifest != null &&
             manifest.mangaId == mangaId &&
@@ -490,12 +538,12 @@ Future<String> mangaChapterDestinationDirectoryV2(
       chapterFolder,
     ]);
     try {
-      if (!await _mangaChapterPathIsUnlinkedV2(root, path)) {
+      final absoluteRoot = await checkedAbsolutePath(root);
+      final absolutePath = await checkedAbsolutePath(path);
+      if (!await _mangaChapterPathIsUnlinkedV2(absoluteRoot, absolutePath)) {
         throw StateError('Chapter destination is not a regular directory');
       }
-      final directory = Directory(
-        await absoluteDownloadDestinationPathV2(path),
-      );
+      final directory = Directory(absolutePath);
       if (await directory.exists() &&
           !await directory.list(followLinks: false).isEmpty) {
         throw StateError('Chapter destination is already occupied');
@@ -516,9 +564,10 @@ Future<String> mangaChapterDestinationDirectoryV2(
   );
 }
 
-Future<bool> _mangaChapterPathIsUnlinkedV2(String root, String path) async {
-  final absoluteRoot = await absoluteDownloadDestinationPathV2(root);
-  final absolutePath = await absoluteDownloadDestinationPathV2(path);
+Future<bool> _mangaChapterPathIsUnlinkedV2(
+  String absoluteRoot,
+  String absolutePath,
+) async {
   var current = absoluteRoot;
   for (final segment in <String>[
     '',

@@ -1,5 +1,6 @@
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/storage/manga_reading_repository.dart';
+import 'widgets/manga_chapter_browse.dart';
 
 /// What the read button on a manga's page does next.
 enum MangaResumeKind {
@@ -34,17 +35,57 @@ MangaResumeTarget? mangaResumeTarget(
   MangaReadingProgress? Function(MangaChapter chapter) progressOf,
 ) {
   if (chapters.isEmpty) return null;
-  final ordered = List<MangaChapter>.of(chapters);
-  final numbered = ordered.every((chapter) => chapter.number != null);
-  if (numbered) {
-    ordered.sort((a, b) => a.number!.compareTo(b.number!));
-  }
+  final ordered = mangaChapterReadingOrderView(
+    chapters,
+    reverseMixedNumbering: false,
+  );
+  return _resumeFromReadingOrder(
+    ordered,
+    (chapter) => _state(progressOf(chapter)),
+  );
+}
 
+/// Reading order for one published manga chapter catalog, independent of
+/// subsequent local or cloud reading progress updates.
+final class MangaResumeChapterPlan {
+  MangaResumeChapterPlan(List<MangaChapter> chapters)
+    : _ordered = planMangaChapterReadingOrder(
+        chapters,
+        reverseMixedNumbering: false,
+      );
+
+  final Iterable<MangaChapter> Function() _ordered;
+
+  MangaResumeTarget? resolve(
+    MangaReadingProgress? Function(MangaChapter chapter) progressOf,
+  ) => resolveState((chapter) => _state(progressOf(chapter)));
+
+  MangaResumeTarget? resolveState(
+    ({bool isRead, bool partRead}) Function(MangaChapter chapter) stateOf,
+  ) {
+    final ordered = _ordered();
+    return ordered.isEmpty ? null : _resumeFromReadingOrder(ordered, stateOf);
+  }
+}
+
+({bool isRead, bool partRead}) _state(MangaReadingProgress? value) => (
+  isRead: value?.isRead ?? false,
+  partRead:
+      value != null &&
+      !value.isRead &&
+      value.pagesRead > 0 &&
+      value.pagesRead < value.pageCount,
+);
+
+MangaResumeTarget _resumeFromReadingOrder(
+  Iterable<MangaChapter> ordered,
+  ({bool isRead, bool partRead}) Function(MangaChapter chapter) stateOf,
+) {
   var someFinished = false;
   MangaChapter? firstUnfinished;
   for (final chapter in ordered) {
-    final progress = progressOf(chapter);
-    if (progress?.isRead == true) {
+    final state = stateOf(chapter);
+    if (state.isRead) {
       if (firstUnfinished != null) {
         return MangaResumeTarget(firstUnfinished, MangaResumeKind.next);
       }
@@ -56,9 +97,7 @@ MangaResumeTarget? mangaResumeTarget(
       // to distinguish Start from Next, not for a different chapter.
       continue;
     }
-    if (progress != null &&
-        progress.pagesRead > 0 &&
-        progress.pagesRead < progress.pageCount) {
+    if (state.partRead) {
       return MangaResumeTarget(chapter, MangaResumeKind.resume);
     }
     if (someFinished) {

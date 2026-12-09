@@ -845,6 +845,7 @@ class AnimeWitcherAccountService {
 
   Future<AnimeWitcherNotificationPage> loadNotifications({
     FirestoreDocument? cursor,
+    CancelToken? cancelToken,
   }) {
     return _notificationRequest((profile, token) async {
       final collection = 'users/${profile.documentId}/notifications';
@@ -855,6 +856,7 @@ class AnimeWitcherAccountService {
         token,
         startAfter: cursor,
         limit: animeWitcherNotificationPageSize,
+        cancelToken: cancelToken,
       );
       for (final document in documents) {
         _checkNotificationPath(document.path, profile);
@@ -1194,16 +1196,77 @@ class AnimeWitcherAccountService {
     final profile = _profile;
     if (comments.isEmpty || profile == null || _session == null)
       return comments;
+    final generation = _sessionGeneration;
+    bool current() =>
+        _sessionGeneration == generation && _isCurrentProfile(profile);
     try {
       return await _authenticated((token) async {
-        return Future.wait<AnimeWitcherComment>(
-          comments.map((comment) async {
-            if (ownsComment(comment)) return comment;
+        if (!current()) return comments;
+        final paths = <String?>[
+          for (final comment in comments)
+            ownsComment(comment)
+                ? null
+                : '${comment.path}/likes/${profile.documentId}',
+        ];
+        final requested = paths.whereType<String>().toSet();
+        ({int index, bool? liked})? probe;
+        if (requested.length > 1 && requested.length <= 100) {
+          try {
+            final liked = await _firestore.batchGetCommentLikePaths(
+              requested,
+              token,
+            );
+            if (!current()) return comments;
+            return List<AnimeWitcherComment>.generate(comments.length, (i) {
+              final path = paths[i];
+              final comment = comments[i];
+              if (path == null) return comment;
+              final isLiked = liked.contains(path);
+              return comment.likedByMe == isLiked
+                  ? comment
+                  : comment.copyWith(likedByMe: isLiked);
+            });
+          } on AnimeWitcherAccountException catch (error) {
+            if (!current()) return comments;
+            if (error.code == 'invalid-session') {
+              // Some transports reject batch reads even with a valid token.
+              // Confirm the 401 on a direct marker before fanning out or
+              // asking _authenticated to refresh the session once.
+              final index = paths.indexWhere((path) => path != null);
+              bool? liked;
+              try {
+                liked =
+                    await _firestore.getDocument(paths[index]!, token) != null;
+              } on AnimeWitcherAccountException catch (error) {
+                if (error.code == 'invalid-session') rethrow;
+              } catch (_) {
+                // As in the individual fallback, keep an unavailable marker.
+              }
+              if (!current()) return comments;
+              probe = (index: index, liked: liked);
+            }
+          } catch (_) {
+            // Malformed results and unavailable batches still use isolated
+            // lookups for this account.
+            if (!current()) return comments;
+          }
+        }
+        final checked = probe;
+        final hydrated = await Future.wait<AnimeWitcherComment>(
+          Iterable<Future<AnimeWitcherComment>>.generate(comments.length, (
+            i,
+          ) async {
+            final comment = comments[i];
+            final path = paths[i];
+            if (path == null) return comment;
+            if (checked != null && checked.index == i) {
+              final liked = checked.liked;
+              return liked == null
+                  ? comment
+                  : comment.copyWith(likedByMe: liked);
+            }
             try {
-              final like = await _firestore.getDocument(
-                '${comment.path}/likes/${profile.documentId}',
-                token,
-              );
+              final like = await _firestore.getDocument(path, token);
               return comment.copyWith(likedByMe: like != null);
             } catch (_) {
               // Reading comments must never fail just because the optional
@@ -1212,6 +1275,7 @@ class AnimeWitcherAccountService {
             }
           }),
         );
+        return current() ? hydrated : comments;
       });
     } catch (_) {
       // Nor because the session behind those markers could not be authorised.
@@ -1852,11 +1916,7 @@ class AnimeWitcherAccountService {
       ),
     );
     if (!isCurrent()) return;
-    recentDocs.sort((a, b) {
-      final aDate = _dateValue(a.fields['date'])?.millisecondsSinceEpoch ?? 0;
-      final bDate = _dateValue(b.fields['date'])?.millisecondsSinceEpoch ?? 0;
-      return bDate.compareTo(aDate);
-    });
+    final ordered = _sortRecentHistoryDocuments(recentDocs);
 
     final localByAnime = <String, Map<String, dynamic>>{};
     for (final raw in _storage.getWatchHistory()) {
@@ -1877,14 +1937,10 @@ class AnimeWitcherAccountService {
       known.clear();
     }
 
-    for (final recent in recentDocs) {
+    for (final (recent, timestamp) in ordered) {
       if (!isCurrent()) return;
       final animeId = _optionalString(recent.fields['anime_id']) ?? recent.id;
       if (animeId.isEmpty) continue;
-      final watchedAt =
-          _dateValue(recent.fields['date']) ??
-          DateTime.fromMillisecondsSinceEpoch(0);
-      final timestamp = watchedAt.millisecondsSinceEpoch;
       final local = localByAnime[animeId];
       if (local != null) {
         final url = _optionalString(local['url']);
@@ -2230,19 +2286,19 @@ class AnimeWitcherAccountService {
       0,
       total,
     );
-    final localItems = _storage.getLibraryItems();
-    final localById = <String, MultimediaItem>{};
-    for (final item in localItems) {
-      if (manga) {
-        if (item.contentType != MultimediaContentType.manga) continue;
-        final mangaId = _mangaIdFromItem(item);
-        if (mangaId.isNotEmpty) localById[mangaId] = item;
-      } else {
-        if (item.contentType == MultimediaContentType.manga) continue;
-        final animeId = AnimeWitcherSyncIds.animeIdFromUrl(item.url);
-        if (animeId != null) localById[animeId] = item;
-      }
-    }
+    final localById =
+        _storage.tryProjectLibraryFallbackCards(
+          neededIds: visibleDocs.map(mediaIdFromDocument),
+          idFor: (url, type) {
+            if ((type == MultimediaContentType.manga) != manga) return null;
+            // Persisted card hydration has no syncData; the legacy fallback below
+            // still reads that field for other StorageService implementations.
+            return manga
+                ? _mangaIdFromUrl(url)
+                : AnimeWitcherSyncIds.animeIdFromUrl(url);
+          },
+        ) ??
+        _fullLocalLibraryFallbacks(manga: manga);
     final hqPosters = !manga && _storage.isHighQualityPostersEnabled();
     final resolvedById = <String, MultimediaItem>{};
     final largePosters = <String, String>{};
@@ -2522,6 +2578,20 @@ class AnimeWitcherAccountService {
       catalog: batch.then((rows) => rows?[catalog]),
       membership: membership,
     );
+  }
+
+  Map<String, MultimediaItem> _fullLocalLibraryFallbacks({
+    required bool manga,
+  }) {
+    final result = <String, MultimediaItem>{};
+    for (final item in _storage.getLibraryItems()) {
+      if ((item.contentType == MultimediaContentType.manga) != manga) continue;
+      final id = manga
+          ? _mangaIdFromItem(item)
+          : AnimeWitcherSyncIds.animeIdFromUrl(item.url);
+      if (id != null && id.isNotEmpty) result[id] = item;
+    }
+    return result;
   }
 
   Future<LibraryMembership?> fetchAnimeLibraryMembership(String url) =>
@@ -5353,6 +5423,19 @@ DateTime? _latestDate(DateTime? first, DateTime? second) {
   if (first == null) return second;
   if (second == null) return first;
   return first.isAfter(second) ? first : second;
+}
+
+List<(FirestoreDocument, int)> _sortRecentHistoryDocuments(
+  List<FirestoreDocument> documents,
+) {
+  // The sort and import both use the same date. Decode or convert each
+  // document once, not again per comparison and then once more at import.
+  final ordered = [
+    for (final document in documents)
+      (document, _dateValue(document.fields['date'])?.millisecondsSinceEpoch ?? 0),
+  ];
+  ordered.sort((a, b) => b.$2.compareTo(a.$2));
+  return ordered;
 }
 
 DateTime? _dateValue(dynamic raw) {

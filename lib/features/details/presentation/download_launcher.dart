@@ -24,6 +24,7 @@ import '../../../core/services/download_v2/download_manager_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
+import '../../../core/services/download_v2/logical_download_store_v2.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../shared/widgets/loading_dialog.dart';
@@ -39,6 +40,24 @@ import 'package:animewitcher/core/services/notification_service.dart';
 import 'download_start_preflight_v2.dart';
 import 'source_picker.dart';
 part 'download_launcher.g.dart';
+
+List<Episode> _orderedBatchEpisodes(List<Episode> episodes) {
+  for (var i = 1; i < episodes.length; i++) {
+    final previous = episodes[i - 1];
+    final current = episodes[i];
+    final season = previous.season.compareTo(current.season);
+    if (season < 0 || (season == 0 && previous.episode < current.episode)) {
+      continue;
+    }
+    // Even numeric ties use the prior sort: its URL selection and ordering
+    // are observable when variants point to the same download.
+    return List<Episode>.of(episodes)..sort((a, b) {
+      final season = a.season.compareTo(b.season);
+      return season != 0 ? season : a.episode.compareTo(b.episode);
+    });
+  }
+  return episodes;
+}
 
 @Riverpod(keepAlive: true)
 DownloadLauncher downloadLauncher(Ref ref) {
@@ -81,12 +100,25 @@ Set<String> existingBatchEpisodeKeysForProviderV2(
   Iterable<LogicalDownloadRecordV2> records, {
   required String mediaId,
   required String providerId,
+}) => _existingBatchEpisodeKeys(
+  records,
+  mediaId: mediaId,
+  providerId: providerId,
+);
+
+Set<String> _existingBatchEpisodeKeys(
+  Iterable<LogicalDownloadRecordV2> records, {
+  required String mediaId,
+  required String providerId,
+  bool titleFiltered = false,
 }) {
   final providerScope = downloadProviderScopeV2(providerId);
+  final title = mediaId.trim();
   return <String>{
     for (final record in records)
-      if (record.mediaKind == DownloadMediaKind.videoEpisode &&
-          record.mediaId.trim() == mediaId.trim() &&
+      if ((titleFiltered ||
+              (record.mediaKind == DownloadMediaKind.videoEpisode &&
+                  record.mediaId.trim() == title)) &&
           _batchRecordBelongsToProvider(record, providerScope) &&
           (record.completedAtMillis != null ||
               record.intent == DownloadUserIntent.active ||
@@ -129,7 +161,19 @@ class DownloadLauncher {
     _batchInFlight = true;
     final keys = <String>[];
     try {
-      final records = await _ref.read(logicalDownloadStoreV2Provider).all();
+      final store = _ref.read(logicalDownloadStoreV2Provider);
+      final List<LogicalDownloadRecordV2> records;
+      String? precheckMediaId;
+      var titleFiltered = false;
+      if (store is LogicalDownloadBatchTitleReaderV2) {
+        precheckMediaId = downloadMediaIdForItemV2(item);
+        final inventory = await (store as LogicalDownloadBatchTitleReaderV2)
+            .batchTitleVideos(precheckMediaId);
+        records = inventory.records;
+        titleFiltered = inventory.titleFiltered;
+      } else {
+        records = await store.all();
+      }
       if (!context.mounted) return;
       final provider = _ref.read(itemSourceProvider(item.provider));
       if (provider == null) {
@@ -138,17 +182,14 @@ class DownloadLauncher {
             .showError('لا يوجد مزود تشغيل نشط');
         return;
       }
-      final mediaId = downloadMediaIdForItemV2(item);
-      final existingEpisodeKeys = existingBatchEpisodeKeysForProviderV2(
+      final mediaId = precheckMediaId ?? downloadMediaIdForItemV2(item);
+      final existingEpisodeKeys = _existingBatchEpisodeKeys(
         records,
         mediaId: mediaId,
         providerId: provider.packageName,
+        titleFiltered: titleFiltered,
       );
-      final ordered = List<Episode>.of(selectedEpisodes)
-        ..sort((a, b) {
-          final season = a.season.compareTo(b.season);
-          return season != 0 ? season : a.episode.compareTo(b.episode);
-        });
+      final ordered = _orderedBatchEpisodes(selectedEpisodes);
       final episodes = <Episode>[];
       for (final episode in ordered) {
         final episodeKey = episode.url.trim();

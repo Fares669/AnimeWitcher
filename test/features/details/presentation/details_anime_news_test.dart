@@ -73,7 +73,369 @@ class _FixtureCatalog extends AnimeWitcherNativeProvider {
   }
 }
 
+class _NewsTraceController extends ScrollController {
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _NewsTracePosition(
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+  );
+}
+
+class _NewsTracePosition extends ScrollPositionWithSingleContext {
+  _NewsTracePosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  });
+
+  final _newsCallbacks = <VoidCallback, VoidCallback>{};
+  int newsDispatches = 0;
+
+  int get newsListeners => _newsCallbacks.length;
+
+  @override
+  void addListener(VoidCallback listener) {
+    if (!listener.toString().contains('_scheduleVisibilityCheck')) {
+      super.addListener(listener);
+      return;
+    }
+    final wrapped = () {
+      newsDispatches++;
+      listener();
+    };
+    assert(!_newsCallbacks.containsKey(listener));
+    _newsCallbacks[listener] = wrapped;
+    super.addListener(wrapped);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(_newsCallbacks.remove(listener) ?? listener);
+  }
+}
+
 void main() {
+  testWidgets('news preview only listens while waiting for visibility', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final scroller = _NewsTraceController();
+    addTearDown(scroller.dispose);
+    final mode = ValueNotifier((id: 'a', bounce: false));
+    addTearDown(mode.dispose);
+    final pending = {
+      for (final id in ['a', 'b', 'c']) id: Completer<ProviderNewsPage>(),
+    };
+    final requests = <(String, int)>[];
+    const stock = bool.fromEnvironment('AW_DETAILS06_STOCK');
+    _NewsTracePosition active() => scroller.position as _NewsTracePosition;
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder(
+          valueListenable: mode,
+          builder: (_, value, _) => SingleChildScrollView(
+            controller: scroller,
+            physics: value.bounce
+                ? const BouncingScrollPhysics()
+                : const ClampingScrollPhysics(),
+            child: Column(
+              children: [
+                const SizedBox(height: 1600),
+                DetailsAnimeNewsSection(
+                  animeId: value.id,
+                  animeTitle: value.id,
+                  loadPage: (offset) {
+                    requests.add((value.id, offset));
+                    return pending[value.id]!.future;
+                  },
+                ),
+                const SizedBox(height: 800),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(active().newsListeners, 1);
+    expect(requests, isEmpty);
+    final offscreen = active().newsDispatches;
+    for (var n = 1; n <= 8; n++) {
+      scroller.jumpTo(n.toDouble());
+      await tester.pump();
+    }
+    expect(active().newsDispatches - offscreen, 8);
+    expect(requests, isEmpty);
+
+    scroller.jumpTo(1000);
+    await tester.pump();
+    expect(requests, [('a', 0)]);
+    expect(active().newsListeners, stock ? 1 : 0);
+
+    Future<int> storm(double start) async {
+      final position = active();
+      final before = position.newsDispatches;
+      for (var n = 1; n <= 24; n++) {
+        scroller.jumpTo(start + n);
+        await tester.pump();
+      }
+      return position.newsDispatches - before;
+    }
+
+    final pendingDispatches = await storm(1000);
+    expect(pendingDispatches, stock ? 24 : 0);
+    expect(requests, [('a', 0)]);
+    scroller.jumpTo(0);
+    await tester.pump();
+    mode.value = (id: 'b', bounce: false);
+    await tester.pumpAndSettle();
+    expect(active().newsListeners, 1);
+    final previous = active();
+    mode.value = (id: 'b', bounce: true);
+    await tester.pumpAndSettle();
+    expect(active(), isNot(same(previous)));
+    expect(active().newsListeners, 1);
+    expect(requests, [('a', 0)]);
+    pending['a']!.complete(_page('stale'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NewsSection), findsNothing);
+
+    scroller.jumpTo(1000);
+    await tester.pump();
+    expect(requests, [('a', 0), ('b', 0)]);
+    pending['b']!.complete(_page('fresh'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NewsSection>(find.byType(NewsSection)).items.single.id,
+      'fresh-0',
+    );
+    final ready = active();
+    mode.value = (id: 'b', bounce: false);
+    await tester.pumpAndSettle();
+    expect(active(), isNot(same(ready)));
+    expect(active().newsListeners, stock ? 1 : 0);
+    final readyDispatches = await storm(1000);
+    expect(readyDispatches, stock ? 24 : 0);
+    expect(requests, [('a', 0), ('b', 0)]);
+
+    scroller.jumpTo(0);
+    await tester.pumpAndSettle();
+    mode.value = (id: 'c', bounce: false);
+    await tester.pumpAndSettle();
+    expect(active().newsListeners, 1);
+    scroller.jumpTo(1000);
+    await tester.pump();
+    expect(requests, [('a', 0), ('b', 0), ('c', 0)]);
+    pending['c']!.completeError(StateError('fixture failure'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NewsSection), findsNothing);
+    final failedDispatches = await storm(1000);
+    expect(failedDispatches, stock ? 24 : 0);
+    expect(requests, [('a', 0), ('b', 0), ('c', 0)]);
+    final mounted = active();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(mounted.newsListeners, 0);
+    debugPrint(
+      'DETAILS06_NEWS pending=$pendingDispatches '
+      'ready=$readyDispatches failed=$failedDispatches',
+    );
+  });
+  testWidgets('stable Details news avoids heading-only rail rebuilds', (
+    tester,
+  ) async {
+    final heading = ValueNotifier('عنوان 0');
+    addTearDown(heading.dispose);
+    final requests = <int>[];
+    final feed = _page('heading', count: 11);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<String>(
+          valueListenable: heading,
+          builder: (_, title, _) => DetailsAnimeNewsSection(
+            animeId: 'heading',
+            animeTitle: title,
+            loadPage: (offset) async {
+              requests.add(offset);
+              return feed;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, [0]);
+    final section = find.byType(NewsSection);
+    expect(tester.widget<NewsSection>(section).items, hasLength(10));
+    var builds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is NewsSection) builds++;
+    };
+    try {
+      for (var n = 1; n <= 8; n++) {
+        heading.value = 'عنوان $n';
+        await tester.pumpAndSettle();
+        expect(find.text('عرض الكل'), findsOneWidget);
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = null;
+    }
+    debugPrint(
+      'DETAILS0242 stable news rail builds over heading changes=$builds',
+    );
+    const stock = bool.fromEnvironment('AW_CYCLE0242_STOCK');
+    expect(builds, stock ? 8 : 0);
+    await tester.tap(find.text('عرض الكل'));
+    await tester.pumpAndSettle();
+    expect(find.text('أخبار عنوان 8'), findsOneWidget);
+    expect(requests, [0]);
+    final screen = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+    expect(screen.initialItems, orderedEquals(feed.items));
+    expect(screen.initialNextOffset, feed.nextOffset);
+    expect(screen.initialHasMore, isFalse);
+  });
+
+  testWidgets('equivalent nonempty lookahead news keeps the rail stable', (
+    tester,
+  ) async {
+    final requests = [
+      for (var i = 0; i <= 10; i++) Completer<ProviderNewsPage>(),
+    ];
+    final offsets = <int>[];
+    await tester.pumpWidget(
+      _app(
+        DetailsAnimeNewsSection(
+          animeId: 'dup',
+          animeTitle: 'عنوان الاختبار',
+          loadPage: (offset) {
+            offsets.add(offset);
+            return requests[offset ~/ 10].future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    requests.first.complete(_page('dup', count: 10, more: true));
+    await tester.pumpAndSettle();
+    final section = find.byType(NewsSection);
+    expect(tester.widget<NewsSection>(section).items.first.title, 'dup-0');
+    expect(find.text('عرض الكل'), findsNothing);
+    var rebuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is NewsSection) rebuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    List<NewsItem> lastDuplicates = const [];
+    for (var i = 1; i <= 8; i++) {
+      lastDuplicates = _page('dup', count: 2, more: true).items;
+      requests[i].complete(
+        ProviderNewsPage(
+          items: lastDuplicates,
+          nextOffset: (i + 1) * 10,
+          hasMore: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('عرض الكل'), findsNothing);
+    }
+    debugPrint('DETAILS0231 equivalent nonempty news rebuilds=$rebuilds');
+    const stock = bool.fromEnvironment('AW_CYCLE0231_STOCK');
+    expect(rebuilds, stock ? 8 : 0);
+
+    const edited = NewsItem(
+      id: 'dup-0',
+      title: 'Revised story title',
+      imageUrl: '',
+      newsUrl: 'https://example.test/dup-0',
+      animeId: 'dup',
+    );
+    requests[9].complete(
+      const ProviderNewsPage(items: [edited], nextOffset: 100, hasMore: true),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<NewsSection>(section).items.first, same(edited));
+    expect(find.text('عرض الكل'), findsNothing);
+    requests[10].complete(_page('dup', offset: 100));
+    await tester.pumpAndSettle();
+    expect(offsets, [for (var i = 0; i <= 10; i++) i * 10]);
+    await tester.tap(find.text('عرض الكل'));
+    await tester.pumpAndSettle();
+    final list = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+    expect(list.initialItems, hasLength(11));
+    expect(list.initialItems.first, same(edited));
+    expect(list.initialItems[1], same(lastDuplicates[1]));
+    expect(list.initialNextOffset, 110);
+    expect(list.initialHasMore, isFalse);
+  });
+
+  testWidgets(
+    'visible news rail does not rebuild for empty continuation pages',
+    (tester) async {
+      final deferred = [
+        for (var i = 0; i <= 9; i++) Completer<ProviderNewsPage>(),
+      ];
+      final offsets = <int>[];
+      await tester.pumpWidget(
+        _app(
+          DetailsAnimeNewsSection(
+            animeId: 'staged',
+            animeTitle: 'عنوان الاختبار',
+            loadPage: (offset) {
+              offsets.add(offset);
+              return deferred[offset ~/ 10].future;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(offsets, [0]);
+      deferred[0].complete(_page('staged', count: 10, more: true));
+      await tester.pumpAndSettle();
+      expect(offsets, [0, 10]);
+      final news = find.byType(NewsSection);
+      expect(tester.widget<NewsSection>(news).items, hasLength(10));
+      expect(find.text('عرض الكل'), findsNothing);
+
+      var rebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is NewsSection) rebuilds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+      for (var i = 1; i <= 8; i++) {
+        deferred[i].complete(
+          _page('staged', offset: i * 10, count: 0, more: true),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<NewsSection>(news).items, hasLength(10));
+        expect(find.text('عرض الكل'), findsNothing);
+      }
+      debugOnRebuildDirtyWidget = null;
+      debugPrint('DETAILS0197 empty lookahead rail builds=$rebuilds');
+      const stock = bool.fromEnvironment('AW_CYCLE0197_STOCK');
+      expect(rebuilds, stock ? 8 : 0);
+
+      deferred[9].complete(_page('staged', offset: 90, count: 1));
+      await tester.pumpAndSettle();
+      expect(offsets, [for (var i = 0; i <= 9; i++) i * 10]);
+      expect(find.text('عرض الكل'), findsOneWidget);
+      expect(tester.widget<NewsSection>(news).items, hasLength(10));
+      await tester.tap(find.text('عرض الكل'));
+      await tester.pumpAndSettle();
+      final list = tester.widget<NewsListScreen>(find.byType(NewsListScreen));
+      expect(list.initialItems, hasLength(11));
+      expect(list.initialItems.last.id, 'staged-90');
+      expect(list.initialNextOffset, 100);
+      expect(list.initialHasMore, isFalse);
+    },
+  );
+
   testWidgets(
     'waits for viewport, requests once, and keeps pagination scoped',
     (tester) async {

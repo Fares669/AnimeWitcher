@@ -82,6 +82,53 @@ void main() {
     }, variant: TargetPlatformVariant.only(platform));
   }
 
+  testWidgets('same policy metadata does not repeat the platform rotation', (
+    tester,
+  ) async {
+    final service = PlayerPlatformService();
+    pendingLandscape = Completer<void>();
+    service.updateOrientation(1920, 1080);
+    await tester.pump();
+    expect(requests, hasLength(1));
+
+    try {
+      for (var i = 0; i < 20; i++) {
+        service.updateOrientation(1920 + (i.isEven ? 0 : 320), 1080);
+      }
+    } finally {
+      pendingLandscape!.complete();
+    }
+    await tester.pump();
+    service.updateOrientation(1280, 720);
+    await tester.pump();
+    debugPrint('METRIC playback_rotation_writes=${requests.length}');
+    expect(requests, hasLength(1));
+
+    service.updateOrientation(1080, 1920);
+    await tester.pump();
+    expect(requests, hasLength(2));
+    expect(requests.last, [
+      'DeviceOrientation.portraitUp',
+      'DeviceOrientation.portraitDown',
+    ]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('same policy can retry after a failed platform rotation', (
+    tester,
+  ) async {
+    final service = PlayerPlatformService();
+    failLandscape = true;
+    service.updateOrientation(1920, 1080);
+    await tester.pump();
+    expect(requests, hasLength(1));
+    expect(applied, isEmpty);
+    failLandscape = false;
+    service.updateOrientation(1920, 1080);
+    await tester.pump();
+    expect(requests, hasLength(2));
+    expect(applied, hasLength(1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('queued metadata cannot relock orientation after exit starts', (
     tester,
   ) async {

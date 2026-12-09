@@ -14,11 +14,13 @@ MultimediaItem mergeDetailsItem({
 }) {
   final resolvedEpisodes = episodes ?? incoming.episodes ?? fallback.episodes;
   final incomingPoster = AppImageFallbacks.poster(incoming.posterUrl);
-  final fallbackPoster = AppImageFallbacks.poster(fallback.posterUrl);
   final incomingBanner = AppImageFallbacks.optional(incoming.bannerUrl);
-  final fallbackBanner = AppImageFallbacks.optional(fallback.bannerUrl);
   final incomingFullPoster = AppImageFallbacks.poster(incoming.fullPosterUrl);
-  final fallbackFullPoster = AppImageFallbacks.poster(fallback.fullPosterUrl);
+  // A populated details document supplies the primary art and text. Only
+  // normalize opening-card fields reached by the original fallback order.
+  late final fallbackPoster = AppImageFallbacks.poster(fallback.posterUrl);
+  late final fallbackBanner = AppImageFallbacks.optional(fallback.bannerUrl);
+  late final fallbackFullPoster = AppImageFallbacks.poster(fallback.fullPosterUrl);
 
   final poster =
       incomingPoster ??
@@ -37,7 +39,7 @@ MultimediaItem mergeDetailsItem({
 
   final incomingTitle = incoming.title.trim();
   final incomingDescription = incoming.description?.trim();
-  final fallbackDescription = fallback.description?.trim();
+  late final fallbackDescription = fallback.description;
 
   return incoming.copyWith(
     title: incomingTitle.isNotEmpty ? incoming.title : fallback.title,
@@ -50,8 +52,8 @@ MultimediaItem mergeDetailsItem({
         '',
     description: incomingDescription?.isNotEmpty == true
         ? incoming.description
-        : fallbackDescription?.isNotEmpty == true
-        ? fallback.description
+        : fallbackDescription?.trim().isNotEmpty == true
+        ? fallbackDescription
         : null,
     episodes: resolvedEpisodes,
   );

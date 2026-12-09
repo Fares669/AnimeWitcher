@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/network/poster_decode_queue.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 
 class _Frame implements ui.FrameInfo {
@@ -99,6 +100,59 @@ void main() {
     }
   });
 
+  test(
+    'single-frame poster rows do not need overlapping permit bookkeeping',
+    () async {
+      debugPrint('ARTWORK_0031_SINGLE_BEGIN');
+      final queue = PosterDecodeQueue(concurrency: 4);
+      for (var i = 0; i < 36; i++) {
+        final native = _Codec();
+        final codec = PosterDecodeCodec.wrap(native, queue: queue);
+        final result = codec.getNextFrame();
+        expect(native.requests, hasLength(1));
+        native.finish(image);
+        final frame = await result;
+        expect(frame.image.width, 2);
+        frame.image.dispose();
+        codec.dispose();
+        expect(native.disposals, 1);
+      }
+      debugPrint('ARTWORK_0031_SINGLE_END');
+      expect(queue.activeCount, 0);
+      expect(queue.queuedCount, 0);
+    },
+  );
+
+  test('24 real native static poster decodes leave no waiters', () async {
+    final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+    final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+    final queue = PosterDecodeQueue(concurrency: 4);
+    debugPrint('ARTWORK_0063_NATIVE_BEGIN');
+    for (var batch = 0; batch < 6; batch++) {
+      final codecs = [
+        for (var index = 0; index < 4; index++)
+          PosterDecodeCodec.wrap(
+            await ui.instantiateImageCodec(bytes),
+            queue: queue,
+          ),
+      ];
+      final frames = [for (final codec in codecs) codec.getNextFrame()];
+      expect(queue.activeCount, 4);
+      expect(queue.queuedCount, 0);
+      for (final frame in await Future.wait(frames)) {
+        expect((frame.image.width, frame.image.height), (2, 2));
+        final rgba = (await frame.image.toByteData())!;
+        expect(rgba.getUint32(0), 0x123456ff);
+        frame.image.dispose();
+      }
+      for (final codec in codecs) {
+        codec.dispose();
+      }
+      expect(queue.activeCount, 0);
+    }
+    debugPrint('ARTWORK_0063_NATIVE_END');
+  });
+
   test('concurrent initial calls own distinct frames, cached calls bypass', () async {
     final queue = PosterDecodeQueue(concurrency: 1);
     final native = _Codec();
@@ -153,6 +207,42 @@ void main() {
       (await retry).image.dispose();
       expect(queue.activeCount, 0);
       codec.dispose();
+    },
+  );
+
+  test(
+    'a retry beside earlier pending frames preserves cancellation order',
+    () async {
+      final queue = PosterDecodeQueue(concurrency: 1);
+      final native = _Codec();
+      final codec = PosterDecodeCodec.wrap(native, queue: queue);
+      final failed = codec.getNextFrame();
+      final failedExpected = expectLater(failed, throwsStateError);
+      final running = codec.getNextFrame();
+      final canceled = <String>[];
+      Future<void> observeCancel(Future<ui.FrameInfo> request, String name) =>
+          request.then<void>(
+            (value) => throw StateError('queued frame unexpectedly ran: $name'),
+            onError: (Object error) {
+              expect(error, isA<StateError>());
+              canceled.add(name);
+            },
+          );
+      final early = observeCancel(codec.getNextFrame(), 'early');
+      native.fail();
+      await failedExpected;
+      await _flush();
+      expect(native.requests, hasLength(2));
+      final later = observeCancel(codec.getNextFrame(), 'later');
+      codec.dispose();
+      await Future.wait([early, later]);
+      expect(canceled, ['early', 'later']);
+      expect(queue.activeCount, 1);
+      expect(queue.queuedCount, 0);
+      native.finish(image);
+      (await running).image.dispose();
+      expect(queue.activeCount, 0);
+      expect(native.disposals, 1);
     },
   );
 

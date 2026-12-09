@@ -14,6 +14,7 @@ import 'package:video_view/video_view.dart' as vv;
 
 import '../../../../l10n/generated/app_localizations.dart';
 import '../episode_navigation.dart';
+import '../playback_chrome_deadline.dart';
 import '../player_controller.dart';
 import '../player_shortcuts.dart';
 import '../../../details/presentation/playback_launcher.dart';
@@ -39,6 +40,7 @@ import '../player_pip.dart';
 import '../player_chrome_actions.dart';
 import '../player_gesture_handler.dart';
 import 'player_metadata_scrim.dart';
+import '../../data/adaptive_line_source.dart';
 import '../../data/anime4k.dart';
 import 'anime4k_player_sheet.dart';
 
@@ -97,9 +99,114 @@ class AnimeWitcherPlayerControlsState
   bool _isInPip = false;
   bool _pipAvailable = false;
 
+  ({
+    List<Episode>? episodes,
+    String currentUrl,
+    DubStatus variant,
+    bool includeFillerStory,
+    ({Episode? previous, Episode? next, Episode? story}) neighbors,
+  })?
+  _navigationSnapshot;
+
+  ({Episode? previous, Episode? next, Episode? story}) _chromeNavigation(
+    PlayerController player,
+    Episode? episode,
+    bool includeFillerStory,
+  ) {
+    final episodes = player.multimediaItem?.episodes;
+    final currentUrl = episode?.url ?? player.currentEpisodeUrl ?? '';
+    final variant = episode?.dubStatus ?? DubStatus.none;
+    final before = _navigationSnapshot;
+    // The controller replaces the catalogue list when switching sources/items.
+    // Chrome-only changes should not repeat a scan of that catalogue.
+    if (before != null &&
+        identical(before.episodes, episodes) &&
+        before.currentUrl == currentUrl &&
+        before.variant == variant &&
+        before.includeFillerStory == includeFillerStory) {
+      return before.neighbors;
+    }
+    final neighbors = episodeChromeNavigation(
+      episodes: episodes,
+      currentEpisode: episode,
+      currentEpisodeUrl: currentUrl,
+      includeFillerStory: includeFillerStory,
+    );
+    _navigationSnapshot = (
+      episodes: episodes,
+      currentUrl: currentUrl,
+      variant: variant,
+      includeFillerStory: includeFillerStory,
+      neighbors: neighbors,
+    );
+    return neighbors;
+  }
+
+  ({Episode episode, String label})? _episodeHeading;
+
+  String? _episodeHeadingFor(Episode? episode) {
+    if (episode == null) {
+      _episodeHeading = null;
+      return null;
+    }
+    final previous = _episodeHeading;
+    // The same URL can receive new metadata. Only reuse the label for the
+    // same immutable episode, not another episode judged equal by URL.
+    if (previous != null && identical(previous.episode, episode)) {
+      return previous.label;
+    }
+    final label = formatPlayerEpisodeLabel(
+      episode: episode.episode,
+      title: episode.name,
+      isFinal: episode.isFinal,
+      serverName: episode.serverName,
+    );
+    _episodeHeading = (episode: episode, label: label);
+    return label;
+  }
+
+  late final VoidCallback _popFromTopBar = () => context.pop();
+  ({
+    String title,
+    String? caption,
+    VoidCallback onBack,
+    bool isTv,
+    PlayerTopBar child,
+  })? _topBar;
+
+  PlayerTopBar _topBarFor(String title, String? caption) {
+    final onBack = widget.onBackPointer ?? _popFromTopBar;
+    final previous = _topBar;
+    if (previous != null &&
+        previous.title == title &&
+        previous.caption == caption &&
+        previous.onBack == onBack &&
+        previous.isTv == _isTv) {
+      return previous.child;
+    }
+    final child = PlayerTopBar(
+      title: title,
+      episodeLabel: caption,
+      onBack: onBack,
+      isTv: _isTv,
+      backFocusNode: _backFocusNode,
+    );
+    _topBar = (
+      title: title,
+      caption: caption,
+      onBack: onBack,
+      isTv: _isTv,
+      child: child,
+    );
+    return child;
+  }
+
   void togglePlayPause() => _togglePlay();
 
-  Timer? _hideTimer;
+  late final _hideDeadline = PlaybackChromeDeadline(
+    _onHideDeadline,
+    const Duration(seconds: 3),
+  );
 
   // Metadata scrim (Netflix-style info panel on pause, TV/desktop only)
   final GlobalKey<PlayerMetadataScrimState> _metadataScrimKey = GlobalKey();
@@ -109,7 +216,10 @@ class AnimeWitcherPlayerControlsState
   late final AnimationController _seekAnimController;
   late final Animation<double> _seekFade;
   late final Animation<double> _seekScale;
-  Timer? _seekOverlayTimer;
+  late final _seekOverlayDeadline = PlaybackChromeDeadline(
+    _clearSeekFeedback,
+    const Duration(seconds: 1),
+  );
   bool _seekOverlayVisible = false;
   int _seekAccumulatedSeconds = 0;
   bool _isSeekingLeft = false;
@@ -124,6 +234,9 @@ class AnimeWitcherPlayerControlsState
 
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
+  bool _anime4kSheetOpen = false;
+  Future<void>? _anime4kModeWrite;
+  int _anime4kModeVersion = 0;
 
   static const List<BoxFit> _resizeModes = <BoxFit>[
     BoxFit.contain,
@@ -148,6 +261,12 @@ class AnimeWitcherPlayerControlsState
   late final PlayerPlatformService _platformService;
   late final int _deviceControlSession;
   late final PlayerGestureHandler _deviceGestureHandler;
+  // This child subscribes to gesture changes itself. A clock, title, focus or
+  // chrome update does not require the OSD to rebuild with the same callbacks.
+  late final _osdOverlay = PlayerOSDVolumeOverlay(
+    getDuration: () => _duration,
+    formatDuration: _formatDuration,
+  );
   Offset? _tapPosition;
 
   /// Double taps are told apart by hand. A double-tap recognizer holds every
@@ -293,12 +412,11 @@ class AnimeWitcherPlayerControlsState
     // OPTIMIZATION: Removed setState calls for position/buffering - now using StreamBuilder widgets
     // This reduces rebuilds from 60+/second to only when visibility/lock state changes
     _subscriptions.addAll([
-      // Playing state: Only for timer/PiP sync, NOT for UI rebuilds (StreamBuilder handles that)
+      // The overlays only need a rebuild when the playing value changes.
       widget.player.stream.playing.listen((val) {
-        final oldPlaying = _isPlaying;
-        _isPlaying = val; // Update local cache
-        if (mounted) {
-          setState(() {}); // Sync isPlaying to overlays (next ep countdown)
+        if (_isPlaying != val) {
+          _isPlaying = val;
+          if (mounted) setState(() {});
         }
         if (val) {
           _startHideTimer();
@@ -310,10 +428,6 @@ class AnimeWitcherPlayerControlsState
           _metadataScrimKey.currentState?.resetSchedule();
         }
 
-        // REBUILD: If we transition to playing but were stuck in loading UI, trigger rebuild
-        if (mounted && val && !oldPlaying && _duration == Duration.zero) {
-          setState(() {});
-        }
         _syncPipSession();
       }),
       // Duration: Only setState when transitioning from zero (to show controls)
@@ -472,8 +586,8 @@ class AnimeWitcherPlayerControlsState
     _scrubFocusNode.dispose();
     _nextEpFocusNode.dispose();
     _skipFocusNode.dispose();
-    _hideTimer?.cancel();
-    _seekOverlayTimer?.cancel();
+    _hideDeadline.cancel();
+    _seekOverlayDeadline.cancel();
     _seekAnimController.dispose();
     unawaited(
       FlutterVolumeController.updateShowSystemUI(true)
@@ -496,12 +610,12 @@ class AnimeWitcherPlayerControlsState
     super.dispose();
   }
 
-  void _updateOrientation() {
+  void _updateOrientation([Size? videoViewSize]) {
     final useExo = ref.read(
       playerControllerProvider.select((s) => s.useExoPlayer),
     );
     if (useExo && widget.videoViewController != null) {
-      final size = widget.videoViewController!.videoSize.value;
+      final size = videoViewSize ?? widget.videoViewController!.videoSize.value;
       final orientation = widget.videoViewController!.orientation.value;
 
       if (size.width > 0 && size.height > 0) {
@@ -513,10 +627,8 @@ class AnimeWitcherPlayerControlsState
         _platformService.updateOrientation(w.toInt(), h.toInt());
       }
     } else {
-      _platformService.updateOrientation(
-        widget.player.state.width,
-        widget.player.state.height,
-      );
+      final video = widget.player.state;
+      _platformService.updateOrientation(video.width, video.height);
     }
     _syncPipSession();
   }
@@ -532,8 +644,9 @@ class AnimeWitcherPlayerControlsState
           return (size.width.round(), size.height.round());
         }
       }
-      final width = widget.player.state.width;
-      final height = widget.player.state.height;
+      final video = widget.player.state;
+      final width = video.width;
+      final height = video.height;
       if (width != null && height != null && width > 0 && height > 0) {
         return (width, height);
       }
@@ -739,7 +852,7 @@ class AnimeWitcherPlayerControlsState
 
   void hideControls() {
     if (mounted) {
-      _hideTimer?.cancel();
+      _hideDeadline.cancel();
       setState(() => _isVisible = false);
       widget.onVisibilityChanged?.call(false);
       _returnFocusToRoot();
@@ -807,20 +920,19 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _startHideTimer() {
-    _hideTimer?.cancel();
-    // No point arming the timer if controls are already hidden â the timer's
-    // body would no-op the setState anyway. Also never arm while the side
-    // panel is open: it must stay until the user dismisses it.
-    if (!_isVisible || _panelOpen) return;
-    _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _isPlaying) {
-        setState(() {
-          _isVisible = false;
-        });
-        widget.onVisibilityChanged?.call(false);
-        _returnFocusToRoot();
-      }
-    });
+    // Hidden chrome and an active episode panel do not own an idle deadline.
+    if (!_isVisible || _panelOpen || _anime4kSheetOpen) {
+      _hideDeadline.cancel();
+      return;
+    }
+    _hideDeadline.restart();
+  }
+
+  void _onHideDeadline() {
+    if (!mounted || !_isPlaying) return;
+    setState(() => _isVisible = false);
+    widget.onVisibilityChanged?.call(false);
+    _returnFocusToRoot();
   }
 
   void onUserInteraction() {
@@ -851,7 +963,7 @@ class AnimeWitcherPlayerControlsState
   /// to false). Cancelling the hide-timer and showing the controls are two
   /// separate concerns â keep them separate.
   void _cancelHideTimer() {
-    _hideTimer?.cancel();
+    _hideDeadline.cancel();
   }
 
   // --- video_view bridge listeners ---
@@ -892,7 +1004,7 @@ class AnimeWitcherPlayerControlsState
     if (widget.videoViewController != null) {
       final size = widget.videoViewController!.videoSize.value;
       if (size.width > 0 && size.height > 0) {
-        _updateOrientation();
+        _updateOrientation(size);
       }
     }
   }
@@ -944,7 +1056,6 @@ class AnimeWitcherPlayerControlsState
     final signedSeconds = isLeft ? -seconds : seconds;
     final shouldReset = !_seekOverlayVisible;
 
-    _seekOverlayTimer?.cancel();
     setState(() {
       if (shouldReset) {
         _seekAccumulatedSeconds = 0;
@@ -958,12 +1069,14 @@ class AnimeWitcherPlayerControlsState
     });
 
     _seekAnimController.forward(from: 0.0);
-    _seekOverlayTimer = Timer(const Duration(seconds: 1), () {
-      if (!mounted) return;
-      setState(() {
-        _seekOverlayVisible = false;
-        _seekAccumulatedSeconds = 0;
-      });
+    _seekOverlayDeadline.restart();
+  }
+
+  void _clearSeekFeedback() {
+    if (!mounted) return;
+    setState(() {
+      _seekOverlayVisible = false;
+      _seekAccumulatedSeconds = 0;
     });
   }
 
@@ -1062,21 +1175,22 @@ class AnimeWitcherPlayerControlsState
           anime4kEnabled: settings.anime4kEnabled,
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
+          adaptiveLines: settings.adaptiveLines,
           showResize: settings.showResize,
           showPlaybackSpeed: settings.showPlaybackSpeed,
         );
       }),
     );
+    final showEnhancement =
+        playerSettings.showAnime4kButton && _anime4kSupported();
     return PlayerSettingsPanel(
-      showAnime4k:
-          playerSettings.anime4kEnabled &&
-          playerSettings.showAnime4kButton &&
-          _anime4kSupported(),
-      anime4kMode: playerSettings.anime4kMode,
-      onAnime4kMode: (mode) async {
-        await ref.read(playerSettingsProvider.notifier).setAnime4kMode(mode);
-        await ref.read(playerControllerProvider.notifier).applyAnime4kShaders();
-      },
+      showAnime4k: showEnhancement,
+      anime4kMode: playerSettings.anime4kEnabled
+          ? playerSettings.anime4kMode
+          : Anime4kMode.off,
+      onAnime4kMode: _selectAnime4kMode,
+      adaptiveLines: showEnhancement ? playerSettings.adaptiveLines : null,
+      onAdaptiveLines: _selectAdaptiveLines,
       showResize: playerSettings.showResize,
       resizeIndex: _resizeMode,
       resizeLabels: [l10n.fit, l10n.zoom, l10n.stretch],
@@ -1090,6 +1204,72 @@ class AnimeWitcherPlayerControlsState
       qualityLabel: _currentQualityLabel(),
       loadQualityChoices: _loadQualityChoices,
     );
+  }
+
+  Future<void> _selectAnime4kMode(Anime4kMode mode) async {
+    final version = ++_anime4kModeVersion;
+    final previous = _anime4kModeWrite;
+    bool current() => mounted && version == _anime4kModeVersion;
+
+    Future<void> save() async {
+      if (previous != null) await previous;
+      if (!current()) return;
+      final settings = ref.read(playerSettingsProvider).asData?.value;
+      if (settings == null) return;
+      final notifier = ref.read(playerSettingsProvider.notifier);
+      try {
+        if (mode == Anime4kMode.off) {
+          if (settings.anime4kEnabled) await notifier.setAnime4kEnabled(false);
+          return;
+        }
+        if (settings.anime4kMode != mode) await notifier.setAnime4kMode(mode);
+        if (current() && !settings.anime4kEnabled) {
+          await notifier.setAnime4kEnabled(true);
+        }
+      } catch (_) {
+        if (current()) _showEnhancementSaveError();
+      }
+    }
+
+    final pending = _anime4kModeWrite = save();
+    await pending;
+    if (identical(_anime4kModeWrite, pending)) _anime4kModeWrite = null;
+  }
+
+  Future<void> _selectAdaptiveLines(AdaptiveLines value) async {
+    try {
+      await ref.read(playerSettingsProvider.notifier).setAdaptiveLines(value);
+    } catch (_) {
+      if (mounted) _showEnhancementSaveError();
+    }
+  }
+
+  void _showEnhancementSaveError() {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(appText(
+        context,
+        english: 'Could not save your selection.',
+        arabic: 'تعذّر حفظ اختيارك.',
+      ))),
+    );
+  }
+
+  Future<void> _showAnime4kSheet(Anime4kMode mode, AdaptiveLines lines) async {
+    if (_anime4kSheetOpen) return;
+    _anime4kSheetOpen = true;
+    _cancelHideTimer();
+    try {
+      await Anime4kPlayerSheet.show(
+        context: context,
+        currentMode: mode,
+        onModeSelected: _selectAnime4kMode,
+        lineStrength: lines,
+        onLineStrengthSelected: _selectAdaptiveLines,
+      );
+    } finally {
+      _anime4kSheetOpen = false;
+      if (mounted) _startHideTimer();
+    }
   }
 
   /// A desktop button with its keyboard key under it.
@@ -1190,13 +1370,24 @@ class AnimeWitcherPlayerControlsState
   static String _qualityDigits(String? quality) =>
       (quality ?? '').replaceAll(RegExp(r'[^0-9]'), '');
 
+  ({StreamResult stream, String label})? _qualityDisplay;
+
   String? _currentQualityLabel() {
     final current = ref.watch(
       playerControllerProvider.select((s) => s.currentStream),
     );
-    if (current == null) return null;
+    if (current == null) {
+      _qualityDisplay = null;
+      return null;
+    }
+    final previous = _qualityDisplay;
+    if (previous != null && identical(previous.stream, current)) {
+      return previous.label;
+    }
     final label = _sourceLabel(current);
-    return label.isEmpty ? '—' : label;
+    final display = label.isEmpty ? '—' : label;
+    _qualityDisplay = (stream: current, label: display);
+    return display;
   }
 
   /// Every source the episode has, fetched when the quality list opens —
@@ -1211,38 +1402,52 @@ class AnimeWitcherPlayerControlsState
     } catch (_) {
       sources = const <StreamResult>[];
     }
+    late final currentSource = current?.source.trim();
+    late final currentQuality = _qualityDigits(current?.quality);
     return [
       for (final group in groupStreamSourcesByQuality(sources))
         for (final source in group.sources)
-          PlayerPanelChoice(
-            label: source.source.trim().isEmpty
-                ? '—'
-                : streamSourceDisplayName(source),
-            sectionLabel: group.qualityLabel,
-            language: streamSourceAudioMetadata(source).language,
-            audioType: streamSourceAudioMetadata(source).audioType,
+          _qualityChoice(
+            controller,
+            source,
+            group.qualityLabel,
             selected:
-                current != null &&
-                current.source.trim() == source.source.trim() &&
-                _qualityDigits(current.quality) ==
-                    _qualityDigits(source.quality),
-            onTap: () async {
-              final ok = await controller.switchToSource(source);
-              if (!ok && mounted) {
-                ref
-                    .read(playerGestureHandlerProvider.notifier)
-                    .showToast(
-                      appText(
-                        context,
-                        english: 'This source could not be played',
-                        arabic: 'تعذر تشغيل هذا المصدر',
-                      ),
-                      LucideIcons200.circleAlert,
-                    );
-              }
-            },
+                currentSource != null &&
+                currentSource == source.source.trim() &&
+                currentQuality == _qualityDigits(source.quality),
           ),
     ];
+  }
+
+  PlayerPanelChoice _qualityChoice(
+    PlayerController controller,
+    StreamResult source,
+    String qualityLabel, {
+    required bool selected,
+  }) {
+    final metadata = streamSourceAudioMetadata(source);
+    return PlayerPanelChoice(
+      label: metadata.serverName.isEmpty ? '—' : metadata.serverName,
+      sectionLabel: qualityLabel,
+      language: metadata.language,
+      audioType: metadata.audioType,
+      selected: selected,
+      onTap: () async {
+        final ok = await controller.switchToSource(source);
+        if (!ok && mounted) {
+          ref
+              .read(playerGestureHandlerProvider.notifier)
+              .showToast(
+                appText(
+                  context,
+                  english: 'This source could not be played',
+                  arabic: 'تعذر تشغيل هذا المصدر',
+                ),
+                LucideIcons200.circleAlert,
+              );
+        }
+      },
+    );
   }
 
   bool _anime4kSupported() => anime4kAvailableOn(
@@ -1385,36 +1590,25 @@ class AnimeWitcherPlayerControlsState
     final currentStream = ref.watch(
       playerControllerProvider.select((s) => s.currentStream),
     );
-    final showNextEpOverlay = ref.watch(
-      playerControllerProvider.select((s) => s.showNextEpisodeOverlay),
+    final nextEpisode = ref.watch(
+      playerControllerProvider.select(
+        (s) => !s.showNextEpisodeOverlay
+            ? null
+            : (
+                title: s.nextEpisodeTitle,
+                posterUrl: s.nextEpisodePosterUrl,
+                rating: s.nextEpisodeRating,
+                number: s.nextEpisodeNumber,
+                season: s.nextEpisodeSeason,
+                runtime: s.nextEpisodeRuntime,
+                description: s.nextEpisodeDescription,
+                isFinal: s.nextEpisodeIsFinal,
+                serverName: s.nextEpisodeServerName,
+              ),
+      ),
     );
-    final nextEpTitle = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeTitle),
-    );
-    final nextEpPosterUrl = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodePosterUrl),
-    );
-    final nextEpRating = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeRating),
-    );
-    final nextEpNumber = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeNumber),
-    );
-    final nextEpSeason = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeSeason),
-    );
-    final nextEpRuntime = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeRuntime),
-    );
-    final nextEpDescription = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeDescription),
-    );
-    final nextEpIsFinal = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeIsFinal),
-    );
-    final nextEpServerName = ref.watch(
-      playerControllerProvider.select((s) => s.nextEpisodeServerName),
-    );
+    final showNextEpOverlay = nextEpisode != null;
+    final nextEpTitle = nextEpisode?.title;
     final showEpisodeList = ref.watch(
       playerControllerProvider.select((s) => s.showEpisodeList),
     );
@@ -1443,12 +1637,7 @@ class AnimeWitcherPlayerControlsState
         nextEpTitle != null &&
         fillerBehaviour == FillerBehaviour.note;
     final navigation = isSeries
-        ? episodeChromeNavigation(
-            episodes: playerNotifier.multimediaItem?.episodes,
-            currentEpisode: episode,
-            currentEpisodeUrl: playerNotifier.currentEpisodeUrl ?? '',
-            includeFillerStory: showFillerNote,
-          )
+        ? _chromeNavigation(playerNotifier, episode, showFillerNote)
         : (previous: null, next: null, story: null);
     final showsFillerNote =
         showFillerNote && (navigation.next?.isFiller ?? false);
@@ -1459,14 +1648,7 @@ class AnimeWitcherPlayerControlsState
         ? storyEpisode.serverName
         : 'الحلقة ${storyEpisode.episode}';
     final hasEpisodePicker = playerNotifier.hasEpisodePicker;
-    final episodeLabel = episode == null
-        ? null
-        : formatPlayerEpisodeLabel(
-            episode: episode.episode,
-            title: episode.name,
-            isFinal: episode.isFinal,
-            serverName: episode.serverName,
-          );
+    final episodeLabel = _episodeHeadingFor(episode);
     final skipSegments = ref.watch(
       playerControllerProvider.select((s) => s.skipSegments),
     );
@@ -1491,6 +1673,17 @@ class AnimeWitcherPlayerControlsState
     final size = MediaQuery.sizeOf(context);
     final isSmallWindow = size.width < 300 || size.height < 200;
 
+    // The closed/hidden panel should not retain an old stream and headers.
+    if (!_settingsOpen ||
+        _isLocked ||
+        _isInPip ||
+        isSmallWindow ||
+        blockingPhase != null) {
+      _qualityDisplay = null;
+    }
+    if (_isLocked || _isInPip || isSmallWindow || blockingPhase != null) {
+      _topBar = null;
+    }
     if (_isInPip || isSmallWindow) return const SizedBox.shrink();
 
     if (blockingPhase != null) {
@@ -1666,25 +1859,22 @@ class AnimeWitcherPlayerControlsState
                     : const SizedBox.shrink(),
 
                 // OSD and volume overlay â only this subtree rebuilds on handler changes
-                PlayerOSDVolumeOverlay(
-                  getDuration: () => _duration,
-                  formatDuration: _formatDuration,
-                ),
+                _osdOverlay,
 
                 // Next Episode Card (Persistent when triggered)
-                if (showNextEpOverlay && nextEpTitle != null)
+                if (nextEpisode != null && nextEpTitle != null)
                   NextEpisodeOverlay(
                     focusNode: _nextEpFocusNode,
                     animeTitle: playerNotifier.multimediaItem?.title,
                     nextEpisodeTitle: nextEpTitle,
-                    nextEpisodePosterUrl: nextEpPosterUrl,
-                    nextEpisodeRating: nextEpRating,
-                    nextEpisodeNumber: nextEpNumber,
-                    nextEpisodeSeason: nextEpSeason,
-                    nextEpisodeRuntime: nextEpRuntime,
-                    nextEpisodeDescription: nextEpDescription,
-                    nextEpisodeIsFinal: nextEpIsFinal,
-                    nextEpisodeServerName: nextEpServerName,
+                    nextEpisodePosterUrl: nextEpisode.posterUrl,
+                    nextEpisodeRating: nextEpisode.rating,
+                    nextEpisodeNumber: nextEpisode.number,
+                    nextEpisodeSeason: nextEpisode.season,
+                    nextEpisodeRuntime: nextEpisode.runtime,
+                    nextEpisodeDescription: nextEpisode.description,
+                    nextEpisodeIsFinal: nextEpisode.isFinal,
+                    nextEpisodeServerName: nextEpisode.serverName,
                     nextEpisodeIsFiller: showsFillerNote,
                     skipFillerLabel: showsFillerNote ? storyEpisodeLabel : null,
                     onSkipFiller: showsFillerNote && storyEpisodeLabel != null
@@ -1710,14 +1900,20 @@ class AnimeWitcherPlayerControlsState
                   ),
                   Positioned(
                     right: 20,
+                    top: 8,
                     // Above the bar: a phone's bar is much shorter.
                     bottom: MediaQuery.sizeOf(context).shortestSide < 600
                         ? 92
                         : HotstarPlayerStyle.bottomChromeHeight + 8,
-                    child: _buildSettingsPanel(
-                      supportsPlaybackSpeed: supportsPlaybackSpeed,
-                      playbackSpeed: playbackSpeed,
-                      maxPlaybackSpeed: maxPlaybackSpeed,
+                    child: Align(
+                      alignment: Alignment.bottomRight,
+                      child: SingleChildScrollView(
+                        child: _buildSettingsPanel(
+                          supportsPlaybackSpeed: supportsPlaybackSpeed,
+                          playbackSpeed: playbackSpeed,
+                          maxPlaybackSpeed: maxPlaybackSpeed,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -1742,11 +1938,9 @@ class AnimeWitcherPlayerControlsState
                           SkipSegmentOverlay(
                             focusNode: _skipFocusNode,
                             onActiveSegmentChanged: (active) {
-                              if (mounted) {
-                                setState(() {
-                                  _isSkipActive = active;
-                                });
-                              }
+                              // Only the scrubber's key handler reads this;
+                              // the skip overlay owns its own presentation.
+                              if (mounted) _isSkipActive = active;
                             },
                             player: widget.player,
                             videoViewController: widget.videoViewController,
@@ -1780,6 +1974,7 @@ class AnimeWitcherPlayerControlsState
                       isTv: _isTv,
                       onDismiss: closeEpisodesPanel,
                       child: PlayerEpisodesPanel(
+                        isVisible: showEpisodeList && !_isLocked,
                         item: ref
                             .read(playerControllerProvider.notifier)
                             .multimediaItem!,
@@ -1894,6 +2089,7 @@ class AnimeWitcherPlayerControlsState
           showAnime4kButton: settings.showAnime4kButton,
           anime4kMode: settings.anime4kMode,
           anime4kQuality: settings.anime4kQuality,
+          adaptiveLines: settings.adaptiveLines,
         );
       }),
     );
@@ -1927,7 +2123,7 @@ class AnimeWitcherPlayerControlsState
     // gets just a speaker+slider volume control here â its seek trio is
     // centered separately below (mouse-only interaction, so desktop only).
     final leading = <Widget>[
-      if (isDesktop)
+      if (isDesktop && !_isTv)
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2021,7 +2217,7 @@ class AnimeWitcherPlayerControlsState
     // Desktop-only: the seek trio centered under the video, independent of
     // the volume control's width on the left and the action icons on the
     // right (see PlayerBottomBar's `center`).
-    final center = !isDesktop
+    final center = !isDesktop || _isTv
         ? null
         : Row(
             mainAxisSize: MainAxisSize.min,
@@ -2089,8 +2285,7 @@ class AnimeWitcherPlayerControlsState
       isDesktop: isDesktop && playerSettings.showFullscreen,
       // The button follows the feature, not the mode. Choosing "off"
       // from its own list must not retire the control that chose it.
-      anime4kOn:
-          playerSettings.anime4kEnabled && playerSettings.showAnime4kButton,
+      anime4kOn: playerSettings.showAnime4kButton,
       anime4kSupported: anime4kAvailableOn(
         isNativePlatform: isDesktop || Platform.isAndroid || Platform.isIOS,
         usingAdaptiveBackend: ref.watch(
@@ -2099,9 +2294,9 @@ class AnimeWitcherPlayerControlsState
       ),
     );
 
-    // Right-side optional player controls. PiP sits immediately left of
-    // rotate so it lands in the circled slot next to the seek bar.
-    final actions = <Widget>[
+    // The compact row below serves touch and desktop. Build this full
+    // right-side action list only when the TV row actually needs it.
+    late final actions = <Widget>[
       for (final action in chromeActions)
         switch (action) {
           PlayerChromeAction.playbackSpeed => PlayerIconButton(
@@ -2143,19 +2338,13 @@ class AnimeWitcherPlayerControlsState
             key: const ValueKey<String>('playerAnime4kButton'),
             icon: LucideIcons200.sparkles,
             tooltip:
-                'Anime4K · ${playerSettings.anime4kMode.label} '
+                'Anime4K · ${playerSettings.anime4kEnabled ? playerSettings.anime4kMode.label : l10n.off} '
                 '(${playerSettings.anime4kQuality.suffix})',
-            onPressed: () => Anime4kPlayerSheet.show(
-              context: context,
-              currentMode: playerSettings.anime4kMode,
-              onModeSelected: (mode) async {
-                await ref
-                    .read(playerSettingsProvider.notifier)
-                    .setAnime4kMode(mode);
-                await ref
-                    .read(playerControllerProvider.notifier)
-                    .applyAnime4kShaders();
-              },
+            onPressed: () => _showAnime4kSheet(
+              playerSettings.anime4kEnabled
+                  ? playerSettings.anime4kMode
+                  : Anime4kMode.off,
+              playerSettings.adaptiveLines,
             ),
             isTv: _isTv,
           ),
@@ -2198,15 +2387,7 @@ class AnimeWitcherPlayerControlsState
             duration: _animDuration,
             child: Column(
               children: [
-                _absorbGestures(
-                  PlayerTopBar(
-                    title: title,
-                    episodeLabel: episodeLabel,
-                    onBack: widget.onBackPointer ?? () => context.pop(),
-                    isTv: _isTv,
-                    backFocusNode: _backFocusNode,
-                  ),
-                ),
+                _absorbGestures(_topBarFor(title, episodeLabel)),
                 // Center zone stays empty: the touch play/pause is rendered as
                 // a screen-centered overlay in the root Stack (build()) so it
                 // lines up with the OSD / seek animations, instead of being

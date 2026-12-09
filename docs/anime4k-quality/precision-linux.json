@@ -1,0 +1,92 @@
+{
+  "source": "20x14 stock GLSL parity fixture, RGB8 FFV1, native size",
+  "calculation": "CPU NumPy, explicit per-term rounding; not measured Apple hardware",
+  "rows": [
+    {
+      "model": "S",
+      "float32_to_real_mpv_rgb8": {
+        "mean_rgb8_equivalent": 0.09286,
+        "max_rgb8_equivalent": 1.0,
+        "above_one_code": 0
+      },
+      "float32_math_half_storage_vs_full_float": {
+        "mean_rgb8_equivalent": 0.01748,
+        "max_rgb8_equivalent": 0.12687,
+        "above_one_code": 0
+      },
+      "half_math_and_storage_float_coords_vs_full_float": {
+        "mean_rgb8_equivalent": 0.04194,
+        "max_rgb8_equivalent": 0.2011,
+        "above_one_code": 0
+      }
+    },
+    {
+      "model": "M",
+      "float32_to_real_mpv_rgb8": {
+        "mean_rgb8_equivalent": 0.09643,
+        "max_rgb8_equivalent": 1.0,
+        "above_one_code": 0
+      },
+      "float32_math_half_storage_vs_full_float": {
+        "mean_rgb8_equivalent": 0.01822,
+        "max_rgb8_equivalent": 0.14722,
+        "above_one_code": 0
+      },
+      "half_math_and_storage_float_coords_vs_full_float": {
+        "mean_rgb8_equivalent": 0.03744,
+        "max_rgb8_equivalent": 0.20367,
+        "above_one_code": 0
+      }
+    },
+    {
+      "model": "VL",
+      "float32_to_real_mpv_rgb8": {
+        "mean_rgb8_equivalent": 0.08333,
+        "max_rgb8_equivalent": 1.0,
+        "above_one_code": 0
+      },
+      "float32_math_half_storage_vs_full_float": {
+        "mean_rgb8_equivalent": 0.01681,
+        "max_rgb8_equivalent": 0.1067,
+        "above_one_code": 0
+      },
+      "half_math_and_storage_float_coords_vs_full_float": {
+        "mean_rgb8_equivalent": 0.04328,
+        "max_rgb8_equivalent": 0.27547,
+        "above_one_code": 0
+      }
+    }
+  ],
+  "normalized_u_centers": {
+    "1920": {
+      "float16": {
+        "distinct_centers": 1920,
+        "max_horizontal_texel_error": 0.4375
+      },
+      "float32": {
+        "distinct_centers": 1920,
+        "max_horizontal_texel_error": 5.3e-05
+      }
+    },
+    "2560": {
+      "float16": {
+        "distinct_centers": 2305,
+        "max_horizontal_texel_error": 0.5
+      },
+      "float32": {
+        "distinct_centers": 2560,
+        "max_horizontal_texel_error": 6.1e-05
+      }
+    },
+    "3840": {
+      "float16": {
+        "distinct_centers": 2945,
+        "max_horizontal_texel_error": 0.875
+      },
+      "float32": {
+        "distinct_centers": 3840,
+        "max_horizontal_texel_error": 0.000107
+      }
+    }
+  }
+}

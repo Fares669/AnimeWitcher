@@ -1,5 +1,9 @@
 import 'dart:convert';
 
+/// Whether the response status still permits the response to be media.
+bool isPlayableHttpProbeStatus(int statusCode) =>
+    (statusCode >= 200 && statusCode < 400) || statusCode == 416;
+
 /// Whether an HTTP probe response can plausibly be opened as media.
 ///
 /// A successful status alone is not enough: file hosts commonly return a
@@ -11,7 +15,7 @@ bool isLikelyPlayableHttpResponse({
   String? contentType,
   List<int> bodyPrefix = const <int>[],
 }) {
-  if (!((statusCode >= 200 && statusCode < 400) || statusCode == 416)) {
+  if (!isPlayableHttpProbeStatus(statusCode)) {
     return false;
   }
 

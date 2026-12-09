@@ -62,11 +62,13 @@ final class DownloadIntegrityVerifierV2 {
     bool rejectNonVideoPayload,
   ) {
     final file = File(path);
-    if (!file.existsSync()) {
+    // One filesystem snapshot gives both the type and length. In particular,
+    // a completed download's startup check does not need a second stat.
+    final stat = file.statSync();
+    if (stat.type != FileSystemEntityType.file) {
       return const DownloadIntegrityResult.invalid('missing');
     }
-
-    final bytes = file.lengthSync();
+    final bytes = stat.size;
     if (bytes <= 0) {
       return const DownloadIntegrityResult.invalid('empty');
     }
