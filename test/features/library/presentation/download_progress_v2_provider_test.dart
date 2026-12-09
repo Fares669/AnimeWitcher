@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:collection/collection.dart';
+import 'package:crypto/crypto.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
@@ -13,6 +16,7 @@ import 'package:animewitcher/core/services/download_v2/logical_download_store_v2
 import 'package:animewitcher/core/storage/storage_service.dart';
 
 import '../../../core/services/download_v2/download_v2_test_support.dart';
+import '../../../support/manga_image_fixtures.dart';
 import '../../../support/memory_storage_service.dart';
 
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
@@ -318,6 +322,124 @@ void main() {
         .firstWhere((item) => item.id == handles.first.taskId).progress, .3);
   });
 
+  test('live progress does not re-launch verified completed artwork', () async {
+    final folder = await Directory.systemTemp.createTemp('aw-archive-tick-');
+    final originalPaths = PathProviderPlatform.instance;
+    final countedPaths = _ArchiveSupportPaths(folder.path);
+    PathProviderPlatform.instance = countedPaths;
+    final store = InMemoryLogicalDownloadStoreV2();
+    final storage = _DownloadMetadataStorage();
+    final gateway = _ReaddGateway();
+    final manager = DownloadManagerV2(
+      store: store,
+      gateway: gateway,
+      sourceResolver: StaticSourceResolverV2(),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        downloadManagerV2Provider.overrideWithValue(manager),
+        logicalDownloadStoreV2Provider.overrideWithValue(store),
+        storageServiceProvider.overrideWithValue(storage),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await manager.dispose();
+      PathProviderPlatform.instance = originalPaths;
+      await folder.delete(recursive: true);
+    });
+    final archiveId = logicalDownloadIdFor(
+      animeId: 'archive-fixture',
+      episodeKey: '1',
+      variantKey: 'original',
+    );
+    final archive = LogicalDownloadRecordV2(
+      schemaVersion: kLogicalDownloadSchemaVersionV2,
+      logicalId: archiveId,
+      mediaId: 'archive-fixture',
+      unitKey: '1',
+      variantKey: 'original',
+      generation: 1,
+      taskId: taskIdForGeneration(archiveId, 1),
+      intent: DownloadUserIntent.active,
+      destinationPath: '${folder.path}/archive.mp4',
+      sourceDescriptor: const {},
+      updatedAtMillis: 1,
+      completedAtMillis: 1,
+    );
+    await File(archive.destinationPath).writeAsBytes([1, 2, 3]);
+    await store.put(archive);
+    storage.metadata[archiveId.value] = {
+      'logicalId': archiveId.value,
+      'item': MultimediaItem(
+        title: 'Archived episode',
+        url: archive.mediaId,
+        posterUrl: '',
+      ).toJson(),
+    };
+    final imageDirectory = Directory(
+      '${folder.path}/download_artwork_v2/'
+      '${sha256.convert(utf8.encode(archiveId.value))}',
+    );
+    await imageDirectory.create(recursive: true);
+    await File('${imageDirectory.path}/poster.img').writeAsBytes(tinyMangaJpeg);
+    await File('${imageDirectory.path}/episode.img').writeAsBytes(tinyMangaPng);
+    container.listen(downloadsProvider, (_, _) {});
+    final initial = await container.read(downloadsProvider.future);
+    expect(initial.single.status, TaskStatus.complete);
+    expect(initial.single.artworkMetadataVerified, isTrue);
+    // Positive control: the real Downloads projection looks up both retained
+    // images. A broken or disconnected artwork observer must fail this test.
+    await countedPaths.initialProjection.future.timeout(
+      const Duration(seconds: 5),
+    );
+    expect(countedPaths.reads, 2);
+
+    final runningId = logicalDownloadIdFor(
+      animeId: 'live-fixture',
+      episodeKey: '1',
+      variantKey: 'original',
+    );
+    storage.metadata[runningId.value] = {
+      'logicalId': runningId.value,
+      'item': MultimediaItem(
+        title: 'Live episode',
+        url: 'live-fixture',
+        posterUrl: '',
+      ).toJson(),
+    };
+    final running = await manager.start(
+      DownloadStartRequestV2(
+        logicalId: runningId,
+        mediaId: 'live-fixture',
+        unitKey: '1',
+        variantKey: 'original',
+        sourceDescriptor: const {},
+        destinationPath: '${folder.path}/live.mp4',
+        allowPause: true,
+        retries: 0,
+        parallelChunks: 1,
+      ),
+    );
+    await _waitForDownloadCount(container, 2);
+    final handle = gateway.handles[running.taskId]!;
+    for (var tick = 1; tick <= 12; tick++) {
+      final progress = tick / 20;
+      handle.setProgress(progress);
+      await Future<void>.delayed(Duration.zero);
+      final rows = container.read(downloadsProvider).requireValue;
+      expect(
+        rows.firstWhere((row) => row.id == running.taskId).progress,
+        progress,
+      );
+      expect(
+        rows.firstWhere((row) => row.id == archive.taskId).status,
+        TaskStatus.complete,
+      );
+    }
+    expect(countedPaths.reads, 2);
+  });
+
   test('a re-downloaded episode is visible without rebuilding the downloads provider', () async {
     final temp = await Directory.systemTemp.createTemp('aw-v2-readd-');
     final store = InMemoryLogicalDownloadStoreV2();
@@ -608,6 +730,21 @@ Future<void> _waitForDownloadCount(ProviderContainer container, int expected) as
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
   fail('Expected $expected visible downloads; got ${container.read(downloadsProvider).value?.length}');
+}
+
+final class _ArchiveSupportPaths extends PathProviderPlatform {
+  _ArchiveSupportPaths(this.root);
+
+  final String root;
+  final initialProjection = Completer<void>();
+  int reads = 0;
+
+  @override
+  Future<String?> getApplicationSupportPath() async {
+    reads++;
+    if (reads == 2) initialProjection.complete();
+    return root;
+  }
 }
 
 final class _DownloadMetadataStorage extends MemoryStorageService {
