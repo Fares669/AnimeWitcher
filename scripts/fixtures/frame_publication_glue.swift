@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(CoreGraphics)
+// Darwin exposes CGSize through Foundation, but its equality requires CoreGraphics.
+import CoreGraphics
+#endif
 
 // Test-only substitutes for the platform schedulers and rendering APIs. The
 // actual media_kit queue decisions, handoffs, protocol and wrappers follow.
