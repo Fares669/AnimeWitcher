@@ -58,73 +58,49 @@ class _ContinueWatchingSectionState
             title: widget.title,
             topPadding: widget.topPadding ?? 24,
             bottomPadding: 12,
-            action: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(LayoutConstants.radiusMd),
-                hoverColor: Colors.red.withValues(alpha: 0.15),
-                onTap: () {
-                  final l10n = AppLocalizations.of(context)!;
-                  final providerId = ref
-                      .read(activeProviderProvider)
-                      ?.packageName;
-                  showDialog<void>(
-                    context: context,
-                    builder: (context) => AlertDialog(
-                      title: Text(l10n.clearAllHistory),
-                      content: Text(l10n.confirmClearHistory),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: Text(l10n.cancel),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            ref
-                                .read(continueWatchingProvider.notifier)
-                                .clearAllFor(providerId);
-                            Navigator.pop(context);
-                            ref
-                                .read(notificationServiceProvider)
-                                .showSuccess(l10n.watchHistoryCleared);
-                          },
-                          child: Text(
-                            l10n.clearAll,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.delete_outline,
-                        size: 16,
-                        color: Colors.red,
+            action: TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+                minimumSize: const Size(48, 48),
+              ),
+              onPressed: () {
+                final l10n = AppLocalizations.of(context)!;
+                final providerId = ref
+                    .read(activeProviderProvider)
+                    ?.packageName;
+                showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: Text(l10n.clearAllHistory),
+                    content: Text(l10n.confirmClearHistory),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: Text(l10n.cancel),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        AppLocalizations.of(context)!.clearAll,
-                        style: const TextStyle(
-                          color: Colors.red,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
+                      TextButton(
+                        onPressed: () {
+                          ref
+                              .read(continueWatchingProvider.notifier)
+                              .clearAllFor(providerId);
+                          Navigator.pop(context);
+                          ref
+                              .read(notificationServiceProvider)
+                              .showSuccess(l10n.watchHistoryCleared);
+                        },
+                        child: Text(
+                          l10n.clearAll,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                ),
-              ),
+                );
+              },
+              icon: const Icon(Icons.delete_outline, size: 16),
+              label: Text(AppLocalizations.of(context)!.clearAll),
             ),
           ),
           SizedBox(

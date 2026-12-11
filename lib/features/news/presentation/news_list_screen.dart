@@ -65,6 +65,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   bool _canAppendInPlace = false;
   bool _hasMore = true;
   bool _isLoading = false;
+  bool _refreshFailed = false;
   bool _pageLoadFailed = false;
   bool _loadScheduled = false;
   int _nextOffset = 0;
@@ -97,6 +98,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       _isLoading = false;
       _loadScheduled = false;
       _pageLoadFailed = false;
+      _refreshFailed = false;
       if (_items.isEmpty && _hasMore) {
         _scheduleLoad();
       }
@@ -224,6 +226,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   Future<void> _refresh() async {
     final generation = _sourceGeneration;
+    if (_refreshFailed) setState(() => _refreshFailed = false);
     try {
       final page = await _requestPage(0);
       // The callback can change while a pull is pending. Its old result
@@ -238,13 +241,18 @@ class _NewsListScreenState extends State<NewsListScreen> {
         }
         _items = page.items;
         _pageLoadFailed = false;
+        _refreshFailed = false;
         _canAppendInPlace = false;
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (!mounted || generation != _sourceGeneration || _items.isNotEmpty) {
-        return; // A refresh failure never replaces visible articles.
+      if (!mounted || generation != _sourceGeneration) return;
+      if (_items.isNotEmpty) {
+        // Preserve the articles and their pagination cursor. Only an explicit
+        // refresh can retry this request; scrolling still owns page appends.
+        if (!_refreshFailed) setState(() => _refreshFailed = true);
+        return;
       }
       setState(() {
         _nextOffset = 0;
@@ -267,6 +275,24 @@ class _NewsListScreenState extends State<NewsListScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: _appBar,
+      bottomNavigationBar: _refreshFailed && _items.isNotEmpty
+          ? Semantics(
+              liveRegion: true,
+              child: SafeArea(
+                top: false,
+                child: ListTile(
+                  key: const ValueKey('news-refresh-notice'),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  title: const Text('تعذّر تحديث الأخبار'),
+                  trailing: IconButton(
+                    tooltip: AppLocalizations.of(context)!.retry,
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: _refresh,
+                  ),
+                ),
+              ),
+            )
+          : null,
       body: MouseDragRefreshIndicator(
         onRefresh: _refresh,
         child: _items.isEmpty

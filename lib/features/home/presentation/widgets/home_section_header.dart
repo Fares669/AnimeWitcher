@@ -28,6 +28,46 @@ class HomeSectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDesktop = context.isDesktop;
     final titleSize = isDesktop ? 24.0 : 20.0;
+    final scaledTitle = MediaQuery.textScalerOf(context).scale(titleSize);
+    final wrapTitle = scaledTitle > titleSize * 1.2;
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            textAlign: TextAlign.start,
+            maxLines: wrapTitle ? null : 1,
+            overflow: wrapTitle ? TextOverflow.visible : TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: titleSize,
+              fontWeight: FontWeight.bold,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
+          ),
+        ),
+        if (showAccent) ...[
+          const SizedBox(height: 4),
+          Container(
+            width: isDesktop ? 30 : 20,
+            height: 3,
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.primary,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ],
+      ],
+    );
+    final actions = <Widget>[...?middle, ?action];
+    final inline = Row(
+      children: [
+        Expanded(child: heading),
+        ...actions,
+      ],
+    );
     return Padding(
       padding: EdgeInsets.fromLTRB(
         isDesktop
@@ -39,45 +79,23 @@ class HomeSectionHeader extends StatelessWidget {
             : LayoutConstants.spacingMd,
         bottomPadding,
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  textAlign: TextAlign.start,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: titleSize,
-                    fontWeight: FontWeight.bold,
-                    color: Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-                if (showAccent) ...[
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Container(
-                      width: isDesktop ? 30 : 20,
-                      height: 3,
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primary,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (middle != null) ...middle!,
-          if (action != null) action!,
-        ],
-      ),
+      child: wrapTitle && actions.isNotEmpty
+          ? LayoutBuilder(
+              builder: (context, slot) {
+                // Reserve roughly twelve ems for an enlarged title and its
+                // action. Sharing fewer made Arabic words break across lines.
+                if (slot.maxWidth >= 12 * scaledTitle) return inline;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    heading,
+                    Wrap(alignment: WrapAlignment.end, children: actions),
+                  ],
+                );
+              },
+            )
+          : inline,
     );
   }
 }

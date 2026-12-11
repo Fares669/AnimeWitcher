@@ -148,10 +148,17 @@ class _ActionIcon extends StatelessWidget {
 
     return Tooltip(
       message: tooltip,
+      excludeFromSemantics: true,
       child: Semantics(
+        excludeSemantics: true,
         button: true,
         enabled: onPressed != null,
         label: tooltip,
+        value: isLoading
+            ? 'جارٍ تحميل الفلاتر'
+            : showBadge
+            ? 'عدد الفلاتر المفعّلة: $badgeCount'
+            : null,
         onTap: onPressed,
         child: GestureDetector(
           // Own the entire square ourselves instead of relying on IconButton's

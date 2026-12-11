@@ -30,6 +30,13 @@ class NewsSection extends StatelessWidget {
     if (items.isEmpty) return const SizedBox.shrink();
 
     final isDesktop = context.isDesktop;
+    final textScaler = MediaQuery.textScalerOf(context);
+    // Keep the 100px image and the existing 172px rail at regular type.
+    // Budget growth separately for two 12px title lines and a 10px timestamp,
+    // including the bundled Arabic font's line metrics.
+    final extraTitle = (textScaler.scale(12) - 12).clamp(0, double.infinity);
+    final extraDate = (textScaler.scale(10) - 10).clamp(0, double.infinity);
+    final railHeight = 172.0 + 2 * 1.5 * extraTitle + 1.65 * extraDate;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -46,7 +53,7 @@ class NewsSection extends StatelessWidget {
                   : HomeViewAllButton(onTap: onViewAll!),
             ),
             SizedBox(
-              height: 172,
+              height: railHeight,
               child: PagedRail(
                 // 200 (compact card intrinsic width from NewsCard) + 10
                 // (inter-card gap) = 210 stride so snaps land on card edges.

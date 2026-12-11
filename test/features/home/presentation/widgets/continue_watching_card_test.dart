@@ -180,6 +180,9 @@ void main() {
       tester.element(find.byType(ContinueWatchingSection)),
     )!;
     final source = container.read(activeProviderProvider)!.packageName;
+    final action = tester.getSemantics(find.text(l10n.clearAll).first);
+    debugPrint('DISCOVERY continue clear hitbox=${action.rect.size}');
+    expect(action.rect.height, greaterThanOrEqualTo(48));
     await tester.tap(find.text(l10n.clearAll).first);
     await tester.pumpAndSettle();
     await container.read(activeProviderProvider.notifier).set(null);

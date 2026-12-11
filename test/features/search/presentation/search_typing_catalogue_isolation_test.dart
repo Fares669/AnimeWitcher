@@ -179,6 +179,17 @@ void main() {
           ),
         );
 
+        if (!phone) {
+          tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(disableAnimations: true);
+          addTearDown(
+            tester
+                .binding
+                .platformDispatcher
+                .clearAccessibilityFeaturesTestValue,
+          );
+          await tester.pump();
+        }
         final field = find.byType(TextField);
         final section = find.byType(SearchResultSection);
         final viewport = find.byType(CustomScrollView);
@@ -260,6 +271,22 @@ void main() {
           await tester.pump();
           expect(tester.widget<TextField>(field).textDirection, direction);
           expect(preview, open ? findsOneWidget : findsNothing);
+          if (!phone && open) {
+            final tween = find.ancestor(
+              of: preview,
+              matching: find.byType(TweenAnimationBuilder<double>),
+            );
+            if (tween.evaluate().isNotEmpty) {
+              final animation = tester.widget<TweenAnimationBuilder<double>>(
+                tween.first,
+              );
+              expect(
+                animation.duration,
+                Duration.zero,
+                reason: 'explicit reduced motion makes the panel immediately visible',
+              );
+            }
+          }
           sample();
         }
 

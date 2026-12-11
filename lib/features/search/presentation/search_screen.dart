@@ -832,18 +832,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             top: topInset - 4,
             left: 12,
             right: 12,
-            child: PhoneSuggestionBox(
-              query: suggestionQuery,
-              items: suggestions.items,
-              animation: suggestions.animation,
-              manga: suggestions.manga,
-              loading: suggestions.isLoading,
-              onOpen: (item) => item.contentType == MultimediaContentType.manga
-                  ? MangaDetailsRoute(
-                      $extra: MangaDetailsRouteExtra(item: item),
-                    ).push<void>(context)
-                  : item.openDetails(context),
-              onSeeAll: () => _submitSearch(_controller.text),
+            bottom: 4 + MediaQuery.paddingOf(context).bottom,
+            // Scaffold has already subtracted the keyboard. Align loosens
+            // only the panel's constraints so a short result list still leaves
+            // the rest of the catalogue visible and interactive.
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: PhoneSuggestionBox(
+                query: suggestionQuery,
+                items: suggestions.items,
+                animation: suggestions.animation,
+                manga: suggestions.manga,
+                loading: suggestions.isLoading,
+                onOpen: (item) =>
+                    item.contentType == MultimediaContentType.manga
+                    ? MangaDetailsRoute(
+                        $extra: MangaDetailsRouteExtra(item: item),
+                      ).push<void>(context)
+                    : item.openDetails(context),
+                onSeeAll: () => _submitSearch(_controller.text),
+              ),
             ),
           ),
         if (visible && !phone) ...[
@@ -864,7 +872,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 ),
                 child: TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: 0, end: 1),
-                  duration: const Duration(milliseconds: 160),
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 160),
                   curve: Curves.easeOutCubic,
                   builder: (context, t, child) => Opacity(
                     opacity: t,
@@ -1250,6 +1260,33 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
+  Future<void> _confirmClearRecents() async {
+    final l10n = AppLocalizations.of(context)!;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('مسح عمليات البحث الأخيرة؟'),
+        content: const Text('سيُمسح سجل البحث من هذا الجهاز.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l10n.clearAll),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      ref.read(recentSearchesProvider.notifier).clear();
+    }
+  }
+
   Widget _buildRecentSearches(BuildContext context, WidgetRef bodyRef) {
     if (bodyRef.watch(searchQueryProvider).trim().isNotEmpty) {
       return const SizedBox.shrink();
@@ -1261,7 +1298,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         onRecent: _submitSearch,
         onRemoveRecent: (value) =>
             ref.read(recentSearchesProvider.notifier).remove(value),
-        onClearRecents: () => ref.read(recentSearchesProvider.notifier).clear(),
+        onClearRecents: _confirmClearRecents,
       ),
     );
   }

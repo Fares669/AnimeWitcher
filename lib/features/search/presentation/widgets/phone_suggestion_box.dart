@@ -71,42 +71,36 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
       shadowColor: Colors.black,
       borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            height: 2,
-            child: widget.loading
-                ? const LinearProgressIndicator(minHeight: 2)
-                : null,
-          ),
-          if (_rows.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 22),
-              child: Text(
-                widget.loading
-                    ? appText(
-                        context,
-                        english: 'Searching…',
-                        arabic: 'جارٍ البحث…',
-                      )
-                    : appText(
-                        context,
-                        english: 'No results found',
-                        arabic: 'لم يتم العثور على نتائج',
-                      ),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: colors.onSurfaceVariant),
-              ),
-            )
-          else
-            ..._rows,
-          Divider(
-            height: 1,
-            color: colors.outlineVariant.withValues(alpha: 0.4),
-          ),
-          InkWell(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final content = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_rows.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 22),
+                  child: Text(
+                    widget.loading
+                        ? appText(
+                            context,
+                            english: 'Searching…',
+                            arabic: 'جارٍ البحث…',
+                          )
+                        : appText(
+                            context,
+                            english: 'No results found',
+                            arabic: 'لم يتم العثور على نتائج',
+                          ),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: colors.onSurfaceVariant),
+                  ),
+                )
+              else
+                ..._rows,
+            ],
+          );
+          final seeAll = InkWell(
             key: const ValueKey<String>('phone-suggestion-see-all'),
             onTap: widget.onSeeAll,
             child: Padding(
@@ -125,12 +119,55 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
-                  const Icon(Icons.chevron_left_rounded),
+                  const Icon(Icons.chevron_right_rounded),
                 ],
               ),
             ),
-          ),
-        ],
+          );
+          final progress = SizedBox(
+            height: 2,
+            child: widget.loading
+                ? const LinearProgressIndicator(minHeight: 2)
+                : null,
+          );
+          final divider = Divider(
+            height: 1,
+            color: colors.outlineVariant.withValues(alpha: 0.4),
+          );
+          // Under extreme insets there may not be room even for a fixed footer.
+          // Let the entire panel scroll instead of clipping the focused field.
+          final compact =
+              constraints.maxHeight <
+              60 + MediaQuery.textScalerOf(context).scale(18) * 2;
+          if (compact) {
+            return SingleChildScrollView(
+              primary: false,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [progress, content, divider, seeAll],
+              ),
+            );
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              progress,
+              Flexible(
+                child: SingleChildScrollView(
+                  primary: false,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.manual,
+                  child: content,
+                ),
+              ),
+              divider,
+              seeAll,
+            ],
+          );
+        },
       ),
     );
   }

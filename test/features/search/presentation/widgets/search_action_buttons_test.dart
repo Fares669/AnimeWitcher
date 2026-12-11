@@ -121,6 +121,13 @@ void main() {
     // separate circular/glass capsule.
     expect(find.byType(AppleLiquidGlassSurface), findsNothing);
     expect(find.text('2'), findsOneWidget);
+    final filterNode = tester.getSemantics(find.byIcon(Icons.tune_rounded));
+    final data = filterNode.getSemanticsData();
+    debugPrint(
+      'DISCOVERY filter badge semantics: label=${data.label}, value=${data.value}',
+    );
+    expect(data.label, 'Filters');
+    expect(data.value, contains('2'));
     final theme = Theme.of(tester.element(find.byType(SearchActionButtons)));
     final badgeBox = tester.widget<Container>(
       find.descendant(

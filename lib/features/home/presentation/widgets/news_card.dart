@@ -152,7 +152,7 @@ class NewsCard extends StatelessWidget {
                 child: Directionality(
                   textDirection: TextDirection.rtl,
                   child: Text(
-                    _newsTimeAgo(context, item.publishedAt),
+                    _newsTimeAgo(item.publishedAt),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -312,23 +312,19 @@ class _NewsActionIcon extends StatelessWidget {
   }
 }
 
-String _newsTimeAgo(BuildContext context, DateTime? date) {
+String _newsTimeAgo(DateTime? date) {
   if (date == null) return '';
-  final difference = DateTime.now().difference(date);
-  final elapsed = difference.isNegative ? Duration.zero : difference;
-
+  final elapsed = DateTime.now().difference(date);
   if (elapsed.inMinutes < 1) return 'الآن';
-  if (elapsed.inHours < 1) {
-    final value = elapsed.inMinutes;
-    return ('منذ ' + (value == 1 ? 'دقيقة' : value.toString() + ' دقيقة'));
-  }
-  if (elapsed.inDays < 1) {
-    final value = elapsed.inHours;
-    return ('منذ ' + (value == 1 ? 'ساعة' : value.toString() + ' ساعة'));
-  }
-
-  final value = elapsed.inDays;
-  return ('منذ ' + (value == 1 ? 'يوم' : value.toString() + ' يوم'));
+  final (n, one, two, few) = elapsed.inHours < 1
+      ? (elapsed.inMinutes, 'دقيقة', 'دقيقتين', 'دقائق')
+      : elapsed.inDays < 1
+      ? (elapsed.inHours, 'ساعة', 'ساعتين', 'ساعات')
+      : (elapsed.inDays, 'يوم', 'يومين', 'أيام');
+  if (n == 1) return 'منذ $one';
+  if (n == 2) return 'منذ $two';
+  final mod = n % 100;
+  return 'منذ $n ${mod >= 3 && mod <= 10 ? few : one}';
 }
 
 /// Decode enough for a cover crop, with the existing budget cap when one is

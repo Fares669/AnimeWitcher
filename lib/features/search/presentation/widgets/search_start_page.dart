@@ -38,10 +38,12 @@ class SearchStartPage extends StatelessWidget {
           ),
           TextButton.icon(
             onPressed: onClearRecents,
-            icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+            style: TextButton.styleFrom(
+              foregroundColor: theme.colorScheme.error,
+            ),
+            icon: const Icon(Icons.delete_outline, size: 16),
             label: Text(
               appText(context, english: 'Clear all', arabic: 'مسح الكل'),
-              style: const TextStyle(color: Colors.red),
             ),
           ),
         ],
@@ -55,25 +57,39 @@ class SearchStartPage extends StatelessWidget {
     const shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(99)),
     );
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (final recent in recents)
-            Padding(
-              padding: const EdgeInsetsDirectional.only(end: 8),
-              child: InputChip(
-                key: ValueKey<String>('search-recent-$recent'),
-                label: Text(recent, maxLines: 1, softWrap: false),
-                onPressed: () => onRecent(recent),
-                onDeleted: () => onRemoveRecent(recent),
-                deleteIcon: const Icon(Icons.close_rounded, size: 16),
-                side: BorderSide.none,
-                backgroundColor: background,
-                shape: shape,
+    return LayoutBuilder(
+      builder: (context, slot) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (final recent in recents)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: slot.maxWidth - 8 > 0 ? slot.maxWidth - 8 : 0,
+                  ),
+                  child: InputChip(
+                    key: ValueKey<String>('search-recent-$recent'),
+                    label: Text(
+                      recent,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    deleteButtonTooltipMessage:
+                        'إزالة «$recent» من عمليات البحث الأخيرة',
+                    onPressed: () => onRecent(recent),
+                    onDeleted: () => onRemoveRecent(recent),
+                    deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                    side: BorderSide.none,
+                    backgroundColor: background,
+                    shape: shape,
+                  ),
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

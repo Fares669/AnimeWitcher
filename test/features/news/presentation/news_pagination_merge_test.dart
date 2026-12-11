@@ -291,6 +291,31 @@ Future<String> _frame(WidgetTester tester) async {
 
 void main() {
   testWidgets(
+    'a failed manual refresh keeps articles and can immediately retry the refresh',
+    (tester) async {
+      final source = _Source();
+      final seed = _series('seed', 16);
+      await _mount(tester, source, seed);
+      await _pull(tester, source);
+      source.calls.last.fail();
+      await tester.pumpAndSettle();
+      expect(_allCards(tester), seed);
+      expect(find.text('تعذّر تحديث الأخبار'), findsOneWidget);
+      final retry = find.descendant(
+        of: find.byKey(const ValueKey('news-refresh-notice')),
+        matching: find.byTooltip('إعادة المحاولة'),
+      );
+      await tester.tap(retry);
+      await tester.pump();
+      expect(source.calls.map((call) => call.offset), [0, 0]);
+      final fresh = _series('fresh', 3);
+      source.calls.last.finish(fresh);
+      await tester.pumpAndSettle();
+      expect(_allCards(tester), fresh);
+    },
+  );
+
+  testWidgets(
     'side-rail News retries only the failed page without removing earlier articles',
     (tester) async {
       final source = _Source();
