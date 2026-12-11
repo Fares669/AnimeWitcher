@@ -100,7 +100,9 @@ class AppTheme {
       contentTextStyle: TextStyle(
         color: isDark ? onSurface : colorScheme.onSurface,
       ),
-      actionTextColor: colorScheme.primary,
+      actionTextColor: isDark
+          ? colorScheme.primary
+          : colorScheme.onPrimaryFixedVariant,
     );
   }
 
@@ -666,6 +668,18 @@ class AppTheme {
       pageTransitionsTheme: _pageTransitionsTheme,
       brightness: Brightness.light,
       scaffoldBackgroundColor: colorScheme.surface,
+      // Brand gold is a fill, not readable small text on the cream surface.
+      // The darker tone of the same seed keeps unfilled actions legible.
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: colorScheme.onPrimaryFixedVariant,
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: colorScheme.onPrimaryFixedVariant,
+        ),
+      ),
 
       // Dialog Theme
       dialogTheme: DialogThemeData(

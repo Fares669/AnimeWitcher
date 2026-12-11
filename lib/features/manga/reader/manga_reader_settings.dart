@@ -32,6 +32,16 @@ extension MangaReaderModeX on MangaReaderMode {
       this == MangaReaderMode.horizontalContinuousRtl;
 }
 
+/// Flutter already mirrors horizontal scrolling for an RTL interface. Use the
+/// selected reading direction once, without changing text direction in pages.
+bool mangaReaderScrollReverse(
+  BuildContext context,
+  Axis axis, {
+  required bool reverse,
+}) => axis == Axis.horizontal && Directionality.of(context) == TextDirection.rtl
+    ? !reverse
+    : reverse;
+
 enum MangaReaderScaleType {
   fitScreen,
   stretch,

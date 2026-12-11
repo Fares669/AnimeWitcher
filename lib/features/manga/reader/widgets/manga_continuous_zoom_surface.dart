@@ -282,7 +282,11 @@ class _MangaContinuousZoomSurfaceState
   void _scrollOverflow(double overflow) {
     if (!widget.scrollController.hasClients) return;
     final position = widget.scrollController.position;
-    final target = (widget.scrollController.offset - overflow * 0.1)
+    // Physical right/down drags increase pixels only on a reversed axis.
+    final delta = axisDirectionIsReversed(position.axisDirection)
+        ? overflow
+        : -overflow;
+    final target = (position.pixels + delta * 0.1)
         .clamp(position.minScrollExtent, position.maxScrollExtent)
         .toDouble();
     widget.scrollController.jumpTo(target);

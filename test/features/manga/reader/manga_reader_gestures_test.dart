@@ -244,6 +244,43 @@ void main() {
     }
   });
 
+  for (final mode in <MangaReaderMode>[
+    MangaReaderMode.pagedRtl,
+    MangaReaderMode.pagedLtr,
+    MangaReaderMode.horizontalContinuousRtl,
+    MangaReaderMode.horizontalContinuous,
+  ]) {
+    testWidgets('${mode.name}: swipe in selected direction advances in Arabic', (
+      tester,
+    ) async {
+      await _pumpReader(tester, mode);
+      final screen = find.byType(MangaReaderScreen);
+      expect(Directionality.of(tester.element(screen)), TextDirection.rtl);
+      final center = tester.getCenter(screen);
+      final width = tester.getSize(screen).width;
+      expect(_page(tester), 0);
+      // Specify the real gesture instead of deriving it from the scrollable:
+      // in RTL the next page is to the left, exposed by dragging right.
+      await tester.dragFrom(
+        center,
+        Offset(width * (mode.isRtl ? .75 : -.75), 0),
+      );
+      // Decoding an exposed page may still animate its loading indicator.
+      // Wait for the navigation value, not for every animation to stop.
+      for (var frame = 0; frame < 60 && _page(tester) == 0; frame++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 2)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(_page(tester), greaterThan(0));
+      // A successful page turn also created double-tap gesture timers.
+      // Let those finish even if navigation completed on the very first drag.
+      await _settleTap(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final mode in MangaReaderMode.values) {
     testWidgets(
       '${mode.name}: one tap hides both bars and one tap shows them',

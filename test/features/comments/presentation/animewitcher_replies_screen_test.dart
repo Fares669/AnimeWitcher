@@ -9,6 +9,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -148,6 +149,7 @@ Widget _app({
   required _FakeAccountService service,
   required Widget home,
   Key? shotKey,
+  ThemeData? theme,
 }) {
   Widget child = home;
   if (shotKey != null) {
@@ -164,16 +166,18 @@ Widget _app({
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        fontFamily: 'NotoSansArabic',
-        scaffoldBackgroundColor: Colors.black,
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFFEEC60A),
-          surface: Color(0xFF000000),
-          onSurface: Color(0xFFE5E7EB),
-        ),
-      ),
+      theme:
+          theme ??
+          ThemeData(
+            brightness: Brightness.dark,
+            fontFamily: 'NotoSansArabic',
+            scaffoldBackgroundColor: Colors.black,
+            colorScheme: const ColorScheme.dark(
+              primary: Color(0xFFEEC60A),
+              surface: Color(0xFF000000),
+              onSurface: Color(0xFFE5E7EB),
+            ),
+          ),
       home: child,
     ),
   );
@@ -226,6 +230,131 @@ void main() {
     replies: 0,
     collection: parent.repliesCollectionPath,
   );
+
+  for (final fromNotification in [true, false]) {
+    final entry = fromNotification ? 'notification thread' : 'comments page';
+    testWidgets('spoiler replies in the $entry are revealed individually', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final topic = _comment(
+        id: 'shore',
+        userId: 'sea-reader',
+        userName: 'ريم',
+        text: 'شو أكثر لقطة لفتت نظركم في الحلقة؟',
+        replies: 3,
+      );
+      AnimeWitcherComment reply(String id, String who, String body) => _comment(
+        id: id,
+        userId: id,
+        userName: who,
+        text: body,
+        replies: 0,
+        collection: topic.repliesCollectionPath,
+      );
+      final first = reply(
+        'r1',
+        'ليان',
+        'القط الأسود هو حارس البوابة.',
+      ).copyWith(spoiler: true);
+      final open = reply('r2', 'عمر', 'عجبني رسم الخلفيات بهالحلقة.');
+      final last = reply(
+        'r3',
+        'نور',
+        'المفتاح مخبأ في المنارة.',
+      ).copyWith(spoiler: true);
+      final service = _FakeAccountService(
+        comments: [topic],
+        replies: [first, open, last],
+      );
+      const shot = ValueKey<String>('marked-reply-screen');
+      if (fromNotification && debugShotDirectory() != null) {
+        await tester.runAsync(() async {
+          await TestFonts.loadFamily(AppTheme.appFontFamily, [
+            for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+              'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+          ]);
+          await TestFonts.loadFamily('MaterialIcons', [
+            TestFonts.materialFont('MaterialIcons-Regular.otf'),
+          ]);
+        });
+      }
+      await tester.pumpWidget(
+        _app(
+          service: service,
+          shotKey: fromNotification ? shot : null,
+          theme: AppTheme.createDarkTheme(null),
+          home: fromNotification
+              ? AnimeWitcherRepliesScreen(
+                  parentComment: topic,
+                  showParent: true,
+                )
+              : const AnimeWitcherCommentsScreen(target: _target),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (!fromNotification) {
+        await tester.tap(find.byTooltip('الردود'));
+        await tester.pumpAndSettle();
+      } else {
+        await _writeShot(tester, 'spoiler-replies.png', shot);
+      }
+      Finder spoken(String body) =>
+          find.bySemanticsLabel(RegExp(RegExp.escape(body)));
+      expect(find.text(open.text), findsOneWidget);
+      for (final item in [first, last]) {
+        expect(find.text(item.text), findsNothing);
+        expect(spoken(item.text), findsNothing);
+      }
+      const reveal = 'رد يحتوي على حرق — إظهار';
+      final controls = find.widgetWithText(TextButton, reveal);
+      expect(controls, findsNWidgets(2));
+      await tester.tap(controls.first);
+      await tester.pumpAndSettle();
+      expect(find.text(first.text), findsOneWidget);
+      expect(spoken(first.text), findsOneWidget);
+      expect(find.text(last.text), findsNothing);
+      expect(spoken(last.text), findsNothing);
+      expect(controls, findsOneWidget);
+    });
+  }
+
+  testWidgets('comment and reply actions expose full mobile tap targets', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(
+      comments: [parent],
+      replies: [otherReply],
+    );
+    await tester.pumpWidget(
+      _app(
+        service: service,
+        home: const AnimeWitcherCommentsScreen(target: _target),
+      ),
+    );
+    await tester.pumpAndSettle();
+    void expectTarget(Finder finder) {
+      expect(finder, findsOneWidget);
+      final size = tester.getSize(finder);
+      expect(size.shortestSide, greaterThanOrEqualTo(kMinInteractiveDimension));
+    }
+
+    expectTarget(find.byTooltip('إعجاب'));
+    final replies = find.byTooltip('الردود');
+    expectTarget(replies);
+    await tester.tap(replies);
+    await tester.pumpAndSettle();
+    expectTarget(find.byTooltip('رد'));
+    expectTarget(find.byTooltip('إعجاب'));
+    final like = tester.getSemantics(find.byTooltip('إعجاب'));
+    expect(like.getSemanticsData().value, '${otherReply.likes}');
+    expect(like.getSemanticsData().label, 'إعجاب');
+    expect(like.getSemanticsData().hasAction(ui.SemanticsAction.tap), isTrue);
+  });
 
   testWidgets(
     'replies load oldest first and place mention start-side of likes',

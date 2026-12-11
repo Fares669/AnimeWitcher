@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
@@ -282,6 +283,27 @@ class _StubDownloadsNotifier extends DownloadsNotifier {
 // The fixture mounts the real progress projection, but never starts transport.
 class _UnusedDownloader extends Fake implements BackgroundDownloaderGateway {}
 
+/// A short-lived fallback is still a cache read even if the widget has gone
+/// by the time the retained poster is visible. This scenario needs no remote
+/// artwork; record every attempt rather than starting actual network I/O.
+class _NoRemoteArtwork extends Fake
+    implements BaseCacheManager, ImageCacheManager {
+  final urls = <String>[];
+
+  @override
+  Stream<FileResponse> getImageFile(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+    int? maxHeight,
+    int? maxWidth,
+  }) {
+    urls.add(url);
+    return const Stream<FileResponse>.empty();
+  }
+}
+
 class _BrowseReads {
   int logical = 0;
   int mediaUrl = 0;
@@ -387,6 +409,7 @@ class _StubEpisodeSortAscendingNotifier extends EpisodeSortAscendingNotifier {
 Widget _downloadsApp(
   List<DownloadItem> items, {
   bool previewTheme = false,
+  ThemeData? theme,
   bool withTaskbar = false,
   TextDirection? shellDirection,
   bool episodeSortAscending = true,
@@ -440,19 +463,22 @@ Widget _downloadsApp(
       ),
     ],
     child: MaterialApp(
+      debugShowCheckedModeBanner: theme == null,
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: previewTheme
-          ? ThemeData(
-              useMaterial3: true,
-              colorScheme: ColorScheme.fromSeed(
-                seedColor: const Color(0xFF52C6F5),
-                brightness: Brightness.dark,
-              ),
-              scaffoldBackgroundColor: const Color(0xFF0B1422),
-            )
-          : null,
+      theme:
+          theme ??
+          (previewTheme
+              ? ThemeData(
+                  useMaterial3: true,
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: const Color(0xFF52C6F5),
+                    brightness: Brightness.dark,
+                  ),
+                  scaffoldBackgroundColor: const Color(0xFF0B1422),
+                )
+              : null),
       home: home,
     ),
   );
@@ -1416,6 +1442,13 @@ void main() {
       addTearDown(tester.view.reset);
       await _prepareArtworkStorage(tester);
 
+      final previousCache = CachedNetworkImageProvider.defaultCacheManager;
+      final remoteArt = _NoRemoteArtwork();
+      CachedNetworkImageProvider.defaultCacheManager = remoteArt;
+      addTearDown(() {
+        CachedNetworkImageProvider.defaultCacheManager = previousCache;
+      });
+
       const logical = 'browse-progress';
       const posterUrl = 'https://example.invalid/archived-poster.png';
       const savedId = 'browse-archive-0';
@@ -1490,6 +1523,15 @@ void main() {
             widget is CachedNetworkImage && widget.imageUrl == posterUrl,
       );
 
+      expect(
+        find.descendant(of: live, matching: find.byType(CachedNetworkImage)),
+        findsNothing,
+        reason: 'a download without a poster must not query an empty URL',
+      );
+      expect(
+        find.descendant(of: live, matching: find.byIcon(Icons.movie_outlined)),
+        findsOneWidget,
+      );
       reads.clear();
       for (var i = 0; i < 16; i++) {
         notifier.publish([
@@ -1527,9 +1569,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(notifier.retriedIds, ['browse-live']);
 
-      await tester.tap(find.text('المكتملة'));
-      await tester.pumpAndSettle();
-      await _awaitArtworkLookups(tester);
       final findArtwork = find.byWidgetPredicate((widget) {
         if (widget is! Image) return false;
         final provider = widget.image;
@@ -1537,7 +1576,17 @@ void main() {
             ? provider.imageProvider
             : provider;
         return source is FileImage && source.file.path == saved.path;
-      });
+      }, skipOffstage: false);
+      await tester.tap(find.text('المكتملة'));
+      // Enter the adjacent page, then let its real disk lookup complete
+      // before advancing the synthetic clock past the 60ms slow-I/O fallback.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      await _pumpEpisodeArtRealTime(
+        tester,
+        () => findArtwork.evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
       expect(findArtwork, findsOneWidget);
       for (
         var i = 0;
@@ -1610,6 +1659,11 @@ void main() {
       expect(find.text('Archived series'), findsNothing);
       expect(tester.widget<RawImage>(raw).image, same(before));
       expect(retainedNetwork, findsNothing);
+      expect(
+        remoteArt.urls,
+        isEmpty,
+        reason: 'fast retained artwork must never start a remote cache read',
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -1923,11 +1977,14 @@ void main() {
       await tester.pumpAndSettle();
 
       final first = find.byKey(const ValueKey('a'));
-      final poster = find
-          .descendant(of: first, matching: find.byType(CachedNetworkImage))
-          .first;
+      final poster = find.descendant(
+        of: first,
+        matching: find.widgetWithIcon(ClipRRect, Icons.movie_outlined),
+      );
+      expect(poster, findsOneWidget);
       final cardBefore = tester.getRect(first);
       final posterBefore = tester.getRect(poster);
+      expect(posterBefore.size, const Size(80, 120));
       final deleteAll = tester.widget<FilledButton>(
         find.byKey(const ValueKey('downloads-delete-all')),
       );
@@ -1975,6 +2032,147 @@ void main() {
         deleteSelected.style!.backgroundColor!.resolve({WidgetState.disabled}),
         Colors.red.shade700,
       );
+    },
+  );
+
+  testWidgets(
+    'completed Downloads keeps long Arabic episode labels clear of delete',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _prepareArtworkStorage(tester);
+
+      await tester.runAsync(() async {
+        await TestFonts.loadFamily(AppTheme.appFontFamily, [
+          for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+            'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+        ]);
+      });
+      final media = MultimediaItem(
+        title: 'رحلة إلى البحر',
+        url: 'https://animewitcher.test/sea',
+        posterUrl: '',
+        contentType: MultimediaContentType.anime,
+      );
+      final items = [
+        for (final (number, title) in [
+          (12, 'رحيل السفينة'),
+          (13, 'إلى الشاطئ'),
+          (14, 'العودة إلى الوطن'),
+        ])
+          _item(
+            taskId: 'sea-$number',
+            timestamp: number,
+            filename: '$number.mp4',
+            metaData: '${media.url}/$number',
+            media: media,
+            episode: Episode(
+              name: title,
+              url: '${media.url}/$number',
+              episode: number,
+              serverName: number == 14
+                  ? 'الحلقة 14 والأخيرة'
+                  : 'الحلقة $number',
+              isFiller: number == 13,
+            ),
+          ),
+      ];
+      if (debugShotDirectory() != null) {
+        // Only for the optional walkthrough: stand in for retained episode art
+        // with the app's own image assets. No provider or network is consulted.
+        await tester.runAsync(() async {
+          for (final (index, item) in items.indexed) {
+            final art = File(
+              index.isEven
+                  ? 'assets/images/anime4k_sample.jpg'
+                  : 'assets/images/subtitles_preview_background.jpg',
+            );
+            final dest = (await downloadedEpisodeArtworkFile(item.id))!;
+            await dest.parent.create(recursive: true);
+            await art.copy(dest.path);
+            final folder = Directory(
+              p.join(
+                _artworkFixtureRoot.path,
+                'download_artwork_v2',
+                sha256.convert(utf8.encode(item.id)).toString(),
+              ),
+            );
+            await folder.create(recursive: true);
+            await art.copy(p.join(folder.path, 'poster.img'));
+          }
+        });
+      }
+      // Use the ordinary Downloads route and open the saved series; no online
+      // service, media permission, or playback engine is needed for this layout.
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: const ValueKey('downloads-tab-root'),
+          child: _downloadsApp(
+            items,
+            openDownloadsScreen: true,
+            theme: AppTheme.createDarkTheme(null),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('المكتملة'));
+      await tester.pumpAndSettle();
+      await _awaitArtworkLookups(tester);
+      await tester.tap(find.text(media.title));
+      await tester.pumpAndSettle();
+      await _awaitArtworkLookups(tester);
+      if (debugShotDirectory() != null) {
+        final thumbnails = find.descendant(
+          of: find.byType(CompletedDownloadEpisodeCard),
+          matching: find.byType(RawImage),
+        );
+        await _pumpEpisodeArtRealTime(tester, () {
+          final visible = tester.widgetList<RawImage>(thumbnails);
+          return visible.length == items.length &&
+              visible.every((image) => image.image != null);
+        });
+      }
+      await _captureSelectionPreview(tester, 'downloads-readable-ar');
+      expect(find.byTooltip('حذف تنزيلات ${media.title}'), findsOneWidget);
+      final title = tester.renderObject<RenderParagraph>(
+        find.text(media.title),
+      );
+      expect(title.didExceedMaxLines, isFalse);
+      expect(tester.takeException(), isNull);
+      for (final (id, label) in [
+        ('sea-13', 'فلر'),
+        ('sea-14', 'الحلقة 14 والأخيرة'),
+      ]) {
+        final card = find.byKey(ValueKey(id));
+        final text = find.descendant(of: card, matching: find.text(label));
+        final delete = find.descendant(
+          of: card,
+          matching: find.byTooltip('حذف الحلقة'),
+        );
+        expect(
+          tester.getRect(text).left,
+          greaterThan(tester.getRect(delete).right),
+        );
+        final thumbnail = find.descendant(
+          of: card,
+          matching: find.byType(AspectRatio),
+        );
+        expect(
+          tester.getRect(text).right,
+          lessThan(tester.getRect(thumbnail).left),
+        );
+      }
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('sea-14')),
+          matching: find.byTooltip('حذف الحلقة'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
     },
   );
 

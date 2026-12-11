@@ -291,6 +291,40 @@ Future<String> _frame(WidgetTester tester) async {
 
 void main() {
   testWidgets(
+    'side-rail News retries only the failed page without removing earlier articles',
+    (tester) async {
+      final source = _Source();
+      final seed = _series('seed', 16);
+      await _mount(tester, source, seed);
+      await _append(tester, source, 0);
+      final firstPage = _series('page', 8);
+      source.calls.last.finish(firstPage, next: 73, more: true);
+      await tester.pumpAndSettle();
+      await _append(tester, source, 73);
+      source.calls.last.fail();
+      await tester.pumpAndSettle();
+      expect(_allCards(tester), [...seed, ...firstPage]);
+      final retry = find.widgetWithText(
+        TextButton,
+        'إعادة محاولة تحميل المزيد',
+      );
+      _position(tester).jumpTo(_position(tester).maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(source.calls.length, 2); // Scrolling has not issued a retry.
+      await tester.tap(retry);
+      await tester.pump();
+      expect(source.calls.map((call) => call.offset), [0, 73, 73]);
+      final recovered = _series('recovered', 2);
+      source.calls.last.finish(recovered);
+      await tester.pumpAndSettle();
+      expect(_allCards(tester), [...seed, ...firstPage, ...recovered]);
+      expect(retry, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Arabic Home News append preserves latest payload in first slot',
     (tester) async {
       final launcher = _FakeLauncher();
@@ -371,7 +405,10 @@ void main() {
       expect(_allCards(tester), expected);
       _position(tester).jumpTo(_position(tester).maxScrollExtent);
       await tester.pumpAndSettle();
-      expect(source.calls, hasLength(11)); // Pagination stops until refresh.
+      expect(
+        source.calls,
+        hasLength(11),
+      ); // Scrolling alone must not retry a failed page.
       _position(tester).jumpTo(0);
       frames.add(await _frame(tester));
 

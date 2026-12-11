@@ -144,6 +144,55 @@ class _CountedNewsRows extends ListBase<NewsItem> {
 
 void main() {
   testWidgets(
+    'failed first page has a reachable retry; a genuinely empty feed does not',
+    (tester) async {
+      final source = _Source();
+      await _mount(tester, ValueNotifier<_Load>(source.load));
+      await _open(tester);
+      source.calls.single.fail();
+      await tester.pumpAndSettle();
+      expect(find.text('تعذّر تحميل الأخبار'), findsOneWidget);
+      final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(Directionality.of(tester.element(retry)), TextDirection.rtl);
+      await tester.tap(retry);
+      await _pump(tester, count: 2);
+      expect(source.keys, [(0, 20), (0, 20)]);
+      expect(retry, findsNothing);
+      source.calls.last.finish('empty', count: 0);
+      await tester.pumpAndSettle();
+      expect(find.text('لا توجد أخبار حاليًا'), findsOneWidget);
+      expect(find.text('تعذّر تحميل الأخبار'), findsNothing);
+      expect(retry, findsNothing);
+      // Even the empty state still supports a real pull-to-refresh gesture.
+      await _pull(tester);
+      expect(source.keys, [(0, 20), (0, 20), (0, 20)]);
+      source.calls.last.finish('published');
+      await tester.pumpAndSettle();
+      expect(find.text('published 0'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('short, enlarged Arabic layouts keep News recovery reachable', (
+    tester,
+  ) async {
+    final source = _Source();
+    await _mount(tester, ValueNotifier<_Load>(source.load));
+    tester.view.physicalSize = const Size(540, 295);
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _open(tester);
+    source.calls.single.fail();
+    await tester.pumpAndSettle();
+    final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    expect(retry.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
     'a retired News callback cannot add rows into the replacement source',
     (tester) async {
       final old = _Source();
@@ -185,70 +234,72 @@ void main() {
     },
   );
 
-  testWidgets('settled shared error retries fresh, and pending route is local', (
-    tester,
-  ) async {
-    final source = _Source();
-    await _mount(tester, ValueNotifier<_Load>(source.load));
-    await _open(tester);
-    await _pull(tester);
-    expect(source.keys, [(0, 20)]);
-    source.calls.single.fail();
-    await tester.pumpAndSettle();
+  testWidgets(
+    'settled shared error retries fresh, and pending route is local',
+    (tester) async {
+      final source = _Source();
+      await _mount(tester, ValueNotifier<_Load>(source.load));
+      await _open(tester);
+      await _pull(tester);
+      expect(source.keys, [(0, 20)]);
+      source.calls.single.fail();
+      await tester.pumpAndSettle();
 
-    await _pull(tester);
-    expect(source.keys, [(0, 20), (0, 20)]);
-    source.calls.last.finish('retry');
-    await tester.pumpAndSettle();
-    expect(find.text('retry 0'), findsOneWidget);
+      await _pull(tester);
+      expect(source.keys, [(0, 20), (0, 20)]);
+      source.calls.last.finish('retry');
+      await tester.pumpAndSettle();
+      expect(find.text('retry 0'), findsOneWidget);
 
-    await _pull(tester);
-    expect(source.keys, [(0, 20), (0, 20), (0, 20)]);
-    final disposed = source.calls.last;
-    await _back(tester);
-    expect(disposed.response.isCompleted, isFalse);
-    await _open(tester);
-    expect(source.keys, [(0, 20), (0, 20), (0, 20), (0, 20)]);
-    final reopened = source.calls.last;
-    disposed.finish('old route');
-    await _pump(tester);
-    expect(find.text('old route 0'), findsNothing);
-    expect(reopened.response.isCompleted, isFalse);
-    reopened.finish('new route');
-    await tester.pumpAndSettle();
-    expect(find.text('new route 0'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      await _pull(tester);
+      expect(source.keys, [(0, 20), (0, 20), (0, 20)]);
+      final disposed = source.calls.last;
+      await _back(tester);
+      expect(disposed.response.isCompleted, isFalse);
+      await _open(tester);
+      expect(source.keys, [(0, 20), (0, 20), (0, 20), (0, 20)]);
+      final reopened = source.calls.last;
+      disposed.finish('old route');
+      await _pump(tester);
+      expect(find.text('old route 0'), findsNothing);
+      expect(reopened.response.isCompleted, isFalse);
+      reopened.finish('new route');
+      await tester.pumpAndSettle();
+      expect(find.text('new route 0'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
-  testWidgets('new callback does not join old request, even when switched back', (
-    tester,
-  ) async {
-    final old = _Source();
-    final replacement = _Source();
-    final selection = ValueNotifier<_Load>(old.load);
-    await _mount(tester, selection);
-    await _open(tester);
-    expect(old.keys, [(0, 20)]);
-    selection.value = replacement.load;
-    await tester.pump();
-    await _pull(tester);
-    expect(replacement.keys, [(0, 20)]);
-    expect(old.calls.single.response.isCompleted, isFalse);
-    replacement.calls.single.finish('replacement');
-    // The original source remains in flight; its spinner keeps ticking.
-    await _pump(tester);
-    expect(find.text('replacement 0'), findsOneWidget);
+  testWidgets(
+    'new callback does not join old request, even when switched back',
+    (tester) async {
+      final old = _Source();
+      final replacement = _Source();
+      final selection = ValueNotifier<_Load>(old.load);
+      await _mount(tester, selection);
+      await _open(tester);
+      expect(old.keys, [(0, 20)]);
+      selection.value = replacement.load;
+      await tester.pump();
+      await _pull(tester);
+      expect(replacement.keys, [(0, 20)]);
+      expect(old.calls.single.response.isCompleted, isFalse);
+      replacement.calls.single.finish('replacement');
+      // The original source remains in flight; its spinner keeps ticking.
+      await _pump(tester);
+      expect(find.text('replacement 0'), findsOneWidget);
 
-    selection.value = old.load;
-    await tester.pump();
-    await _pull(tester);
-    expect(old.keys, [(0, 20), (0, 20)]);
-    old.calls.first.finish('initial');
-    old.calls.last.finish('selected again');
-    await tester.pumpAndSettle();
-    expect(find.text('selected again 0'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      selection.value = old.load;
+      await tester.pump();
+      await _pull(tester);
+      expect(old.keys, [(0, 20), (0, 20)]);
+      old.calls.first.finish('initial');
+      old.calls.last.finish('selected again');
+      await tester.pumpAndSettle();
+      expect(find.text('selected again 0'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('positive-offset pagination never joins page-zero refresh', (
     tester,
@@ -256,7 +307,12 @@ void main() {
     final source = _Source();
     await _mount(tester, ValueNotifier<_Load>(source.load));
     await _open(tester);
-    source.calls.single.finish('first', count: 8, nextOffset: 20, hasMore: true);
+    source.calls.single.finish(
+      'first',
+      count: 8,
+      nextOffset: 20,
+      hasMore: true,
+    );
     await tester.pumpAndSettle();
 
     final scroll = find.byType(Scrollable).first;

@@ -128,7 +128,7 @@ void main() {
     nextPage: false,
   );
   for (final size in [const Size(390, 844), const Size(1280, 800)]) {
-    testWidgets('empty offline Library matches Search at width ${size.width}', (
+    testWidgets('failed Library offers recovery without asserting connectivity at width ${size.width}', (
       tester,
     ) async {
       final storage = _Storage();
@@ -139,14 +139,14 @@ void main() {
       expect(
         find.descendant(
           of: panel,
-          matching: find.byIcon(Icons.wifi_off_rounded),
+          matching: find.byIcon(Icons.sync_problem_rounded),
         ),
         findsOneWidget,
       );
-      expect(find.text('تعذر الاتصال بالإنترنت'), findsOneWidget);
+      expect(find.text('تعذّر تحميل المحتوى'), findsOneWidget);
       expect(
         find.text(
-          'تحقق من اتصالك ثم أعد المحاولة، أو تابع الحلقات التي نزّلتها مسبقًا.',
+          'أعد المحاولة أو افتح التنزيلات لمتابعة ما حفظته.',
         ),
         findsOneWidget,
       );

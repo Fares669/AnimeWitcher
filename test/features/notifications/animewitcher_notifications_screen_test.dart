@@ -42,6 +42,7 @@ class _Service extends AnimeWitcherAccountService {
   int badge = 7;
   int badgeLoads = 0;
   AnimeWitcherComment? target;
+  List<AnimeWitcherComment> replies = [];
   AnimeWitcherAccountException? targetError;
   String user = 'p';
   Completer<AnimeWitcherNotificationPage>? pending;
@@ -115,7 +116,7 @@ class _Service extends AnimeWitcherAccountService {
     FirestoreDocument? cursor,
     int limit = 20,
   }) async =>
-      const AnimeWitcherCommentPage(items: [], cursor: null, hasMore: false);
+      AnimeWitcherCommentPage(items: replies, cursor: null, hasMore: false);
 }
 
 class _Account extends AnimeWitcherAccountController {
@@ -381,7 +382,7 @@ void main() {
     );
   }
   testWidgets(
-    'notification parent spoiler stays hidden until explicitly revealed',
+    'notification parent and marked reply can be revealed independently',
     (tester) async {
       final service = _Service()
         ..items = [_item()]
@@ -392,17 +393,34 @@ void main() {
           userId: 'actor',
           userName: 'الكاتب',
           likes: 0,
-          replies: 0,
+          replies: 1,
           spoiler: true,
-        );
+        )
+        ..replies = [
+          const AnimeWitcherComment(
+            id: 'r',
+            path: 'anime_list/a/comments/c/replies/r',
+            text: 'مفاجأة من الحلقة',
+            userId: 'reader',
+            userName: 'القارئ',
+            likes: 0,
+            replies: 0,
+            spoiler: true,
+          ),
+        ];
       await tester.pumpWidget(_app(service));
       await tester.pumpAndSettle();
       await tester.tap(find.textContaining('سارة'));
       await tester.pumpAndSettle();
       expect(find.text('نص حرق مخفي'), findsNothing);
+      expect(find.text('مفاجأة من الحلقة'), findsNothing);
       await tester.tap(find.text('تعليق يحتوي على حرق — اضغط للعرض'));
       await tester.pumpAndSettle();
       expect(find.text('نص حرق مخفي'), findsOneWidget);
+      expect(find.text('مفاجأة من الحلقة'), findsNothing);
+      await tester.tap(find.text('رد يحتوي على حرق — إظهار'));
+      await tester.pumpAndSettle();
+      expect(find.text('مفاجأة من الحلقة'), findsOneWidget);
     },
   );
   testWidgets('refresh cannot race an unfinished deletion', (tester) async {

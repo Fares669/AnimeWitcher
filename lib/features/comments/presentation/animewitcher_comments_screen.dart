@@ -19,6 +19,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/comment_context_tag.dart';
+import 'widgets/comment_reaction_button.dart';
 import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherCommentsScreen extends ConsumerStatefulWidget {
@@ -543,18 +544,18 @@ class _AnimeWitcherCommentsScreenState
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  _ReactionButton(
+                  CommentReactionButton(
                     icon: comment.likedByMe
                         ? Icons.favorite_rounded
                         : Icons.favorite_border_rounded,
                     count: comment.likes,
-                    active: comment.likedByMe,
+                    selected: comment.likedByMe,
                     busy: likePending,
-                    tooltip: 'إعجاب',
+                    tooltip: comment.likedByMe ? 'إلغاء الإعجاب' : 'إعجاب',
                     onTap: () => _toggleLike(comment),
                   ),
                   const SizedBox(width: 14),
-                  _ReactionButton(
+                  CommentReactionButton(
                     icon: Icons.chat_bubble_outline_rounded,
                     count: comment.replies,
                     tooltip: 'الردود',
@@ -668,62 +669,6 @@ class _AnimeWitcherCommentsScreenState
                   ],
                 ),
               ),
-      ),
-    );
-  }
-}
-
-class _ReactionButton extends StatelessWidget {
-  const _ReactionButton({
-    required this.icon,
-    required this.count,
-    required this.tooltip,
-    required this.onTap,
-    this.active = false,
-    this.busy = false,
-  });
-
-  final IconData icon;
-  final int count;
-  final String tooltip;
-  final VoidCallback onTap;
-  final bool active;
-  final bool busy;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final foreground = active ? colors.primary : colors.onSurfaceVariant;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: busy ? null : onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (busy)
-                SizedBox(
-                  width: 17,
-                  height: 17,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: foreground,
-                  ),
-                )
-              else
-                Icon(icon, size: 19, color: foreground),
-              const SizedBox(width: 5),
-              Text(
-                '$count',
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: foreground),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

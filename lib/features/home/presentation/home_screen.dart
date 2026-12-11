@@ -628,7 +628,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         l10n,
         isWidescreen: isWidescreen,
       ),
-      HomeOffline() => _buildErrorState(context, ref),
+      HomeOffline() => _buildErrorState(context, ref, isOffline: true),
       HomeError() => _buildErrorState(context, ref),
       HomeSuccess() => _buildSuccessBody(
         context,
@@ -803,8 +803,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  Widget _buildErrorState(BuildContext context, WidgetRef ref) {
+  Widget _buildErrorState(
+    BuildContext context,
+    WidgetRef ref, {
+    bool isOffline = false,
+  }) {
     return RecoverableNetworkState(
+      isOffline: isOffline,
       onRetry: () => ref.read(homeDataProvider.notifier).retry(),
       onOpenDownloads: () => const DownloadsRoute().go(context),
     );

@@ -181,7 +181,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   late _Tab _tab = _tabs.first;
   _Sub _sub = _Sub.none;
 
-  /// The source projection, fetched once per opening of the panel.
+  /// The source projection, shared for this opening unless the user retries.
   Future<_QualitySources>? _qualityFuture;
   ({
     List<PlayerPanelChoice> choices,
@@ -212,6 +212,13 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   void _selectSourceAudioType(StreamSourceAudioType audioType) {
     setState(() => _sourceAudioType = audioType);
   }
+
+  Future<_QualitySources> _loadQuality() =>
+      Future<List<PlayerPanelChoice>>.sync(
+        () => widget.loadQualityChoices?.call() ?? const <PlayerPanelChoice>[],
+      ).then(_QualitySources.fromChoices);
+
+  void _retryQuality() => setState(() => _qualityFuture = null);
 
   void _back() => setState(() {
     _sub = _Sub.none;
@@ -413,10 +420,7 @@ extension on _PlayerSettingsPanelState {
           _choiceItems(choices, accent)
         else
           FutureBuilder<_QualitySources>(
-            future: _qualityFuture ??=
-                (widget.loadQualityChoices?.call() ??
-                        Future.value(const <PlayerPanelChoice>[]))
-                    .then(_QualitySources.fromChoices),
+            future: _qualityFuture ??= _loadQuality(),
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
                 return const Padding(
@@ -427,6 +431,42 @@ extension on _PlayerSettingsPanelState {
                       child: CircularProgressIndicator(strokeWidth: 2.4),
                     ),
                   ),
+                );
+              }
+              if (snapshot.hasError) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        appText(
+                          context,
+                          english: 'Could not load episode sources',
+                          arabic: 'تعذّر تحميل مصادر الحلقة',
+                        ),
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _retryQuality,
+                      style: TextButton.styleFrom(
+                        foregroundColor: accent,
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: Text(
+                        appText(
+                          context,
+                          english: 'Retry',
+                          arabic: 'إعادة المحاولة',
+                        ),
+                      ),
+                    ),
+                  ],
                 );
               }
               final loaded = snapshot.data;
@@ -630,21 +670,25 @@ class _ValueRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [
-            Expanded(
-              child: Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
               ),
             ),
-            Text(
-              value,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.65),
-                fontSize: 13,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                value,
+                textAlign: TextAlign.end,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.65),
+                  fontSize: 13,
+                ),
               ),
             ),
             const SizedBox(width: 2),

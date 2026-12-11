@@ -21,6 +21,48 @@ void main() {
     }
   });
 
+  testWidgets('light unfilled action labels stay readable on cream surfaces', (
+    tester,
+  ) async {
+    final theme = AppTheme.createLightTheme(null);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Column(
+            children: [
+              OutlinedButton(onPressed: () {}, child: const Text('تنزيلات')),
+              TextButton(onPressed: () {}, child: const Text('عرض الكل')),
+            ],
+          ),
+        ),
+      ),
+    );
+    for (final label in ['تنزيلات', 'عرض الكل']) {
+      final foreground = DefaultTextStyle.of(tester.element(find.text(label)))
+          .style
+          .color!;
+      expect(
+        _contrast(foreground, theme.scaffoldBackgroundColor),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrast(foreground, theme.colorScheme.surfaceContainerHighest),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+    expect(
+      _contrast(
+        theme.snackBarTheme.actionTextColor!,
+        theme.snackBarTheme.backgroundColor!,
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
+    // Filled controls retain the original gold/black identity.
+    expect(theme.colorScheme.primary, AppTheme.animeWitcherAccent);
+    expect(theme.colorScheme.onPrimary, Colors.black);
+  });
+
   test('every tinted theme draws in its own accent', () {
     for (final style in AppThemeStyle.values) {
       final palette = AppTheme.paletteFor(style);

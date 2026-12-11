@@ -325,12 +325,13 @@ class _SettingsTileState extends State<SettingsTile> {
                     trailing: _showsValuePill
                         ? _ValuePill(text: widget.subtitle!)
                         : widget.trailing ??
-                              Icon(
-                                Directionality.of(context) == TextDirection.rtl
-                                    ? Icons.chevron_left_rounded
-                                    : Icons.chevron_right_rounded,
-                                size: 20,
-                              ),
+                              (widget.onTap == null
+                                  ? null
+                                  : const Icon(
+                                      // This glyph already mirrors in RTL.
+                                      Icons.chevron_right_rounded,
+                                      size: 20,
+                                    )),
                     onTap: widget.onTap,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),

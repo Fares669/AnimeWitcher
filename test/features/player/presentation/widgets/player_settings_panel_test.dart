@@ -434,8 +434,8 @@ void _addSourceProjectionTest() {
     );
     expect([tickReads, filterReads, reentryReads], [0, 0, 0]);
 
-    // A new top-level panel owns a fresh fetch and retains the empty/error
-    // affordance. Returning from that sub-list does not retry behind the UI.
+    // A new top-level panel owns a fresh fetch. A failure is not an empty
+    // list, and returning from that sub-list does not retry behind the UI.
     speed.value = 0;
     await tester.pumpAndSettle();
     gate = Completer<List<PlayerPanelChoice>>();
@@ -447,7 +447,9 @@ void _addSourceProjectionTest() {
     expect(fetches, 2);
     gate.completeError(StateError('offline source fixture'));
     await tester.pumpAndSettle();
-    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsOneWidget);
+    expect(find.text('تعذّر تحميل مصادر الحلقة'), findsOneWidget);
+    expect(find.text('إعادة المحاولة'), findsOneWidget);
+    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(selected, ['E-sub-0']);
     await tester.tap(getBack());
@@ -498,7 +500,7 @@ class _RouteController extends PlayerController {
     quality: '1080p',
   );
   final StreamResult initial;
-  final choices = Completer<List<StreamResult>>();
+  var choices = Completer<List<StreamResult>>();
   final switched = <StreamResult>[];
   int reads = 0;
 
@@ -590,6 +592,86 @@ Future<void> _openPlayerQuality(
 }
 
 void _addPlayerRouteTest() {
+  testWidgets('a failed source lookup in the real gear can be retried', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    controller.choices.completeError(StateError('unavailable provider'));
+    await tester.pumpAndSettle();
+    expect(find.text('تعذّر تحميل مصادر الحلقة'), findsOneWidget);
+    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsNothing);
+    final retry = find.widgetWithText(TextButton, 'إعادة المحاولة');
+    expect(retry, findsOneWidget);
+    expect(tester.getSize(retry).height, greaterThanOrEqualTo(48));
+
+    controller.choices = Completer<List<StreamResult>>();
+    controller.reportTitle('متابعة التشغيل');
+    await tester.pump();
+    expect(controller.reads, 1);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(retry, findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(controller.reads, 2);
+
+    const alternate = StreamResult(
+      url: 'https://offline.test/alternate',
+      source: 'MF (عربي مترجم)',
+      quality: '720p',
+    );
+    controller.choices.complete([alternate]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MF'));
+    await tester.pumpAndSettle();
+    expect(controller.switched, [same(alternate)]);
+    expect(find.text('720p · MF'), findsOneWidget);
+    expect(controller.reads, 2);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a successful empty source lookup is not shown as a failure', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    controller.choices.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsOneWidget);
+    expect(find.text('إعادة المحاولة'), findsNothing);
+    expect(controller.reads, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('long quality summaries keep the RTL gear label usable', (
+    tester,
+  ) async {
+    const server = 'خادم البث العربي ذو الاسم الطويل جداً للبث عالي الجودة';
+    final controller = _RouteController(
+      initial: const StreamResult(
+        url: 'https://offline.test/long',
+        source: '$server (عربي مترجم)',
+        quality: '1080p',
+      ),
+    );
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    final summary = find.text('1080p · $server');
+    final label = find.text('الجودة');
+    expect(summary, findsOneWidget);
+    final text = tester.renderObject<RenderParagraph>(summary);
+    expect(text.didExceedMaxLines, isTrue);
+    expect(tester.getRect(summary).right, lessThan(tester.getRect(label).left));
+    expect(tester.takeException(), isNull);
+    await tester.tap(label);
+    await tester.pump();
+    expect(controller.reads, 1);
+    controller.choices.complete([]);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Arabic production player gear delegates the original source', (
     tester,
   ) async {

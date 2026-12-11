@@ -29,24 +29,39 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
       border: Border.all(color: Colors.black26, width: 0.5),
     ),
     child: Center(
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-          fontSize: 20,
-          shadows: <Shadow>[
-            Shadow(blurRadius: 4, color: Colors.black54, offset: Offset(1, 1)),
-          ],
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: DecoratedBox(
+            // The underlying manga can be bright white or black. Give each
+            // label a consistent contrast without making the whole zone opaque.
+            decoration: const ShapeDecoration(
+              color: Color(0xE0202024),
+              shape: StadiumBorder(),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Text(
+                text,
+                maxLines: 1,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 18,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     ),
   );
 
   (Color, String) get _horizontalLeft =>
-      isRtl ? (_nextColor, 'NEXT') : (_prevColor, 'PREV');
+      isRtl ? (_nextColor, 'التالي') : (_prevColor, 'السابق');
   (Color, String) get _horizontalRight =>
-      isRtl ? (_prevColor, 'PREV') : (_nextColor, 'NEXT');
+      isRtl ? (_prevColor, 'السابق') : (_nextColor, 'التالي');
   (Color, String) get _left =>
       _invertHorizontal ? _horizontalRight : _horizontalLeft;
   (Color, String) get _right =>
@@ -61,24 +76,26 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
       2 => _kindle(),
       3 => _edge(),
       4 => _rightAndLeft(),
-      5 => SizedBox.expand(child: _zone(_menuColor, 'MENU')),
+      5 => SizedBox.expand(child: _zone(_menuColor, 'القائمة')),
       _ => _default(),
     },
   );
 
+  // Order cells by physical tap coordinates; labels keep the interface locale.
   Widget _default() {
     final top = _invertVertical
-        ? (_nextColor, 'NEXT')
-        : (_prevColor, 'PREV');
+        ? (_nextColor, 'التالي')
+        : (_prevColor, 'السابق');
     final bottom = _invertVertical
-        ? (_prevColor, 'PREV')
-        : (_nextColor, 'NEXT');
+        ? (_prevColor, 'السابق')
+        : (_nextColor, 'التالي');
     return Stack(
       children: <Widget>[
         Row(
+          textDirection: TextDirection.ltr,
           children: <Widget>[
             Expanded(flex: 2, child: _zone(_left.$1, _left.$2)),
-            Expanded(flex: 2, child: _zone(_menuColor, 'MENU')),
+            Expanded(flex: 2, child: _zone(_menuColor, 'القائمة')),
             Expanded(flex: 2, child: _zone(_right.$1, _right.$2)),
           ],
         ),
@@ -94,25 +111,24 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
   }
 
   Widget _lShaped() {
-    final invert = _invertHorizontal ^ _invertVertical;
-    final left = invert ? (_nextColor, 'NEXT') : (_prevColor, 'PREV');
-    final right = invert ? (_prevColor, 'PREV') : (_nextColor, 'NEXT');
     return Column(
       children: <Widget>[
         Expanded(
           child: Row(
+            textDirection: TextDirection.ltr,
             children: <Widget>[
-              Expanded(child: _zone(left.$1, left.$2)),
-              Expanded(flex: 2, child: _zone(_menuColor, 'MENU')),
+              Expanded(child: _zone(_left.$1, _left.$2)),
+              Expanded(flex: 2, child: _zone(_menuColor, 'القائمة')),
             ],
           ),
         ),
-        Expanded(flex: 2, child: _zone(_menuColor, 'MENU')),
+        Expanded(flex: 2, child: _zone(_menuColor, 'القائمة')),
         Expanded(
           child: Row(
+            textDirection: TextDirection.ltr,
             children: <Widget>[
-              Expanded(flex: 2, child: _zone(_menuColor, 'MENU')),
-              Expanded(child: _zone(right.$1, right.$2)),
+              Expanded(flex: 2, child: _zone(_menuColor, 'القائمة')),
+              Expanded(child: _zone(_right.$1, _right.$2)),
             ],
           ),
         ),
@@ -122,10 +138,11 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
 
   Widget _kindle() => Column(
     children: <Widget>[
-      Expanded(child: _zone(_menuColor, 'MENU')),
+      Expanded(child: _zone(_menuColor, 'القائمة')),
       Expanded(
         flex: 3,
         child: Row(
+          textDirection: TextDirection.ltr,
           children: <Widget>[
             Expanded(child: _zone(_left.$1, _left.$2)),
             Expanded(child: _zone(_right.$1, _right.$2)),
@@ -136,17 +153,19 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
   );
 
   Widget _edge() => Row(
+    textDirection: TextDirection.ltr,
     children: <Widget>[
       Expanded(child: _zone(_left.$1, _left.$2)),
-      Expanded(flex: 5, child: _zone(_menuColor, 'MENU')),
+      Expanded(flex: 5, child: _zone(_menuColor, 'القائمة')),
       Expanded(child: _zone(_right.$1, _right.$2)),
     ],
   );
 
   Widget _rightAndLeft() => Row(
+    textDirection: TextDirection.ltr,
     children: <Widget>[
       Expanded(child: _zone(_left.$1, _left.$2)),
-      Expanded(child: _zone(_menuColor, 'MENU')),
+      Expanded(child: _zone(_menuColor, 'القائمة')),
       Expanded(child: _zone(_right.$1, _right.$2)),
     ],
   );

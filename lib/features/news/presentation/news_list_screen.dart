@@ -8,6 +8,7 @@ import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/artwork_quality.dart';
+import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
 
@@ -64,6 +65,8 @@ class _NewsListScreenState extends State<NewsListScreen> {
   bool _canAppendInPlace = false;
   bool _hasMore = true;
   bool _isLoading = false;
+  bool _pageLoadFailed = false;
+  bool _loadScheduled = false;
   int _nextOffset = 0;
   int _sourceGeneration = 0;
   _PendingFirstNewsPage? _pendingFirstPage;
@@ -77,7 +80,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     _nextOffset = widget.initialNextOffset;
     _hasMore = widget.initialHasMore;
     if (_items.isEmpty && _hasMore) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadMore());
+      _scheduleLoad();
     }
   }
 
@@ -92,7 +95,22 @@ class _NewsListScreenState extends State<NewsListScreen> {
       _pendingFirstPage = null;
       _pendingSnapshotAppend = null;
       _isLoading = false;
+      _loadScheduled = false;
+      _pageLoadFailed = false;
+      if (_items.isEmpty && _hasMore) {
+        _scheduleLoad();
+      }
     }
+  }
+
+  void _scheduleLoad() {
+    _loadScheduled = true;
+    final generation = _sourceGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _sourceGeneration) return;
+      _loadScheduled = false;
+      _loadMore();
+    });
   }
 
   @override
@@ -132,12 +150,19 @@ class _NewsListScreenState extends State<NewsListScreen> {
     }
   }
 
-  Future<void> _loadMore() async {
-    if (_isLoading || !_hasMore) return;
+  Future<void> _loadMore({bool retry = false}) async {
+    // A scroll notification can fire again when the footer changes size.
+    // After an error only an explicit retry or refresh may issue another call.
+    if (!mounted || _isLoading || !_hasMore || (_pageLoadFailed && !retry)) {
+      return;
+    }
     final generation = _sourceGeneration;
     final offset = _nextOffset;
     final snapshotAppend = widget.refreshReplacesPagination && offset > 0;
-    setState(() => _isLoading = true);
+    setState(() {
+      _pageLoadFailed = false;
+      _isLoading = true;
+    });
     final request = _requestPage(offset);
     if (snapshotAppend) _pendingSnapshotAppend = request;
     bool isCurrent() =>
@@ -153,7 +178,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      if (isCurrent()) setState(() => _hasMore = false);
+      if (isCurrent()) setState(() => _pageLoadFailed = true);
     } finally {
       if (isCurrent()) {
         setState(() {
@@ -212,12 +237,20 @@ class _NewsListScreenState extends State<NewsListScreen> {
           _isLoading = false;
         }
         _items = page.items;
+        _pageLoadFailed = false;
         _canAppendInPlace = false;
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
     } catch (_) {
-      // Keep the already visible articles when refresh is unavailable.
+      if (!mounted || generation != _sourceGeneration || _items.isNotEmpty) {
+        return; // A refresh failure never replaces visible articles.
+      }
+      setState(() {
+        _nextOffset = 0;
+        _hasMore = true;
+        _pageLoadFailed = true;
+      });
     }
   }
 
@@ -236,7 +269,29 @@ class _NewsListScreenState extends State<NewsListScreen> {
       appBar: _appBar,
       body: MouseDragRefreshIndicator(
         onRefresh: _refresh,
-        child: columns == 1
+        child: _items.isEmpty
+            ? CustomScrollView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(24, headerTop + 16, 24, 24),
+                    sliver: SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: _isLoading || _loadScheduled
+                            ? const CircularProgressIndicator()
+                            : _NewsMessage(
+                                failed: _pageLoadFailed,
+                                hasMore: _hasMore,
+                                onRetry: () => _loadMore(retry: true),
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : columns == 1
             ? ListView.separated(
                 controller: _scrollController,
                 padding: EdgeInsets.fromLTRB(
@@ -246,7 +301,8 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   28,
                 ),
                 physics: const AlwaysScrollableScrollPhysics(),
-                itemCount: _items.length + (_isLoading ? 1 : 0),
+                itemCount:
+                    _items.length + (_isLoading || _pageLoadFailed ? 1 : 0),
                 separatorBuilder: (_, index) {
                   if (index >= _items.length - 1) {
                     return const SizedBox.shrink();
@@ -274,7 +330,8 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   crossAxisSpacing: _columnGap,
                   mainAxisExtent: landscapeExtent,
                 ),
-                itemCount: _items.length + (_isLoading ? 1 : 0),
+                itemCount:
+                    _items.length + (_isLoading || _pageLoadFailed ? 1 : 0),
                 itemBuilder: (context, index) => _newsItem(
                   index,
                   expandToFill: true,
@@ -326,6 +383,15 @@ class _NewsListScreenState extends State<NewsListScreen> {
     required (int, int)? galleryCoverSize,
   }) {
     if (index >= _items.length) {
+      if (_pageLoadFailed) {
+        return Center(
+          child: TextButton.icon(
+            onPressed: () => _loadMore(retry: true),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('إعادة محاولة تحميل المزيد'),
+          ),
+        );
+      }
       return const Padding(
         padding: EdgeInsets.all(16),
         child: Center(child: CircularProgressIndicator()),
@@ -349,6 +415,81 @@ class _NewsListScreenState extends State<NewsListScreen> {
       onAnimeTap: widget.onAnimeTap == null
           ? null
           : () => widget.onAnimeTap!(item),
+    );
+  }
+}
+
+/// The feed completed with no articles, or failed before showing its first
+/// article. These outcomes need distinct feedback; neither proves it is offline.
+class _NewsMessage extends StatelessWidget {
+  const _NewsMessage({
+    required this.failed,
+    required this.hasMore,
+    required this.onRetry,
+  });
+  final bool failed;
+  final bool hasMore;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Icon(
+                failed ? Icons.feed_outlined : Icons.newspaper_rounded,
+                color: colors.onSurfaceVariant,
+                size: 32,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            failed
+                ? 'تعذّر تحميل الأخبار'
+                : hasMore
+                ? 'لا توجد أخبار في هذه الصفحة'
+                : 'لا توجد أخبار حاليًا',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleLarge,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            failed
+                ? 'أعِد المحاولة لعرض أحدث الأخبار.'
+                : hasMore
+                ? 'يمكنك الانتقال إلى الصفحة التالية.'
+                : 'ستظهر الأخبار الجديدة هنا عند توفرها.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          if (failed || hasMore) ...[
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: Icon(
+                failed ? Icons.refresh_rounded : Icons.expand_more_rounded,
+              ),
+              label: Text(
+                failed ? AppLocalizations.of(context)!.retry : 'تحميل المزيد',
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

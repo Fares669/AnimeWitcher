@@ -12,6 +12,7 @@ import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
 import 'package:animewitcher/features/home/presentation/widgets/news_section.dart';
@@ -131,7 +132,16 @@ Future<void> _frames(WidgetTester tester) async {
   }
 }
 
-Future<_HomeSource> _pumpHome(WidgetTester tester, {Size size = _wide}) async {
+final class _ExplicitOffline extends HomeData {
+  @override
+  HomeState build() => const HomeOffline();
+}
+
+Future<_HomeSource> _pumpHome(
+  WidgetTester tester, {
+  Size size = _wide,
+  bool explicitlyOffline = false,
+}) async {
   final oldPlatform = debugDefaultTargetPlatformOverride;
   final oldVisibility = VisibilityDetectorController.instance.updateInterval;
   debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -154,6 +164,8 @@ Future<_HomeSource> _pumpHome(WidgetTester tester, {Size size = _wide}) async {
       storageServiceProvider.overrideWithValue(storage),
       extensionManagerProvider.overrideWithValue([source]),
       activeProviderProvider.overrideWithValue(source),
+      if (explicitlyOffline)
+        homeDataProvider.overrideWith(_ExplicitOffline.new),
       animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
       continueWatchingProvider.overrideWith(_EmptyHistory.new),
       mangaHasOwnTabProvider.overrideWithValue(false),
@@ -176,7 +188,9 @@ Future<_HomeSource> _pumpHome(WidgetTester tester, {Size size = _wide}) async {
   );
   await _frames(tester);
   if (size == _wide) expect(find.byType(AppSideRail), findsOneWidget);
-  expect(_insideHome(find.byType(ShimmerPlaceholder)), findsWidgets);
+  if (!explicitlyOffline) {
+    expect(_insideHome(find.byType(ShimmerPlaceholder)), findsWidgets);
+  }
   return source;
 }
 
@@ -459,14 +473,28 @@ void main() {
     },
   );
 
+  testWidgets(
+    'phone Home shows the offline message only for explicit offline state',
+    (tester) async {
+      await _pumpHome(tester, size: _phone, explicitlyOffline: true);
+      expect(_insideHome(find.text('تعذر الاتصال بالإنترنت')), findsOneWidget);
+      expect(_insideHome(find.byIcon(Icons.wifi_off_rounded)), findsOneWidget);
+      expect(_insideHome(find.text('تعذّر تحميل المحتوى')), findsNothing);
+    },
+  );
+
   testWidgets('wide Home still shows errors, retries and refreshes its rail', (
     tester,
   ) async {
     final source = await _pumpHome(tester);
-    source.catalogs.single.completeError(StateError('Offline fixture'));
+    source.catalogs.single.completeError(
+      const FormatException('Invalid catalogue JSON'),
+    );
     await _frames(tester);
     final error = _insideHome(find.byType(RecoverableNetworkState));
     expect(error, findsOneWidget);
+    expect(_insideHome(find.text('تعذّر تحميل المحتوى')), findsOneWidget);
+    expect(_insideHome(find.text('تعذر الاتصال بالإنترنت')), findsNothing);
     await tester.tap(
       find.descendant(of: error, matching: find.byType(FilledButton)),
     );

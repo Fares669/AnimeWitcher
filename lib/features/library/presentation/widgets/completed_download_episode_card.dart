@@ -264,21 +264,22 @@ class _CompletedDownloadEpisodeCardState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          textDirection: TextDirection.rtl,
+                        // Wrap the identifier and filler badge within the
+                        // space between the thumbnail and the delete target.
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             if (episodeNumberLabel.isNotEmpty)
                               Text(
                                 episodeNumberLabel,
                                 style: episodeNumberStyle,
-                                maxLines: 1,
+                                maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                            if (episode?.isFiller == true) ...[
-                              const SizedBox(width: 8),
+                            if (episode?.isFiller == true)
                               buildEpisodeFillerBadge(),
-                            ],
                           ],
                         ),
                         if (episodeTitle.isNotEmpty) ...[

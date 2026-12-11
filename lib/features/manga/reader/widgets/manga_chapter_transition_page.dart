@@ -277,21 +277,17 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 600),
               child: IntrinsicHeight(
                 child: Row(
-                  children: readerMode.isRtl
-                      ? <Widget>[
-                          Expanded(child: next),
-                          const SizedBox(width: 12),
-                          Center(child: arrow),
-                          const SizedBox(width: 12),
-                          Expanded(child: current),
-                        ]
-                      : <Widget>[
-                          Expanded(child: current),
-                          const SizedBox(width: 12),
-                          Center(child: arrow),
-                          const SizedBox(width: 12),
-                          Expanded(child: next),
-                        ],
+                  // The arrow follows the reading mode, not the UI language.
+                  textDirection: readerMode.isRtl
+                      ? TextDirection.rtl
+                      : TextDirection.ltr,
+                  children: <Widget>[
+                    Expanded(child: current),
+                    const SizedBox(width: 12),
+                    Center(child: arrow),
+                    const SizedBox(width: 12),
+                    Expanded(child: next),
+                  ],
                 ),
               ),
             ),

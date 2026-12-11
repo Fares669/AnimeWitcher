@@ -13,9 +13,16 @@ void main() {
     ValueChanged<int>? onResize,
     ValueChanged<double>? onSpeed,
     List<PlayerPanelChoice> quality = const [],
+    String currentQuality = '1080p · PD',
+    double textScale = 1.0,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         home: Scaffold(
           body: Center(
             child: PlayerSettingsPanel(
@@ -30,7 +37,7 @@ void main() {
               speed: 1.0,
               maxSpeed: 2.0,
               onSpeed: onSpeed ?? (_) {},
-              qualityLabel: quality.isEmpty ? null : '1080p · PD',
+              qualityLabel: quality.isEmpty ? null : currentQuality,
               loadQualityChoices: () async => quality,
             ),
           ),
@@ -74,6 +81,34 @@ void main() {
     }
     await tester.tap(find.text('1.25x'));
     expect(speed, 1.25);
+  });
+
+  testWidgets('large Arabic text keeps a long quality setting actionable', (
+    tester,
+  ) async {
+    const current = '1080p · خادم البث العربي الاحتياطي ذو الاسم الطويل';
+    await pump(
+      tester,
+      anime4k: false,
+      resize: false,
+      speed: false,
+      currentQuality: current,
+      textScale: 2,
+      quality: [
+        PlayerPanelChoice(label: '720p', selected: false, onTap: () {}),
+      ],
+    );
+    final label = find.text('الجودة');
+    expect(tester.getRect(label).width, greaterThan(0));
+    expect(
+      tester.getRect(find.text(current)).right,
+      lessThan(tester.getRect(label).left),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.tap(label);
+    await tester.pumpAndSettle();
+    expect(find.text('720p'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a tab with nothing to change is left out', (tester) async {

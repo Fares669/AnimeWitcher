@@ -1396,12 +1396,7 @@ class AnimeWitcherPlayerControlsState
   Future<List<PlayerPanelChoice>> _loadQualityChoices() async {
     final controller = ref.read(playerControllerProvider.notifier);
     final current = ref.read(playerControllerProvider).currentStream;
-    List<StreamResult> sources;
-    try {
-      sources = await controller.episodeSources();
-    } catch (_) {
-      sources = const <StreamResult>[];
-    }
+    final sources = await controller.episodeSources();
     late final currentSource = current?.source.trim();
     late final currentQuality = _qualityDigits(current?.quality);
     return [

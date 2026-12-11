@@ -16,6 +16,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/comment_context_tag.dart';
+import 'widgets/comment_reaction_button.dart';
 import '../../../core/utils/avatar_image.dart';
 
 class AnimeWitcherRepliesScreen extends ConsumerStatefulWidget {
@@ -51,6 +52,7 @@ class _AnimeWitcherRepliesScreenState
   final TextEditingController _replyController = TextEditingController();
   final FocusNode _replyFocusNode = FocusNode();
   final Set<String> _pendingLikes = <String>{};
+  final Set<String> _revealedSpoilers = <String>{};
   bool _publishing = false;
   bool _parentRevealed = false;
   String? _userTagId;
@@ -388,6 +390,9 @@ class _AnimeWitcherRepliesScreenState
     final colors = theme.colorScheme;
     final photo = reply.userPhotoUrl?.trim() ?? '';
     final pending = _pendingLikes.contains(reply.path);
+    // The notification thread handles its parent separately above the replies.
+    final hideBody =
+        showActions && reply.spoiler && !_revealedSpoilers.contains(reply.path);
 
     return Material(
       color: colors.surfaceContainerLow,
@@ -440,14 +445,25 @@ class _AnimeWitcherRepliesScreenState
               ),
             ),
             const SizedBox(height: 10),
-            Directionality(
-              textDirection: TextDirection.rtl,
-              child: Text(
-                reply.text,
-                textAlign: TextAlign.start,
-                style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+            if (hideBody)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _revealedSpoilers.add(reply.path)),
+                  icon: const Icon(Icons.visibility_off_outlined),
+                  label: const Text('رد يحتوي على حرق — إظهار'),
+                ),
+              )
+            else
+              Directionality(
+                textDirection: TextDirection.rtl,
+                child: Text(
+                  reply.text,
+                  textAlign: TextAlign.start,
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+                ),
               ),
-            ),
             if (showActions) const SizedBox(height: 8),
             if (showActions)
               Directionality(
@@ -455,63 +471,30 @@ class _AnimeWitcherRepliesScreenState
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    Tooltip(
-                      message: 'رد',
-                      child: InkWell(
-                        key: ValueKey<String>('reply-mention-${reply.path}'),
-                        onTap: () => _mentionReply(reply),
-                        borderRadius: BorderRadius.circular(20),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Icon(
-                            Icons.reply_rounded,
-                            size: 19,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
+                    IconButton(
+                      key: ValueKey<String>('reply-mention-${reply.path}'),
+                      tooltip: 'رد',
+                      onPressed: () => _mentionReply(reply),
+                      constraints: const BoxConstraints(
+                        minWidth: kMinInteractiveDimension,
+                        minHeight: kMinInteractiveDimension,
+                      ),
+                      icon: Icon(
+                        Icons.reply_rounded,
+                        size: 19,
+                        color: colors.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    InkWell(
-                      onTap: pending ? null : () => _toggleLike(reply),
-                      borderRadius: BorderRadius.circular(20),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 5,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (pending)
-                              SizedBox(
-                                width: 17,
-                                height: 17,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: reply.likedByMe
-                                      ? colors.primary
-                                      : colors.onSurfaceVariant,
-                                ),
-                              )
-                            else
-                              Icon(
-                                reply.likedByMe
-                                    ? Icons.favorite_rounded
-                                    : Icons.favorite_border_rounded,
-                                size: 19,
-                                color: reply.likedByMe
-                                    ? colors.primary
-                                    : colors.onSurfaceVariant,
-                              ),
-                            const SizedBox(width: 5),
-                            Text('${reply.likes}'),
-                          ],
-                        ),
-                      ),
+                    CommentReactionButton(
+                      icon: reply.likedByMe
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      count: reply.likes,
+                      tooltip: reply.likedByMe ? 'إلغاء الإعجاب' : 'إعجاب',
+                      selected: reply.likedByMe,
+                      busy: pending,
+                      onTap: () => _toggleLike(reply),
                     ),
                   ],
                 ),

@@ -186,8 +186,8 @@ void main() {
       ),
     );
 
-    final next = tester.getCenter(find.text('NEXT'));
-    final previous = tester.getCenter(find.text('PREV'));
+    final next = tester.getCenter(find.text('التالي'));
+    final previous = tester.getCenter(find.text('السابق'));
     expect(next.dx, lessThan(previous.dx));
   });
 

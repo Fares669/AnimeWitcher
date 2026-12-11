@@ -286,7 +286,11 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
       child: PageView.builder(
         controller: _controller,
         scrollDirection: widget.scrollDirection,
-        reverse: widget.rtl && widget.scrollDirection == Axis.horizontal,
+        reverse: mangaReaderScrollReverse(
+          context,
+          widget.scrollDirection,
+          reverse: widget.rtl && widget.scrollDirection == Axis.horizontal,
+        ),
         allowImplicitScrolling: true,
         physics: widget.settings.animatePageTransitions
             ? null

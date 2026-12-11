@@ -651,7 +651,11 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
         controller: _controller,
         listController: _listController,
         scrollDirection: widget.scrollDirection,
-        reverse: widget.reverse,
+        reverse: mangaReaderScrollReverse(
+          context,
+          widget.scrollDirection,
+          reverse: widget.reverse,
+        ),
         itemCount: entries.length + (widget.trailingPage == null ? 0 : 1),
         addAutomaticKeepAlives: false,
         addRepaintBoundaries: false,

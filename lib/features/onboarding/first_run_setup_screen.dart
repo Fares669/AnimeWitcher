@@ -89,7 +89,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   late bool _skipCredits;
   late FillerBehaviour _filler;
   late bool _mangaTab;
-  int _index = 0;
+  _Step _selectedStep = _Step.appearance;
   bool _finishing = false;
 
   /// Desktops and tablets choose among three layouts; phones have one.
@@ -210,8 +210,12 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   @override
   Widget build(BuildContext context) {
     final steps = _steps;
-    final step = steps[_index.clamp(0, steps.length - 1)];
-    final isLast = _index >= steps.length - 1;
+    // A tablet in split view can gain or lose the details page. Keep the
+    // selected step rather than reinterpreting its former numerical index.
+    // If that page is hidden, the next available step is the player.
+    final index = steps.indexWhere((step) => step.index >= _selectedStep.index);
+    final step = steps[index];
+    final isLast = index == steps.length - 1;
     final wide = MediaQuery.sizeOf(context).width >= 820;
     final themeStyle = ref.watch(appThemeStyleProvider);
     // Sources and account refreshes should not rebuild the first three
@@ -225,7 +229,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
         : null;
 
     final options = _StepPanel(
-      stepNumber: _index + 1,
+      stepNumber: index + 1,
       stepCount: steps.length,
       title: switch (step) {
         _Step.appearance => 'المظهر',
@@ -239,8 +243,12 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
         _Step.player => 'تحسين الصورة وتخطي المقدمة والخاتمة.',
         _Step.account => 'اختياري: سجّل الدخول لحفظ مكتبتك وسجل مشاهدتك.',
       },
-      onBack: _index == 0 ? null : () => setState(() => _index--),
-      onNext: isLast ? _finish : () => setState(() => _index++),
+      onBack: index == 0
+          ? null
+          : () => setState(() => _selectedStep = steps[index - 1]),
+      onNext: isLast
+          ? _finish
+          : () => setState(() => _selectedStep = steps[index + 1]),
       nextLabel: isLast ? 'ابدأ المشاهدة' : 'التالي',
       children: switch (step) {
         _Step.appearance => [

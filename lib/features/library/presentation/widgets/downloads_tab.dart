@@ -1055,7 +1055,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                         fontWeight: FontWeight.bold,
                         color: theme.colorScheme.primary,
                       ),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 4),
@@ -1087,6 +1087,23 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
               ),
               const SizedBox(width: LayoutConstants.spacingSm),
               IconButton(
+                tooltip: selecting
+                    ? allSelected
+                          ? appText(
+                              context,
+                              english: 'Deselect group',
+                              arabic: 'إلغاء تحديد المجموعة',
+                            )
+                          : appText(
+                              context,
+                              english: 'Select group',
+                              arabic: 'تحديد المجموعة',
+                            )
+                    : appText(
+                        context,
+                        english: 'Delete downloads for ${firstItem.item.title}',
+                        arabic: 'حذف تنزيلات ${firstItem.item.title}',
+                      ),
                 icon: Icon(
                   selecting
                       ? allSelected
@@ -1388,28 +1405,35 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     final previous = _posterWidget;
     if (previous != null && _posterInputs == inputs) return previous;
     _posterInputs = inputs;
-    // Keep stable art out of transfer ticks. The mounted ArtworkDecode still
-    // handles quality and device-scale changes itself.
+
+    Widget placeholder() => Container(
+      width: 80,
+      height: 120,
+      color: errorColor,
+      child: const Icon(Icons.movie_outlined),
+    );
+
+    // A missing poster is already known to be unavailable. Do not start a
+    // cache lookup and network image subscription for an empty URI.
+    // Keep an actual image stable across progress ticks and let ArtworkDecode
+    // continue to handle quality and device-scale changes.
     return _posterWidget = ClipRRect(
       borderRadius: BorderRadius.circular(LayoutConstants.radiusMd),
-      child: ArtworkDecode(
-        paintedWidth: 80,
-        sizeHighQualityToDisplay: true,
-        builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-          imageUrl: url,
-          width: 80,
-          height: 120,
-          fit: BoxFit.cover,
-          memCacheWidth: decodeWidth,
-          filterQuality: FilterQuality.medium,
-          errorWidget: (context, url, error) => Container(
-            width: 80,
-            height: 120,
-            color: errorColor,
-            child: const Icon(Icons.movie_outlined),
-          ),
-        ),
-      ),
+      child: url.isEmpty
+          ? placeholder()
+          : ArtworkDecode(
+              paintedWidth: 80,
+              sizeHighQualityToDisplay: true,
+              builder: (context, decodeWidth) => CachedNetworkImage(
+                imageUrl: url,
+                width: 80,
+                height: 120,
+                fit: BoxFit.cover,
+                memCacheWidth: decodeWidth,
+                filterQuality: FilterQuality.medium,
+                errorWidget: (_, _, _) => placeholder(),
+              ),
+            ),
     );
   }
 
