@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -39,6 +40,7 @@ class _FakeAccountService extends AnimeWitcherAccountService {
   int loadCommentsCalls = 0;
   int loadRepliesCalls = 0;
   AnimeWitcherCommentSort? lastRepliesSort;
+  Completer<void>? publishing;
   String? lastPublishedText;
   String? lastPublishedUserTagId;
 
@@ -101,6 +103,7 @@ class _FakeAccountService extends AnimeWitcherAccountService {
   }) async {
     lastPublishedText = rawReply.trim();
     lastPublishedUserTagId = userTagId;
+    await publishing?.future;
   }
 
   @override
@@ -230,6 +233,41 @@ void main() {
     replies: 0,
     collection: parent.repliesCollectionPath,
   );
+
+  testWidgets('C022 a new reply survives completion of its predecessor', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(
+      comments: [parent],
+      replies: [secondReply],
+    )..publishing = Completer<void>();
+    await tester.pumpWidget(
+      _app(
+        service: service,
+        home: AnimeWitcherRepliesScreen(parentComment: parent),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'الرد الأول');
+    await tester.tap(find.byTooltip('إرسال'));
+    await tester.pump();
+    await tester.enterText(field, 'الرد التالي');
+    await tester.tap(find.byKey(ValueKey('reply-mention-${secondReply.path}')));
+    service.publishing!.complete();
+    await tester.pumpAndSettle();
+    expect(service.lastPublishedText, 'الرد الأول');
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'الرد التالي@Killua ',
+    );
+    await tester.tap(find.byTooltip('إرسال'));
+    await tester.pumpAndSettle();
+    expect(service.lastPublishedText, 'الرد التالي@Killua');
+    expect(service.lastPublishedUserTagId, secondReply.userId);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.pump(const Duration(seconds: 3));
+  });
 
   for (final fromNotification in [true, false]) {
     final entry = fromNotification ? 'notification thread' : 'comments page';

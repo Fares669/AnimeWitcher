@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/rendering.dart';
-
 import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_notification_models.dart';
@@ -20,6 +21,9 @@ import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/debug_shots.dart';
+import '../../support/test_fonts.dart';
 
 class _Service extends AnimeWitcherAccountService {
   _Service()
@@ -140,6 +144,7 @@ Widget _app(
   Widget home = const AnimeWitcherNotificationsScreen(),
   NotificationService? toasts,
   Key? screenBoundary,
+  ThemeData? theme,
 }) => ProviderScope(
   overrides: [
     animeWitcherAccountServiceProvider.overrideWithValue(service),
@@ -147,7 +152,7 @@ Widget _app(
     if (toasts != null) notificationServiceProvider.overrideWithValue(toasts),
   ],
   child: MaterialApp(
-    theme: ThemeData.dark(),
+    theme: theme ?? ThemeData.dark(),
     home: home,
     builder: screenBoundary == null
         ? null
@@ -160,6 +165,125 @@ typedef _RowParts = ({Text message, Text time, CircleAvatar avatar, Card card});
 const _stockReplay = bool.fromEnvironment('AW_C19_NOTIFICATIONS_STOCK');
 
 void main() {
+  testWidgets(
+    'C025 the inbox distinguishes unread without relying on surface color',
+    (tester) async {
+
+      final service = _Service()..items = [_item()];
+      await tester.pumpWidget(_app(service));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(RegExp('غير مقروء')), findsOneWidget);
+      expect(find.byIcon(Icons.circle), findsOneWidget);
+      await tester.tap(find.byTooltip('خيارات الإشعار'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تمت المشاهدة'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(RegExp('غير مقروء')), findsNothing);
+      expect(find.byIcon(Icons.circle), findsNothing);
+      expect(service.clicked, 1);
+    },
+  );
+
+  testWidgets('C026 undated inbox entry has no phantom timestamp line', (
+    tester,
+  ) async {
+    final service = _Service()..items = [_item()];
+    await tester.pumpWidget(_app(service));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(Card), matching: find.text('')),
+      findsNothing,
+    );
+  });
+
+  testWidgets(
+    'C027 pending menu operation does not move or rewrap notification content',
+    (tester) async {
+      final service = _Service()
+        ..items = [_item()]
+        ..marking = Completer<void>();
+      await tester.pumpWidget(_app(service));
+      await tester.pumpAndSettle();
+      final column = find.descendant(
+        of: find.byType(Card),
+        matching: find.byType(Column),
+      );
+      final before = tester.getRect(column);
+      await tester.tap(find.byTooltip('خيارات الإشعار'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تمت المشاهدة'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final after = tester.getRect(column);
+      service.marking!.complete();
+      await tester.pumpAndSettle();
+      expect(after, before);
+    },
+  );
+
+  testWidgets(
+    'C028 long notification remains readable with large type on a narrow phone',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 780);
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final service = _Service()
+        ..items = [
+          const AnimeWitcherNotification(
+            path: 'users/p/notifications/long',
+            type: 'manga_comment_reply',
+            clicked: false,
+            actorName: 'ليان',
+            contextName: 'رحلة إلى مدينة الغيوم',
+          ),
+        ];
+      const shot = ValueKey('inbox-large-type');
+      final artifacts = debugShotDirectory();
+      await tester.runAsync(() async {
+        await TestFonts.loadFamily(AppTheme.appFontFamily, [
+          for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+            'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+        ]);
+        await TestFonts.loadFamily('MaterialIcons', [
+          TestFonts.materialFont('MaterialIcons-Regular.otf'),
+        ]);
+      });
+      await tester.pumpWidget(
+        _app(
+          service,
+          theme: AppTheme.createLightTheme(null),
+          screenBoundary: shot,
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (artifacts != null)
+        await tester.runAsync(() async {
+          final image = await tester
+              .renderObject<RenderRepaintBoundary>(find.byKey(shot))
+              .toImage(pixelRatio: 2);
+          try {
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            File('${artifacts.path}/inbox-large-type.png')
+                .writeAsBytesSync(data!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+      final rich = find.descendant(
+        of: find.byType(Card),
+        matching: find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText().contains('ليان'),
+        ),
+      );
+      expect(
+        tester.renderObject<RenderParagraph>(rich).didExceedMaxLines,
+        isFalse,
+      );
+    },
+  );
+
   testWidgets('unavailable target uses the shared error pill, not a SnackBar', (
     tester,
   ) async {

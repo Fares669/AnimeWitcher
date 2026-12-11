@@ -116,7 +116,8 @@ class _AnimeWitcherRepliesScreenState
 
   Future<void> _publishReply() async {
     if (_publishing) return;
-    final text = _replyController.text.trim();
+    final draft = _replyController.text;
+    final text = draft.trim();
     if (text.isEmpty) return;
 
     final userTagId = _userTagId;
@@ -126,8 +127,10 @@ class _AnimeWitcherRepliesScreenState
           .read(animeWitcherAccountServiceProvider)
           .publishReply(widget.parentComment, text, userTagId: userTagId);
       if (!mounted) return;
-      _replyController.clear();
-      setState(() => _userTagId = null);
+      if (_replyController.text == draft && _userTagId == userTagId) {
+        _replyController.clear();
+        setState(() => _userTagId = null);
+      }
       showCommentMessage('تم إرسال الرد.');
       await reloadThread();
     } catch (error) {

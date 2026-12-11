@@ -389,7 +389,19 @@ class _NotificationRow extends StatefulWidget {
 }
 
 class _NotificationRowState extends State<_NotificationRow> {
-  late Widget _message = _buildMessage(widget.item);
+  late Widget _message;
+  bool? _largeType;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
+    if (_largeType != largeType) {
+      _largeType = largeType;
+      _message = _buildMessage(widget.item);
+    }
+  }
+
   late Widget _avatar = _NotificationAvatar(
     photoUrl: widget.item.actorPhotoUrl,
   );
@@ -429,8 +441,8 @@ class _NotificationRowState extends State<_NotificationRow> {
                   ),
               ],
       ),
-      maxLines: 3,
-      overflow: TextOverflow.ellipsis,
+      maxLines: _largeType == true ? null : 3,
+      overflow: _largeType == true ? TextOverflow.clip : TextOverflow.ellipsis,
     );
   }
 
@@ -454,44 +466,74 @@ class _NotificationRowState extends State<_NotificationRow> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _avatar,
+              Stack(
+                children: [
+                  _avatar,
+                  if (!item.clicked)
+                    PositionedDirectional(
+                      end: 0,
+                      bottom: 0,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.circle,
+                            size: 10,
+                            color: colors.onSurface,
+                            semanticLabel: 'غير مقروء',
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _message,
-                    const SizedBox(height: 8),
-                    Text(
-                      formatArabicRelativeTime(item.date),
-                      style: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(color: colors.onSurfaceVariant),
-                    ),
+                    if (item.date != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        formatArabicRelativeTime(item.date),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                    ],
                   ],
                 ),
               ),
-              if (busy)
-                const Padding(
-                  padding: EdgeInsets.all(12),
-                  child: SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                )
-              else
-                PopupMenuButton<String>(
-                  tooltip: 'خيارات الإشعار',
-                  icon: const Icon(Icons.more_vert_rounded),
-                  onSelected: (action) => onAction(item, action),
-                  itemBuilder: (_) => [
-                    if (!item.clicked)
-                      const PopupMenuItem(
-                        value: 'viewed',
-                        child: Text('تمت المشاهدة'),
+              SizedBox.square(
+                dimension: kMinInteractiveDimension,
+                child: busy
+                    ? const Center(
+                        child: SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : PopupMenuButton<String>(
+                        tooltip: 'خيارات الإشعار',
+                        icon: const Icon(Icons.more_vert_rounded),
+                        onSelected: (action) => onAction(item, action),
+                        itemBuilder: (_) => [
+                          if (!item.clicked)
+                            const PopupMenuItem(
+                              value: 'viewed',
+                              child: Text('تمت المشاهدة'),
+                            ),
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Text('حذف'),
+                          ),
+                        ],
                       ),
-                    const PopupMenuItem(value: 'delete', child: Text('حذف')),
-                  ],
-                ),
+              ),
             ],
           ),
         ),

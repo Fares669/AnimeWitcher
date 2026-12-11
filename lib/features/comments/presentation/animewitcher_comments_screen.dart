@@ -109,7 +109,9 @@ class _AnimeWitcherCommentsScreenState
 
   Future<void> _publish() async {
     if (_publishing) return;
-    final text = _commentController.text.trim();
+    final draft = _commentController.text;
+    final spoiler = _spoiler;
+    final text = draft.trim();
     if (text.isEmpty) return;
 
     setState(() => _publishing = true);
@@ -119,11 +121,15 @@ class _AnimeWitcherCommentsScreenState
           .publishComment(
             widget.target,
             text,
-            spoiler: _isReviews ? false : _spoiler,
+            spoiler: _isReviews ? false : spoiler,
           );
       if (!mounted) return;
-      _commentController.clear();
-      setState(() => _spoiler = false);
+      // The composer remains editable during a slow post. Only clear the
+      // payload that actually finished, never the viewer's next draft.
+      if (_commentController.text == draft && _spoiler == spoiler) {
+        _commentController.clear();
+        setState(() => _spoiler = false);
+      }
       showCommentMessage(_publishedMessage());
       await reloadThread();
     } catch (error) {
@@ -627,11 +633,14 @@ class _AnimeWitcherCommentsScreenState
                     IconButton(
                       tooltip: 'يحتوي على حرق',
                       onPressed: () => setState(() => _spoiler = !_spoiler),
-                      icon: Icon(
-                        Icons.local_fire_department_rounded,
-                        color: _spoiler
-                            ? colors.primary
-                            : colors.onSurfaceVariant,
+                      icon: Semantics(
+                        toggled: _spoiler,
+                        child: Icon(
+                          Icons.local_fire_department_rounded,
+                          color: _spoiler
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   IconButton.filled(

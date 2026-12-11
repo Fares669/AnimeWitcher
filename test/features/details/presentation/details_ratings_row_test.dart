@@ -772,6 +772,110 @@ void main() {
     expect(first.left, lessThan(tenth.left));
   });
 
+  testWidgets(
+    'C033 rating targets remain touch sized on a 390px Arabic phone',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final artifacts = debugShotDirectory();
+      if (artifacts != null)
+        await tester.runAsync(() async {
+          await TestFonts.loadFamily(AppTheme.appFontFamily, [
+            for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+              'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+          ]);
+          await TestFonts.loadFamily('MaterialIcons', [
+            TestFonts.materialFont('MaterialIcons-Regular.otf'),
+          ]);
+        });
+      final service = _FakeAccountService(signedIn: true, userRating: 4);
+      const key = ValueKey('score-target-shot');
+      await _pumpStack(
+        tester,
+        service: service,
+        item: _item(syncData: _ratedSync()),
+        showCountdown: false,
+        fontFamily: artifacts == null ? null : AppTheme.appFontFamily,
+        boundaryKey: key,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kDetailsRatingsRateButtonKey));
+      await tester.pumpAndSettle();
+      if (artifacts != null)
+        await tester.runAsync(() async {
+          final image = await tester
+              .renderObject<RenderRepaintBoundary>(find.byKey(key))
+              .toImage(pixelRatio: 2);
+          try {
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            File('${artifacts.path}/rating-targets.png')
+                .writeAsBytesSync(data!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+      final choices = find
+          .descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(InkWell),
+          )
+          .evaluate()
+          .where(
+            (e) =>
+                e.widget is InkWell &&
+                e.findAncestorWidgetOfExactType<ScaleRatingBar>() != null,
+          );
+      expect(choices, hasLength(10));
+      for (final element in choices) {
+        final r = tester.getRect(
+          find.byElementPredicate((e) => identical(e, element)),
+        );
+        expect(
+          r.shortestSide,
+          greaterThanOrEqualTo(48),
+          reason: 'touch bounds: $r',
+        );
+      }
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.bySemanticsLabel('8'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('تأكيد'));
+      await tester.pumpAndSettle();
+      expect(service.userRating, 8);
+    },
+  );
+  testWidgets('C034 a large-text rating dialog remains operable in landscape', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(signedIn: true, userRating: 4);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await _pumpStack(
+      tester,
+      service: service,
+      item: _item(syncData: _ratedSync()),
+      showCountdown: false,
+      showRatingsSummary: false,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(kDetailsRatingsRateButtonKey));
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.view.physicalSize = const Size(720, 300);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('تأكيد'));
+    await tester.pumpAndSettle();
+    expect(find.text('تأكيد').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('ratings screenshots', (tester) async {
     final loaded = await tester.runAsync(TestFonts.loadWalkthroughFonts);
     if (loaded != true) return;

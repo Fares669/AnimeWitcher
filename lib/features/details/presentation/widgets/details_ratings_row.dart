@@ -791,6 +791,7 @@ Future<int?> showAnimeRatingDialog(
             onChanged: (value) => setDialogState(() => rating = value),
           );
           return AlertDialog(
+            scrollable: true,
             title: const Text('قيّم'),
             content: SizedBox(
               width: 420,

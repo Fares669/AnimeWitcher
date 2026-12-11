@@ -51,6 +51,7 @@ class _CommentEditDialog extends StatefulWidget {
 
 class _CommentEditDialogState extends State<_CommentEditDialog> {
   late final _controller = TextEditingController(text: widget.initialText);
+  late bool _canSave = widget.initialText.trim().isNotEmpty;
   late bool _spoiler = !widget.isReview && widget.initialSpoiler;
 
   @override
@@ -72,6 +73,7 @@ class _CommentEditDialogState extends State<_CommentEditDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: Text(widget.title),
     content: SizedBox(
       width: 520,
@@ -81,6 +83,10 @@ class _CommentEditDialogState extends State<_CommentEditDialog> {
           TextField(
             controller: _controller,
             autofocus: true,
+            onChanged: (value) {
+              final canSave = value.trim().isNotEmpty;
+              if (_canSave != canSave) setState(() => _canSave = canSave);
+            },
             minLines: 3,
             maxLines: 7,
             maxLength: 500,
@@ -105,7 +111,10 @@ class _CommentEditDialogState extends State<_CommentEditDialog> {
         onPressed: () => Navigator.pop(context),
         child: const Text('إلغاء'),
       ),
-      FilledButton(onPressed: _save, child: const Text('حفظ')),
+      FilledButton(
+        onPressed: _canSave ? _save : null,
+        child: const Text('حفظ'),
+      ),
     ],
   );
 }

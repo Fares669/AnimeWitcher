@@ -13,9 +13,13 @@ class ScaleRatingBar extends StatefulWidget {
     this.enabled = true,
     this.starSize = 28,
     this.itemCount = 10,
+    this.scorePicker = false,
     this.padding = const EdgeInsets.symmetric(horizontal: 2),
   });
 
+  /// Use labeled full-size targets in an editable dialog. Compact summary
+  /// bars retain their original single line.
+  final bool scorePicker;
   final int rating;
   final ValueChanged<int>? onChanged;
   final bool enabled;
@@ -32,6 +36,7 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
   late final AnimationController _bounce;
   late final Animation<double> _scale;
   int? _pulseIndex;
+  bool _reduceMotion = false;
 
   /// The star the pointer is over, if any.
   ///
@@ -54,10 +59,20 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion && _bounce.isAnimating) _bounce.stop();
+  }
+
+  @override
   void didUpdateWidget(covariant ScaleRatingBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.rating != widget.rating && widget.rating > 0) {
-      _pulseIndex ??= widget.rating;
+    if (!_reduceMotion &&
+        oldWidget.rating != widget.rating &&
+        widget.rating > 0 &&
+        (_pulseIndex != widget.rating || !_bounce.isAnimating)) {
+      _pulseIndex = widget.rating;
       _bounce.forward(from: 0);
     }
   }
@@ -70,8 +85,10 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
 
   void _select(int value) {
     if (!widget.enabled || widget.onChanged == null) return;
-    setState(() => _pulseIndex = value);
-    _bounce.forward(from: 0);
+    if (!_reduceMotion) {
+      setState(() => _pulseIndex = value);
+      _bounce.forward(from: 0);
+    }
     widget.onChanged!(value);
   }
 
@@ -80,35 +97,49 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
     const gold = AppTheme.animeWitcherAccent;
     return Directionality(
       textDirection: TextDirection.ltr,
-      child: AnimatedBuilder(
-        animation: _bounce,
-        builder: (context, _) {
-          return Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            textDirection: TextDirection.ltr,
-            children: [
-              for (var index = 1; index <= widget.itemCount; index++)
-                _StarButton(
-                  index: index,
-                  filled: index <= (_hoverIndex ?? widget.rating),
-                  previewing: _hoverIndex != null,
-                  pulsing: index == _pulseIndex && _bounce.isAnimating,
-                  scale: _scale.value,
-                  size: widget.starSize,
-                  color: gold,
-                  enabled: widget.enabled && widget.onChanged != null,
-                  padding: widget.padding,
-                  onPressed: () => _select(index),
-                  onHover: (hovering) {
-                    if (!widget.enabled || widget.onChanged == null) return;
-                    setState(() => _hoverIndex = hovering ? index : null);
-                  },
-                ),
-            ],
-          );
-        },
-      ),
+      child: _buildChoices(gold),
+    );
+  }
+
+  Widget _buildChoices(Color gold) {
+    final children = [
+      for (var index = 1; index <= widget.itemCount; index++)
+        _StarButton(
+          index: index,
+          filled: index <= (_hoverIndex ?? widget.rating),
+          selected: index == widget.rating,
+          numbered: widget.scorePicker,
+          previewing: _hoverIndex != null,
+          animation: index == _pulseIndex && !_reduceMotion ? _bounce : null,
+          scale: _scale,
+          size: widget.starSize,
+          color: gold,
+          enabled: widget.enabled && widget.onChanged != null,
+          padding: widget.padding,
+          onPressed: () => _select(index),
+          onHover: (hovering) {
+            if (!widget.enabled || widget.onChanged == null) return;
+            setState(() => _hoverIndex = hovering ? index : null);
+          },
+        ),
+    ];
+    if (widget.scorePicker) {
+      // Ten 48pt targets cannot fit in a single row on a phone. Keep a
+      // predictable five-column grid, wrapping further only on tiny windows.
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: 5 * kMinInteractiveDimension,
+          ),
+          child: Wrap(alignment: WrapAlignment.center, children: children),
+        ),
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      textDirection: TextDirection.ltr,
+      children: children,
     );
   }
 }
@@ -118,7 +149,9 @@ class _StarButton extends StatelessWidget {
     required this.index,
     required this.filled,
     required this.previewing,
-    required this.pulsing,
+    required this.numbered,
+    required this.selected,
+    required this.animation,
     required this.scale,
     required this.size,
     required this.color,
@@ -134,8 +167,10 @@ class _StarButton extends StatelessWidget {
   /// Whether the fill is a hover preview rather than the score on record.
   final bool previewing;
 
-  final bool pulsing;
-  final double scale;
+  final bool numbered;
+  final bool selected;
+  final AnimationController? animation;
+  final Animation<double> scale;
   final double size;
   final Color color;
   final bool enabled;
@@ -146,27 +181,56 @@ class _StarButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final icon = filled ? Icons.star_rounded : Icons.star_border_rounded;
-    final child = Transform.scale(
-      scale: pulsing ? scale : 1,
-      child: Icon(
-        icon,
-        size: size,
-        // A previewed star is a shade softer than a chosen one, so the bar
-        // still says which is a promise and which is a record.
-        color: filled
-            ? (previewing ? color.withValues(alpha: 0.75) : color)
-            : color.withValues(alpha: 0.38),
-      ),
+    final glyph = Icon(
+      icon,
+      size: size,
+      color: filled
+          ? (previewing ? color.withValues(alpha: 0.75) : color)
+          : color.withValues(alpha: 0.38),
     );
+    final bounce = animation;
+    final star = bounce == null
+        ? glyph
+        : AnimatedBuilder(
+            animation: bounce,
+            child: glyph,
+            builder: (context, child) => Transform.scale(
+              scale: bounce.isAnimating ? scale.value : 1,
+              child: child,
+            ),
+          );
+    final child = numbered
+        ? ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: kMinInteractiveDimension,
+            ),
+            child: SizedBox(
+              width: kMinInteractiveDimension,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  star,
+                  ExcludeSemantics(
+                    child: Text(
+                      '$index',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : Padding(padding: padding, child: star);
     return Semantics(
       button: enabled,
-      selected: filled,
+      selected: selected,
       label: '$index',
       child: InkWell(
         onTap: enabled ? onPressed : null,
         onHover: onHover,
         customBorder: const CircleBorder(),
-        child: Padding(padding: padding, child: child),
+        child: child,
       ),
     );
   }

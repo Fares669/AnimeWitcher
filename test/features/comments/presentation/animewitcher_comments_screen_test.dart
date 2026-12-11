@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -132,6 +133,18 @@ class _FakeAccountService extends AnimeWitcherAccountService {
       );
 
   final List<AnimeWitcherComment> comments;
+
+  Completer<void>? publishing;
+  final posts = <({String text, bool spoiler})>[];
+  @override
+  Future<void> publishComment(
+    AnimeWitcherCommentTarget target,
+    String rawComment, {
+    bool spoiler = false,
+  }) async {
+    posts.add((text: rawComment, spoiler: spoiler));
+    await publishing?.future;
+  }
 
   final edits = <({String path, String text, bool spoiler})>[];
 
@@ -489,6 +502,108 @@ void main() {
       },
     );
   }
+
+  Future<void> startOwn(
+    WidgetTester tester,
+    _FakeAccountService service,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        service: service,
+        home: const AnimeWitcherCommentsScreen(target: _target),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'C018 empty edit has no enabled save action; valid text restores it',
+    (tester) async {
+      await startOwn(
+        tester,
+        _FakeAccountService(
+          comments: [_comment(id: 'c1', text: 'نص موجود')],
+        ),
+      );
+      await _openOwnEditor(tester);
+      final field = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      final save = find.widgetWithText(FilledButton, 'حفظ');
+      await tester.enterText(field, '  ');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.enterText(field, 'تحديث');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'C019 editing in landscape with keyboard keeps actions reachable',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(640, 420);
+      addTearDown(tester.view.reset);
+      await startOwn(
+        tester,
+        _FakeAccountService(
+          comments: [_comment(id: 'c1', text: 'تعديل النص')],
+        ),
+      );
+      await _openOwnEditor(tester);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 165);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('حفظ').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('إلغاء'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
+
+  testWidgets('C020 spoiler button announces its current setting', (
+    tester,
+  ) async {
+
+    await startOwn(tester, _FakeAccountService(comments: []));
+    final flame = find.byTooltip('يحتوي على حرق');
+    expect(
+      tester.getSemantics(flame).flagsCollection.isToggled,
+      ui.Tristate.isFalse,
+    );
+    await tester.tap(flame);
+    await tester.pump();
+    expect(
+      tester.getSemantics(flame).flagsCollection.isToggled,
+      ui.Tristate.isTrue,
+    );
+  });
+
+  testWidgets('C021 comment can be drafted while the previous post finishes', (
+    tester,
+  ) async {
+    final service = _FakeAccountService(comments: [])
+      ..publishing = Completer<void>();
+    await startOwn(tester, service);
+    final field = find.byType(TextField);
+    final flame = find.byTooltip('يحتوي على حرق');
+    await tester.enterText(field, 'أول تعليق');
+    await tester.tap(find.byTooltip('نشر'));
+    await tester.pump();
+    await tester.enterText(field, 'مسودة ثانية');
+    await tester.tap(flame);
+    service.publishing!.complete();
+    await tester.pumpAndSettle();
+    expect(service.posts, [(text: 'أول تعليق', spoiler: false)]);
+    expect(tester.widget<TextField>(field).controller!.text, 'مسودة ثانية');
+    await tester.tap(find.byTooltip('نشر'));
+    await tester.pumpAndSettle();
+    expect(service.posts.last, (text: 'مسودة ثانية', spoiler: true));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.pump(const Duration(seconds: 3));
+  });
 
   testWidgets('comments composer uses a flame for spoiler next to send', (
     tester,

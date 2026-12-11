@@ -119,6 +119,7 @@ Future<int?> showAnimeRatingDialog(
         builder: (context, setDialogState) {
           final colors = Theme.of(context).colorScheme;
           return AlertDialog(
+            scrollable: true,
             backgroundColor: Colors.transparent,
             elevation: 0,
             contentPadding: EdgeInsets.zero,
@@ -221,9 +222,11 @@ Widget _ratingDialogBody(
           ?.copyWith(fontWeight: FontWeight.w800),
     ),
     const SizedBox(height: 12),
-    FittedBox(
-      fit: BoxFit.scaleDown,
-      child: ScaleRatingBar(rating: rating, starSize: 30, onChanged: onChanged),
+    ScaleRatingBar(
+      rating: rating,
+      starSize: 26,
+      onChanged: onChanged,
+      scorePicker: true,
     ),
   ],
   buttons: [
