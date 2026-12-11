@@ -41,7 +41,7 @@ class PlayerGestureState {
   static const Object _keep = Object();
 
   PlayerGestureState copyWith({
-    PlayerGesture? currentGesture,
+    Object? currentGesture = _keep,
     bool? showOSD,
     IconData? osdIcon,
     Object? osdValue = _keep,
@@ -53,7 +53,9 @@ class PlayerGestureState {
     Object? swipeSeekForward = _keep,
   }) {
     return PlayerGestureState(
-      currentGesture: currentGesture ?? this.currentGesture,
+      currentGesture: identical(currentGesture, _keep)
+          ? this.currentGesture
+          : currentGesture as PlayerGesture?,
       showOSD: showOSD ?? this.showOSD,
       osdIcon: osdIcon ?? this.osdIcon,
       osdValue: identical(osdValue, _keep)
@@ -104,9 +106,13 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   PlaybackChromeDeadline? _levelDeadline;
   int _deviceSession = 0;
   int _dragSerial = 0;
+  // Finishing a drag invalidates its outstanding reads, but its final write
+  // is still valid until another action takes over the overlay.
+  int _levelOwner = 0;
+  int _volumeRevision = 0;
   double? _deviceVolume;
   bool _writingLevel = false;
-  (PlayerGesture, double)? _pendingLevel;
+  (PlayerGesture, double, int)? _pendingLevel;
 
   bool get supportsVolumeBoost => (getMaxVolumeLevel?.call() ?? 1.0) > 1.0;
 
@@ -195,6 +201,7 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
 
   void syncDeviceVolume(double value) {
     if (!value.isFinite) return;
+    _volumeRevision++;
     _deviceVolume = value.clamp(0.0, 1.0);
     if (state.activeDragMode == PlayerDragMode.vertical) return;
     _showVolumeOsd(_deviceVolume!);
@@ -213,47 +220,61 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
   }
 
   Future<void> _writeDeviceLevel(PlayerGesture gesture, double value) async {
-    _pendingLevel = (gesture, value);
+    _pendingLevel = (gesture, value, _levelOwner);
     if (_writingLevel) return;
     _writingLevel = true;
     final session = _deviceSession;
-    var writingGesture = gesture;
     try {
       while (_pendingLevel != null && session == _deviceSession) {
-        final (type, target) = _pendingLevel!;
-        writingGesture = type;
+        final (type, target, owner) = _pendingLevel!;
         _pendingLevel = null;
-        if (type == PlayerGesture.brightness) {
-          await ScreenBrightness().setSystemScreenBrightness(target);
-        } else {
-          await setVolumeLevel?.call(target);
-        }
-      }
-      if (session == _deviceSession &&
-          writingGesture == PlayerGesture.volume &&
-          state.activeDragMode == PlayerDragMode.none &&
-          _deviceVolume != null) {
-        _showVolumeOsd(_deviceVolume!);
-      }
-    } catch (error) {
-      if (session != _deviceSession) return;
-      _pendingLevel = null;
-      state = state.copyWith(activeDragMode: PlayerDragMode.none);
-      var message = writingGesture == PlayerGesture.brightness
-          ? 'تعذّر تغيير سطوع الجهاز'
-          : 'تعذّر تغيير صوت الجهاز';
-      if (writingGesture == PlayerGesture.brightness &&
-          error is PlatformException) {
         try {
-          if (!await ScreenBrightness().canChangeSystemBrightness) {
-            message =
-                'اسمح بتعديل إعدادات النظام، ثم اسحب لتغيير السطوع مجددًا';
+          if (type == PlayerGesture.brightness) {
+            await ScreenBrightness().setSystemScreenBrightness(target);
+          } else {
+            // Some devices do not echo a volume write. Prefer any real
+            // hardware callback that arrived while this write was in flight.
+            final revision = _volumeRevision;
+            final applied = await setVolumeLevel?.call(target);
+            if (session != _deviceSession || owner != _levelOwner) continue;
+            if (revision == _volumeRevision &&
+                applied != null &&
+                applied.isFinite) {
+              _deviceVolume = applied.clamp(0.0, 1.0);
+            }
+            if (_pendingLevel == null &&
+                state.activeDragMode == PlayerDragMode.none &&
+                state.showOSD &&
+                state.osdLabel == 'Volume' &&
+                _deviceVolume != null) {
+              _showVolumeOsd(_deviceVolume!);
+            }
           }
-        } catch (_) {
-          // An unsupported platform still shows the original failure.
+        } catch (error) {
+          if (session != _deviceSession || owner != _levelOwner) continue;
+          _pendingLevel = null;
+          state = state.copyWith(
+            activeDragMode: PlayerDragMode.none,
+            currentGesture: null,
+          );
+          var message = type == PlayerGesture.brightness
+              ? 'تعذّر تغيير سطوع الجهاز'
+              : 'تعذّر تغيير صوت الجهاز';
+          if (type == PlayerGesture.brightness && error is PlatformException) {
+            try {
+              if (!await ScreenBrightness().canChangeSystemBrightness) {
+                message =
+                    'اسمح بتعديل إعدادات النظام، ثم اسحب لتغيير السطوع مجددًا';
+              }
+            } catch (_) {
+              // An unsupported platform still shows the original failure.
+            }
+          }
+          if (session == _deviceSession && owner == _levelOwner) {
+            showToast(message, Icons.error_outline);
+          }
         }
       }
-      if (session == _deviceSession) showToast(message, Icons.error_outline);
     } finally {
       if (session == _deviceSession) _writingLevel = false;
     }
@@ -332,24 +353,28 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
 
     final session = _deviceSession;
     final drag = ++_dragSerial;
+    _levelOwner++;
     double startVal;
     try {
       if (type == PlayerGesture.brightness) {
         // Clear a reader/older-player override before following device brightness.
         await ScreenBrightness().resetApplicationScreenBrightness();
+        if (session != _deviceSession || drag != _dragSerial) return;
         startVal = await ScreenBrightness().system;
       } else {
         if (getVolumeLevel == null) return;
         startVal = await getVolumeLevel!();
-        _deviceVolume = startVal;
       }
     } catch (_) {
-      if (session == _deviceSession) {
+      if (session == _deviceSession && drag == _dragSerial) {
         showToast('تعذّر قراءة مستوى الجهاز', Icons.error_outline);
       }
       return;
     }
     if (session != _deviceSession || drag != _dragSerial) return;
+    if (!startVal.isFinite) return;
+    startVal = startVal.clamp(0.0, 1.0);
+    if (type == PlayerGesture.volume) _deviceVolume = startVal;
 
     state = state.copyWith(
       activeDragMode: PlayerDragMode.vertical,
@@ -412,12 +437,8 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     double bottomPadding,
   ) async {
     if (state.activeDragMode == PlayerDragMode.vertical) return;
-    if (getDuration == null ||
-        getDuration!() == Duration.zero ||
-        canSeek == null ||
-        !canSeek!()) {
-      return;
-    }
+    final duration = _seekableDuration();
+    if (duration == null || canSeek == null) return;
 
     if ((isTv ?? false) || (isDesktop ?? false)) return;
 
@@ -433,7 +454,10 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
       }
     }
 
-    final startPosition = getPosition?.call() ?? Duration.zero;
+    _dragSerial++;
+    _levelOwner++;
+    final position = getPosition?.call() ?? Duration.zero;
+    final startPosition = _clampPosition(position, duration);
     state = state.copyWith(
       activeDragMode: PlayerDragMode.horizontal,
       currentGesture: null,
@@ -447,12 +471,17 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
 
   void handleHorizontalDragUpdate(DragUpdateDetails details) {
     if (state.activeDragMode != PlayerDragMode.horizontal) return;
+    final duration = _seekableDuration();
+    if (duration == null) {
+      cancelHorizontalDrag();
+      return;
+    }
     final previous = state.swipeSeekValue;
     if (previous == null) return;
 
     final delta = details.primaryDelta ?? 0;
     final newMs = (previous.inMilliseconds + (delta * 200)).toInt();
-    final clamped = newMs.clamp(0, getDuration?.call().inMilliseconds ?? 0);
+    final clamped = newMs.clamp(0, duration.inMilliseconds);
     final oldDirection = state.swipeSeekForward;
     final direction = delta == 0 ? oldDirection : delta > 0;
     // The target stays clamped while the finger keeps moving past the end.
@@ -469,24 +498,55 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
 
   void handleHorizontalDragEnd(DragEndDetails details) {
     if (state.activeDragMode != PlayerDragMode.horizontal) return;
-    if (state.swipeSeekValue == null) return;
-    final target = state.swipeSeekValue!;
+    final target = state.swipeSeekValue;
+    final start = state.swipeSeekStartValue;
+    final duration = _seekableDuration();
+    cancelHorizontalDrag();
+    if (target == null || duration == null || target == start) return;
+    final clamped = _clampPosition(target, duration);
+    if (clamped != start) unawaited(onSeekTo?.call(clamped));
+  }
+
+  Duration? _seekableDuration() {
+    final duration = getDuration?.call();
+    if (duration == null ||
+        duration <= Duration.zero ||
+        canSeek?.call() == false) {
+      return null;
+    }
+    return duration;
+  }
+
+  Duration _clampPosition(Duration position, Duration duration) {
+    if (position < Duration.zero) return Duration.zero;
+    return position > duration ? duration : position;
+  }
+
+  void cancelHorizontalDrag() {
+    if (state.activeDragMode != PlayerDragMode.horizontal) return;
     state = state.copyWith(
       activeDragMode: PlayerDragMode.none,
       swipeSeekValue: null,
       swipeSeekStartValue: null,
       swipeSeekForward: null,
     );
-    unawaited(onSeekTo?.call(target) ?? Future.value());
   }
 
   Future<void> handleDoubleTap(Offset tapPosition, double screenWidth) async {
     final readSettings = getSettings;
-    if (getDuration?.call() == Duration.zero || readSettings == null) return;
+    if (readSettings == null || _seekableDuration() == null) return;
 
     final session = _deviceSession;
-    final settings = await readSettings();
-    if (session != _deviceSession) return;
+    final PlayerSettings settings;
+    try {
+      settings = await readSettings();
+    } catch (_) {
+      if (session == _deviceSession) {
+        showToast('تعذّرت قراءة إعدادات التخطّي', Icons.error_outline);
+      }
+      return;
+    }
+    if (session != _deviceSession || _seekableDuration() == null) return;
     final isLeft = tapPosition.dx < screenWidth / 2;
     final seconds = settings.seekDuration;
 
