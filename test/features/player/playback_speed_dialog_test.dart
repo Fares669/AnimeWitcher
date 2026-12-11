@@ -163,31 +163,39 @@ void main() {
     final paragraph = tester.renderObject<RenderParagraph>(label);
     expect(paragraph.didExceedMaxLines, isFalse);
   });
-  testWidgets('a D-pad can traverse the speed controls without phantom stops', (
-    tester,
-  ) async {
-    final result = await _openSpeed(
-      tester,
-      size: const Size(1000, 700),
-      rate: 1.0,
-    );
-    // The close button is initially focused; the slider is intentionally
-    // touch-adjustable but omitted from keyboard traversal.
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(result.length, 1);
-    expect(result.single, closeTo(0.9, 0.00001));
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(result.last, closeTo(1, 0.00001));
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(result.last, 0.25);
-  });
+  testWidgets(
+    'keyboard traversal and directional selection reach the real speed controls',
+    (tester) async {
+      final result = await _openSpeed(
+        tester,
+        size: const Size(1000, 700),
+        rate: 1.0,
+      );
+      // The close button is initially focused; the slider is intentionally
+      // touch-adjustable but omitted from keyboard traversal.
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(result.length, 1);
+      expect(result.single, closeTo(0.9, 0.00001));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(result.last, closeTo(1, 0.00001));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(result.last, 0.25);
+      // A TV direction/confirm pair selects the adjacent 1x preset, independent
+      // of tab order within the row.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(result, [0.9, 1.0, 0.25, 1.0]);
+    },
+  );
 }
