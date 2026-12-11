@@ -124,6 +124,19 @@ class MemoryStorageService extends StorageService {
   @override
   String? getThemeMode() => settings['theme_mode'] as String?;
 
+  // Delegate to the existing fakes so their per-field probes and gates
+  // also observe saves from the batched taskbar editor.
+  @override
+  Future<void> saveTaskbarPreferences({
+    required List<String> order,
+    required Set<String> hidden,
+    String? startRoute,
+  }) async {
+    await setTaskbarOrder(order);
+    await setHiddenTaskbarItems(hidden);
+    if (startRoute != null) await setDefaultHomeScreen(startRoute);
+  }
+
   @override
   List<String> getTaskbarOrder() => const <String>[];
 

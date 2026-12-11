@@ -141,6 +141,10 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     state = state.copyWith(defaultHomeScreen: resolved);
   }
 
+  // The Manga switch and the full editor share one taskbar. Resolve the
+  // next launch destination only after a preceding edit has settled.
+  Future<void>? _pendingTaskbarSave;
+
   Future<void> setTaskbarPreferences(
     List<String> order,
     Set<String> hidden,
@@ -150,24 +154,46 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
         .map((destination) => destination.id)
         .toList(growable: false);
     final normalizedHidden = normalizeHiddenTaskbarItems(hidden);
-    final resolvedDefault = resolveInitialTaskbarRoute(
-      state.defaultHomeScreen,
-      normalizedOrder,
-      normalizedHidden,
-    );
+    final previous = _pendingTaskbarSave;
+    bool ownsSettings() =>
+        ref.mounted &&
+        identical(repository, ref.read(settingsRepositoryProvider));
 
-    await Future.wait<void>([
-      repository.setTaskbarOrder(normalizedOrder),
-      repository.setHiddenTaskbarItems(normalizedHidden),
-      if (resolvedDefault != state.defaultHomeScreen)
-        repository.setDefaultHomeScreen(resolvedDefault),
-    ]);
+    Future<void> save() async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {
+          // Its own caller handles that error. This edit can still proceed.
+        }
+      }
+      if (!ownsSettings()) return;
+      final resolvedDefault = resolveInitialTaskbarRoute(
+        state.defaultHomeScreen,
+        normalizedOrder,
+        normalizedHidden,
+      );
+      await repository.saveTaskbarPreferences(
+        order: normalizedOrder,
+        hidden: normalizedHidden,
+        startRoute: resolvedDefault != state.defaultHomeScreen
+            ? resolvedDefault
+            : null,
+      );
+      if (!ownsSettings()) return;
+      state = state.copyWith(
+        taskbarOrder: normalizedOrder,
+        hiddenTaskbarItems: normalizedHidden,
+        defaultHomeScreen: resolvedDefault,
+      );
+    }
 
-    state = state.copyWith(
-      taskbarOrder: normalizedOrder,
-      hiddenTaskbarItems: normalizedHidden,
-      defaultHomeScreen: resolvedDefault,
-    );
+    final pending = _pendingTaskbarSave = save();
+    try {
+      await pending;
+    } finally {
+      if (identical(_pendingTaskbarSave, pending)) _pendingTaskbarSave = null;
+    }
   }
 
   /// Whether manga has a tab of its own in the navigation.

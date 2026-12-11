@@ -35,7 +35,7 @@ int clampDownloadConcurrency(int value) =>
 /// Missing or non-numeric storage values fall back to sequential downloads.
 int parseDownloadConcurrency(Object? raw) {
   if (raw is int) return clampDownloadConcurrency(raw);
-  if (raw is num) return clampDownloadConcurrency(raw.round());
+  if (raw is num && raw.isFinite) return clampDownloadConcurrency(raw.round());
   return kDownloadConcurrencyDefault;
 }
 

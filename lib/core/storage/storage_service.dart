@@ -1062,6 +1062,18 @@ class StorageService {
         as String;
   }
 
+  /// Keep navigation edits in one Hive write. If the backend rejects the
+  /// write, Hive rolls back all keys in that batch, not just one preference.
+  Future<void> saveTaskbarPreferences({
+    required List<String> order,
+    required Set<String> hidden,
+    String? startRoute,
+  }) => _settingsBox.putAll(<String, Object>{
+    'taskbar_order': List<String>.of(order, growable: false),
+    'hidden_taskbar_items': hidden.toList(growable: false),
+    if (startRoute != null) 'default_home_screen': startRoute,
+  });
+
   Future<void> setTaskbarOrder(List<String> order) async {
     await _settingsBox.put('taskbar_order', List<String>.from(order));
   }
@@ -1306,7 +1318,12 @@ class StorageService {
   }
 
   T? getPlayerSetting<T>(String key, {T? defaultValue}) {
-    return _settingsBox.get(key, defaultValue: defaultValue) as T?;
+    // A stale type must not poison unrelated player/general preferences.
+    // Keep an explicit null (e.g. the internal player) distinct from a
+    // missing preference, and do not rewrite any values while reading.
+    final stored = _settingsBox.get(key, defaultValue: defaultValue);
+    if (stored == null) return null;
+    return stored is T ? stored : defaultValue;
   }
 
   // --- General Key-Value ---
