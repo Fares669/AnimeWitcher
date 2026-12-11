@@ -15,6 +15,7 @@ import '../../details/presentation/widgets/details_seasons_bar.dart';
 import '../../manga/reader/manga_reader_settings_screen.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../settings/presentation/account_screen.dart';
+import '../../settings/presentation/account_ui_helpers.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../settings/presentation/widgets/settings_widgets.dart';
 import 'broadcast_schedule_screen.dart';
@@ -66,9 +67,10 @@ class MoreScreen extends ConsumerWidget {
     // width, and a short window is better served by the single list.
     const twoPaneMinimumShortestSide = 640.0;
     final size = MediaQuery.sizeOf(context);
+    final usableWidth = size.width - MediaQuery.paddingOf(context).horizontal;
     final twoPane =
-        size.width >= twoPaneMinimumWidth &&
-        size.shortestSide >= twoPaneMinimumShortestSide;
+        usableWidth >= twoPaneMinimumWidth &&
+        size.height >= twoPaneMinimumShortestSide;
     final headerTop = appPageAdaptiveHeaderContentTopInset(context);
     final pageTitle = 'المزيد';
     if (twoPane) {
@@ -79,8 +81,10 @@ class MoreScreen extends ConsumerWidget {
           title: pageTitle,
           canPop: false,
         ),
-        body: Padding(
-          padding: EdgeInsets.only(top: headerTop),
+        body: SafeArea(
+          top: false,
+          bottom: false,
+          minimum: EdgeInsets.only(top: headerTop),
           child: MoreSidebarShell(
             header: const _MoreSidebarAccountHeader(),
             groups: <MoreDestinationGroup>[
@@ -149,10 +153,12 @@ class MoreScreen extends ConsumerWidget {
       animeWitcherAccountControllerProvider.select((state) {
         final profile = state.asData?.value.profile;
         final loading = state.isLoading;
+        final name = profile == null ? null : accountPublicName(profile);
+        final email = profile?.email?.trim() ?? '';
         return (
-          name: profile == null ? null : _accountDisplayName(profile),
+          name: name == '' ? 'AnimeWitcher' : name,
           photoUrl: profile?.photoUrl?.trim() ?? '',
-          email: loading ? null : profile?.email,
+          email: loading || email.isEmpty ? null : maskedAccountEmail(email),
           loading: loading,
         );
       }),
@@ -178,7 +184,12 @@ class MoreScreen extends ConsumerWidget {
         ],
       ),
       body: ListView(
-        padding: EdgeInsets.fromLTRB(16, headerTop + 12, 16, bottomPadding),
+        padding: EdgeInsets.fromLTRB(
+          16 + MediaQuery.paddingOf(context).left,
+          headerTop + 12,
+          16 + MediaQuery.paddingOf(context).right,
+          bottomPadding,
+        ),
         children: [
           _MorePanel(
             children: [
@@ -207,6 +218,9 @@ class MoreScreen extends ConsumerWidget {
                     ? 'مزامنة القوائم والحلقات المشاهدة '
                           'وتقدم التشغيل'
                     : account.email ?? 'المزامنة مفعلة',
+                subtitleDirection: account.email == null
+                    ? null
+                    : TextDirection.ltr,
                 trailing: account.loading
                     ? const SizedBox.square(
                         dimension: 20,
@@ -312,7 +326,7 @@ class _MoreSidebarAccountHeader extends ConsumerWidget {
       name:
           account.name ??
           appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
-      // The email address belongs to the account pane, behind its eye button.
+      // Only Account can reveal the complete address.
       subtitle: account.name == null
           ? appText(
               context,
@@ -325,12 +339,12 @@ class _MoreSidebarAccountHeader extends ConsumerWidget {
   }
 }
 
-/// The name to show for a signed-in account, falling back to the address.
+/// Distinguish unnamed accounts without exposing the full address.
 String _accountDisplayName(AnimeWitcherProfile profile) {
-  final userName = profile.userName?.trim() ?? '';
+  final userName = accountPublicName(profile);
   if (userName.isNotEmpty) return userName;
   final email = profile.email?.trim() ?? '';
-  return email.isEmpty ? 'AnimeWitcher' : email;
+  return email.isEmpty ? 'AnimeWitcher' : maskedAccountEmail(email);
 }
 
 /// The destinations, in one panel.
@@ -384,6 +398,7 @@ class _MoreTile extends StatelessWidget {
   final Widget? leading;
   final String title;
   final String subtitle;
+  final TextDirection? subtitleDirection;
   final Widget? trailing;
   final VoidCallback onTap;
 
@@ -392,6 +407,7 @@ class _MoreTile extends StatelessWidget {
     this.leading,
     required this.title,
     required this.subtitle,
+    this.subtitleDirection,
     this.trailing,
     required this.onTap,
   });
@@ -425,7 +441,7 @@ class _MoreTile extends StatelessWidget {
                     children: [
                       Text(
                         title,
-                        maxLines: largeText ? null : 1,
+                        maxLines: largeText ? null : 2,
                         overflow: largeText
                             ? TextOverflow.clip
                             : TextOverflow.ellipsis,
@@ -435,6 +451,7 @@ class _MoreTile extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         subtitle,
+                        textDirection: subtitleDirection,
                         maxLines: largeText ? null : 2,
                         overflow: largeText
                             ? TextOverflow.clip

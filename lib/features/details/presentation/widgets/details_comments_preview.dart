@@ -17,6 +17,7 @@ import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/providers/anime3rb_provider.dart';
 import '../../../../core/utils/avatar_image.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
@@ -52,6 +53,8 @@ class _DetailsCommentsPreviewState
     extends ConsumerState<DetailsCommentsPreview> {
   final _reviews = <AnimeWitcherComment>[];
   final _reviewPaths = <String>{};
+  final _pagePaths = <String>{};
+  bool _active = true;
   // A desktop box still mounts every row. Handset slivers build on demand
   // and retain a bounded window of stable widget configs across pagination.
   final _reviewRows = <Widget>[];
@@ -89,7 +92,7 @@ class _DetailsCommentsPreviewState
   }
 
   void _onPageScroll() {
-    if (!mounted) return;
+    if (!mounted || !_active) return;
     if (!_startedLoading) {
       _scheduleInitialVisibility();
       return;
@@ -114,7 +117,8 @@ class _DetailsCommentsPreviewState
     _initialCheckScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initialCheckScheduled = false;
-      if (!mounted || _startedLoading || !_isSectionOnScreen()) return;
+      if (!mounted || !_active || _startedLoading || !_isSectionOnScreen())
+        return;
       _startedLoading = true;
       unawaited(_load());
     });
@@ -150,6 +154,7 @@ class _DetailsCommentsPreviewState
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _active = TickerMode.valuesOf(context).enabled;
     _watchPageScroll();
   }
 
@@ -189,6 +194,12 @@ class _DetailsCommentsPreviewState
 
   bool _accepts(int generation) => mounted && _requestGeneration == generation;
 
+  void _retry() {
+    // The failed frame can receive two taps before the spinner is painted.
+    if (!_active || !_loadFailed || _loading) return;
+    unawaited(_load());
+  }
+
   Future<void> _load() async {
     final target = _target;
     if (target == null) return;
@@ -207,9 +218,7 @@ class _DetailsCommentsPreviewState
       if (!_accepts(generation)) return;
       setState(() {
         _clearReviews();
-        _appendReviews(page.items);
-        _cursor = page.cursor;
-        _hasMore = page.hasMore;
+        _appendPage(page);
         _loading = false;
       });
     } catch (_) {
@@ -223,7 +232,8 @@ class _DetailsCommentsPreviewState
 
   Future<void> _loadMore() async {
     final target = _target;
-    if (target == null || _loading || _loadingMore || !_hasMore) return;
+    if (target == null || !_active || _loading || _loadingMore || !_hasMore)
+      return;
     final generation = _requestGeneration;
     final cursor = _cursor;
     setState(() {
@@ -240,15 +250,7 @@ class _DetailsCommentsPreviewState
           );
       if (!_accepts(generation)) return;
       setState(() {
-        _appendReviews(page.items);
-        _cursor = page.cursor;
-        // Don't skip a later valid page if this one filtered out unpublished
-        // text. A repeated real cursor cannot advance any further, though.
-        _hasMore =
-            page.hasMore &&
-            (cursor != null || page.cursor != null
-                ? cursor?.path != page.cursor?.path
-                : page.items.isNotEmpty);
+        _appendPage(page);
         _loadingMore = false;
       });
     } catch (_) {
@@ -285,18 +287,32 @@ class _DetailsCommentsPreviewState
   }
 
   void _clearReviews() {
+    _cursor = null;
+    _pagePaths.clear();
     _reviews.clear();
     _reviewPaths.clear();
     _reviewRows.clear();
     _nearbyRows.clear();
   }
 
-  void _appendReviews(List<AnimeWitcherComment> page) {
-    for (final review in page) {
+  void _appendPage(AnimeWitcherCommentPage page) {
+    final previousCount = _reviews.length;
+    for (final review in page.items) {
       if (!_reviewPaths.add(review.path)) continue;
       _reviews.add(review);
       if (!widget.sliver) _reviewRows.add(_reviewRow(review));
     }
+
+    // A real cursor may skip filtered reviews, but it must advance. Legacy
+    // cursorless pages can continue only if they contributed visible rows.
+    // Never return to page one after consuming a document cursor.
+    final next = page.cursor;
+    _hasMore =
+        page.hasMore &&
+        (next == null
+            ? _cursor == null && _reviews.length > previousCount
+            : next.path.isNotEmpty && _pagePaths.add(next.path));
+    _cursor = next;
   }
 
   Widget _nearbyReview(int index) {
@@ -328,7 +344,7 @@ class _DetailsCommentsPreviewState
       );
     }
     if (_target == null) return _asCurrentLayout(const SizedBox.shrink());
-    if (!_startedLoading) {
+    if (_active && !_startedLoading) {
       _scheduleInitialVisibility();
     }
 
@@ -345,7 +361,9 @@ class _DetailsCommentsPreviewState
           ),
         ),
         const SizedBox(width: 8),
-        Flexible(child: HomeViewAllButton(onTap: _openAll)),
+        Flexible(
+          child: HomeViewAllButton(onTap: _openAll, section: title),
+        ),
       ],
     );
     final Widget? notice;
@@ -356,7 +374,11 @@ class _DetailsCommentsPreviewState
     } else if (_loading) {
       notice = const Padding(
         padding: EdgeInsets.symmetric(vertical: 24),
-        child: Center(child: CircularProgressIndicator()),
+        child: Center(
+          child: CircularProgressIndicator(
+            semanticsLabel: 'جارٍ تحميل المراجعات',
+          ),
+        ),
       );
     } else if (_loadFailed) {
       notice = _PreviewNotice(
@@ -365,10 +387,10 @@ class _DetailsCommentsPreviewState
           english: 'Reviews could not be loaded',
           arabic: 'تعذر تحميل المراجعات',
         ),
-        onTap: _load,
+        onTap: _retry,
         retry: true,
       );
-    } else if (_reviews.isEmpty) {
+    } else if (_reviews.isEmpty && !_hasMore) {
       notice = _PreviewNotice(
         text: appText(
           context,
@@ -387,17 +409,28 @@ class _DetailsCommentsPreviewState
     )) {
       (true, _, _) => const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),
-        child: Center(child: CircularProgressIndicator()),
+        child: Center(
+          child: CircularProgressIndicator(
+            semanticsLabel: 'جارٍ تحميل المزيد من المراجعات',
+          ),
+        ),
       ),
       (_, true, _) => _PreviewNotice(
         text: 'تعذر تحديث المراجعات',
-        onTap: _load,
+        onTap: _retry,
         retry: true,
       ),
       (_, _, true) => _PreviewNotice(
         text: 'تعذر تحميل المزيد من المراجعات',
         onTap: _loadMore,
         retry: true,
+      ),
+      // A filtered or short page may not leave enough content to scroll.
+      _ when _hasMore => Center(
+        child: TextButton(
+          onPressed: _loadMore,
+          child: const Text('عرض المزيد'),
+        ),
       ),
       _ => null,
     };
@@ -471,12 +504,13 @@ class _CommentRow extends StatelessWidget {
                   _CommentTally(
                     icon: Icons.favorite_rounded,
                     count: comment.likes,
+                    label: 'الإعجابات',
                   ),
                   _CommentTally(
                     icon: Icons.mode_comment_outlined,
                     count: comment.replies,
                     onTap: comment.replies > 0 ? onReplies : null,
-                    tooltip: appText(
+                    label: appText(
                       context,
                       english: 'Replies',
                       arabic: 'الردود',
@@ -526,6 +560,12 @@ class _CommentRow extends StatelessWidget {
                                   arabic: 'يحتوي على حرق — افتح للقراءة',
                                 )
                               : comment.text,
+                          textDirection: comment.spoiler
+                              ? Directionality.of(context)
+                              : catalogTextDirection(
+                                  comment.text,
+                                  fallback: Directionality.of(context),
+                                ),
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
@@ -617,13 +657,13 @@ class _CommentTally extends StatelessWidget {
     required this.icon,
     required this.count,
     this.onTap,
-    this.tooltip,
+    required this.label,
   });
 
   final IconData icon;
   final int count;
   final VoidCallback? onTap;
-  final String? tooltip;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -631,22 +671,29 @@ class _CommentTally extends StatelessWidget {
     final colors = theme.colorScheme;
     final active = onTap != null;
 
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          icon,
-          size: 15,
-          color: colors.onSurfaceVariant.withValues(alpha: active ? 0.95 : 0.7),
-        ),
-        const SizedBox(width: 4),
-        Text(
-          '$count',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: colors.onSurfaceVariant,
+    final display = count < 0 ? 0 : count;
+    final content = Semantics(
+      excludeSemantics: true,
+      label: '$label، $display',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            icon,
+            size: 15,
+            color: colors.onSurfaceVariant.withValues(
+              alpha: active ? 0.95 : 0.7,
+            ),
           ),
-        ),
-      ],
+          const SizedBox(width: 4),
+          Text(
+            '$display',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
 
     if (!active) return content;
@@ -656,14 +703,13 @@ class _CommentTally extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: content,
+          child: Center(widthFactor: 1, heightFactor: 1, child: content),
         ),
       ),
     );
-    return tooltip == null
-        ? tappable
-        : Tooltip(message: tooltip!, child: tappable);
+    return Tooltip(message: label, excludeFromSemantics: true, child: tappable);
   }
 }

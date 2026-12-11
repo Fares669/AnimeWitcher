@@ -1000,20 +1000,27 @@ class _Chips<T> extends StatelessWidget {
       onTap: () => onSelected(value),
       borderRadius: BorderRadius.circular(99),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 150),
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: active ? accent : Colors.white.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(99),
         ),
-        child: Text(
-          label(value),
-          style: TextStyle(
-            color: active ? Colors.black : Colors.white,
-            fontFamily: labelFont?.fontFamily,
-            fontFamilyFallback: labelFont?.fontFamilyFallback,
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
+        child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            label(value),
+            style: TextStyle(
+              color: active ? Colors.black : Colors.white,
+              fontFamily: labelFont?.fontFamily,
+              fontFamilyFallback: labelFont?.fontFamilyFallback,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       ),

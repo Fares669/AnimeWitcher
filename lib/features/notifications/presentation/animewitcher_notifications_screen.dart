@@ -236,8 +236,9 @@ class _NotificationsState
     if (!_inFront ||
         _loading ||
         _pending.contains(item.path) ||
-        !_items.contains(item))
+        !_items.contains(item)) {
       return;
+    }
     final generation = _generation.current;
     final accountId = _accountId;
     if (accountId == null) return;

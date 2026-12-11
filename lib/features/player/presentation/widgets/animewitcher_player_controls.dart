@@ -43,6 +43,7 @@ import '../player_gesture_handler.dart';
 import 'player_metadata_scrim.dart';
 import '../../data/adaptive_line_source.dart';
 import '../../data/anime4k.dart';
+import '../../data/upscaling_runtime.dart' show UpscalingMutations;
 import 'anime4k_player_sheet.dart';
 
 enum _EpisodeStep { previous, next, story }
@@ -249,8 +250,9 @@ class AnimeWitcherPlayerControlsState
   bool _settingsOpen = false;
   bool _anime4kSheetOpen = false;
   bool _blockingSurfaceActive = false;
-  Future<void>? _anime4kModeWrite;
-  int _anime4kModeVersion = 0;
+  // Separate queues: a pending base-mode write must never block darkening.
+  final _modeWrites = UpscalingMutations();
+  final _lineWrites = UpscalingMutations();
 
   static const List<BoxFit> _resizeModes = <BoxFit>[
     BoxFit.contain,
@@ -267,13 +269,16 @@ class AnimeWitcherPlayerControlsState
   double? _speedBeforeTouchHold;
   PlayerController? _touchSpeedController;
 
-  late bool _usingNative;
+  Object? _boundBackend;
+  bool get _usingNative => _boundBackend is vv.VideoController;
+  final _backendSubscriptions = <StreamSubscription<dynamic>>[];
   late bool _isPlaying;
   late Duration _duration;
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
-  late final PlayerPlatformService _platformService;
+  PlayerPlatformService get _platformService => widget.platformService;
+  Object? _windowRequest;
   late final int _deviceControlSession;
   late final PlayerGestureHandler _deviceGestureHandler;
   // This child subscribes to gesture changes itself. A clock, title, focus or
@@ -332,7 +337,6 @@ class AnimeWitcherPlayerControlsState
     );
     _isIpad = Platform.isIOS && (deviceProfile?.isTablet ?? false);
 
-    _platformService = widget.platformService;
     _deviceGestureHandler = ref.read(playerGestureHandlerProvider.notifier);
     _deviceControlSession = _deviceGestureHandler
         .init(
@@ -421,21 +425,7 @@ class AnimeWitcherPlayerControlsState
         ),
       );
     }
-    _readBackendState();
-    _subscriptions.addAll([
-      widget.player.stream.playing.listen((playing) {
-        if (!_usingNative) _applyPlaying(playing);
-      }),
-      widget.player.stream.duration.listen((duration) {
-        if (!_usingNative) _applyDuration(duration);
-      }),
-      widget.player.stream.width.listen((_) {
-        if (!_usingNative) _updateOrientation();
-      }),
-      widget.player.stream.height.listen((_) {
-        if (!_usingNative) _updateOrientation();
-      }),
-    ]);
+    _bindBackend();
 
     _seekAnimController = AnimationController(
       vsync: this,
@@ -449,13 +439,6 @@ class AnimeWitcherPlayerControlsState
         .drive(Tween<double>(begin: 0.94, end: 1.0));
     // The short controller animates the entrance; a separate one-second timer
     // keeps the cumulative seek value visible between repeated seeks.
-
-    // Observe native playback/metadata for the hide timer, load state and
-    // orientation. Clock position is read on demand for seek swipes.
-    widget.videoViewController?.playbackState.addListener(_onVvPlaybackState);
-    widget.videoViewController?.mediaInfo.addListener(_onVvMediaInfo);
-    widget.videoViewController?.videoSize.addListener(_onVvGeometry);
-    widget.videoViewController?.orientation.addListener(_onVvGeometry);
 
     // PiP is Android phone/tablet-only — never register the handler on TV or iOS.
     _pipAvailable = Platform.isAndroid && !_isTv;
@@ -539,8 +522,7 @@ class AnimeWitcherPlayerControlsState
           } else if (before.canSeek && !next.canSeek) {
             _deviceGestureHandler.cancelHorizontalDrag();
           }
-          if (backendChanged) {
-            _readBackendState();
+          if (backendChanged && _bindBackend()) {
             if (_isPlaying) {
               _startHideTimer();
             } else {
@@ -563,16 +545,34 @@ class AnimeWitcherPlayerControlsState
   @override
   void didUpdateWidget(AnimeWitcherPlayerControls oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.platformService, widget.platformService)) {
+      _windowRequest = null;
+      _isFullscreen = false;
+    }
+    if ((identical(oldWidget.player, widget.player) &&
+            identical(
+              oldWidget.videoViewController,
+              widget.videoViewController,
+            )) ||
+        !_bindBackend()) {
+      return;
+    }
+    // A native controller may attach after the route has mounted, without
+    // changing provider state. Don't publish gesture state during build.
+    final active = _boundBackend;
+    _cancelHideTimer();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(active, _boundBackend)) return;
+      _cancelPictureGestures();
+      if (_isPlaying) _startHideTimer();
+      _metadataScrimKey.currentState?.resetSchedule();
+      _updateOrientation();
+    });
   }
 
   @override
   void dispose() {
-    widget.videoViewController?.playbackState.removeListener(
-      _onVvPlaybackState,
-    );
-    widget.videoViewController?.mediaInfo.removeListener(_onVvMediaInfo);
-    widget.videoViewController?.videoSize.removeListener(_onVvGeometry);
-    widget.videoViewController?.orientation.removeListener(_onVvGeometry);
+    _unbindBackend();
     final touchSpeedController = _touchSpeedController;
     if (_touchHeldForSpeed &&
         touchSpeedController != null &&
@@ -819,11 +819,14 @@ class AnimeWitcherPlayerControlsState
   }
 
   Future<void> toggleFullscreen() async {
-    final nowFullscreen = await _platformService.toggleFullscreen();
-    if (mounted) {
-      setState(() {
-        _isFullscreen = nowFullscreen;
-      });
+    if (_windowRequest != null) return;
+    final token = _windowRequest = Object();
+    try {
+      final full = await _platformService.toggleFullscreen();
+      if (!mounted || !identical(_windowRequest, token)) return;
+      if (_isFullscreen != full) setState(() => _isFullscreen = full);
+    } finally {
+      if (identical(_windowRequest, token)) _windowRequest = null;
     }
   }
 
@@ -1046,23 +1049,67 @@ class AnimeWitcherPlayerControlsState
     _hideDeadline.cancel();
   }
 
-  // Both backends can be attached during a handoff. Their event streams
-  // are independent: read the active snapshot at handoff and ignore late
-  // metadata, clock and play/pause events from the inactive engine.
-  void _readBackendState() {
-    final native = widget.videoViewController;
-    _usingNative =
-        native != null && ref.read(playerControllerProvider).useExoPlayer;
-    if (_usingNative) {
+  // The page can retain both backend objects. Only the active one owns
+  // subscriptions. Rebinding depends on identity, not merely the engine flag.
+  bool _bindBackend() {
+    final native = ref.read(playerControllerProvider).useExoPlayer
+        ? widget.videoViewController
+        : null;
+    final next = native ?? widget.player;
+    if (identical(_boundBackend, next)) return false;
+    _unbindBackend();
+    _boundBackend = next;
+    if (native != null) {
       _isPlaying =
-          native!.playbackState.value ==
-          vv.VideoControllerPlaybackState.playing;
+          native.playbackState.value == vv.VideoControllerPlaybackState.playing;
       _duration = Duration(milliseconds: native.mediaInfo.value?.duration ?? 0);
+      native.playbackState.addListener(_onVvPlaybackState);
+      native.mediaInfo.addListener(_onVvMediaInfo);
+      native.videoSize.addListener(_onVvGeometry);
+      native.orientation.addListener(_onVvGeometry);
     } else {
       final media = widget.player.state;
       _isPlaying = media.playing;
       _duration = media.duration;
+      final stream = widget.player.stream;
+      _backendSubscriptions.addAll([
+        stream.playing.listen(
+          _applyPlaying,
+          onError: (Object _) => _applyPlaying(false),
+        ),
+        stream.duration.listen(
+          _applyDuration,
+          onError: (Object _) => _applyDuration(Duration.zero),
+        ),
+        stream.width.listen(
+          (_) => _updateOrientation(),
+          onError: _ignoreGeometryError,
+        ),
+        stream.height.listen(
+          (_) => _updateOrientation(),
+          onError: _ignoreGeometryError,
+        ),
+      ]);
     }
+    return true;
+  }
+
+  // Retain the last verified orientation until the next dimensions arrive.
+  void _ignoreGeometryError(Object _) {}
+
+  void _unbindBackend() {
+    final backend = _boundBackend;
+    _boundBackend = null;
+    if (backend is vv.VideoController) {
+      backend.playbackState.removeListener(_onVvPlaybackState);
+      backend.mediaInfo.removeListener(_onVvMediaInfo);
+      backend.videoSize.removeListener(_onVvGeometry);
+      backend.orientation.removeListener(_onVvGeometry);
+    }
+    for (final subscription in _backendSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _backendSubscriptions.clear();
   }
 
   void _applyPlaying(bool playing) {
@@ -1327,14 +1374,9 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
-  Future<void> _selectAnime4kMode(Anime4kMode mode) async {
-    final version = ++_anime4kModeVersion;
-    final previous = _anime4kModeWrite;
-    bool current() => mounted && version == _anime4kModeVersion;
-
-    Future<void> save() async {
-      if (previous != null) await previous;
-      if (!current()) return;
+  Future<void> _selectAnime4kMode(Anime4kMode mode) {
+    return _modeWrites.run((current) async {
+      if (!mounted) return;
       final settings = ref.read(playerSettingsProvider).asData?.value;
       if (settings == null) return;
       final notifier = ref.read(playerSettingsProvider.notifier);
@@ -1344,34 +1386,42 @@ class AnimeWitcherPlayerControlsState
           return;
         }
         if (settings.anime4kMode != mode) await notifier.setAnime4kMode(mode);
-        if (current() && !settings.anime4kEnabled) {
+        if (mounted && current() && !settings.anime4kEnabled) {
           await notifier.setAnime4kEnabled(true);
         }
       } catch (_) {
-        if (current()) _showEnhancementSaveError();
+        if (mounted && current()) _showEnhancementSaveError();
       }
-    }
-
-    final pending = _anime4kModeWrite = save();
-    await pending;
-    if (identical(_anime4kModeWrite, pending)) _anime4kModeWrite = null;
+    });
   }
 
-  Future<void> _selectAdaptiveLines(AdaptiveLines value) async {
-    try {
-      await ref.read(playerSettingsProvider.notifier).setAdaptiveLines(value);
-    } catch (_) {
-      if (mounted) _showEnhancementSaveError();
-    }
+  Future<void> _selectAdaptiveLines(AdaptiveLines value) {
+    return _lineWrites.run((current) async {
+      if (!mounted) return;
+      // The notifier publishes after persistence. A tap on the currently
+      // highlighted level can be a request to undo an in-flight choice, so
+      // compare to the saved level only once the earlier write has settled.
+      final settings = ref.read(playerSettingsProvider).asData?.value;
+      if (settings == null || settings.adaptiveLines == value) return;
+      try {
+        await ref.read(playerSettingsProvider.notifier).setAdaptiveLines(value);
+      } catch (_) {
+        if (mounted && current()) _showEnhancementSaveError();
+      }
+    });
   }
 
   void _showEnhancementSaveError() {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(appText(
-        context,
-        english: 'Could not save your selection.',
-        arabic: 'تعذّر حفظ اختيارك.',
-      ))),
+      SnackBar(
+        content: Text(
+          appText(
+            context,
+            english: 'Could not save your selection.',
+            arabic: 'تعذّر حفظ اختيارك.',
+          ),
+        ),
+      ),
     );
   }
 

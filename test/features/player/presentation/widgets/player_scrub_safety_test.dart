@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
@@ -10,7 +12,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+part 'player_scrub_focus_cases.dart';
+
 void main() {
+  group('scrub journey', _registerScrubJourneys);
   testWidgets('904 a slow scrub begins without seeking on tentative press', (
     tester,
   ) async {
@@ -322,6 +327,8 @@ class _Controller extends PlayerController {
   @override
   PlayerState build() => PlayerState(isLive: live, sourceSessionId: 1);
 
+  void replaceEpisode() => state = state.copyWith(activeEpisodeUrl: 'new');
+
   void switchSource() =>
       state = state.copyWith(sourceSessionId: state.sourceSessionId + 1);
 
@@ -338,6 +345,11 @@ class _MediaKit extends mk.PlatformPlayer {
       duration: duration,
       position: position,
     );
+  }
+
+  void publishPosition(Duration position) {
+    state = state.copyWith(position: position);
+    positionController.add(position);
   }
 
   void publishDuration(Duration duration) {
@@ -374,6 +386,8 @@ class _Fixture {
     backend.value = player;
   }
   final focus = FocusNode();
+  late final ValueNotifier<FocusNode?> focusOwner;
+  late final ValueNotifier<bool> mode;
   int ends = 0;
 
   Finder get track => find.descendant(
@@ -390,6 +404,8 @@ class _Fixture {
 Future<_Fixture> _mount(
   WidgetTester tester, {
   bool tv = false,
+  bool external = true,
+  double width = 430,
   bool live = false,
   double textScale = 1,
   Duration duration = const Duration(minutes: 2),
@@ -399,6 +415,10 @@ Future<_Fixture> _mount(
   final player = mk.Player(platformPlayer: media);
   final backend = ValueNotifier(player);
   final fixture = _Fixture(tester, _Controller(live), media, backend);
+  fixture.focusOwner = ValueNotifier(external ? fixture.focus : null);
+  fixture.mode = ValueNotifier(tv);
+  addTearDown(fixture.focusOwner.dispose);
+  addTearDown(fixture.mode.dispose);
   addTearDown(backend.dispose);
   addTearDown(player.dispose);
   addTearDown(fixture.focus.dispose);
@@ -425,13 +445,13 @@ Future<_Fixture> _mount(
               child: PlayerLtr(
                 child: Center(
                   child: SizedBox(
-                    width: 430,
-                    child: ValueListenableBuilder(
-                      valueListenable: backend,
-                      builder: (_, player, _) => PlayerProgressBar(
-                        player: player,
-                        isTv: tv,
-                        focusNode: fixture.focus,
+                    width: width,
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([backend, fixture.mode, fixture.focusOwner]),
+                      builder: (_, _) => PlayerProgressBar(
+                        player: backend.value,
+                        isTv: fixture.mode.value,
+                        focusNode: fixture.focusOwner.value,
                         onSeekEnd: () => fixture.ends++,
                       ),
                     ),

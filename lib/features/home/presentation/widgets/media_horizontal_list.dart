@@ -194,6 +194,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
             // things to look at on a page made of artwork.
             action: widget.showViewAll
                 ? HomeViewAllButton(
+                    section: widget.title,
                     onTap: () {
                       ViewAllRoute(
                         $extra: ViewAllRouteExtra(
@@ -239,6 +240,13 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                     key: ValueKey('${widget.title}-rail-$index'),
                     padding: EdgeInsetsDirectional.only(end: spacing),
                     child: MultimediaCard.fromItem(
+                      // A refresh can replace a pressed slot before pointer-up.
+                      // A metadata-only edit still belongs to the same route.
+                      key: ValueKey((
+                        item.provider,
+                        item.url,
+                        item.contentType,
+                      )),
                       item: item,
                       heroTag: uniqueTag,
                       isPortrait: isPortrait,

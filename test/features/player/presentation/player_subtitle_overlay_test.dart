@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -17,6 +18,8 @@ import 'package:media_kit/media_kit.dart' as media;
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../support/memory_storage_service.dart';
+
+part 'player_caption_fit_cases.dart';
 
 class _MemorySettings extends MemoryStorageService {
   @override
@@ -70,6 +73,7 @@ class _VideoController extends Fake implements VideoController {
 }
 
 void main() {
+  group('caption fit', _registerCaptionFit);
 
   for (final (caseId, condition) in [
     (974, 'opacity clips to its valid endpoints'),

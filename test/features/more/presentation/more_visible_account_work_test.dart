@@ -472,8 +472,11 @@ void main() {
         account.publish(AnimeWitcherAccountSnapshot(profile: profile));
         await _pump(tester);
         expect(identical(beforeEmail, header()), wide);
+        // A visible identity change still refreshes the handset, but only
+        // the Account reveal control can expose the full address.
+        expect(find.text('new@example.test'), findsNothing);
         expect(
-          find.text('new@example.test'),
+          find.text('n•••@example.test'),
           wide ? findsNothing : findsOneWidget,
         );
 
@@ -490,8 +493,10 @@ void main() {
           ),
         );
         await _pump(tester);
-        // With no display name, the email really is a title on both layouts.
-        expect(find.text('new@example.test'), findsWidgets);
+        // Without a display name, preserve one recognizable, masked
+        // identity on either layout, never a raw fallback title.
+        expect(find.text('new@example.test'), findsNothing);
+        expect(find.text('n•••@example.test'), findsOneWidget);
         if (!wide) {
           account.loading();
           await tester.pump();

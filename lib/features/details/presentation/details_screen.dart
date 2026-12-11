@@ -962,9 +962,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         story: detailsAsync.hasError
             ? null
             : _buildHeroStory(context, item, l10n),
-        nextAiring: item.nextAiring == null
-            ? null
-            : NextAiringChip(nextAiring: item.nextAiring!),
+        nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1536,9 +1534,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
         story: _buildHeroStory(context, item, l10n),
-        nextAiring: item.nextAiring == null
-            ? null
-            : NextAiringChip(nextAiring: item.nextAiring!),
+        nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

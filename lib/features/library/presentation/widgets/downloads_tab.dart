@@ -2249,8 +2249,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     if (_controlInFlight ||
         _deleteInFlight ||
         !_canActOn(shown) ||
-        status != _displayedStatus)
+        status != _displayedStatus) {
       return;
+    }
     setState(() => _controlInFlight = true);
     final origin = ModalRoute.of(context);
     final notifications = ref.read(notificationServiceProvider);

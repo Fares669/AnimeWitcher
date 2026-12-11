@@ -4,6 +4,29 @@ import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/utils/localized_text.dart';
 
+/// Some older accounts use their own address as a display name. It should
+/// not bypass the account's explicit reveal action in headers and menus.
+String accountPublicName(AnimeWitcherProfile profile) {
+  final name = profile.userName?.trim() ?? '';
+  if (name.contains('@') &&
+      name.toLowerCase() == profile.email?.trim().toLowerCase()) {
+    return '';
+  }
+  return name;
+}
+
+/// Keep the same recognizable hint on More and Account. Do not copy a
+/// malformed address into text, including its accessibility label.
+String maskedAccountEmail(String email) {
+  final at = email.indexOf('@');
+  if (at <= 0 || at != email.lastIndexOf('@') || at == email.length - 1) {
+    return '•' * email.length.clamp(4, 12);
+  }
+  final name = email.substring(0, at).characters;
+  final hidden = '•' * (name.length - 1).clamp(3, 8);
+  return '${name.first}$hidden${email.substring(at)}';
+}
+
 String localizedAnimeWitcherAccountError(BuildContext context, Object error) {
   if (error is! AnimeWitcherAccountException) {
     return appText(

@@ -52,7 +52,7 @@ class NewsSection extends StatelessWidget {
               showAccent: showTitleAccent,
               action: onViewAll == null
                   ? null
-                  : HomeViewAllButton(onTap: onViewAll!),
+                  : HomeViewAllButton(onTap: onViewAll!, section: title),
             ),
             SizedBox(
               height: railHeight,

@@ -2,25 +2,53 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/utils/image_fallbacks.dart';
+import '../../../../core/utils/relative_time.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../../../../shared/widgets/paged_rail.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
 
-/// "منذ 9 ساعة": how long ago a chapter came out.
+/// Keep the relative month/year captions on older entries and use the same
+/// Arabic grammar as the anime catalogue for recent releases.
 String mangaChapterReleaseTime(DateTime? publishedAt) {
   if (publishedAt == null) return '';
-  var elapsed = DateTime.now().toUtc().difference(publishedAt.toUtc());
-  if (elapsed.isNegative) elapsed = Duration.zero;
-
+  final now = DateTime.now();
+  final elapsed = now.difference(publishedAt);
   if (elapsed.inMinutes < 1) return 'منذ لحظات';
-  if (elapsed.inHours < 1) return 'منذ ${elapsed.inMinutes} دقيقة';
-  if (elapsed.inDays < 1) return 'منذ ${elapsed.inHours} ساعة';
-  if (elapsed.inDays < 30) return 'منذ ${elapsed.inDays} يوم';
+  if (elapsed.inDays < 30)
+    return formatArabicRelativeTime(publishedAt, now: now);
 
-  final months = (elapsed.inDays / 30).floor();
-  if (months < 12) return 'منذ $months شهر';
-  return 'منذ ${(months / 12).floor()} سنة';
+  final months = elapsed.inDays ~/ 30;
+  if (months < 12) {
+    return switch (months) {
+      1 => 'منذ شهر',
+      2 => 'منذ شهرين',
+      <= 10 => 'منذ $months أشهر',
+      _ => 'منذ $months شهر',
+    };
+  }
+  final years = months ~/ 12;
+  return switch (years) {
+    1 => 'منذ سنة',
+    2 => 'منذ سنتين',
+    <= 10 => 'منذ $years سنوات',
+    _ => 'منذ $years سنة',
+  };
+}
+
+final _numberedBadge = RegExp(r'\p{Nd}', unicode: true);
+
+String _chapterBadge(MangaChapter chapter) {
+  final number = chapter.number;
+  final name = chapter.name.trim();
+  if (number == null || !number.isFinite || number < 0) {
+    return name.isEmpty ? 'الفصل' : chapter.name;
+  }
+  if (_numberedBadge.hasMatch(name)) return chapter.name;
+  final label = number == number.truncateToDouble()
+      ? 'الفصل ${number.toInt()}'
+      : 'الفصل $number';
+  return name.isEmpty || name == 'الفصل' ? label : '$label · $name';
 }
 
 /// A new chapter's card: the manga's poster with the chapter on it and how
@@ -43,7 +71,7 @@ class LatestMangaChapterCard extends StatelessWidget {
     return MultimediaCard(
       imageUrl: AppImageFallbacks.poster(manga.posterUrl),
       title: manga.title,
-      episodeBadge: entry.chapter.displayName,
+      episodeBadge: _chapterBadge(entry.chapter),
       subtitle: mangaChapterReleaseTime(entry.chapter.publishedAt),
       heroTag: heroTag,
       lookupTitle: manga.artworkLookupTitle,
@@ -101,7 +129,10 @@ class _LatestMangaChaptersSectionState
             title: widget.title,
             action: widget.onViewAll == null
                 ? null
-                : HomeViewAllButton(onTap: widget.onViewAll!),
+                : HomeViewAllButton(
+                    onTap: widget.onViewAll!,
+                    section: widget.title,
+                  ),
           ),
           SizedBox(
             height: listHeight,
@@ -117,6 +148,12 @@ class _LatestMangaChaptersSectionState
                   key: ValueKey('latest-manga-rail-$index'),
                   padding: EdgeInsetsDirectional.only(end: spacing),
                   child: LatestMangaChapterCard(
+                    key: ValueKey((
+                      entry.manga.provider,
+                      entry.manga.url,
+                      entry.chapter.id,
+                      entry.chapter.url,
+                    )),
                     entry: entry,
                     heroTag:
                         'latest_manga_${entry.manga.url}_${entry.chapter.id}_$index',

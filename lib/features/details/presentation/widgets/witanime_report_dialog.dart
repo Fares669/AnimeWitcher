@@ -54,8 +54,9 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           _error == null ||
-          ModalRoute.of(context)?.isCurrent != true)
+          ModalRoute.of(context)?.isCurrent != true) {
         return;
+      }
       final target = _feedback.currentContext;
       if (target != null) {
         Scrollable.ensureVisible(target, alignment: 1);

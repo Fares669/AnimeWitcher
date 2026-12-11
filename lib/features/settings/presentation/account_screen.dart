@@ -474,7 +474,7 @@ class _AnimeWitcherAccountScreenState
     final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
     final photoUrl = profile.photoUrl?.trim() ?? '';
     final coverUrl = profile.coverUrl?.trim() ?? '';
-    final name = profile.userName?.trim() ?? '';
+    final name = accountPublicName(profile);
     final email = profile.email?.trim() ?? '';
     final bio = profile.bio?.trim() ?? '';
     final country = profile.country?.trim() ?? '';
@@ -1321,17 +1321,6 @@ class _RevealableEmailState extends State<_RevealableEmail> {
     if (widget.email != oldWidget.email) _shown = false;
   }
 
-  /// Enough of it to recognise as yours, not enough to read out: the first
-  /// letter and the domain, with the rest covered.
-  String get _masked {
-    final at = widget.email.indexOf('@');
-    if (at <= 0) return '•' * widget.email.length.clamp(4, 12);
-    final name = widget.email.substring(0, at);
-    final domain = widget.email.substring(at);
-    final hidden = '•' * (name.length - 1).clamp(3, 8);
-    return '${name[0]}$hidden$domain';
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -1341,7 +1330,7 @@ class _RevealableEmailState extends State<_RevealableEmail> {
       children: [
         Flexible(
           child: Text(
-            _shown ? widget.email : _masked,
+            _shown ? widget.email : maskedAccountEmail(widget.email),
             textDirection: TextDirection.ltr,
             style: TextStyle(color: color),
           ),

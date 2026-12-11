@@ -1,3 +1,4 @@
+import '../../../../core/extensions/home_section_titles.dart';
 import '../../../../core/utils/digit_normalization.dart';
 
 /// Converts localized digits to ASCII so a typed episode number can match.
@@ -17,8 +18,50 @@ bool episodeMatchesQuery({
 
 /// A normalized query shared by every row scanned for one search.
 class EpisodeSearchQuery {
-  EpisodeSearchQuery(String query)
-    : _needle = normalizeDigits(query).trim().toLowerCase();
+  EpisodeSearchQuery(String query) : _needle = _normalizeQuery(query);
+
+  // Text copied from a catalogue page may carry RTL markers, kashida or
+  // non-breaking spaces. Ignore presentation, never change the typed text.
+  static final _explicitEpisode = RegExp(
+    r'^(?:(?:ال)?حلقه|episode|ep\.?|#)\s*(\d+)$',
+  );
+
+  static String _title(String text) {
+    // Normalize clipboard-only characters in one pass so ordinary Arabic
+    // and Latin rows do not pay for several regex scans per keystroke.
+    StringBuffer? result;
+    var start = 0;
+    for (var i = 0; i < text.length; i++) {
+      final code = text.codeUnitAt(i);
+      if (code >= 32 && code < 127) continue;
+      final replacement = switch (code) {
+        >= 0x660 && <= 0x669 => code - 0x660 + 48,
+        >= 0x6f0 && <= 0x6f9 => code - 0x6f0 + 48,
+        >= 0xff10 && <= 0xff19 => code - 0xff10 + 48,
+        0x61c ||
+        0x640 ||
+        0x200e ||
+        0x200f ||
+        >= 0x202a && <= 0x202e ||
+        >= 0x2066 && <= 0x2069 => -1,
+        0xA0 || 0x202f || >= 9 && <= 13 => 32,
+        _ => code,
+      };
+      if (code == replacement) continue;
+      final out = result ??= StringBuffer();
+      if (start < i) out.write(text.substring(start, i));
+      if (replacement >= 0) out.writeCharCode(replacement);
+      start = i + 1;
+    }
+    if (result == null) return normalizeHomeSectionTitle(text);
+    result.write(text.substring(start));
+    return normalizeHomeSectionTitle(result.toString());
+  }
+
+  static String _normalizeQuery(String raw) {
+    final value = _title(raw);
+    return _explicitEpisode.firstMatch(value)?[1] ?? value;
+  }
 
   static final _digits = RegExp(r'^\d+$');
   final String _needle;
@@ -37,8 +80,7 @@ class EpisodeSearchQuery {
 
   bool matches(int number, String name) {
     if (isEmpty) return true;
-    if (!_numberPrefix)
-      return normalizeDigits(name).toLowerCase().contains(_needle);
+    if (!_numberPrefix) return _title(name).contains(_needle);
     if (number < 0) return false;
     // Keep platform string semantics for unusually large int values (which
     // can use scientific notation in web builds).

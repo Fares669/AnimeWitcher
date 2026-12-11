@@ -784,6 +784,183 @@ void main() {
     },
   );
 
+  Future<Finder> openEpisodeSearch(WidgetTester t, {bool wide = false}) async {
+    await prepareNestedDetails(t, wide: wide);
+    await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
+    return find.byType(TextField).first;
+  }
+
+  testWidgets(
+    'Episode drawer: a copied Arabic episode label finds the numbered row',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, 'الحلقة');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [0]);
+      await t.enterText(field, 'الحلقة ١٢');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [12]);
+      expect(t.widget<TextField>(field).controller!.text, 'الحلقة ١٢');
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: abbreviated episode notation is distinguished from a title',
+    (t) async {
+      final field = await openEpisodeSearch(t, wide: true);
+      await t.enterText(field, 'EP. ۸۷');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [87]);
+      await t.enterText(field, 'EP. ۸۷ في اليابان');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: a fullwidth copied number reaches the real episode',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, '４２');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [42]);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: invisible direction marks cannot turn a number into a title search',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, '\u2067\u200F١٧\u2069');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [17]);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: diacritics and stretched letters do not hide an Arabic special',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, 'الحَلقـة الخَاصّة');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [0]);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: informal Arabic endings match an official episode subtitle',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, 'البدايه ٨٢');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [82]);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: pasted spacing in a subtitle retains the selected range',
+    (t) async {
+      await prepareNestedDetails(t, wide: false);
+      await _tapProjection(t, _projectionKey('episode-range-menu').first);
+      await _tapProjection(t, _projectionKey('episode-range-1'));
+      await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
+      await t.enterText(find.byType(TextField).first, 'Magic\u00A0  Café');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [104]);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: a thumb can open the circular search control near its edge',
+    (t) async {
+      await prepareNestedDetails(t, wide: false);
+      final open = find.byTooltip('ابحث عن حلقة').first;
+      await _positionProjection(t, open);
+      final rect = t.getRect(open);
+      debugPrint('episode search button: ${rect.size}');
+      expect(rect.shortestSide, greaterThanOrEqualTo(44));
+      await t.tapAt(Offset(rect.center.dx, rect.bottom - 2));
+      await t.pumpAndSettle();
+      expect(find.byType(TextField).first.hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: the clear control is reachable on the actual focused field',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, '٨٧');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [87]);
+      final clear = find.byTooltip('مسح').first;
+      await _positionProjection(t, clear);
+      final rect = t.getRect(clear);
+      debugPrint('episode clear icon: ${rect.size}');
+      expect(rect.shortestSide, greaterThanOrEqualTo(44));
+      await t.tapAt(Offset(rect.center.dx, rect.bottom - 2));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('ابحث عن حلقة'), findsOneWidget);
+      expect(_shownProjection(t).length, greaterThan(1));
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: submitting an empty-looking paste returns the compact button',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, '  \u200f ');
+      await t.pumpAndSettle();
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('ابحث عن حلقة'), findsOneWidget);
+      expect(_shownProjection(t).length, greaterThan(1));
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: Escape dismisses a desktop search without closing Details',
+    (t) async {
+      final field = await openEpisodeSearch(t, wide: true);
+      await t.enterText(field, '٨١');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [81]);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('ابحث عن حلقة'), findsOneWidget);
+      expect(_shownProjection(t).length, greaterThan(1));
+      expect(find.byType(DetailsScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: an empty result is announced after typing a missing title',
+    (t) async {
+      final field = await openEpisodeSearch(t);
+      await t.enterText(field, 'مدينة جديدة');
+      await t.pumpAndSettle();
+      final empty = find.text('لا توجد حلقة تطابق "مدينة جديدة"');
+      expect(empty, findsOneWidget);
+      expect(t.getSemantics(empty), isSemantics(isLiveRegion: true));
+    },
+  );
+
+  testWidgets(
+    'Episode drawer: the title input follows Latin punctuation and returns to RTL',
+    (t) async {
+      final field = await openEpisodeSearch(t, wide: true);
+      final editable = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(field, 'Magic Café!');
+      await t.pumpAndSettle();
+      expect(t.widget<EditableText>(editable).textDirection, TextDirection.ltr);
+      await t.enterText(field, 'البداية!');
+      await t.pumpAndSettle();
+      expect(t.widget<EditableText>(editable).textDirection, TextDirection.rtl);
+    },
+  );
+
   testWidgets('C414 phone episode drawer can search by the Arabic title text', (
     t,
   ) async {

@@ -111,7 +111,15 @@ class _SubtitlePlacement extends ConsumerWidget {
                 ),
                 position: boundedPosition,
               ),
-              child: child,
+              // MediaKit must first lay out its natural lines at their
+              // original wrap width. Only scale a cue if it can't fit above
+              // the controls; don't change the style or restart its stream.
+              child: LayoutBuilder(
+                builder: (context, bounds) => FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: SizedBox(width: bounds.maxWidth, child: child),
+                ),
+              ),
             ),
           ),
         ),
@@ -139,10 +147,19 @@ class _CaptionLayout extends SingleChildLayoutDelegate {
   final double position;
 
   @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
-      BoxConstraints.tightFor(
-        width: math.max(0, constraints.maxWidth - left - right),
-      );
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final width = math.max(0.0, constraints.maxWidth - left - right);
+    final available = constraints.maxHeight - top - baseBottom;
+    return BoxConstraints(
+      minWidth: width,
+      maxWidth: width,
+      // In an ultra-short picture-in-picture surface the transport itself
+      // is hidden. Retain the cue, rather than reducing it to zero height.
+      maxHeight: available > 0
+          ? available
+          : math.max(0.0, constraints.maxHeight - top),
+    );
+  }
 
   @override
   Offset getPositionForChild(Size size, Size childSize) {

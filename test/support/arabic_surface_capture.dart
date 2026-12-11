@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/theme/app_theme.dart';
-import 'package:flutter/foundation.dart' show Key;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 

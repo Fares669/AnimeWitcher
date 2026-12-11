@@ -204,8 +204,9 @@ void main() {
         final values = <String>[];
         void collect(SemanticsNode n) {
           final data = n.getSemanticsData();
-          if (data.hasAction(ui.SemanticsAction.increase))
+          if (data.hasAction(ui.SemanticsAction.increase)) {
             values.add(data.value);
+          }
           n.visitChildren((child) {
             collect(child);
             return true;

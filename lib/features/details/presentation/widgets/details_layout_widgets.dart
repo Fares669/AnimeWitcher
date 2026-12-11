@@ -29,7 +29,6 @@ import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/utils/responsive_breakpoints.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:animewitcher/core/utils/localized_text.dart';
 
 // A selection changes the individual cards, not the list projection.
 // The current item is identity-sensitive because MultimediaItem equality
@@ -652,10 +651,14 @@ class _EpisodeSearchEmpty extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 28),
       child: Center(
-        child: Text(
-          'لا توجد حلقة تطابق "$query"',
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+        child: Semantics(
+          liveRegion: true,
+          child: Text(
+            'لا توجد حلقة تطابق "$query"',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ),

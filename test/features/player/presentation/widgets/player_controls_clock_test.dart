@@ -39,6 +39,8 @@ import 'package:video_view/video_view.dart' as vv;
 part 'player_controls_touch_cases.dart';
 part 'player_controls_loading_cases.dart';
 part 'player_episode_handoff_cases.dart';
+part 'player_backend_handoff_cases.dart';
+part 'player_enhancement_write_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -324,6 +326,9 @@ class _FixtureMediaKit extends mk.PlatformPlayer {
     buffer: bufferEvents.deliveries,
   );
 
+  void failDuration() =>
+      durationController.addError(StateError('Missing duration'));
+
   void setPlaying(bool playing) {
     state = state.copyWith(playing: playing);
     playingController.add(playing);
@@ -506,6 +511,7 @@ Future<void> _mount(
   LocalizationsDelegate<AppLocalizations>? translations,
   ValueNotifier<Color>? previewAccent,
   PlaybackLauncher Function(Ref)? routeLauncher,
+  _Settings? settings,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
@@ -541,7 +547,7 @@ Future<void> _mount(
     ProviderScope(
       overrides: [
         playerControllerProvider.overrideWith(() => controller),
-        playerSettingsProvider.overrideWith(_Settings.new),
+        playerSettingsProvider.overrideWith(() => settings ?? _Settings()),
         if (routeLauncher != null)
           playbackLauncherProvider.overrideWith(routeLauncher),
         if (tv)
@@ -614,6 +620,8 @@ void main() {
   group('touch journey', _registerTouchJourneys);
   group('loading journey', _registerLoadingJourneys);
   group('loading journey / episode picker', _registerEpisodeHandoffs);
+  group('backend journey', _registerBackendHandoffs);
+  group('enhancement writes', _registerEnhancementWrites);
 
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),
@@ -2015,7 +2023,11 @@ void main() {
       controller.useVideoView(false);
       await tester.pumpAndSettle();
       expect(videoView.position.listeners, isEmpty);
-      expect(videoView.mediaInfo.listeners.length, 1);
+      // Hidden but *active* native playback needs one metadata listener.
+      // An inactive backend needs none, and must still resume correctly.
+      expect(videoView.mediaInfo.listeners, isEmpty);
+      expect(videoView.videoSize.listeners, isEmpty);
+      videoView.tick(7600, durationMs: 69000);
       await tester.tapAt(_showPoint);
       await tester.pumpAndSettle();
       expect(find.text('0:07 / 0:23'), findsOneWidget);
@@ -2031,6 +2043,10 @@ void main() {
       await tester.idle(); // Deliver broadcasts before the UI frame.
       await tester.pump();
       expect(find.text('0:09 / 0:23'), findsOneWidget);
+      controller.useVideoView(true);
+      await tester.pumpAndSettle();
+      expect(find.text('0:07 / 1:09'), findsOneWidget);
+      expect(videoView.mediaInfo.listeners.length, 2);
       expect(work, (
         scheduled: 0,
         seekBuilds: 0,

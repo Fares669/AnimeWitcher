@@ -389,7 +389,7 @@ class _ValuePill extends StatelessWidget {
 /// A labeled toggle that still accepts a tap anywhere on the setting tile.
 /// The switch supplies the state to assistive technology; the row supplies
 /// its name and the single keyboard/remote activation target.
-class SettingsToggleTile extends StatelessWidget {
+class SettingsToggleTile extends StatefulWidget {
   const SettingsToggleTile({
     super.key,
     required this.icon,
@@ -405,21 +405,81 @@ class SettingsToggleTile extends StatelessWidget {
   final String? subtitle;
   final bool isLast;
   final bool value;
-  final ValueChanged<bool>? onChanged;
+  final Future<void> Function(bool)? onChanged;
+
+  @override
+  State<SettingsToggleTile> createState() => _SettingsToggleTileState();
+}
+
+class _SettingsToggleTileState extends State<SettingsToggleTile> {
+  bool _saving = false;
+  bool _failed = false;
+
+  // A row tap and a trailing Switch gesture are two ways to edit the same
+  // setting. Interlock only this row, not unrelated settings in the group.
+  Future<void> _write(bool value) async {
+    if (!mounted ||
+        _saving ||
+        widget.value == value ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    final change = widget.onChanged;
+    if (change == null) return;
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    try {
+      await change(value);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _failed = true;
+        _saving = false;
+      });
+      return;
+    }
+    if (mounted) setState(() => _saving = false);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final change = onChanged;
+    final enabled = !_saving && widget.onChanged != null;
+    final value = widget.value;
     return MergeSemantics(
       child: SettingsTile(
-        icon: icon,
-        title: title,
-        subtitle: subtitle,
-        isLast: isLast,
-        onTap: change == null ? null : () => change(!value),
+        icon: widget.icon,
+        title: widget.title,
+        subtitle: widget.subtitle,
+        isLast: widget.isLast,
+        onTap: !enabled ? null : () => _write(!value),
         trailing: ExcludeFocus(
-          child: Switch(value: value, onChanged: change),
+          child: Switch(value: value, onChanged: enabled ? _write : null),
         ),
+        below: _saving || _failed
+            ? Semantics(
+                liveRegion: true,
+                child: Text(
+                  _saving
+                      ? appText(
+                          context,
+                          english: 'Saving…',
+                          arabic: 'جارٍ الحفظ…',
+                        )
+                      : appText(
+                          context,
+                          english: 'Could not save. Try again.',
+                          arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+                        ),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: _failed
+                        ? Theme.of(context).colorScheme.error
+                        : Theme.of(context).colorScheme.onSurface,
+                  ),
+                ),
+              )
+            : null,
       ),
     );
   }

@@ -39,7 +39,7 @@ class HomeSectionHeader extends StatelessWidget {
           child: Text(
             title,
             textAlign: TextAlign.start,
-            maxLines: wrapTitle ? null : 1,
+            maxLines: wrapTitle ? null : (isDesktop ? 1 : 2),
             overflow: wrapTitle ? TextOverflow.visible : TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: titleSize,
@@ -102,15 +102,20 @@ class HomeSectionHeader extends StatelessWidget {
 
 /// The same simple primary text action used by search section headings.
 class HomeViewAllButton extends StatelessWidget {
-  const HomeViewAllButton({super.key, required this.onTap});
+  const HomeViewAllButton({super.key, required this.onTap, this.section});
 
   final VoidCallback onTap;
+  final String? section;
 
   @override
   Widget build(BuildContext context) {
+    final label = AppLocalizations.of(context)!.viewAll;
     return TextButton(
       onPressed: onTap,
-      child: Text(AppLocalizations.of(context)!.viewAll),
+      child: Text(
+        label,
+        semanticsLabel: section == null ? null : '$label، $section',
+      ),
     );
   }
 }

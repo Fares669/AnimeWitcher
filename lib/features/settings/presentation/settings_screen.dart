@@ -102,7 +102,11 @@ class SettingsScreen extends ConsumerWidget {
         title: l10n.settings,
         canPop: canPop,
       ),
-      body: _buildSettingsList(context, ref),
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: _buildSettingsList(context, ref),
+      ),
     );
   }
 
@@ -434,23 +438,20 @@ class _SettingsSectionView extends ConsumerWidget {
               playerSettings.defaultResizeMode,
             ),
           ),
-          SettingsTile(
+          SettingsToggleTile(
+            key: const ValueKey('settings-decoding'),
             icon: Icons.high_quality_rounded,
             title: l10n.hardwareDecoding,
             subtitle: playerSettings.hardwareDecoding
                 ? '${l10n.enabled} (${l10n.recommended})'
                 : l10n.disabled,
-            trailing: Switch(
-              value: playerSettings.hardwareDecoding,
-              onChanged: (val) => ref
-                  .read(playerSettingsProvider.notifier)
-                  .setHardwareDecoding(val),
-            ),
-            onTap: () => ref
+            value: playerSettings.hardwareDecoding,
+            onChanged: (val) => ref
                 .read(playerSettingsProvider.notifier)
-                .setHardwareDecoding(!playerSettings.hardwareDecoding),
+                .setHardwareDecoding(val),
           ),
-          SettingsTile(
+          SettingsToggleTile(
+            key: const ValueKey('settings-skip-segments'),
             icon: Icons.fast_forward_rounded,
             title: appText(
               context,
@@ -470,19 +471,15 @@ class _SettingsSectionView extends ConsumerWidget {
                         'لكل الحلقات.'
                   : 'معطل',
             ),
-            trailing: Switch(
-              value: playerSettings.skipSegmentsEnabled,
-              onChanged: (val) => ref
-                  .read(playerSettingsProvider.notifier)
-                  .setSkipSegmentsEnabled(val),
-            ),
-            onTap: () => ref
+            value: playerSettings.skipSegmentsEnabled,
+            onChanged: (val) => ref
                 .read(playerSettingsProvider.notifier)
-                .setSkipSegmentsEnabled(!playerSettings.skipSegmentsEnabled),
+                .setSkipSegmentsEnabled(val),
           ),
           // Only meaningful once the skip button itself is on.
           if (playerSettings.skipSegmentsEnabled) ...[
-            SettingsTile(
+            SettingsToggleTile(
+              key: const ValueKey('settings-skip-opening'),
               icon: Icons.skip_next_rounded,
               title: appText(
                 context,
@@ -498,17 +495,13 @@ class _SettingsSectionView extends ConsumerWidget {
                     ? 'يتم تخطي المقدمة والملخص تلقائيًا دون الضغط على الزر'
                     : 'يظهر زر التخطي بدلاً من ذلك',
               ),
-              trailing: Switch(
-                value: playerSettings.autoSkipIntro,
-                onChanged: (val) => ref
-                    .read(playerSettingsProvider.notifier)
-                    .setAutoSkipIntro(val),
-              ),
-              onTap: () => ref
+              value: playerSettings.autoSkipIntro,
+              onChanged: (val) => ref
                   .read(playerSettingsProvider.notifier)
-                  .setAutoSkipIntro(!playerSettings.autoSkipIntro),
+                  .setAutoSkipIntro(val),
             ),
-            SettingsTile(
+            SettingsToggleTile(
+              key: const ValueKey('settings-skip-closing'),
               icon: Icons.playlist_play_rounded,
               title: appText(
                 context,
@@ -526,15 +519,10 @@ class _SettingsSectionView extends ConsumerWidget {
                           'ويتم عرض الحلقة التالية'
                     : 'يظهر زر التخطي بدلاً من ذلك',
               ),
-              trailing: Switch(
-                value: playerSettings.autoSkipCredits,
-                onChanged: (val) => ref
-                    .read(playerSettingsProvider.notifier)
-                    .setAutoSkipCredits(val),
-              ),
-              onTap: () => ref
+              value: playerSettings.autoSkipCredits,
+              onChanged: (val) => ref
                   .read(playerSettingsProvider.notifier)
-                  .setAutoSkipCredits(!playerSettings.autoSkipCredits),
+                  .setAutoSkipCredits(val),
             ),
           ],
           SettingsTile(
@@ -563,7 +551,8 @@ class _SettingsSectionView extends ConsumerWidget {
             },
             onTap: () => showFillerBehaviourDialog(routeContext, ref),
           ),
-          SettingsTile(
+          SettingsToggleTile(
+            key: const ValueKey('settings-prefetch'),
             icon: Icons.bolt_rounded,
             title: appText(
               context,
@@ -581,15 +570,10 @@ class _SettingsSectionView extends ConsumerWidget {
                         'بلا انتظار'
                   : 'تُجلب مصادرها عند طلبها فقط',
             ),
-            trailing: Switch(
-              value: playerSettings.prefetchNextEpisode,
-              onChanged: (val) => ref
-                  .read(playerSettingsProvider.notifier)
-                  .setPrefetchNextEpisode(val),
-            ),
-            onTap: () => ref
+            value: playerSettings.prefetchNextEpisode,
+            onChanged: (val) => ref
                 .read(playerSettingsProvider.notifier)
-                .setPrefetchNextEpisode(!playerSettings.prefetchNextEpisode),
+                .setPrefetchNextEpisode(val),
           ),
           if (Platform.isWindows ||
               Platform.isMacOS ||

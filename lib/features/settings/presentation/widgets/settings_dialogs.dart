@@ -428,39 +428,154 @@ void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
   );
 }
 
+class _SettingChoice<T extends Object> {
+  const _SettingChoice(this.id, this.label, {this.help, this.icon});
+
+  final T id;
+  final String label;
+  final String? help;
+  final IconData? icon;
+}
+
+Widget _writeStatus(BuildContext context, bool failed) => Semantics(
+  liveRegion: true,
+  child: Text(
+    failed
+        ? appText(
+            context,
+            english: 'Could not save. Try again.',
+            arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+          )
+        : appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…'),
+    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+      color: failed
+          ? Theme.of(context).colorScheme.error
+          : Theme.of(context).colorScheme.onSurface,
+    ),
+  ),
+);
+
+/// Wait for storage before closing a choice. On a failed write the previous
+/// value stays selected; the attempted row can be tapped again to retry.
+void _showSettingChoice<T extends Object>(
+  BuildContext context, {
+  required String title,
+  required T current,
+  required List<_SettingChoice<T>> options,
+  required Future<void> Function(T) write,
+  bool showCancel = false,
+}) {
+  T? attempt;
+  var saving = false;
+  showGlassDialog<void>(
+    context: context,
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final route = ModalRoute.of(ctx)!;
+        final compact =
+            MediaQuery.sizeOf(ctx).width < 380 ||
+            MediaQuery.textScalerOf(ctx).scale(16) > 20;
+        bool editable() =>
+            !saving && context.mounted && ctx.mounted && route.isCurrent;
+
+        Future<void> choose(T? id) async {
+          if (id == null || !editable()) return;
+          final navigator = Navigator.of(ctx);
+          if (id == current) {
+            navigator.pop<void>();
+            return;
+          }
+          setState(() {
+            attempt = id;
+            saving = true;
+          });
+          try {
+            await write(id);
+          } catch (_) {
+            if (ctx.mounted) setState(() => saving = false);
+            return;
+          }
+          if (!ctx.mounted || !route.isActive) return;
+          if (route.isCurrent) {
+            navigator.pop<void>();
+          } else {
+            navigator.removeRoute(route);
+          }
+        }
+
+        return PopScope<void>(
+          canPop: !saving,
+          child: AlertDialog(
+            surfaceTintColor: Colors.transparent,
+            scrollable: true,
+            title: Text(title),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 16,
+            ),
+            content: SizedBox(
+              width: 420,
+              child: RadioGroup<T>(
+                groupValue: current,
+                onChanged: choose,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final option in options) ...[
+                      MergeSemantics(
+                        child: ListTile(
+                          enabled: !saving,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Radio<T>(value: option.id, enabled: !saving),
+                          title: Text(option.label),
+                          subtitle: option.help == null
+                              ? null
+                              : Text(option.help!),
+                          trailing: compact || option.icon == null
+                              ? null
+                              : Icon(option.icon),
+                          onTap: saving ? null : () => choose(option.id),
+                        ),
+                      ),
+                      if (option.id == attempt) _writeStatus(ctx, !saving),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: showCancel
+                ? [
+                    TextButton(
+                      onPressed: saving
+                          ? null
+                          : () {
+                              if (editable()) Navigator.pop<void>(ctx);
+                            },
+                      child: Text(AppLocalizations.of(ctx)!.cancel),
+                    ),
+                  ]
+                : null,
+          ),
+        );
+      },
+    ),
+  );
+}
+
 /// Shows a dialog to pick the default resize mode.
 void showResizeDialog(BuildContext context, WidgetRef ref, String current) {
   final l10n = AppLocalizations.of(context)!;
-  final options = <Map<String, String>>[
-    {'label': l10n.fit, 'value': 'Fit'},
-    {'label': l10n.zoom, 'value': 'Zoom'},
-    {'label': l10n.stretch, 'value': 'Stretch'},
-  ];
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.defaultResizeMode),
-      content: RadioGroup<String>(
-        groupValue: current,
-        onChanged: (val) {
-          if (val == null) return;
-          ref.read(playerSettingsProvider.notifier).setDefaultResizeMode(val);
-          Navigator.pop<void>(ctx);
-        },
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options.map((e) {
-              return RadioListTile<String>(
-                title: Text(e['label']!),
-                value: e['value']!,
-              );
-            }).toList(),
-          ),
-        ),
-      ),
-    ),
+  _showSettingChoice(
+    context,
+    title: l10n.defaultResizeMode,
+    current: current,
+    options: [
+      _SettingChoice('Fit', l10n.fit),
+      _SettingChoice('Zoom', l10n.zoom),
+      _SettingChoice('Stretch', l10n.stretch),
+    ],
+    write: (mode) =>
+        ref.read(playerSettingsProvider.notifier).setDefaultResizeMode(mode),
   );
 }
 
@@ -717,63 +832,26 @@ void showDefaultPlayerDialog(
   final platformPlayers = ExternalPlayerService.instance
       .getPlayersForPlatform();
 
-  showGlassDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.defaultPlayer),
-      content: SingleChildScrollView(
-        child: RadioGroup<String?>(
-          groupValue: currentPlayerId,
-          onChanged: (val) {
-            ref.read(playerSettingsProvider.notifier).setPreferredPlayer(val);
-            Navigator.pop<void>(context);
-          },
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(l10n.internalPlayer),
-                subtitle: Text(l10n.builtInPlayer),
-                leading: const Radio<String?>(value: null),
-                trailing: const Icon(Icons.play_circle_filled_rounded),
-                onTap: () {
-                  ref
-                      .read(playerSettingsProvider.notifier)
-                      .setPreferredPlayer(null);
-                  Navigator.pop<void>(context);
-                },
-              ),
-              const Divider(),
-              ...platformPlayers.map((player) {
-                return ListTile(
-                  title: Text(player.displayName),
-                  leading: Radio<String?>(value: player.id),
-                  trailing: Icon(player.icon),
-                  onTap: () {
-                    ref
-                        .read(playerSettingsProvider.notifier)
-                        .setPreferredPlayer(player.id);
-                    Navigator.pop<void>(context);
-                  },
-                );
-              }),
-            ],
-          ),
-        ),
+  // The built-in option has no external ID. Keep null for persistence,
+  // but use a concrete group value so keyboard selection works too.
+  _showSettingChoice(
+    context,
+    title: l10n.defaultPlayer,
+    current: currentPlayerId ?? '',
+    options: [
+      _SettingChoice(
+        '',
+        l10n.internalPlayer,
+        help: l10n.builtInPlayer,
+        icon: Icons.play_circle_filled_rounded,
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop<void>(context),
-          child: Text(
-            l10n.cancel,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      ],
-    ),
+      for (final player in platformPlayers)
+        _SettingChoice(player.id, player.displayName, icon: player.icon),
+    ],
+    showCancel: true,
+    write: (id) => ref
+        .read(playerSettingsProvider.notifier)
+        .setPreferredPlayer(id.isEmpty ? null : id),
   );
 }
 
@@ -1021,41 +1099,82 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
           ),
       ];
   final values = [for (final row in rows) row.value];
+  final pending = <int>{};
+  final failed = <int>{};
   showGlassDialog<void>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          title: Text(l10n.playerControls),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < rows.length; i++)
-                  SwitchListTile(
-                    secondary: Icon(rows[i].icon),
-                    title: Text(rows[i].label),
-                    value: values[i],
-                    onChanged: (val) {
-                      rows[i].set(val);
-                      setState(() => values[i] = val);
-                    },
-                  ),
-              ],
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final route = ModalRoute.of(ctx)!;
+        final compact =
+            MediaQuery.sizeOf(ctx).width < 380 ||
+            MediaQuery.textScalerOf(ctx).scale(16) > 20;
+        Future<void> apply(int index, bool value) async {
+          if (!ctx.mounted ||
+              !route.isCurrent ||
+              pending.contains(index) ||
+              values[index] == value) {
+            return;
+          }
+          final previous = values[index];
+          setState(() {
+            pending.add(index);
+            failed.remove(index);
+            values[index] = value;
+          });
+          try {
+            await rows[index].set(value);
+          } catch (_) {
+            values[index] = previous;
+            failed.add(index);
+          }
+          if (ctx.mounted) setState(() => pending.remove(index));
+        }
+
+        return PopScope<void>(
+          canPop: pending.isEmpty,
+          child: AlertDialog(
+            surfaceTintColor: Colors.transparent,
+            scrollable: true,
+            title: Text(l10n.playerControls),
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 16,
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
-              child: Text(
-                l10n.close,
-                style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < rows.length; i++)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: compact ? null : Icon(rows[i].icon),
+                      title: Text(rows[i].label),
+                      subtitle: failed.contains(i) || pending.contains(i)
+                          ? _writeStatus(ctx, failed.contains(i))
+                          : null,
+                      value: values[i],
+                      onChanged: pending.contains(i)
+                          ? null
+                          : (val) => apply(i, val),
+                    ),
+                ],
               ),
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: pending.isEmpty
+                    ? () {
+                        if (ctx.mounted && route.isCurrent && pending.isEmpty) {
+                          Navigator.pop<void>(ctx);
+                        }
+                      }
+                    : null,
+                child: Text(l10n.close),
+              ),
+            ],
+          ),
         );
       },
     ),
@@ -1068,74 +1187,55 @@ void showFillerBehaviourDialog(BuildContext context, WidgetRef ref) {
       ref.read(playerSettingsProvider).asData?.value.fillerBehaviour ??
       FillerBehaviour.note;
 
-  showGlassDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(
-        appText(
-          context,
-          english: 'Skip filler episodes',
-          arabic: 'تخطي حلقات الفلر',
-        ),
-      ),
-      content: RadioGroup<FillerBehaviour>(
-        groupValue: current,
-        onChanged: (value) {
-          if (value == null) return;
-          ref.read(playerSettingsProvider.notifier).setFillerBehaviour(value);
-          Navigator.pop<void>(context);
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final option in FillerBehaviour.values)
-              ListTile(
-                title: Text(switch (option) {
-                  FillerBehaviour.off => appText(
-                    context,
-                    english: 'Play them',
-                    arabic: 'تشغيلها',
-                  ),
-                  FillerBehaviour.note => appText(
-                    context,
-                    english: 'Tell me, with a skip button',
-                    arabic: 'تنبيهي مع زر تخطي',
-                  ),
-                  FillerBehaviour.skip => appText(
-                    context,
-                    english: 'Skip them',
-                    arabic: 'تخطيها',
-                  ),
-                }),
-                subtitle: Text(switch (option) {
-                  FillerBehaviour.off => appText(
-                    context,
-                    english: 'Filler is played like any other episode',
-                    arabic: 'تُشغّل حلقات الفلر كغيرها',
-                  ),
-                  FillerBehaviour.note => appText(
-                    context,
-                    english: 'The next-episode card says so and offers the episode after it',
-                    arabic: 'تظهر ملاحظة على بطاقة الحلقة التالية مع الانتقال إلى ما بعدها',
-                  ),
-                  FillerBehaviour.skip => appText(
-                    context,
-                    english: 'Playback continues at the next story episode',
-                    arabic: 'يكمل التشغيل عند أول حلقة من القصة',
-                  ),
-                }),
-                leading: Radio<FillerBehaviour>(value: option),
-                onTap: () {
-                  ref
-                      .read(playerSettingsProvider.notifier)
-                      .setFillerBehaviour(option);
-                  Navigator.pop<void>(context);
-                },
-              ),
-          ],
-        ),
-      ),
+  _showSettingChoice(
+    context,
+    title: appText(
+      context,
+      english: 'Skip filler episodes',
+      arabic: 'تخطي حلقات الفلر',
     ),
+    current: current,
+    options: [
+      for (final option in FillerBehaviour.values)
+        _SettingChoice(
+          option,
+          switch (option) {
+            FillerBehaviour.off => appText(
+              context,
+              english: 'Play them',
+              arabic: 'تشغيلها',
+            ),
+            FillerBehaviour.note => appText(
+              context,
+              english: 'Tell me, with a skip button',
+              arabic: 'تنبيهي مع زر تخطي',
+            ),
+            FillerBehaviour.skip => appText(
+              context,
+              english: 'Skip them',
+              arabic: 'تخطيها',
+            ),
+          },
+          help: switch (option) {
+            FillerBehaviour.off => appText(
+              context,
+              english: 'Filler is played like any other episode',
+              arabic: 'تُشغّل حلقات الفلر كغيرها',
+            ),
+            FillerBehaviour.note => appText(
+              context,
+              english: 'The next-episode card says so and offers the episode after it',
+              arabic: 'تظهر ملاحظة على بطاقة الحلقة التالية مع الانتقال إلى ما بعدها',
+            ),
+            FillerBehaviour.skip => appText(
+              context,
+              english: 'Playback continues at the next story episode',
+              arabic: 'يكمل التشغيل عند أول حلقة من القصة',
+            ),
+          },
+        ),
+    ],
+    write: (value) =>
+        ref.read(playerSettingsProvider.notifier).setFillerBehaviour(value),
   );
 }

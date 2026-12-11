@@ -112,15 +112,17 @@ class PlayerProgressBar extends ConsumerStatefulWidget {
 
 class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   double? _dragValue;
-  late final FocusNode _scrubFocusNode;
+  FocusNode? _ownedScrubNode;
+  FocusNode get _scrubFocusNode =>
+      widget.focusNode ??
+      (_ownedScrubNode ??= FocusNode(debugLabel: 'scrubber'));
   static const double _sliderTrackInset = 24;
-  ProviderSubscription<(int, int, bool)>? _sourceSub;
+  ProviderSubscription<(int, int, bool, String?)>? _sourceSub;
   int _gestureRevision = 0;
 
   @override
   void initState() {
     super.initState();
-    _scrubFocusNode = widget.focusNode ?? FocusNode(debugLabel: 'scrubber');
     _watchStreamChanges();
   }
 
@@ -128,13 +130,17 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   void didUpdateWidget(covariant PlayerProgressBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     final useNative = ref.read(playerControllerProvider).useExoPlayer;
-    final oldBackend = (useNative ? oldWidget.videoViewController : null) ??
-        oldWidget.player;
-    final newBackend = (useNative ? widget.videoViewController : null) ??
-        widget.player;
+    final oldBackend =
+        (useNative ? oldWidget.videoViewController : null) ?? oldWidget.player;
+    final newBackend =
+        (useNative ? widget.videoViewController : null) ?? widget.player;
     // The parent can swap its playback objects without a new provider session.
     // The clock adapts, but an in-flight seek still belongs to the old object.
-    if (!identical(oldBackend, newBackend)) _invalidateScrubAfterLayout();
+    if (!identical(oldBackend, newBackend) ||
+        oldWidget.focusNode != widget.focusNode ||
+        oldWidget.isTv != widget.isTv) {
+      _invalidateScrubAfterLayout();
+    }
   }
 
   void _invalidateScrubAfterLayout() {
@@ -157,6 +163,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           state.sourceSessionId,
           state.currentStreamIndex,
           state.useExoPlayer,
+          state.activeEpisodeUrl,
         ),
       ),
       (previous, next) {
@@ -179,9 +186,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   @override
   void dispose() {
     _sourceSub?.close();
-    if (widget.focusNode == null) {
-      _scrubFocusNode.dispose();
-    }
+    _ownedScrubNode?.dispose();
     super.dispose();
   }
 
@@ -281,9 +286,6 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       playerControllerProvider.select((s) => s.skipSegments),
     );
 
-    _scrubFocusNode.canRequestFocus = widget.isTv && canSeek;
-    _scrubFocusNode.skipTraversal = !(widget.isTv && canSeek);
-
     final videoViewController = useExoPlayer
         ? widget.videoViewController
         : null;
@@ -336,6 +338,10 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
             SizedBox(
               height: 36,
               child: _SeekBar(
+                // A reassigned remote must not inherit the previous focus
+                // listener or a delayed seek from the previous owner.
+                key: ObjectKey(_scrubFocusNode),
+                focusable: widget.isTv && canScrub,
                 signals: signals,
                 fixedValue: _dragValue,
                 durationMs: durationMs,
@@ -1166,6 +1172,7 @@ class _SeekBar extends StatefulWidget {
   final VoidCallback? onArrowUp;
   final VoidCallback? onArrowDown;
   final bool canSeek;
+  final bool focusable;
   final int gestureRevision;
   final VoidCallback onChangeCancel;
   final List<SkipSegment> skipSegments;
@@ -1174,6 +1181,8 @@ class _SeekBar extends StatefulWidget {
   final ValueChanged<double>? onChangeEnd;
 
   const _SeekBar({
+    super.key,
+    required this.focusable,
     required this.signals,
     required this.fixedValue,
     required this.durationMs,
@@ -1493,37 +1502,26 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   Widget build(BuildContext context) {
     return Focus(
       focusNode: sliderNode,
-      canRequestFocus: widget.canSeek,
-      skipTraversal: !widget.canSeek,
+      canRequestFocus: widget.focusable,
+      skipTraversal: !widget.focusable,
       onKeyEvent: (node, event) {
-        if (!widget.canSeek) return KeyEventResult.ignored;
+        if (!widget.focusable) return KeyEventResult.ignored;
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
 
         final logicalKey = event.logicalKey;
 
-        // Left arrow: decrease value
-        if (logicalKey == LogicalKeyboardKey.arrowLeft) {
-          final newValue = (widget.value - widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
-          return KeyEventResult.handled;
-        }
-
-        // Right arrow: increase value
-        if (logicalKey == LogicalKeyboardKey.arrowRight) {
-          final newValue = (widget.value + widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
+        // A second key press can arrive before the first preview has
+        // rebuilt. Accumulate from the pending request, not the last paint.
+        if (logicalKey == LogicalKeyboardKey.arrowLeft ||
+            logicalKey == LogicalKeyboardKey.arrowRight) {
+          final current = _pendingDpadSeek ?? widget.value;
+          final step = logicalKey == LogicalKeyboardKey.arrowRight
+              ? widget.step
+              : -widget.step;
+          final next = (current + step).clamp(widget.min, widget.max);
+          if (next != current) _handleDpadSeek(next);
           return KeyEventResult.handled;
         }
 
@@ -1740,19 +1738,31 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         // 3.6 Hover/Drag Timestamp Tooltip (visible on hover and during active drag)
                         if (_isTrackHovered || _isDragging)
                           (() {
-                            final double tooltipPositionX =
-                                (_isDragging && _hoverX == 0.0)
-                                ? extent.value(buffered: false)
-                                : _hoverX;
-
+                            final x =
+                                (_pendingDpadSeek == null
+                                        ? _hoverX
+                                        : extent.value(buffered: false))
+                                    .clamp(0.0, trackWidth);
+                            final fraction = trackWidth == 0
+                                ? 0.0
+                                : x / trackWidth;
+                            final time =
+                                _pendingDpadSeek?.clamp(
+                                  widget.min,
+                                  widget.max,
+                                ) ??
+                                _getValueFromOffset(x, trackWidth);
+                            // The old fixed 20px margin could not contain a
+                            // long clock and inverted on a tiny viewport.
+                            // Place the complete pill above the track and
+                            // let its own width determine both endpoints.
                             return Positioned(
-                              left: tooltipPositionX.clamp(
-                                20.0,
-                                trackWidth - 20.0,
-                              ),
-                              top: -38.0, // Float higher above the seek bar
-                              child: FractionalTranslation(
-                                translation: const Offset(-0.5, 0.0),
+                              left: 0,
+                              right: 0,
+                              bottom: 20,
+                              child: Align(
+                                heightFactor: 1,
+                                alignment: Alignment(fraction * 2 - 1, 0),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10.0,
@@ -1781,11 +1791,9 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                                       ),
                                     ],
                                   ),
-                                  child: _tooltipTime(
-                                    _getValueFromOffset(
-                                      tooltipPositionX,
-                                      trackWidth,
-                                    ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: _tooltipTime(time),
                                   ),
                                 ),
                               ),

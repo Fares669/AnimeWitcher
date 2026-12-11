@@ -1,4 +1,4 @@
-/// When the next episode arrives, said in one line.
+/// When the next episode arrives, in a short line that can wrap on phones.
 ///
 /// The page used to carry four boxes counting days, hours, minutes and
 /// seconds. Nobody reads a page for the seconds, and four numbers took a
@@ -62,11 +62,29 @@ String formatNextAiringWait(Duration remaining) {
   };
 }
 
-/// One line saying when the next episode lands.
+/// A short relative wait with the exact local date available on long press.
 class NextAiringChip extends StatefulWidget {
   const NextAiringChip({super.key, required this.nextAiring});
 
   final NextAiring nextAiring;
+
+  // API schedules are in seconds. Some cached providers give 13-digit epoch
+  // milliseconds instead. A missing date (0) is not evidence of a release.
+  static int? _seconds(int timestamp) {
+    if (timestamp <= 0) return null;
+    if (timestamp >= 1000000000000 && timestamp < 10000000000000) {
+      return timestamp ~/ 1000;
+    }
+    // A year past 9999 isn't a usable airing date. Validate before multiplying
+    // so an untrusted 64-bit timestamp can never wrap during conversion.
+    return timestamp <= 253402300799 ? timestamp : null;
+  }
+
+  /// Omit the chip and its layout gap when the provider has no usable date.
+  static NextAiringChip? forSchedule(NextAiring? schedule) =>
+      schedule == null || _seconds(schedule.unixTime) == null
+      ? null
+      : NextAiringChip(nextAiring: schedule);
 
   @override
   State<NextAiringChip> createState() => _NextAiringChipState();
@@ -79,14 +97,19 @@ class _NextAiringChipState extends State<NextAiringChip>
   bool? _routeVisible;
   late bool _appVisible;
 
-  DateTime get _airingDate => DateTime.fromMillisecondsSinceEpoch(
-    widget.nextAiring.unixTime * 1000,
-    isUtc: true,
-  );
+  DateTime? _airingDate;
+
+  void _readDeadline() {
+    final seconds = NextAiringChip._seconds(widget.nextAiring.unixTime);
+    _airingDate = seconds == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+  }
 
   @override
   void initState() {
     super.initState();
+    _readDeadline();
     final binding = WidgetsBinding.instance;
     _appVisible = _isAppVisible(binding.lifecycleState);
     binding.addObserver(this);
@@ -107,6 +130,7 @@ class _NextAiringChipState extends State<NextAiringChip>
   void didUpdateWidget(covariant NextAiringChip oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.nextAiring.unixTime != widget.nextAiring.unixTime) {
+      _readDeadline();
       _restart(notify: false);
     }
   }
@@ -129,7 +153,9 @@ class _NextAiringChipState extends State<NextAiringChip>
   }
 
   Duration _calculateRemaining() {
-    final difference = _airingDate.difference(DateTime.now().toUtc());
+    final date = _airingDate;
+    if (date == null) return Duration.zero;
+    final difference = date.difference(DateTime.now().toUtc());
     return difference.isNegative ? Duration.zero : difference;
   }
 
@@ -179,6 +205,9 @@ class _NextAiringChipState extends State<NextAiringChip>
 
   @override
   Widget build(BuildContext context) {
+    final date = _airingDate?.toLocal();
+    if (date == null) return const SizedBox.shrink();
+
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
@@ -199,15 +228,22 @@ class _NextAiringChipState extends State<NextAiringChip>
             arabic: 'الحلقة القادمة بعد $wait',
           );
 
-    return KeyedSubtree(
+    final strings = MaterialLocalizations.of(context);
+    final localTime = strings.formatTimeOfDay(
+      TimeOfDay.fromDateTime(date),
+      alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+    );
+    return Tooltip(
       key: kNextAiringChipKey,
+      message: '${strings.formatFullDate(date)} • $localTime',
       child: AppleLiquidGlassSurface(
         borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-        // The same glass as the buttons above it, so the line reads as part
-        // of the same row of controls rather than a notice pinned to them.
-        // Matches the pills above it — which is to say, no blur either.
+        // The poster can be dark or bright independent of the app theme.
+        // Stabilize text contrast without adding a backdrop blur.
         fallbackBlur: false,
-        fallbackColor: kDetailsHeroGlassFallback,
+        fallbackColor: theme.brightness == Brightness.dark
+            ? const Color(0xA6000000)
+            : const Color(0xA6FFFFFF),
         fallbackBorder: BorderSide(
           color: colors.onSurfaceVariant.withValues(alpha: 0.12),
         ),
@@ -221,8 +257,7 @@ class _NextAiringChipState extends State<NextAiringChip>
               Flexible(
                 child: Text(
                   label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.start,
                   style: theme.textTheme.labelLarge?.copyWith(
                     color: colors.onSurface,
                     fontWeight: FontWeight.w600,

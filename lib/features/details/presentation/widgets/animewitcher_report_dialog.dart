@@ -56,21 +56,32 @@ class AnimeWitcherReportDialog extends StatefulWidget {
 
 class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
   final _controller = TextEditingController();
+  final _description = FocusNode();
+  static final _visibleContent = RegExp(r'[^\s\p{Cf}]', unicode: true);
   bool _sending = false;
+  bool _expired = false;
   String? _error;
 
   @override
   void dispose() {
+    _description.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _send() async {
-    if (_sending) return;
+    if (_sending || _expired || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final problem = _controller.text.trim();
-    final invalid = animeWitcherReportProblemError(problem);
+    // Pasted RTL copy can contain only invisible format characters. Leave
+    // direction controls untouched in legitimate mixed-language descriptions.
+    final invalid = animeWitcherReportProblemError(
+      _visibleContent.hasMatch(problem) ? problem : '',
+    );
     if (invalid != null) {
       setState(() => _error = invalid);
+      _description.requestFocus();
       return;
     }
     setState(() {
@@ -83,13 +94,14 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
       if (!mounted) return;
       setState(() {
         _sending = false;
-        _error = switch (error) {
-          AnimeWitcherAccountException(
-            code: 'session-changed' || 'not-signed-in',
-          ) =>
-            'تغيّر الحساب. أغلق البلاغ وافتحه من جديد.',
-          _ => 'تعذّر إرسال البلاغ. حاول مرة أخرى.',
-        };
+        // The submit closure is bound to the identity that opened the form.
+        // Never retry it under a different account. Keep the text selectable.
+        _expired =
+            error is AnimeWitcherAccountException &&
+            (error.code == 'session-changed' || error.code == 'not-signed-in');
+        _error = _expired
+            ? 'تغيّر الحساب. أغلق البلاغ وافتحه من جديد.'
+            : 'تعذّر إرسال البلاغ. حاول مرة أخرى.';
       });
       return;
     }
@@ -124,6 +136,8 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
               const SizedBox(height: 12),
               TextField(
                 controller: _controller,
+                focusNode: _description,
+                readOnly: _expired,
                 enabled: !_sending,
                 minLines: 2,
                 maxLines: 4,
@@ -131,8 +145,9 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
                 decoration: InputDecoration(
                   labelText: 'وصف المشكلة',
                   hintText: 'ما الذي لم يعمل كما توقعت؟',
-                  errorText: _error,
-                  errorMaxLines: 3,
+                  error: _error == null
+                      ? null
+                      : Semantics(liveRegion: true, child: Text(_error!)),
                   border: const OutlineInputBorder(),
                 ),
                 onChanged: (_) {
@@ -145,11 +160,16 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
             TextButton(
               onPressed: _sending
                   ? null
-                  : () => Navigator.of(context).pop(false),
+                  : () {
+                      if (!_sending &&
+                          ModalRoute.of(context)?.isCurrent == true) {
+                        Navigator.of(context).pop(false);
+                      }
+                    },
               child: const Text('إلغاء'),
             ),
             FilledButton(
-              onPressed: _sending ? null : _send,
+              onPressed: _sending || _expired ? null : _send,
               child: _sending
                   ? const SizedBox.square(
                       dimension: 18,

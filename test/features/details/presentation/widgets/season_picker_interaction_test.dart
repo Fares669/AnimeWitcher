@@ -141,16 +141,16 @@ void main() {
       expect(pills, findsOneWidget);
       expect(
         t.getSemantics(cards),
-        containsSemantics(isSelected: true, isButton: true, hasTapAction: true),
+        isSemantics(isSelected: true, isButton: true, hasTapAction: true),
       );
       expect(find.bySemanticsLabel(RegExp('الموسم 1')), findsNothing);
       await t.tap(find.text(_pills));
       await t.pumpAndSettle();
       expect(
         t.getSemantics(pills),
-        containsSemantics(isSelected: true, isButton: true, hasTapAction: true),
+        isSemantics(isSelected: true, isButton: true, hasTapAction: true),
       );
-      expect(t.getSemantics(cards), containsSemantics(isSelected: false));
+      expect(t.getSemantics(cards), isSemantics(isSelected: false));
     },
   );
   testWidgets('reduced motion changes the preview border immediately', (

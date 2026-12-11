@@ -9,9 +9,11 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
 import 'details_hero_actions.dart';
+import 'episode_search_query.dart';
 
 export 'episode_search_query.dart';
 
@@ -45,6 +47,15 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   @override
   void initState() {
     super.initState();
+    _focusNode.onKeyEvent = (node, event) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape &&
+          _open) {
+        _close();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    };
     _controller.text = _query.value;
     _open = _controller.text.isNotEmpty;
     _focusNode.addListener(_onFocusChanged);
@@ -84,8 +95,10 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   /// An empty field that has been left alone folds back into its glyph, so
   /// the toolbar does not keep a box nobody is using.
   void _onFocusChanged() {
-    if (!_focusNode.hasFocus && _controller.text.isEmpty && _open) {
-      setState(() => _open = false);
+    if (!_focusNode.hasFocus &&
+        _open &&
+        EpisodeSearchQuery(_controller.text).isEmpty) {
+      _close();
     }
   }
 
@@ -104,8 +117,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
       arabic: 'ابحث عن حلقة',
     );
 
+    final height = widget.height < 44 ? 44.0 : widget.height;
     return AppleLiquidGlassSurface(
-      borderRadius: BorderRadius.circular(widget.height / 2),
+      borderRadius: BorderRadius.circular(height / 2),
       // No blur: this control sits below the artwork, on the page's own flat
       // background, where a blur costs a per-frame layer and returns a
       // blurred copy of one colour. The chips over the hero keep theirs.
@@ -115,9 +129,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
         color: colors.onSurfaceVariant.withValues(alpha: 0.12),
       ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: widget.height),
+        constraints: BoxConstraints(minHeight: height),
         child: _open
-            ? _buildField(context, colors, label)
+            ? _buildField(context, colors, label, height)
             : Tooltip(
                 message: label,
                 child: Semantics(
@@ -133,7 +147,7 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
                         _focusNode.requestFocus();
                       },
                       child: SizedBox.square(
-                        dimension: widget.height,
+                        dimension: height,
                         child: Icon(
                           Icons.search_rounded,
                           size: 18,
@@ -148,40 +162,52 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
     );
   }
 
-  Widget _buildField(BuildContext context, ColorScheme colors, String label) {
+  Widget _buildField(
+    BuildContext context,
+    ColorScheme colors,
+    String label,
+    double height,
+  ) {
     final textScaler = MediaQuery.textScalerOf(context);
     final largeText = textScaler.scale(14) > 18;
     return SizedBox(
       width: largeText ? 210 : 168,
-      height: largeText ? null : widget.height,
+      height: largeText ? null : height,
       child: Row(
         children: [
           const SizedBox(width: 12),
           Icon(Icons.search_rounded, size: 17, color: colors.onSurfaceVariant),
           const SizedBox(width: 8),
           Expanded(
-            child: TextField(
-              controller: _controller,
-              focusNode: _focusNode,
-              autofocus: true,
-              // This control also matches a title. On iOS the number pad
-              // hides both the Arabic letters and the Search action.
-              keyboardType: TextInputType.text,
-              textInputAction: TextInputAction.search,
-              inputFormatters: <TextInputFormatter>[
-                LengthLimitingTextInputFormatter(24),
-              ],
-              style: Theme.of(context).textTheme.bodyMedium,
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: label,
-                hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+            child: ValueListenableBuilder<String>(
+              valueListenable: _query,
+              builder: (context, query, _) => TextField(
+                textDirection: catalogTextDirection(
+                  query,
+                  fallback: Directionality.of(context),
                 ),
+                controller: _controller,
+                focusNode: _focusNode,
+                autofocus: true,
+                // This control also matches a title. On iOS the number pad
+                // hides both the Arabic letters and the Search action.
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.search,
+                inputFormatters: <TextInputFormatter>[
+                  LengthLimitingTextInputFormatter(24),
+                ],
+                style: Theme.of(context).textTheme.bodyMedium,
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: label,
+                  hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+                onChanged: (value) => _query.value = value,
+                onSubmitted: (_) => _focusNode.unfocus(),
               ),
-              onChanged: (value) => _query.value = value,
-              onSubmitted: (_) => _focusNode.unfocus(),
             ),
           ),
           Tooltip(
@@ -189,9 +215,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
             child: IconButton(
               onPressed: _close,
               iconSize: 17,
-              visualDensity: VisualDensity.compact,
+              visualDensity: VisualDensity.standard,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               icon: Icon(Icons.close_rounded, color: colors.onSurfaceVariant),
             ),
           ),

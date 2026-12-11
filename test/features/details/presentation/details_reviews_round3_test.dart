@@ -10,6 +10,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -101,7 +102,7 @@ final class _Mount {
   final service = _Service();
   final item = ValueNotifier(_item('fixture'));
 
-  Future<void> start(WidgetTester t) async {
+  Future<void> start(WidgetTester t, {ValueListenable<bool>? active}) async {
     t.view.physicalSize = Size(width, 550);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
@@ -120,7 +121,14 @@ final class _Mount {
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: TextScaler.linear(scale)),
-            child: child!,
+            child: active == null
+                ? child!
+                : ValueListenableBuilder<bool>(
+                    valueListenable: active,
+                    child: child,
+                    builder: (_, enabled, content) =>
+                        TickerMode(enabled: enabled, child: content!),
+                  ),
           ),
           home: Scaffold(
             body: ValueListenableBuilder(
@@ -202,6 +210,246 @@ void main() {
     }
     await font.load();
   });
+
+  testWidgets(
+    'Details reviews: a filtered first page does not mean the whole thread is empty',
+    (t) async {
+      final m = _Mount(sliver: true);
+      await m.start(t);
+      await m.respond(t, 0, _page([], cursor: 'hidden', more: true));
+      expect(find.text('لا توجد مراجعات منشورة بعد.'), findsNothing);
+      final more = find.text('عرض المزيد');
+      expect(more.hitTestable(), findsOneWidget);
+      await t.tap(more);
+      await t.pump();
+      expect(m.service.requests.last.cursor, 'hidden');
+      await m.respond(t, 1, _page([_review('first')]));
+      expect(find.text('reviewer-first'), findsOneWidget);
+      expect(more, findsNothing);
+    },
+  );
+  testWidgets(
+    'Details reviews: a short box page can be extended without scrolling',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.respond(t, 0, _page([_review('one')], cursor: 'one', more: true));
+      expect(m.scroll.position.maxScrollExtent, 0);
+      final more = find.text('عرض المزيد');
+      expect(more.hitTestable(), findsOneWidget);
+      await t.tap(more);
+      await t.tap(more);
+      await t.pump();
+      expect(m.service.requests, hasLength(2));
+      await m.respond(t, 1, _page([_review('two')]));
+      expect(find.text('reviewer-one'), findsOneWidget);
+      expect(find.text('reviewer-two'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: a completely empty cursorless response cannot poll itself on bounce',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.respond(t, 0, _page([], more: true));
+      m.scroll.jumpTo(1);
+      await t.pump();
+      expect(m.service.requests, hasLength(1));
+      expect(find.text('لا توجد مراجعات منشورة بعد.'), findsOneWidget);
+      expect(find.text('عرض المزيد'), findsNothing);
+    },
+  );
+  testWidgets(
+    'Details reviews: a failed append with no visible rows can retry the same cursor',
+    (t) async {
+      final m = _Mount(sliver: true);
+      await m.start(t);
+      await m.respond(t, 0, _page([], more: true, cursor: 'hidden'));
+      m.scroll.jumpTo(1);
+      await t.pump();
+      expect(m.service.requests, hasLength(2));
+      await m.fail(t, 1);
+      final retry = find.text('إعادة المحاولة');
+      expect(retry.hitTestable(), findsOneWidget);
+      await t.tap(retry);
+      await t.pump();
+      expect(m.service.requests.last.cursor, 'hidden');
+      await m.respond(t, 2, _page([_review('restored')]));
+      expect(find.text('reviewer-restored'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: one pending retry owns the first page after a pair of taps',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.fail(t, 0);
+      final retry = find.text('إعادة المحاولة');
+      await t.tap(retry);
+      await t.tap(retry);
+      await t.pump();
+      expect(m.service.requests, hasLength(2));
+      await m.respond(t, 1, _page([_review('recovered')]));
+      expect(find.text('reviewer-recovered'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: losing a real cursor cannot restart pagination from the beginning',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.fillForPaging(t);
+      await m.edge(t);
+      await m.respond(t, 1, _page([_review('last')], more: true));
+      await m.edge(t);
+      expect(m.service.requests, hasLength(2));
+      expect(find.text('reviewer-last'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: a two-cursor cycle cannot issue the same request forever',
+    (t) async {
+      final m = _Mount(sliver: true);
+      await m.start(t);
+      await m.fillForPaging(t);
+      await m.edge(t);
+      await m.respond(t, 1, _page([_review('next')], more: true, cursor: 'b'));
+      await m.edge(t);
+      await m.respond(t, 2, _page([_review('last')], more: true, cursor: 'a5'));
+      await m.edge(t);
+      expect(m.service.requests.map((request) => request.cursor), [
+        null,
+        'a5',
+        'b',
+      ]);
+      expect(find.text('reviewer-last'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: cursorless adapters must contribute a new row to keep paging',
+    (t) async {
+      final m = _Mount();
+      final rows = [for (int i = 0; i < 6; i++) _review('same$i')];
+      await m.start(t);
+      await m.respond(t, 0, _page(rows, more: true));
+      await m.edge(t);
+      await m.respond(t, 1, _page(rows, more: true));
+      await m.edge(t);
+      expect(m.service.requests, hasLength(2));
+      expect(find.text('reviewer-same0'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: an inactive handset page defers its first read until visible',
+    (t) async {
+      final active = ValueNotifier(false);
+      addTearDown(active.dispose);
+      final m = _Mount(sliver: true);
+      await m.start(t, active: active);
+      expect(m.service.requests, isEmpty);
+      active.value = true;
+      await t.pump();
+      await t.pump();
+      expect(m.service.requests, hasLength(1));
+      await m.respond(t, 0, _page([_review('current')]));
+      expect(find.text('reviewer-current'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Details reviews: a parked page ignores scroll notifications without losing its cursor',
+    (t) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      final m = _Mount();
+      await m.start(t, active: active);
+      await m.fillForPaging(t);
+      active.value = false;
+      await t.pump();
+      await m.edge(t);
+      expect(m.service.requests, hasLength(1));
+      active.value = true;
+      await t.pump();
+      await m.edge(t);
+      expect(m.service.requests.last.cursor, 'a5');
+      await m.respond(t, 1, _page([]));
+    },
+  );
+  testWidgets(
+    'Details reviews: a reply count has its own finger target inside a tappable review',
+    (t) async {
+      final m = _Mount(width: 335);
+      await m.start(t);
+      await m.respond(t, 0, _page([_review('one', replies: 3)]));
+      final replies = t.getSize(find.byTooltip('الردود'));
+      debugPrint('reply tally: $replies');
+      expect(replies.shortestSide, greaterThanOrEqualTo(44));
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'Details reviews: like and reply figures are announced with their meaning',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.respond(t, 0, _page([_review('one', likes: 34, replies: 8)]));
+      expect(find.bySemanticsLabel(RegExp('الإعجابات.*34')), findsWidgets);
+      final replies = find.bySemanticsLabel(RegExp('الردود.*8'));
+      expect(replies, findsOneWidget);
+      expect(t.getSemantics(replies), isSemantics(hasTapAction: true));
+    },
+  );
+  testWidgets(
+    'Details reviews: initial and continuation spinners explain which work is pending',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      String? spinner() => t
+          .widget<CircularProgressIndicator>(
+            find.byType(CircularProgressIndicator),
+          )
+          .semanticsLabel;
+      expect(spinner(), 'جارٍ تحميل المراجعات');
+      await m.fillForPaging(t);
+      await m.edge(t);
+      expect(spinner(), 'جارٍ تحميل المزيد من المراجعات');
+      await m.respond(t, 1, _page([]));
+    },
+  );
+  testWidgets(
+    'Details reviews: imported Latin punctuation keeps its order inside the Arabic shell',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.respond(
+        t,
+        0,
+        _page([
+          _review('one', text: 'Good season!'),
+          _review('two', text: 'موسم رائع!'),
+        ]),
+      );
+      expect(
+        t.widget<Text>(find.text('Good season!')).textDirection,
+        TextDirection.ltr,
+      );
+      expect(
+        t.widget<Text>(find.text('موسم رائع!')).textDirection,
+        TextDirection.rtl,
+      );
+    },
+  );
+  testWidgets(
+    'Details reviews: inconsistent negative counters cannot appear on the card',
+    (t) async {
+      final m = _Mount();
+      await m.start(t);
+      await m.respond(t, 0, _page([_review('one', likes: -2, replies: -1)]));
+      expect(find.text('-2'), findsNothing);
+      expect(find.text('-1'), findsNothing);
+      expect(find.text('0'), findsNWidgets(2));
+      expect(find.byTooltip('الردود'), findsNothing);
+    },
+  );
 
   testWidgets(
     'C381 returning to native reviews after same-URL provider change fetches fresh rows',

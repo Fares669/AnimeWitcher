@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
@@ -276,11 +277,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             searchCatalogProvider(domain, providers),
           );
 
-      bool staleSource() => searchFilterRequestIsStale(
-        initialDomain,
-        animeProvider?.packageName,
-        ref.read(activeProviderProvider)?.packageName,
-      );
+      // Search stays mounted underneath another page and in parked tabs.
+      // Reading the notifier here avoids rebuilding the search results when a
+      // dialog is shown. Neither stale options nor their errors own the screen.
+      bool staleSource() =>
+          !TickerMode.getValuesNotifier(context).value.enabled ||
+          ref.read(searchDomainProvider) != initialDomain ||
+          searchFilterRequestIsStale(
+            initialDomain,
+            animeProvider?.packageName,
+            ref.read(activeProviderProvider)?.packageName,
+          );
       late final ProviderSearchFilterOptions options;
       try {
         options = await optionsFor(initialDomain);
@@ -405,7 +412,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       'ageRatings' => current.copyWith(
         ageRatings: {...current.ageRatings}..remove(value),
       ),
-      'years' => current.copyWith(years: {...current.years}..remove(value)),
+      'years' => current.copyWith(
+        years: {...current.years}..remove(value),
+        // The year/season pair is required in the filter sheet as well.
+        seasons: current.years.length == 1 && current.years.contains(value)
+            ? const <String>{}
+            : current.seasons,
+      ),
       'seasons' => current.copyWith(
         seasons: {...current.seasons}..remove(value),
       ),
@@ -769,7 +782,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ref.watch(
           searchProviderFiltersProvider.select((filters) => filters.count > 0),
         );
-    const chipsHeight = 44.0;
+    final chipsHeight =
+        8.0 + math.max(44.0, MediaQuery.textScalerOf(context).scale(14) * 1.6);
     final barExtent =
         MediaQuery.paddingOf(context).top +
         kToolbarHeight +
@@ -789,7 +803,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         bottom: !hasFilterChips
             ? null
             : PreferredSize(
-                preferredSize: const Size.fromHeight(chipsHeight),
+                preferredSize: Size.fromHeight(chipsHeight),
                 child: Consumer(
                   builder: (context, chipRef, _) => _ActiveSearchFilterChips(
                     filters: chipRef.watch(searchProviderFiltersProvider),
@@ -1782,25 +1796,29 @@ class _ActiveSearchFilterChips extends StatelessWidget {
                         children: [
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 180),
-                            child: Text(
-                              item.$2,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: colors.onPrimary,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
+                            child: Tooltip(
+                              message: item.$2,
+                              excludeFromSemantics: true,
+                              child: Text(
+                                item.$2,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: colors.onPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
                           IconButton(
-                            visualDensity: VisualDensity.compact,
+                            visualDensity: VisualDensity.standard,
                             constraints: const BoxConstraints(
-                              minWidth: 30,
-                              minHeight: 30,
+                              minWidth: 44,
+                              minHeight: 44,
                             ),
                             padding: EdgeInsets.zero,
-                            splashRadius: 15,
+                            splashRadius: 22,
                             tooltip: appText(
                               context,
                               english: 'Remove filter: ${item.$2}',
