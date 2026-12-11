@@ -1882,6 +1882,14 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
 class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   bool _controlInFlight = false;
   bool _deleteInFlight = false;
+  late TaskStatus _displayedStatus;
+
+  bool _canActOn(DownloadItem shown) =>
+      mounted &&
+      !widget.selecting &&
+      shown.id == item.id &&
+      shown.logicalId == item.logicalId &&
+      _canShowDownloadFeedback(context, ModalRoute.of(context));
 
   DownloadItem get item => widget.item;
 
@@ -1958,7 +1966,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
               );
       }),
     );
-    final status = progressData?.$2 ?? item.status;
+    final shown = item;
+    final status = _displayedStatus = progressData?.$2 ?? shown.status;
     final isDone = status == TaskStatus.complete;
     final isQueued = status == TaskStatus.enqueued;
     final isWorking = _canPauseDownload(status);
@@ -2131,7 +2140,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                         icon: const Icon(Icons.pause_rounded),
                         onPressed: _controlInFlight || _deleteInFlight
                             ? null
-                            : () => _controlDownload(status),
+                            : () => _controlDownload(shown, status),
                         visualDensity: VisualDensity.standard,
                         constraints: const BoxConstraints(
                           minWidth: kMinInteractiveDimension,
@@ -2154,7 +2163,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                         ),
                         onPressed: _controlInFlight || _deleteInFlight
                             ? null
-                            : () => _controlDownload(status),
+                            : () => _controlDownload(shown, status),
                         visualDensity: VisualDensity.standard,
                         constraints: const BoxConstraints(
                           minWidth: kMinInteractiveDimension,
@@ -2174,7 +2183,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                     IconButton(
                       tooltip: l10n.deleteDownload,
                       icon: const Icon(Icons.delete_outline_rounded),
-                      onPressed: _deleteInFlight ? null : _confirmDelete,
+                      onPressed: _deleteInFlight
+                          ? null
+                          : () => _confirmDelete(shown),
                       color: theme.colorScheme.error.withValues(alpha: 0.8),
                       visualDensity: VisualDensity.standard,
                       constraints: const BoxConstraints(
@@ -2234,8 +2245,12 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     );
   }
 
-  Future<void> _controlDownload(TaskStatus status) async {
-    if (_controlInFlight || _deleteInFlight) return;
+  Future<void> _controlDownload(DownloadItem shown, TaskStatus status) async {
+    if (_controlInFlight ||
+        _deleteInFlight ||
+        !_canActOn(shown) ||
+        status != _displayedStatus)
+      return;
     setState(() => _controlInFlight = true);
     final origin = ModalRoute.of(context);
     final notifications = ref.read(notificationServiceProvider);
@@ -2247,7 +2262,16 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       );
     } catch (error) {
       if (mounted && _canShowDownloadFeedback(context, origin)) {
-        showDownloadActionError(notifications, error);
+        showDownloadActionError(
+          notifications,
+          error,
+          fallbackMessage: switch (status) {
+            TaskStatus.paused => 'تعذّر استئناف التنزيل. حاول مرة أخرى.',
+            TaskStatus.failed ||
+            TaskStatus.notFound => 'تعذّرت إعادة التنزيل. حاول مرة أخرى.',
+            _ => 'تعذّر إيقاف التنزيل مؤقتًا. حاول مرة أخرى.',
+          },
+        );
       }
     } finally {
       if (mounted) setState(() => _controlInFlight = false);
@@ -2328,12 +2352,26 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         );
   }
 
-  Future<void> _confirmDelete() async {
-    if (_deleteInFlight) return;
+  Future<void> _confirmDelete(DownloadItem shown) async {
+    if (_deleteInFlight || !_canActOn(shown)) return;
     // A pending pause must never trap the user without a delete control.
     setState(() => _deleteInFlight = true);
+    final origin = ModalRoute.of(context);
+    // Removal hides the original row optimistically. Check the owning tab,
+    // not that row, so a failed removal still explains a restored item.
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
     try {
-      await confirmAndRemoveDownload(context, ref, item);
+      await confirmAndRemoveDownload(
+        context,
+        ref,
+        shown,
+        canRemove: () => _canActOn(shown),
+        canShowFailure: () =>
+            tab != null &&
+            tab.mounted &&
+            tab._tabIndex == 0 &&
+            _canShowDownloadFeedback(tab.context, origin),
+      );
     } finally {
       if (mounted) setState(() => _deleteInFlight = false);
     }

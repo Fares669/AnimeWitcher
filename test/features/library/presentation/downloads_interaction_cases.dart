@@ -5,6 +5,8 @@ class _JourneyDownloads extends _StubDownloadsNotifier {
   _JourneyDownloads(
     super.items, {
     super.pauseAction,
+    super.resumeError,
+    super.retryError,
     super.removeAction,
     super.removeResult,
   });

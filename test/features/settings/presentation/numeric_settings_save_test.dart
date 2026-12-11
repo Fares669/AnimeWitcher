@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
@@ -9,12 +7,10 @@ import 'package:animewitcher/features/settings/presentation/widgets/settings_dia
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../../support/debug_shots.dart';
-import '../../../support/test_fonts.dart';
+import '../../../support/arabic_surface_capture.dart';
 
 enum _Option { jobs, parts, seek, buffer }
 
@@ -125,34 +121,9 @@ Future<void> _select(WidgetTester t, double selected) async {
   await t.pump();
 }
 
-Future<void> _shot(WidgetTester t, String name) async {
-  final dir = debugShotDirectory();
-  if (dir == null) return;
-  await t.runAsync(() async {
-    final image = await t
-        .renderObject<RenderRepaintBoundary>(find.byKey(_shotBoundary))
-        .toImage(pixelRatio: 2);
-    try {
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      File('${dir.path}/$name.png')
-          .writeAsBytesSync(bytes!.buffer.asUint8List());
-    } finally {
-      image.dispose();
-    }
-  });
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() async {
-    await TestFonts.loadFamily(AppTheme.appFontFamily, [
-      for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
-        'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
-    ]);
-    await TestFonts.loadFamily('MaterialIcons', [
-      TestFonts.materialFont('MaterialIcons-Regular.otf'),
-    ]);
-  });
+  setUpAll(loadArabicSurfaceFonts);
 
   testWidgets(
     'L051 two same-frame Save events issue one episode limit change',
@@ -213,7 +184,8 @@ void main() {
     await _select(t, 2);
     await t.tap(_save);
     await t.pump();
-    await _shot(t, 'settings-download-busy');
+    await t.pump(const Duration(milliseconds: 300));
+    await captureArabicSurface(t, _shotBoundary, 'settings-download-busy');
     expect(
       t.widget<TextButton>(find.widgetWithText(TextButton, 'إلغاء')).onPressed,
       isNull,

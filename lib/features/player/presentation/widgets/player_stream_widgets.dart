@@ -734,7 +734,9 @@ class PlayerPlayPauseButton extends StatelessWidget {
             child: isSpinning
                 ? const _PlayerSpinner()
                 : _HoverTintedIcon(
-                    icon: isPlaying ? LucideIcons200.pause : LucideIcons200.play,
+                    icon: isPlaying
+                        ? LucideIcons200.pause
+                        : LucideIcons200.play,
                     color: foregroundColor ?? Colors.white,
                     hoverColor: hoverColor,
                     size: iconSize ?? size * 0.88,
@@ -802,6 +804,7 @@ class PlayerVolumeControl extends ConsumerStatefulWidget {
 class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
   double? _volume;
   double? _dragValue;
+  bool _trackFocused = false;
   double _lastNonZero = 1.0;
 
   /// A level waiting for the engine to finish taking the previous one.
@@ -836,6 +839,7 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
           _dragValue != null) {
         return;
       }
+      if (!level.isFinite) return;
       final clamped = level.clamp(0.0, _maxVolume);
       if (clamped > 0) _lastNonZero = clamped;
       // The tap or drag release already drew its optimistic value. Only a
@@ -860,7 +864,24 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       var next = value;
       while (true) {
         if (!mounted) return;
-        await ref.read(playerControllerProvider.notifier).setVolumeLevel(next);
+        try {
+          await ref
+              .read(playerControllerProvider.notifier)
+              .setVolumeLevel(next);
+        } catch (_) {
+          if (!mounted) return;
+          // A platform rejection belongs to just this value. Never discard a
+          // more recent adjustment (especially Mute) queued behind it.
+          if (_pendingLevel == null) {
+            setState(() => _dragValue = null);
+            unawaited(_refresh());
+            ref
+                .read(playerGestureHandlerProvider.notifier)
+                .showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
+            return;
+          }
+        }
+        if (!mounted) return;
         final queued = _pendingLevel;
         if (queued == null) {
           if (_dragValue == null) unawaited(_refresh());
@@ -869,28 +890,59 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
         _pendingLevel = null;
         next = queued;
       }
-    } catch (_) {
-      _pendingLevel = null;
-      if (!mounted) return;
-      setState(() => _dragValue = null);
-      unawaited(_refresh());
-      ref
-          .read(playerGestureHandlerProvider.notifier)
-          .showToast('تعذّر تغيير صوت الجهاز', Icons.error_outline);
     } finally {
       _committing = false;
     }
   }
 
-  void _toggleMute() {
-    final current = _dragValue ?? _volume ?? 1.0;
-    final target = current > 0 ? 0.0 : _lastNonZero;
+  double get _level => _dragValue ?? _volume ?? 1.0;
+
+  void _toggleMute() => _setLevel(_level > 0 ? 0.0 : _lastNonZero);
+
+  void _setLevel(double value, {bool dragging = false}) {
+    final level = value.clamp(0.0, _maxVolume);
+    if ((_dragValue ?? _volume) == level) return;
     setState(() {
-      _volume = target;
+      if (dragging) {
+        _dragValue = level;
+      } else {
+        _volume = level;
+        if (level > 0) _lastNonZero = level;
+        _dragValue = null;
+      }
+    });
+    unawaited(_commit(level));
+  }
+
+  void _finishDrag() {
+    // The last pointer update may have arrived after the most recent paint.
+    // The sound has already followed it: reconcile, never write it again.
+    final level = _dragValue;
+    if (level == null) return;
+    setState(() {
+      _volume = level;
+      if (level > 0) _lastNonZero = level;
       _dragValue = null;
     });
-    unawaited(_commit(target));
+    if (!_committing) unawaited(_refresh());
   }
+
+  KeyEventResult _trackKey(FocusNode _, KeyEvent event) {
+    final value = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowRight ||
+      LogicalKeyboardKey.arrowUp => _level + .05,
+      LogicalKeyboardKey.arrowLeft ||
+      LogicalKeyboardKey.arrowDown => _level - .05,
+      LogicalKeyboardKey.home => 0.0,
+      LogicalKeyboardKey.end => _maxVolume,
+      _ => null,
+    };
+    if (value == null) return KeyEventResult.ignored;
+    if (event is KeyDownEvent || event is KeyRepeatEvent) _setLevel(value);
+    return KeyEventResult.handled;
+  }
+
+  static String _percentage(double level) => '${(level * 100).round()}%';
 
   IconData _iconFor(double value) =>
       value <= 0.0 ? LucideIcons200.volumeX : LucideIcons200.volume2;
@@ -974,33 +1026,51 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
               : appText(context, english: 'Mute', arabic: 'كتم الصوت'),
           onPressed: _toggleMute,
         ),
-        // Held left to right so the track fills away from the speaker in
-        // Arabic too, the way a level reads.
+        // A volume level always increases toward the right. Focus owns
+        // arrows here; they must not bubble to the player's seek shortcuts.
         Directionality(
           textDirection: TextDirection.ltr,
-          child: Tooltip(
-            message: '${(display * 100).round()}%',
-            child: _VolumeTrack(
-              fraction: _fractionFor(display, maxVolume),
-              boostFraction: maxVolume > 1.0 ? _normalFraction : 1.0,
-              boostColor: _boostColor(display, maxVolume),
-              boosting: display > 1.0,
-              onFraction: (fraction) {
-                final value = _valueFor(fraction, maxVolume);
-                setState(() => _dragValue = value);
-                // The sound follows the pointer rather than waiting for it to
-                // be let go.
-                unawaited(_commit(value));
-              },
-              onFractionEnd: (fraction) {
-                final value = _valueFor(fraction, maxVolume);
-                setState(() {
-                  _volume = value;
-                  if (value > 0) _lastNonZero = value;
-                  _dragValue = null;
-                });
-                unawaited(_commit(value));
-              },
+          child: Focus(
+            onFocusChange: (focused) => setState(() => _trackFocused = focused),
+            onKeyEvent: _trackKey,
+            child: Semantics(
+              container: true,
+              excludeSemantics: true,
+              slider: true,
+              label: 'مستوى الصوت',
+              textDirection: TextDirection.rtl,
+              value: _percentage(display),
+              increasedValue: display < maxVolume
+                  ? _percentage((display + .05).clamp(0.0, maxVolume))
+                  : null,
+              decreasedValue: display > 0
+                  ? _percentage((display - .05).clamp(0.0, maxVolume))
+                  : null,
+              onIncrease: display < maxVolume
+                  ? () => _setLevel(_level + .05)
+                  : null,
+              onDecrease: display > 0 ? () => _setLevel(_level - .05) : null,
+              child: Tooltip(
+                message: _percentage(display),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    border: _trackFocused
+                        ? Border.all(color: Colors.white, width: 2)
+                        : null,
+                  ),
+                  child: _VolumeTrack(
+                    fraction: _fractionFor(display, maxVolume),
+                    boostFraction: maxVolume > 1.0 ? _normalFraction : 1.0,
+                    boostColor: _boostColor(display, maxVolume),
+                    boosting: display > 1.0,
+                    onTap: (f) => _setLevel(_valueFor(f, maxVolume)),
+                    onDrag: (f) =>
+                        _setLevel(_valueFor(f, maxVolume), dragging: true),
+                    onDragEnd: _finishDrag,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -2021,8 +2091,9 @@ class _VolumeTrack extends StatelessWidget {
     required this.boostFraction,
     required this.boostColor,
     required this.boosting,
-    required this.onFraction,
-    required this.onFractionEnd,
+    required this.onTap,
+    required this.onDrag,
+    required this.onDragEnd,
   });
 
   final double fraction;
@@ -2031,8 +2102,9 @@ class _VolumeTrack extends StatelessWidget {
   final double boostFraction;
   final Color boostColor;
   final bool boosting;
-  final ValueChanged<double> onFraction;
-  final ValueChanged<double> onFractionEnd;
+  final ValueChanged<double> onTap;
+  final ValueChanged<double> onDrag;
+  final VoidCallback onDragEnd;
 
   static const double _width = 108;
   static const double _height = 8;
@@ -2050,13 +2122,16 @@ class _VolumeTrack extends StatelessWidget {
     // worth hitting without aiming.
     return SizedBox(
       width: _width,
-      height: _thumb + 12,
+      height: 44,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: (details) => onFractionEnd(_at(details.localPosition.dx)),
+        onTapUp: (details) => onTap(_at(details.localPosition.dx)),
+        onHorizontalDragStart: (details) =>
+            onDrag(_at(details.localPosition.dx)),
         onHorizontalDragUpdate: (details) =>
-            onFraction(_at(details.localPosition.dx)),
-        onHorizontalDragEnd: (_) => onFractionEnd(fraction),
+            onDrag(_at(details.localPosition.dx)),
+        onHorizontalDragEnd: (_) => onDragEnd(),
+        onHorizontalDragCancel: onDragEnd,
         child: Stack(
           alignment: Alignment.centerLeft,
           clipBehavior: Clip.none,

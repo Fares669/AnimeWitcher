@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
@@ -22,8 +20,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../support/debug_shots.dart';
-import '../../support/test_fonts.dart';
+import '../../support/arabic_surface_capture.dart';
 
 const _boundary = ValueKey('inbox-recovery-fixture');
 const _account = AnimeWitcherAccountSnapshot(
@@ -196,23 +193,6 @@ Future<void> _open(
   expect(data.cursors, [null]);
 }
 
-Future<void> _shot(WidgetTester t, String name) async {
-  final dir = debugShotDirectory();
-  if (dir == null) return;
-  await t.runAsync(() async {
-    final image = await t
-        .renderObject<RenderRepaintBoundary>(find.byKey(_boundary))
-        .toImage(pixelRatio: 2);
-    try {
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      File('${dir.path}/$name.png')
-          .writeAsBytesSync(bytes!.buffer.asUint8List());
-    } finally {
-      image.dispose();
-    }
-  });
-}
-
 Future<void> _cover(WidgetTester t) async {
   unawaited(
     Navigator.of(t.element(_inbox)).push(
@@ -235,15 +215,7 @@ Future<void> _delete(WidgetTester t) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() async {
-    await TestFonts.loadFamily(AppTheme.appFontFamily, [
-      for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
-        'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
-    ]);
-    await TestFonts.loadFamily('MaterialIcons', [
-      TestFonts.materialFont('MaterialIcons-Regular.otf'),
-    ]);
-  });
+  setUpAll(loadArabicSurfaceFonts);
 
   testWidgets(
     'Inbox bootstrap waits for the selected owner before its only page read',
@@ -259,7 +231,7 @@ void main() {
     t,
   ) async {
     await _open(t, _Inbox(), size: const Size(360, 780), scale: 1.75);
-    await _shot(t, 'inbox-title-rtl-175');
+    await captureArabicSurface(t, _boundary, 'inbox-title-rtl-175');
     final heading = find.text('الإشعارات');
     expect(t.renderObject<RenderParagraph>(heading).didExceedMaxLines, isFalse);
     expect(
@@ -309,7 +281,7 @@ void main() {
       d.read = Completer();
       await t.tap(_refresh);
       await t.pump();
-      await _shot(t, 'inbox-refresh-pending');
+      await captureArabicSurface(t, _boundary, 'inbox-refresh-pending');
       final retained = _first.evaluate().length;
       final busy = find
           .descendant(
@@ -340,7 +312,7 @@ void main() {
       d.fail = true;
       await t.tap(_refresh);
       await t.pumpAndSettle();
-      await _shot(t, 'inbox-failed-refresh');
+      await captureArabicSurface(t, _boundary, 'inbox-failed-refresh');
       expect(_first.hitTestable(), findsOneWidget);
       expect(find.text('تعذّر تحديث الإشعارات'), findsOneWidget);
       expect(_retry.hitTestable(), findsOneWidget);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
@@ -7,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+part 'player_volume_track_cases.dart';
 
 class _DeviceVolume extends PlayerController {
   double device = 0.2;
@@ -60,6 +63,8 @@ void main() {
     await tester.pump();
     await tester.pump();
   }
+
+  group('level journey', () => _registerVolumeTrackJourneys(mount, tapLevel));
 
   testWidgets('playback state does not redraw the unchanged device volume', (
     tester,
@@ -216,8 +221,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-
-  testWidgets('99 a muted speaker explains how to turn audio back on', (tester) async {
+  testWidgets('99 a muted speaker explains how to turn audio back on', (
+    tester,
+  ) async {
     final controller = _DeviceVolume();
     await mount(tester, controller);
     await tester.tap(find.byTooltip('كتم الصوت'));
@@ -229,7 +235,9 @@ void main() {
     expect(controller.writes, [0.0, 0.2]);
   });
 
-  testWidgets('100 an older level read cannot undo a hardware key change', (tester) async {
+  testWidgets('100 an older level read cannot undo a hardware key change', (
+    tester,
+  ) async {
     final pending = Completer<double>();
     final controller = _DeviceVolume()..readGate = pending;
     await mount(tester, controller);

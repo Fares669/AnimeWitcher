@@ -9,6 +9,13 @@ import '../../../core/utils/layout_constants.dart';
 import 'account_ui_helpers.dart';
 import 'widgets/settings_widgets.dart';
 
+final _privacyOwner = animeWitcherAccountControllerProvider.select((state) {
+  final profile = state.asData?.value.profile;
+  return profile == null
+      ? null
+      : (documentId: profile.documentId, uid: profile.uid);
+});
+
 /// Account privacy is saved as one coherent `users/{id}.settings` update.
 /// Content filtering applies to catalog discovery; it never deletes library,
 /// history, downloads, or direct links owned by the current user.
@@ -16,9 +23,11 @@ class AnimeWitcherPrivacySettingsScreen extends ConsumerStatefulWidget {
   const AnimeWitcherPrivacySettingsScreen({
     super.key,
     required this.initialSettings,
+    this.owner,
   });
 
   final AnimeWitcherPrivacySettings initialSettings;
+  final ({String documentId, String uid})? owner;
 
   @override
   ConsumerState<AnimeWitcherPrivacySettingsScreen> createState() =>
@@ -29,6 +38,19 @@ class _AnimeWitcherPrivacySettingsScreenState
     extends ConsumerState<AnimeWitcherPrivacySettingsScreen> {
   late AnimeWitcherPrivacySettings _settings;
   bool _saving = false;
+  bool _retired = false;
+  String? _error;
+
+  bool get _ownsDraft =>
+      mounted &&
+      !_retired &&
+      (widget.owner == null || ref.read(_privacyOwner) == widget.owner);
+
+  bool get _canEdit =>
+      !_saving &&
+      !_confirmingDiscard &&
+      _ownsDraft &&
+      ModalRoute.isCurrentOf(context) != false;
 
   @override
   void initState() {
@@ -46,40 +68,83 @@ class _AnimeWitcherPrivacySettingsScreenState
       _settings.hideEcchiAnime != widget.initialSettings.hideEcchiAnime;
 
   void _update(AnimeWitcherPrivacySettings next) {
-    if (_saving) return;
-    setState(() => _settings = next);
+    if (!_canEdit) return;
+    setState(() {
+      _error = null;
+      _settings = next;
+    });
+  }
+
+  // This is a whole-profile write. Only replace switches the viewer actually
+  // changed; a sync during editing may have made other fields private.
+  AnimeWitcherPrivacySettings _submission() {
+    final initial = widget.initialSettings;
+    final latest = ref
+        .read(animeWitcherAccountControllerProvider)
+        .asData
+        ?.value
+        .profile
+        ?.privacySettings;
+    if (widget.owner == null || latest == null || identical(latest, initial)) {
+      return _settings;
+    }
+    return latest.copyWith(
+      showFavoritesToUsers:
+          _settings.showFavoritesToUsers == initial.showFavoritesToUsers
+          ? null
+          : _settings.showFavoritesToUsers,
+      showCommentsToUsers:
+          _settings.showCommentsToUsers == initial.showCommentsToUsers
+          ? null
+          : _settings.showCommentsToUsers,
+      showReviewsToUsers:
+          _settings.showReviewsToUsers == initial.showReviewsToUsers
+          ? null
+          : _settings.showReviewsToUsers,
+      hideEcchiAnime: _settings.hideEcchiAnime == initial.hideEcchiAnime
+          ? null
+          : _settings.hideEcchiAnime,
+    );
   }
 
   Future<void> _save() async {
-    if (_saving || !_hasChanges) return;
-    setState(() => _saving = true);
+    if (!_canEdit || !_hasChanges) return;
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
       await ref
           .read(animeWitcherAccountControllerProvider.notifier)
-          .updatePrivacySettings(_settings);
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
+          .updatePrivacySettings(_submission());
     } catch (error) {
-      if (!mounted) return;
-      showAnimeWitcherAccountMessage(
-        context,
-        localizedAnimeWitcherAccountError(context, error),
-        isError: true,
-      );
-    } finally {
-      if (mounted) setState(() => _saving = false);
+      if (!_ownsDraft) return;
+      setState(() {
+        _saving = false;
+        _error = localizedAnimeWitcherAccountError(context, error);
+      });
+      return;
+    }
+    if (!_ownsDraft || route == null || !route.isActive) return;
+    if (route.isCurrent) {
+      navigator.pop(true);
+    } else {
+      navigator.removeRoute(route, true);
     }
   }
 
   bool _confirmingDiscard = false;
 
   Future<void> _confirmDiscard() async {
-    if (_saving || _confirmingDiscard || !_hasChanges) return;
+    if (!_canEdit || !_hasChanges) return;
     _confirmingDiscard = true;
     try {
       final discard = await showDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
+          scrollable: true,
           title: const Text('مغادرة دون حفظ؟'),
           content: const Text('لم تُحفظ خيارات الخصوصية التي غيّرتها.'),
           actions: [
@@ -95,7 +160,12 @@ class _AnimeWitcherPrivacySettingsScreenState
           ],
         ),
       );
-      if (discard == true && mounted) Navigator.of(context).pop(false);
+      if (discard == true &&
+          mounted &&
+          _ownsDraft &&
+          ModalRoute.isCurrentOf(context) != false) {
+        Navigator.of(context).pop(false);
+      }
     } finally {
       _confirmingDiscard = false;
     }
@@ -103,6 +173,27 @@ class _AnimeWitcherPrivacySettingsScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (widget.owner != null) {
+      ref.listen(_privacyOwner, (_, next) {
+        if (next != widget.owner && !_retired) setState(() => _retired = true);
+      });
+      if (!_ownsDraft) {
+        return Scaffold(
+          appBar: AppPageAppBar.adaptive(context, title: 'الخصوصية والمحتوى'),
+          body: const SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'تغيّر الحساب. افتح إعدادات الخصوصية من جديد.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
     return PopScope<bool>(
       canPop: !_saving && !_hasChanges,
       onPopInvokedWithResult: (didPop, _) {
@@ -113,9 +204,11 @@ class _AnimeWitcherPrivacySettingsScreenState
   }
 
   Widget _screen(BuildContext context) {
+    final insets = MediaQuery.paddingOf(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
+      appBar: AppPageAppBar.adaptive(
+        context,
         title: appText(
           context,
           english: 'Privacy and content',
@@ -125,8 +218,10 @@ class _AnimeWitcherPrivacySettingsScreenState
       ),
       body: ListView(
         padding: EdgeInsets.only(
-          top: appPageHeaderContentTopInset(context),
-          bottom: LayoutConstants.spacingMd,
+          top: appPageAdaptiveHeaderContentTopInset(context),
+          left: insets.left,
+          right: insets.right,
+          bottom: LayoutConstants.spacingMd + (_hasChanges ? 0 : insets.bottom),
         ),
         children: [
           Padding(
@@ -247,21 +342,44 @@ class _AnimeWitcherPrivacySettingsScreenState
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: FilledButton.icon(
-                  onPressed: _saving || !_hasChanges ? null : _save,
-                  icon: _saving
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.save_outlined),
-                  label: Text(
-                    appText(
-                      context,
-                      english: 'Save changes',
-                      arabic: 'حفظ التغييرات',
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_error case final message?)
+                      Semantics(
+                        liveRegion: true,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            message,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                      ),
+                    FilledButton.icon(
+                      onPressed: _saving || !_hasChanges ? null : _save,
+                      icon: _saving
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                semanticsLabel: 'جارٍ الحفظ',
+                              ),
+                            )
+                          : const Icon(Icons.save_outlined),
+                      label: Text(
+                        appText(
+                          context,
+                          english: 'Save changes',
+                          arabic: 'حفظ التغييرات',
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),

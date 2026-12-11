@@ -4,6 +4,7 @@ import 'package:animewitcher/features/settings/presentation/account_privacy_sett
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const privacyRouteName = 'الخصوصية والمحتوى';
@@ -32,9 +33,13 @@ Future<void> openPrivacy(WidgetTester t, {double scale = 1}) async {
             child: TextButton(
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<bool>(
-                  builder: (_) => const AnimeWitcherPrivacySettingsScreen(
-                    initialSettings: AnimeWitcherPrivacySettings(
-                      showFavoritesToUsers: true,
+                  // The real route hosts a Consumer under ProviderScope.
+                  // Showing the discard prompt changes its ModalRoute status.
+                  builder: (_) => const ProviderScope(
+                    child: AnimeWitcherPrivacySettingsScreen(
+                      initialSettings: AnimeWitcherPrivacySettings(
+                        showFavoritesToUsers: true,
+                      ),
                     ),
                   ),
                 ),

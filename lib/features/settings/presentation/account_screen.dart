@@ -798,10 +798,11 @@ class _AnimeWitcherAccountScreenState
       MaterialPageRoute<bool>(
         builder: (_) => AnimeWitcherPrivacySettingsScreen(
           initialSettings: profile.privacySettings,
+          owner: (documentId: profile.documentId, uid: profile.uid),
         ),
       ),
     );
-    if (saved == true && mounted) {
+    if (saved == true && mounted && ModalRoute.isCurrentOf(context) != false) {
       _showMessage(
         appText(
           context,

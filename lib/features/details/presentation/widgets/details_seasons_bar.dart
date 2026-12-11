@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -57,19 +58,53 @@ bool _isSeries(MultimediaItem item) {
   return type.isEmpty || type == 'مسلسل';
 }
 
+// Only interpret words and Roman numerals after an explicit season or
+// part marker: an unrelated title ending in "V" is not a fifth season.
+const _ordinalNumbers = <String, int>{
+  'الأول': 1,
+  'الاول': 1,
+  'الثاني': 2,
+  'الثالث': 3,
+  'الرابع': 4,
+  'الخامس': 5,
+  'السادس': 6,
+  'السابع': 7,
+  'الثامن': 8,
+  'التاسع': 9,
+  'العاشر': 10,
+  'الحادي عشر': 11,
+  'الثاني عشر': 12,
+  'i': 1,
+  'ii': 2,
+  'iii': 3,
+  'iv': 4,
+  'v': 5,
+  'vi': 6,
+  'vii': 7,
+  'viii': 8,
+  'ix': 9,
+  'x': 10,
+  'xi': 11,
+  'xii': 12,
+};
+
 final RegExp _seasonInTitle = RegExp(
-  r'\b(\d+)\s*(?:st|nd|rd|th)\s+season\b|\bseason\s*(\d+)\b',
+  r'\b(\d+)\s*(?:st|nd|rd|th)\s+season\b|\bseason\s*(\d+)\b|\bseason\s+([ivx]+)\b',
   caseSensitive: false,
 );
 final RegExp _partInTitle = RegExp(
-  r'\b(?:part|cour)\s*(\d+)\b|\b(\d+)\s*(?:st|nd|rd|th)\s+(?:part|cour)\b',
+  r'\b(?:part|cour)\s*(\d+)\b|\b(\d+)\s*(?:st|nd|rd|th)\s+(?:part|cour)\b|\b(?:part|cour)\s+([ivx]+)\b',
   caseSensitive: false,
 );
 
-final _arabicSeasonInTitle = RegExp(
-  r'(?:^|[\s:،(–—-])(?:الموسم|موسم)\s*(\d+)\b',
+RegExp _arabicNumberAfter(String marker) => RegExp(
+  r'(?:^|[\s:،(–—-])(?:ال)?' +
+      marker +
+      r'\s*(\d+|(?:الحادي|الثاني)\s+عشر|ال[ء-ي]+)(?=$|[\s:،.\-–—()])',
 );
-final _arabicPartInTitle = RegExp(r'(?:^|[\s:،(–—-])(?:الجزء|جزء)\s*(\d+)\b');
+
+final _arabicSeasonInTitle = _arabicNumberAfter('موسم');
+final _arabicPartInTitle = _arabicNumberAfter('جزء');
 final _fullWidthDigits = RegExp(r'[０-９]');
 
 String _normalizeSeasonTitle(String title) =>
@@ -81,7 +116,11 @@ String _normalizeSeasonTitle(String title) =>
 int? _firstNumber(RegExpMatch? match) {
   if (match == null) return null;
   for (var i = 1; i <= match.groupCount; i++) {
-    final value = int.tryParse(match.group(i) ?? '');
+    final token = match.group(i);
+    if (token == null) continue;
+    final value =
+        int.tryParse(token) ??
+        _ordinalNumbers[token.toLowerCase().replaceAll(RegExp(r'\s+'), ' ')];
     if (value != null) return value;
   }
   return null;
@@ -102,7 +141,7 @@ List<String> seasonsBarLabels(
   final root =
       rootTitle ?? items.firstWhere(_isSeries, orElse: () => items.first).title;
   int? lastSeason;
-  final seenPerSeason = <int, int>{};
+  final latestPart = <int, int>{};
   final labels = <String>[];
   for (final item in items) {
     if (!_isSeries(item)) {
@@ -122,11 +161,13 @@ List<String> seasonsBarLabels(
         ) ??
         (part != null ? (lastSeason ?? 1) : (lastSeason ?? 0) + 1);
 
-    final seen = seenPerSeason[season] ?? 0;
-    if (aniZipSeason != null && part == null && seen > 0) {
-      part = seen + 1;
+    // The local catalogue may start midway through a multi-cour season.
+    // Infer a continuation from the highest known part, not the row count.
+    final previous = latestPart[season] ?? 0;
+    if (aniZipSeason != null && part == null && previous > 0) {
+      part = previous + 1;
     }
-    seenPerSeason[season] = seen + 1;
+    latestPart[season] = math.max(previous, part ?? 1);
     lastSeason = season;
     labels.add(
       part != null ? 'الموسم $season - الجزء $part' : 'الموسم $season',
@@ -213,7 +254,7 @@ List<SeasonsBarEntry> seasonsBarEntries(
   for (final item in related) {
     final type = item.relationType?.trim().toUpperCase() ?? '';
     if (!_storyRelations.contains(type)) continue;
-    if (!seen.add(item.url)) continue;
+    if (item.url.trim().isEmpty || !seen.add(item.url)) continue;
     picked.add((item: item, group: _group(type)));
   }
   if (picked.isEmpty) return const <SeasonsBarEntry>[];
@@ -372,10 +413,10 @@ String spinOffLabel(String title, String rootTitle) {
   final root = rootTitle.trim();
   final full = title.trim();
   if (root.isNotEmpty && full.toLowerCase().startsWith(root.toLowerCase())) {
-    final rest = full
-        .substring(root.length)
-        .replaceFirst(RegExp(r'^[\s:：\-–—]+'), '')
-        .trim();
+    final suffix = full.substring(root.length);
+    final separator = RegExp(r'^[\s:：\-–—]+').firstMatch(suffix);
+    if (separator == null) return full;
+    final rest = suffix.substring(separator.end).trim();
     if (rest.isNotEmpty) return rest;
   }
   return full;
@@ -384,6 +425,10 @@ String spinOffLabel(String title, String rootTitle) {
 class _FetchBudget {
   _FetchBudget(this.remaining);
   int remaining;
+
+  // A spin-off can point back into the parent chain. Revisiting a node
+  // must not spend another request or exhaust a short franchise budget.
+  final known = <String, List<MultimediaItem>>{};
 }
 
 String _relationOf(MultimediaItem item) =>
@@ -432,10 +477,14 @@ _walkChain({
     List<MultimediaItem> list;
     if (index == 0 && startRelated != null) {
       list = startRelated;
+      budget.known[node.url] = list;
+    } else if (budget.known[node.url] case final cached?) {
+      list = cached;
     } else {
       budget.remaining--;
       try {
         list = await fetchRelated(node.url);
+        budget.known[node.url] = list;
       } catch (_) {
         // One season that will not answer shortens the bar; it does not
         // stop the rest of it being drawn.
@@ -443,6 +492,7 @@ _walkChain({
       }
     }
     for (final r in list) {
+      if (r.url.trim().isEmpty) continue;
       final type = _relationOf(r);
       if (type == 'SEQUEL' || type == 'PREQUEL') {
         if (ranks.containsKey(r.url)) continue;
@@ -541,8 +591,12 @@ class SeasonsBarStyleNotifier extends Notifier<SeasonsBarStyle> {
 
   void select(SeasonsBarStyle style) {
     state = style;
+    unawaited(_persist(style));
+  }
+
+  Future<void> _persist(SeasonsBarStyle style) async {
     try {
-      _storage.setString(storageKey, style.name);
+      await _storage.setString(storageKey, style.name);
     } catch (_) {
       // A lost preference only means the default style next launch.
     }
@@ -607,6 +661,23 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load(generation));
   }
 
+  // An individual enrichment failure must not discard the entire row.
+  Future<({String url, int season})?> _mapping(
+    AniZipService service,
+    int id,
+    String url,
+  ) async {
+    try {
+      final mapping = await service
+          .fetchSeasonMapping(id)
+          .onError<Object>((_, _) => null)
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+      return mapping == null ? null : (url: url, season: mapping.seasonNumber);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _load(int generation) async {
     bool isCurrent() => mounted && generation == _loadGeneration;
     if (!isCurrent()) return;
@@ -648,13 +719,31 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
       final resolved = await provider.resolveCatalogAnimeByMalIds(ids);
       if (!isCurrent() || resolved.isEmpty) return;
 
+      // Resolve an actual destination before making optional requests. Two
+      // graph nodes can point at one catalogue route (including this page).
+      final routes = <String>{current.url.trim()};
+      final available = <String, MultimediaItem>{};
+      for (final entry in graphEntries) {
+        final item = entry.isCurrent
+            ? widget.current
+            : resolved[entry.item.artworkLookupMalId];
+        if (item == null) continue;
+        final url = item.url.trim();
+        if (!entry.isCurrent && (url.isEmpty || !routes.add(url))) continue;
+        available[entry.item.url] = item;
+      }
+      if (available.length < 2) return;
+
       final seasonNumbers = <String, int>{};
       final pending = <Future<({String url, int season})?>>[];
       AniZipService? aniZip;
       for (final entry in graphEntries) {
         // A TV-format spin-off can have a named card. Only numeric season
         // cards consume this mapping; avoid requesting and decoding the rest.
-        if (!_usesAniZipSeasonNumber(entry)) continue;
+        if (!available.containsKey(entry.item.url) ||
+            !_usesAniZipSeasonNumber(entry)) {
+          continue;
+        }
         final sync = entry.item.syncData;
         if (sync?['anilistFormat'] != 'TV') continue;
         final aniListId = int.tryParse(
@@ -664,16 +753,7 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
         final AniZipService service =
             aniZip ?? ref.read(seasonsBarAniZipProvider);
         aniZip = service;
-        pending.add(
-          service
-              .fetchSeasonMapping(aniListId)
-              .timeout(const Duration(seconds: 2), onTimeout: () => null)
-              .then(
-                (mapping) => mapping == null
-                    ? null
-                    : (url: entry.item.url, season: mapping.seasonNumber),
-              ),
-        );
+        pending.add(_mapping(service, aniListId, entry.item.url));
       }
       if (pending.isNotEmpty) {
         final seasonPairs = await Future.wait(pending);
@@ -687,10 +767,9 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
         graphEntries,
         seasonNumbers,
       )) {
-        final id = entry.item.artworkLookupMalId;
-        final item = entry.isCurrent
-            ? widget.current
-            : (id == null ? null : resolved[id]);
+        // Number the complete chain first so missing catalogue entries
+        // leave a gap rather than silently renumbering later seasons.
+        final item = available[entry.item.url];
         if (item == null) continue;
         matched.add(
           SeasonsBarEntry(
@@ -719,6 +798,15 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
         ? pageBanner
         : widget.current.posterUrl.trim();
 
+    SeasonsBarEntry live(SeasonsBarEntry entry) =>
+        entry.isCurrent && !identical(entry.item, widget.current)
+        ? SeasonsBarEntry(
+            item: widget.current,
+            isCurrent: true,
+            label: entry.label,
+          )
+        : entry;
+
     VoidCallback? tapFor(SeasonsBarEntry entry) =>
         entry.isCurrent ? null : () => widget.onOpen(entry.item);
 
@@ -728,7 +816,7 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
         SeasonsBarStyle.cards => _ScrollStrip(
           height: math.max(
             96.0,
-            20 + 1.3 * (scaler.scale(14) + scaler.scale(11)),
+            20 + 1.5 * (2 * scaler.scale(14) + scaler.scale(11)),
           ),
           controller: _scroll,
           child: ListView.separated(
@@ -737,7 +825,7 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
             itemCount: entries.length,
             separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (context, index) => _SeasonCard(
-              entry: entries[index],
+              entry: live(entries[index]),
               onTap: tapFor(entries[index]),
               fallbackImage: pageArt,
             ),
@@ -765,7 +853,7 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
                 );
               }
               return _SeasonPill(
-                entry: entries[index],
+                entry: live(entries[index]),
                 onTap: tapFor(entries[index]),
               );
             },
@@ -989,12 +1077,20 @@ class _SeasonCard extends StatelessWidget {
 
     return Tooltip(
       message: item.title,
+      excludeFromSemantics: true,
       child: Semantics(
         button: !entry.isCurrent,
         selected: entry.isCurrent,
-        label: '${entry.label}، ${item.title}',
+        label: [
+          entry.label,
+          item.title,
+          if (caption.isNotEmpty) caption,
+        ].join('، '),
         child: Container(
-          width: 190,
+          width: math.max(
+            190.0,
+            25 + MediaQuery.textScalerOf(context).scale(14) * 6,
+          ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
@@ -1054,32 +1150,34 @@ class _SeasonCard extends StatelessWidget {
                       left: 10,
                       right: 10,
                       bottom: 8,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            entry.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: entry.isCurrent
-                                  ? colors.primary
-                                  : Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          if (caption.isNotEmpty)
+                      child: ExcludeSemantics(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
                             Text(
-                              caption,
-                              maxLines: 1,
+                              entry.label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.75),
-                                fontSize: 11,
+                                color: entry.isCurrent
+                                    ? colors.primary
+                                    : Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
                               ),
                             ),
-                        ],
+                            if (caption.isNotEmpty)
+                              Text(
+                                caption,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.75),
+                                  fontSize: 11,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -1105,6 +1203,7 @@ class _SeasonPill extends StatelessWidget {
     final selected = entry.isCurrent;
     return Tooltip(
       message: entry.item.title,
+      excludeFromSemantics: true,
       child: Semantics(
         button: !selected,
         selected: selected,
@@ -1120,12 +1219,14 @@ class _SeasonPill extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18),
               child: Center(
-                child: Text(
-                  entry.label,
-                  style: TextStyle(
-                    color: selected ? colors.onPrimary : colors.onSurface,
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                child: ExcludeSemantics(
+                  child: Text(
+                    entry.label,
+                    style: TextStyle(
+                      color: selected ? colors.onPrimary : colors.onSurface,
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    ),
                   ),
                 ),
               ),

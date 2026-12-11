@@ -261,7 +261,11 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     await ref
         .read(settingsRepositoryProvider)
         .setDownloadNotificationPrefs(prefs);
-    await configurePackageNotificationsV2(configuredFileDownloaderV2(), prefs);
+    // The gateway does nothing when all notifications are off. Do not start
+    // the native downloader (and its storage worker) for that no-op.
+    if (!prefs.noneEnabled) {
+      await configurePackageNotificationsV2(configuredFileDownloaderV2(), prefs);
+    }
     state = state.copyWith(downloadNotifications: prefs);
   }
 }

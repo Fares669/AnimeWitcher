@@ -41,6 +41,7 @@ class _WitanimeReportDialog extends ConsumerStatefulWidget {
 class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
   WitanimeReportReason _reason = WitanimeReportReason.brokenStream;
   final TextEditingController _detailsController = TextEditingController();
+  final _feedback = GlobalKey();
   bool _submitting = false;
   String? _error;
 
@@ -49,6 +50,16 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
     setState(() {
       _error = message;
       _submitting = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _error == null ||
+          ModalRoute.of(context)?.isCurrent != true)
+        return;
+      final target = _feedback.currentContext;
+      if (target != null) {
+        Scrollable.ensureVisible(target, alignment: 1);
+      }
     });
   }
 
@@ -72,18 +83,24 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
   }
 
   Future<void> _submit() async {
-    if (_submitting) return;
+    if (_submitting || ModalRoute.of(context)?.isCurrent != true) return;
     setState(() {
       _submitting = true;
       _error = null;
     });
-    final result = await ref
-        .read(witanimeSupportServiceProvider)
-        .submitEpisodeReport(
-          targetUrl: widget.targetUrl,
-          reason: _reason,
-          details: _detailsController.text,
-        );
+    final WitanimeSubmissionResult result;
+    try {
+      result = await ref
+          .read(witanimeSupportServiceProvider)
+          .submitEpisodeReport(
+            targetUrl: widget.targetUrl,
+            reason: _reason,
+            details: _detailsController.text,
+          );
+    } catch (_) {
+      _showFailure('تعذر إرسال البلاغ. حاول مرة أخرى.');
+      return;
+    }
     if (!mounted) return;
     final notifications = ref.read(notificationServiceProvider);
     if (result.accepted) {
@@ -122,63 +139,82 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    const note = 'تفاصيل إضافية (اختياري)';
+    final largeText = MediaQuery.textScalerOf(context).scale(16) > 20;
     return PopScope(
       canPop: !_submitting,
       child: AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         title: Text('الإبلاغ عن مشكلة · ${widget.title}'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              RadioGroup<WitanimeReportReason>(
-                groupValue: _reason,
-                onChanged: (value) {
-                  if (!_submitting && value != null) {
-                    setState(() => _reason = value);
-                  }
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final option in WitanimeReportReason.values)
-                      RadioListTile<WitanimeReportReason>(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        value: option,
-                        title: Text(option.label),
-                      ),
-                  ],
-                ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            RadioGroup<WitanimeReportReason>(
+              groupValue: _reason,
+              onChanged: (value) {
+                if (!_submitting && value != null) {
+                  setState(() {
+                    if (_reason != value) _error = null;
+                    _reason = value;
+                  });
+                }
+              },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final option in WitanimeReportReason.values)
+                    RadioListTile<WitanimeReportReason>(
+                      enabled: !_submitting,
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: option,
+                      title: Text(option.label),
+                    ),
+                ],
               ),
+            ),
+            const SizedBox(height: 8),
+            if (largeText) ...[
+              const ExcludeSemantics(child: Text(note)),
               const SizedBox(height: 8),
-              TextField(
+            ],
+            Semantics(
+              label: largeText ? note : null,
+              child: TextField(
                 controller: _detailsController,
                 enabled: !_submitting,
+                onChanged: (_) {
+                  if (_error != null) setState(() => _error = null);
+                },
                 maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'تفاصيل إضافية (اختياري)',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: largeText ? null : note,
+                  border: const OutlineInputBorder(),
                 ),
               ),
-              if (_error case final message?) ...[
-                const SizedBox(height: 8),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    message,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
+            ),
+            if (_error case final message?) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                key: _feedback,
+                liveRegion: true,
+                child: Text(
+                  message,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+            onPressed: _submitting
+                ? null
+                : () {
+                    if (!_submitting) _closeReport();
+                  },
             child: const Text('إلغاء'),
           ),
           FilledButton(
@@ -186,7 +222,10 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
             child: _submitting
                 ? const SizedBox.square(
                     dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: CircularProgressIndicator(
+                      semanticsLabel: 'جارٍ إرسال البلاغ',
+                      strokeWidth: 2,
+                    ),
                   )
                 : const Text('إرسال البلاغ'),
           ),

@@ -50,6 +50,7 @@ import '../../../support/debug_shots.dart';
 import '../../../support/widget_completion.dart';
 
 part 'downloads_interaction_cases.dart';
+part 'downloads_job_guard_cases.dart';
 
 class _ArtworkPaths extends PathProviderPlatform {
   _ArtworkPaths(this.root);
@@ -522,6 +523,7 @@ void main() {
   tearDownAll(() => _artworkFixtureRoot.delete(recursive: true));
 
   downloadsInteractionCases();
+  downloadsJobGuardCases();
 
   test(
     'logical singleton guard keeps row identity, aliases and legacy forks',

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
@@ -23,6 +24,7 @@ import 'package:animewitcher/features/settings/presentation/player_settings_prov
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/l10n/generated/app_localizations_ar.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, debugPrintSynchronously;
@@ -35,6 +37,8 @@ import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
 
 part 'player_controls_touch_cases.dart';
+part 'player_controls_loading_cases.dart';
+part 'player_episode_handoff_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -608,6 +612,8 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 
 void main() {
   group('touch journey', _registerTouchJourneys);
+  group('loading journey', _registerLoadingJourneys);
+  group('loading journey / episode picker', _registerEpisodeHandoffs);
 
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),

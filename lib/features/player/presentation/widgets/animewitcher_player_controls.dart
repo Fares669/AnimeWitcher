@@ -45,6 +45,8 @@ import '../../data/adaptive_line_source.dart';
 import '../../data/anime4k.dart';
 import 'anime4k_player_sheet.dart';
 
+enum _EpisodeStep { previous, next, story }
+
 class AnimeWitcherPlayerControls extends ConsumerStatefulWidget {
   final Player player;
   final PlayerPlatformService platformService;
@@ -246,6 +248,7 @@ class AnimeWitcherPlayerControlsState
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
   bool _anime4kSheetOpen = false;
+  bool _blockingSurfaceActive = false;
   Future<void>? _anime4kModeWrite;
   int _anime4kModeVersion = 0;
 
@@ -519,37 +522,42 @@ class AnimeWitcherPlayerControlsState
 
     // Surface revert-failure messages as a SnackBar whenever the controller
     // sets one (e.g., source switch failed â reverted to previous stream).
-    _revertMessageSub = ref.listenManual<PlayerState>(playerControllerProvider, (before, next) {
-      if (before != null) {
-        final backendChanged = before.useExoPlayer != next.useExoPlayer;
-        if (backendChanged ||
-            before.sourceSessionId != next.sourceSessionId ||
-            before.currentStreamIndex != next.currentStreamIndex ||
-            before.activeEpisodeUrl != next.activeEpisodeUrl ||
-            (!before.showEpisodeList && next.showEpisodeList) ||
-            (!before.isLoading && next.isLoading)) {
-          _cancelPictureGestures();
-        } else if (before.canSeek && !next.canSeek) {
-          _deviceGestureHandler.cancelHorizontalDrag();
-        }
-        if (backendChanged) {
-          _readBackendState();
-          if (_isPlaying) {
-            _startHideTimer();
-          } else {
-            _cancelHideTimer();
+    _revertMessageSub = ref.listenManual<PlayerState>(
+      playerControllerProvider,
+      (before, next) {
+        if (before != null) {
+          final backendChanged = before.useExoPlayer != next.useExoPlayer;
+          if (backendChanged ||
+              before.sourceSessionId != next.sourceSessionId ||
+              before.currentStreamIndex != next.currentStreamIndex ||
+              before.activeEpisodeUrl != next.activeEpisodeUrl ||
+              (!before.showEpisodeList && next.showEpisodeList) ||
+              (!before.isLoading && next.isLoading) ||
+              (!before.uiPhase.fullscreenBlocking &&
+                  next.uiPhase.fullscreenBlocking)) {
+            _cancelPictureGestures();
+          } else if (before.canSeek && !next.canSeek) {
+            _deviceGestureHandler.cancelHorizontalDrag();
           }
-          _syncPipSession();
-          if (mounted) setState(() {});
+          if (backendChanged) {
+            _readBackendState();
+            if (_isPlaying) {
+              _startHideTimer();
+            } else {
+              _cancelHideTimer();
+            }
+            _syncPipSession();
+            if (mounted) setState(() {});
+          }
         }
-      }
-      final msg = ref
-          .read(playerControllerProvider.notifier)
-          .consumeRevertMessage();
-      if (msg != null && mounted) {
-        ref.read(notificationServiceProvider).showInfo(msg);
-      }
-    });
+        final msg = ref
+            .read(playerControllerProvider.notifier)
+            .consumeRevertMessage();
+        if (msg != null && mounted) {
+          ref.read(notificationServiceProvider).showInfo(msg);
+        }
+      },
+    );
   }
 
   @override
@@ -714,41 +722,27 @@ class AnimeWitcherPlayerControlsState
   }
 
   Future<void> _playNextEpisodeWithSourcePicker() =>
-      _playAdjacentEpisodeWithSourcePicker(next: true);
+      _chooseEpisodeSource(_EpisodeStep.next);
 
   Future<void> _playPreviousEpisodeWithSourcePicker() =>
-      _playAdjacentEpisodeWithSourcePicker(next: false);
+      _chooseEpisodeSource(_EpisodeStep.previous);
 
   /// Jumps past a run of filler to the next episode that carries story.
-  Future<void> _playStoryEpisodeWithSourcePicker() async {
+  Future<void> _playStoryEpisodeWithSourcePicker() =>
+      _chooseEpisodeSource(_EpisodeStep.story);
+
+  Future<void> _chooseEpisodeSource(_EpisodeStep step) async {
     final controller = ref.read(playerControllerProvider.notifier);
-    final episode = controller.nextStoryEpisodeOrNull;
+    Episode? destination() => switch (step) {
+      _EpisodeStep.previous => controller.previousEpisode,
+      _EpisodeStep.next => controller.nextEpisode,
+      _EpisodeStep.story => controller.nextStoryEpisodeOrNull,
+    };
+
+    final episode = destination();
     final item = controller.multimediaItem;
     if (episode == null || item == null) return;
-    await _chooseEpisodeSource(controller, item, episode);
-  }
-
-  Future<void> _playAdjacentEpisodeWithSourcePicker({
-    required bool next,
-  }) async {
-    final controller = ref.read(playerControllerProvider.notifier);
-    final episode = next ? controller.nextEpisode : controller.previousEpisode;
-    final item = controller.multimediaItem;
-    if (episode == null || item == null) return;
-    await _chooseEpisodeSource(
-      controller,
-      item,
-      episode,
-      advanceNext: next,
-    );
-  }
-
-  Future<void> _chooseEpisodeSource(
-    PlayerController controller,
-    MultimediaItem item,
-    Episode episode, {
-    bool advanceNext = false,
-  }) async {
+    final route = ModalRoute.of(context);
     final playback = ref.read(playerControllerProvider);
     // Compare the published session identity, which can be null before the
     // backend attaches. The imperative URL getter assumes an attached player.
@@ -772,39 +766,54 @@ class AnimeWitcherPlayerControlsState
       activeEpisode: before,
       target: episode.url,
     );
+
+    bool stillOwnsChoice() {
+      if (!mounted ||
+          route?.isCurrent == false ||
+          !identical(_episodeChoice?.token, choice.token)) {
+        return false;
+      }
+      final current = ref.read(playerControllerProvider.notifier);
+      final active = ref.read(playerControllerProvider);
+      final currentItem = current.multimediaItem;
+      return identical(current, controller) &&
+          active.sourceSessionId == choice.sourceId &&
+          active.currentStreamIndex == choice.streamIndex &&
+          active.activeEpisodeUrl == choice.activeEpisode &&
+          currentItem?.url == item.url &&
+          currentItem?.provider == item.provider;
+    }
+
     _cancelPictureGestures();
+    _cancelHideTimer();
     setState(() => _episodeChoice = choice);
     try {
       final selected = await ref
           .read(playbackLauncherProvider)
           .chooseSourceForItem(context, item, episode.url, episode: episode);
-      if (selected == null ||
-          !mounted ||
-          !identical(_episodeChoice?.token, choice.token)) {
+      if (selected == null || !stillOwnsChoice()) return;
+      // The list can update without an episode/session change. Never apply
+      // source credentials to a different neighbor or audio variant.
+      final currentTarget = destination();
+      if (currentTarget == null ||
+          currentTarget.url != choice.target ||
+          currentTarget.dubStatus != episode.dubStatus) {
         return;
       }
-      final current = ref.read(playerControllerProvider.notifier);
-      final currentPlayback = ref.read(playerControllerProvider);
-      final currentItem = current.multimediaItem;
-      if (!identical(current, controller) ||
-          currentPlayback.sourceSessionId != choice.sourceId ||
-          currentPlayback.currentStreamIndex != choice.streamIndex ||
-          currentPlayback.activeEpisodeUrl != choice.activeEpisode ||
-          currentItem?.url != item.url ||
-          currentItem?.provider != item.provider) {
-        return;
-      }
-      if (advanceNext) {
-        // Keep the controller's existing downloaded-episode/filler handling;
-        // never apply these source credentials to a newly resolved neighbor.
-        if (controller.nextEpisode?.url != choice.target) return;
+      if (step == _EpisodeStep.next) {
         await controller.playNextEpisode(selectedSource: selected);
       } else {
-        await controller.loadEpisode(episode, selectedSource: selected);
+        await controller.loadEpisode(currentTarget, selectedSource: selected);
       }
+    } catch (_) {
+      if (!mounted || !stillOwnsChoice()) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(AppLocalizations.of(context)!.playbackError);
     } finally {
       if (mounted && identical(_episodeChoice?.token, choice.token)) {
         setState(() => _episodeChoice = null);
+        _startHideTimer();
       }
     }
   }
@@ -834,7 +843,11 @@ class AnimeWitcherPlayerControlsState
       }
     }
 
-    if (widget.isLoading || _duration == Duration.zero) return;
+    if (_blockingSurfaceActive ||
+        widget.isLoading ||
+        _duration <= Duration.zero) {
+      return;
+    }
     if (_tapPosition != null) {
       unawaited(
         ref
@@ -983,7 +996,12 @@ class AnimeWitcherPlayerControlsState
 
   void _startHideTimer() {
     // Hidden chrome and an active episode panel do not own an idle deadline.
-    if (!_isVisible || _panelOpen || _anime4kSheetOpen || _settingsOpen) {
+    if (!_isVisible ||
+        _panelOpen ||
+        _anime4kSheetOpen ||
+        _settingsOpen ||
+        _episodeChoice != null ||
+        _blockingSurfaceActive) {
       _hideDeadline.cancel();
       return;
     }
@@ -1037,7 +1055,8 @@ class AnimeWitcherPlayerControlsState
         native != null && ref.read(playerControllerProvider).useExoPlayer;
     if (_usingNative) {
       _isPlaying =
-          native!.playbackState.value == vv.VideoControllerPlaybackState.playing;
+          native!.playbackState.value ==
+          vv.VideoControllerPlaybackState.playing;
       _duration = Duration(milliseconds: native.mediaInfo.value?.duration ?? 0);
     } else {
       final media = widget.player.state;
@@ -1165,7 +1184,9 @@ class AnimeWitcherPlayerControlsState
   }
 
   void triggerSeek(bool isLeft) {
-    if (!ref.read(playerControllerProvider).canSeek) return;
+    if (_blockingSurfaceActive || !ref.read(playerControllerProvider).canSeek) {
+      return;
+    }
     final width = MediaQuery.sizeOf(context).width;
     final settings =
         ref.read(playerSettingsProvider).asData?.value ??
@@ -1191,7 +1212,8 @@ class AnimeWitcherPlayerControlsState
   /// length is not a position, and seeking to zero would be a surprising thing
   /// for the 5 key to do.
   void seekToFraction(double fraction) {
-    if (_duration <= Duration.zero ||
+    if (_blockingSurfaceActive ||
+        _duration <= Duration.zero ||
         !ref.read(playerControllerProvider).canSeek) {
       return;
     }
@@ -1823,10 +1845,18 @@ class AnimeWitcherPlayerControlsState
     if (_isLocked || _isInPip || isSmallWindow || blockingPhase != null) {
       _topBar = null;
     }
-    if (_isInPip || isSmallWindow) return const SizedBox.shrink();
+    if (_isInPip || isSmallWindow) {
+      _blockingSurfaceActive = false;
+      return const SizedBox.shrink();
+    }
 
+    _syncBlockingSurface(blockingPhase != null);
     if (blockingPhase != null) {
-      return _buildLoadingUI(title: title, episodeLabel: episodeLabel);
+      return _buildLoadingUI(
+        title: title,
+        episodeLabel: episodeLabel,
+        phase: blockingPhase.kind,
+      );
     }
 
     return MouseRegion(
@@ -2609,7 +2639,76 @@ class AnimeWitcherPlayerControlsState
     );
   }
 
-  Widget _buildLoadingUI({required String title, String? episodeLabel}) {
+  void _syncBlockingSurface(bool active) {
+    if (_blockingSurfaceActive == active) return;
+    _blockingSurfaceActive = active;
+    if (active) _hideDeadline.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _isInPip || _blockingSurfaceActive != active) return;
+      if (active) {
+        if (_isTv && _backFocusNode.context != null) {
+          _backFocusNode.requestFocus();
+        }
+      } else {
+        if (_isTv && !_panelOpen && !_settingsOpen && !_anime4kSheetOpen) {
+          if (_isVisible && !_isLocked && _playFocusNode.context != null) {
+            _playFocusNode.requestFocus();
+          } else {
+            _returnFocusToRoot();
+          }
+        }
+        _startHideTimer();
+      }
+    });
+  }
+
+  String _blockingSurfaceLabel(PlaybackUiPhaseKind phase) => switch (phase) {
+    PlaybackUiPhaseKind.fetchingSources ||
+    PlaybackUiPhaseKind.checkingSources => appText(
+      context,
+      english: 'Looking for playback sources',
+      arabic: 'جارٍ البحث عن مصادر التشغيل',
+    ),
+    PlaybackUiPhaseKind.openingSource => appText(
+      context,
+      english: 'Opening playback source',
+      arabic: 'جارٍ فتح مصدر التشغيل',
+    ),
+    PlaybackUiPhaseKind.switchingEngine => appText(
+      context,
+      english: 'Changing playback engine',
+      arabic: 'جارٍ تبديل محرك التشغيل',
+    ),
+    PlaybackUiPhaseKind.switchingSource => appText(
+      context,
+      english: 'Changing playback source',
+      arabic: 'جارٍ تبديل مصدر التشغيل',
+    ),
+    PlaybackUiPhaseKind.reconnectingLive => appText(
+      context,
+      english: 'Reconnecting to the live stream',
+      arabic: 'جارٍ إعادة الاتصال بالبث',
+    ),
+    PlaybackUiPhaseKind.loadingNextEpisode => appText(
+      context,
+      english: 'Loading the next episode',
+      arabic: 'جارٍ تحميل الحلقة التالية',
+    ),
+    PlaybackUiPhaseKind.error => appText(
+      context,
+      english: 'Could not play this source',
+      arabic: 'تعذّر تشغيل المصدر',
+    ),
+    _ => AppLocalizations.of(context)!.loading,
+  };
+
+  Widget _buildLoadingUI({
+    required String title,
+    String? episodeLabel,
+    required PlaybackUiPhaseKind phase,
+  }) {
+    final failed = phase == PlaybackUiPhaseKind.error;
+    final label = _blockingSurfaceLabel(phase);
     return GestureDetector(
       onTapUp: (details) {
         if (!_isSecondTap(details)) return;
@@ -2617,31 +2716,75 @@ class AnimeWitcherPlayerControlsState
         unawaited(_handleDoubleTap());
       },
       behavior: HitTestBehavior.translucent,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          const ColoredBox(color: Colors.black),
-          Center(
-            child: SizedBox(
-              width: 34,
-              height: 34,
-              child: CircularProgressIndicator(
-                strokeWidth: 3,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
-          ),
-          Align(
-            alignment: Alignment.topCenter,
-            child: PlayerTopBar(
+      child: ColoredBox(
+        color: Colors.black,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            PlayerTopBar(
               title: title,
               episodeLabel: episodeLabel,
               onBack: widget.onBackPointer ?? () => context.pop(),
               isTv: _isTv,
               backFocusNode: _backFocusNode,
             ),
-          ),
-        ],
+            Expanded(
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 8,
+                    ),
+                    child: Semantics(
+                      container: true,
+                      liveRegion: true,
+                      excludeSemantics: true,
+                      textDirection: TextDirection.rtl,
+                      label: label,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (failed)
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: Colors.redAccent,
+                              size: 34,
+                            )
+                          else if (MediaQuery.disableAnimationsOf(context))
+                            Icon(
+                              Icons.hourglass_empty_rounded,
+                              color: Theme.of(context).colorScheme.primary,
+                              size: 34,
+                            )
+                          else
+                            SizedBox.square(
+                              dimension: 34,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 3,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          Text(
+                            label,
+                            textDirection: TextDirection.rtl,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: HotstarPlayerStyle.primaryText,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

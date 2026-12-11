@@ -14,6 +14,7 @@ Future<void> confirmAndRemoveDownload(
   BuildContext context,
   WidgetRef ref,
   DownloadItem item, {
+  bool Function()? canRemove,
   bool Function()? canShowFailure,
 }) async {
   final l10n = AppLocalizations.of(context)!;
@@ -39,13 +40,17 @@ Future<void> confirmAndRemoveDownload(
     confirmLabel: l10n.delete,
     cancelLabel: l10n.cancel,
   );
-  if (confirmed && context.mounted) {
+  if (confirmed && context.mounted && (canRemove?.call() ?? true)) {
     final notifications = ref.read(notificationServiceProvider);
     try {
       await ref.read(downloadsProvider.notifier).removeDownload(item);
     } catch (error) {
       if (canShowFailure?.call() ?? true) {
-        showDownloadActionError(notifications, error);
+        showDownloadActionError(
+          notifications,
+          error,
+          fallbackMessage: 'تعذّر حذف التنزيل. حاول مرة أخرى.',
+        );
       }
     }
   }
@@ -67,16 +72,26 @@ Future<void> toggleDownloadPlayback(
   }
 }
 
+// The local manager uses short StateError reasons for actionable conditions.
+// Never pass a serialized provider error, filesystem path or URL to a toast.
+final _downloadReason = RegExp(
+  r"^[A-Za-z0-9\u0621-\u065F\u0660-\u0669\u0670-\u06D3 ،؛؟,'!-]+[.]?$",
+);
+final _sensitiveDownloadField = RegExp(
+  r'\b(?:token|bearer|cookie|secret|password|signature|authorization|apikey)\b',
+  caseSensitive: false,
+);
+
 void showDownloadActionError(
   NotificationService notifications,
   Object error, {
-  String fallbackMessage = 'Unable to control download',
+  String fallbackMessage = 'تعذّر التحكم في التنزيل. حاول مرة أخرى.',
 }) {
-  var message = error.toString().trim();
-  const stateErrorPrefix = 'Bad state: ';
-  if (message.startsWith(stateErrorPrefix)) {
-    message = message.substring(stateErrorPrefix.length).trim();
-  }
-  if (message.isEmpty) message = fallbackMessage;
-  notifications.showError(message);
+  final reason = error is StateError ? error.message.trim() : '';
+  final readable =
+      reason.isNotEmpty &&
+      reason.length <= 120 &&
+      _downloadReason.hasMatch(reason) &&
+      !_sensitiveDownloadField.hasMatch(reason);
+  notifications.showError(readable ? reason : fallbackMessage);
 }
