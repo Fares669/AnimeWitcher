@@ -1,3 +1,4 @@
+import 'dart:convert' show base64Decode;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -48,6 +49,54 @@ Uint8List _largeGif() => Uint8List(270000)
   ..[269999] = 62;
 
 void main() {
+  test(
+    'reader C836: non-Latin page exports preserve both books and an existing legacy file',
+    () async {
+      final root = _root();
+      final directory = _exports(root);
+      final orange = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4YCMHAANqAUswUlckAAAAAElFTkSuQmCC',
+      );
+      final blue = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQs/kAAAHGAUs3pgVbAAAAAElFTkSuQmCC',
+      );
+      final existing = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYphsPAAJ/ASNGHx78AAAAAElFTkSuQmCC',
+      );
+      final first = File('${root.path}/orange.png')..writeAsBytesSync(orange);
+      final second = File('${root.path}/blue.png')..writeAsBytesSync(blue);
+      final legacy = File('${directory.path}/______ _____ 1 - 0.png')
+        ..writeAsBytesSync(existing);
+      final dio = Dio();
+      addTearDown(dio.close);
+      final actions = MangaReaderImageActions(dio);
+      Future<File> export(File from, String title) => actions.savePage(
+        page: _page(from),
+        mangaTitle: title,
+        chapterName: 'الفصل 1',
+      );
+
+      final savedFirst = await export(first, 'ناروتو');
+      final savedSecond = await export(second, 'بوروتو');
+      expect(savedFirst.path, isNot(savedSecond.path));
+      expect(savedFirst.path, endsWith('.png'));
+      expect(savedSecond.path, endsWith('.png'));
+      expect(await savedFirst.readAsBytes(), orange);
+      expect(await savedSecond.readAsBytes(), blue);
+
+      final repeat = await export(first, 'ناروتو');
+      expect(repeat.path, savedFirst.path);
+      expect(await repeat.readAsBytes(), orange);
+      expect(await legacy.readAsBytes(), existing);
+      expect(await first.readAsBytes(), orange);
+      expect(await second.readAsBytes(), blue);
+      expect(
+        directory.listSync().map((entry) => entry.path),
+        unorderedEquals([legacy.path, savedFirst.path, savedSecond.path]),
+      );
+    },
+  );
+
   test('reader C820: exporting supported AVIF uses its own extension and byte-for-byte data, not a JPEG label', () async {
     final root = _root();
     final fixture = File('${root.path}/source.bin')

@@ -100,46 +100,78 @@ class Anime4kPlayerSheet {
                               ),
                             ),
                           ),
-                          for (final value in Anime4kMode.values)
-                            _ModeRow(
-                              label: value == Anime4kMode.off
-                                  ? appText(
-                                      ctx,
-                                      english: 'Off',
-                                      arabic: 'إيقاف',
-                                    )
-                                  : '${appText(ctx, english: 'Mode', arabic: 'النمط')} ${value.label}',
-                              selected: currentMode == value,
-                              onTap: () {
-                                onModeSelected(value);
-                                Navigator.pop<void>(ctx);
-                              },
+                          Semantics(
+                            label: appText(
+                              ctx,
+                              english: 'Modes',
+                              arabic: 'الأوضاع',
                             ),
-                          if (lineStrength != null &&
-                              onLineStrengthSelected != null) ...[
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
-                              child: Align(
-                                alignment: AlignmentDirectional.centerStart,
-                                child: Text(
-                                  adaptiveLineTitle(ctx),
-                                  style: const TextStyle(
-                                    color: HotstarPlayerStyle.secondaryText,
-                                    fontSize: 12,
+                            container: true,
+                            explicitChildNodes: true,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final value in Anime4kMode.values)
+                                  _ModeRow(
+                                    label: value == Anime4kMode.off
+                                        ? appText(
+                                            ctx,
+                                            english: 'Off',
+                                            arabic: 'إيقاف',
+                                          )
+                                        : '${appText(ctx, english: 'Mode', arabic: 'النمط')} ${value.label}',
+                                    selected: currentMode == value,
+                                    onTap: () {
+                                      onModeSelected(value);
+                                      Navigator.pop<void>(ctx);
+                                    },
                                   ),
-                                ),
+                              ],
+                            ),
+                          ),
+                          if (lineStrength != null &&
+                              onLineStrengthSelected != null)
+                            Semantics(
+                              label: adaptiveLineTitle(ctx),
+                              container: true,
+                              explicitChildNodes: true,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  ExcludeSemantics(
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        18,
+                                        12,
+                                        18,
+                                        4,
+                                      ),
+                                      child: Align(
+                                        alignment:
+                                            AlignmentDirectional.centerStart,
+                                        child: Text(
+                                          adaptiveLineTitle(ctx),
+                                          style: const TextStyle(
+                                            color: HotstarPlayerStyle
+                                                .secondaryText,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  for (final level in AdaptiveLines.values)
+                                    _ModeRow(
+                                      label: level.label(ctx),
+                                      selected: level == lineStrength,
+                                      onTap: () {
+                                        onLineStrengthSelected(level);
+                                        Navigator.pop<void>(ctx);
+                                      },
+                                    ),
+                                ],
                               ),
                             ),
-                            for (final level in AdaptiveLines.values)
-                              _ModeRow(
-                                label: level.label(ctx),
-                                selected: level == lineStrength,
-                                onTap: () {
-                                  onLineStrengthSelected(level);
-                                  Navigator.pop<void>(ctx);
-                                },
-                              ),
-                          ],
                         ],
                       ),
                     ),

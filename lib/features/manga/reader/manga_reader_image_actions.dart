@@ -171,10 +171,22 @@ String mangaReaderImageFileName({
   required int pageIndex,
   required String extension,
 }) {
-  final stem = '$mangaTitle $chapterName - $pageIndex'
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .replaceAll(RegExp(r'[^a-zA-Z0-9 .()\-]'), '_');
-  return '$stem$extension';
+  final normalized = '$mangaTitle $chapterName - $pageIndex'.replaceAll(
+    RegExp(r'\s+'),
+    ' ',
+  );
+  final stem = normalized.replaceAll(RegExp(r'[^a-zA-Z0-9 .()\-]'), '_');
+  if (normalized.codeUnits.every((unit) => unit <= 0x7f)) {
+    return '$stem$extension';
+  }
+  // The ASCII-safe stem can erase entire titles. Give a lossy non-ASCII
+  // name its own stable path without replacing an earlier legacy export.
+  final identity = sha256
+      .convert(utf8.encode(jsonEncode([mangaTitle, chapterName, pageIndex])))
+      .toString()
+      .substring(0, 16);
+  final boundedStem = stem.length <= 220 ? stem : stem.substring(0, 220);
+  return '$boundedStem-$identity$extension';
 }
 
 const _largeOfflineExport = 256 * 1024;

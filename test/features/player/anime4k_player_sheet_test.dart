@@ -3,8 +3,11 @@ import 'dart:ui' show Tristate;
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_player_sheet.dart';
+import 'package:animewitcher/features/player/presentation/upscaling_labels.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<List<Anime4kMode>> _open(
@@ -20,15 +23,19 @@ Future<List<Anime4kMode>> _open(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Builder(
-        builder: (context) => TextButton(
-          onPressed: () => Anime4kPlayerSheet.show(
-            context: context,
-            currentMode: mode,
-            onModeSelected: chosen.add,
-            lineStrength: onLines == null ? null : lines,
-            onLineStrengthSelected: onLines,
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => Anime4kPlayerSheet.show(
+                context: context,
+                currentMode: mode,
+                onModeSelected: chosen.add,
+                lineStrength: onLines == null ? null : lines,
+                onLineStrengthSelected: onLines,
+              ),
+              child: const Text('open'),
+            ),
           ),
-          child: const Text('open'),
         ),
       ),
     ),
@@ -176,4 +183,123 @@ void main() {
       },
     );
   }
+  testWidgets(
+    '1030 one sheet opening accepts only the first of competing choices',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final chosen = await _open(t);
+      final first = t.getCenter(find.text('النمط B'));
+      final later = t.getCenter(find.text('النمط C'));
+      await t.tapAt(first);
+      // Keep the dialog's overlay mounted while its physical removal animates.
+      await t.tapAt(later);
+      await t.pumpAndSettle();
+      expect(chosen, [Anime4kMode.b]);
+      expect(find.text('ANIME4K'), findsNothing);
+      expect(find.text('open').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets('1031 system Back cancels the sheet before a queued row tap', (
+    t,
+  ) async {
+    await t.binding.setSurfaceSize(const Size(1280, 960));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final chosen = await _open(t);
+    final row = t.getCenter(find.text('النمط B'));
+    await t.binding.handlePopRoute();
+    await t.tapAt(row);
+    await t.pumpAndSettle();
+    expect(chosen, isEmpty);
+    expect(find.text('open').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+    '1032 screen readers get distinct mode and line-strength groups',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 1200));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final semantics = t.ensureSemantics();
+      try {
+        await _open(t, lines: AdaptiveLines.strong, onLines: (_) {});
+        final modes = find.bySemanticsLabel('الأوضاع');
+        final strength = find.bySemanticsLabel(
+          adaptiveLineTitle(t.element(find.text('ANIME4K'))),
+        );
+        expect(modes, findsOneWidget);
+        expect(strength, findsOneWidget);
+        final modesNode = t.getSemantics(modes);
+        final strengthNode = t.getSemantics(strength);
+        List<String> descendants(SemanticsNode root) {
+          final labels = <String>[];
+          root.visitChildren((child) {
+            labels.add(child.label);
+            labels.addAll(descendants(child));
+            return true;
+          });
+          return labels;
+        }
+
+        expect(descendants(modesNode), contains('النمط A'));
+        expect(descendants(modesNode), isNot(contains('قوي')));
+        expect(descendants(strengthNode), contains('قوي'));
+        expect(descendants(strengthNode), isNot(contains('النمط A')));
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    '1033 keyboard scroll reaches the last adaptive choice without applying a mode',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(440, 470));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final lines = <AdaptiveLines>[];
+      final chosen = await _open(
+        t,
+        lines: AdaptiveLines.light,
+        onLines: lines.add,
+      );
+      final veryStrong = find.text('قوي جدًا');
+      final button = t.widget<InkWell>(
+        find.ancestor(of: veryStrong, matching: find.byType(InkWell)).first,
+      );
+      bool focused() => identical(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<InkWell>(),
+        button,
+      );
+      for (var presses = 0; !focused() && presses < 20; presses++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pumpAndSettle();
+      }
+      expect(focused(), isTrue);
+      expect(veryStrong.hitTestable(), findsOneWidget);
+      expect(lines, isEmpty);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(lines, [AdaptiveLines.veryStrong]);
+      expect(chosen, isEmpty);
+    },
+  );
+
+  testWidgets(
+    '1034 switching Anime4K off does not reset independent line strength',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final lines = <AdaptiveLines>[];
+      final chosen = await _open(
+        t,
+        lines: AdaptiveLines.strong,
+        onLines: lines.add,
+      );
+      await t.tap(find.text('إيقاف').first);
+      await t.pumpAndSettle();
+      expect(chosen, [Anime4kMode.off]);
+      expect(lines, isEmpty);
+    },
+  );
 }
