@@ -1,0 +1,272 @@
+import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
+import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart' as mk;
+
+void main() {
+  testWidgets('904 a slow scrub begins without seeking on tentative press', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    final track = fixture.track;
+    final rect = tester.getRect(track);
+    final drag = await tester.startGesture(
+      Offset(rect.left + 40, rect.center.dy),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    final beforeMove = List<Duration>.of(fixture.controller.seeks);
+    await drag.moveBy(const Offset(80, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(40, 0));
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(beforeMove, isEmpty);
+    expect(fixture.controller.seeks, hasLength(1));
+    expect(fixture.ends, 1);
+    await fixture.unmount();
+  });
+
+  testWidgets('905 canceled pointer scrub restores live time without seeking', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    final drag = await tester.startGesture(tester.getCenter(fixture.track));
+    await drag.moveBy(const Offset(40, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(80, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('0:05 / 2:00'), findsNothing);
+    await drag.cancel();
+    await tester.pumpAndSettle();
+    expect(find.text('0:05 / 2:00'), findsOneWidget);
+    expect(fixture.controller.seeks, isEmpty);
+    expect(fixture.ends, 1);
+    await fixture.unmount();
+  });
+
+  testWidgets(
+    '906 prior-source drag cannot seek the replacement at same index',
+    (tester) async {
+      final fixture = await _mount(tester);
+      final drag = await tester.startGesture(tester.getCenter(fixture.track));
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(80, 0));
+      await tester.pumpAndSettle();
+      fixture.controller.switchSource();
+      await tester.pump();
+      await drag.moveBy(const Offset(-60, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('0:05 / 2:00'), findsOneWidget);
+      expect(fixture.controller.seeks, isEmpty);
+      expect(fixture.ends, 1);
+      await fixture.unmount();
+    },
+  );
+
+  testWidgets('907 old delayed D-pad seek is canceled when source changes', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, tv: true);
+    fixture.focus.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(fixture.controller.seeks, isEmpty);
+    fixture.controller.switchSource();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(fixture.controller.seeks, isEmpty);
+    expect(fixture.focus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(fixture.controller.seeks, [const Duration(seconds: 35)]);
+    await fixture.unmount();
+  });
+
+  testWidgets('908 a pointer tap takes ownership from a pending D-pad seek', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, tv: true);
+    fixture.focus.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.tap(fixture.track);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(fixture.controller.seeks, [const Duration(seconds: 60)]);
+    await fixture.unmount();
+  });
+
+  testWidgets('909 tapping an unknown duration does not seek fraction zero', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, duration: Duration.zero);
+    final bar = find.byType(PlayerProgressBar);
+    await tester.tapAt(tester.getBottomLeft(bar) + const Offset(100, -15));
+    await tester.pumpAndSettle();
+    expect(fixture.controller.seeks, isEmpty);
+    fixture.media.publishDuration(const Duration(minutes: 2));
+    await tester.pumpAndSettle();
+    await tester.tap(fixture.track);
+    await tester.pumpAndSettle();
+    expect(fixture.controller.seeks, [const Duration(seconds: 60)]);
+    await fixture.unmount();
+  });
+
+  testWidgets('910 elapsed readout has a labeled keyboard-operable toggle', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    final action = find.bySemanticsLabel(RegExp('الوقت المتبقي'));
+    expect(action, findsOneWidget);
+    final node = tester.getSemantics(action);
+    expect(node.getSemanticsData().label, contains('الوقت المتبقي'));
+    Focus.of(tester.element(find.text('0:05 / 2:00'))).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('-1:55 / 2:00'), findsOneWidget);
+    await fixture.unmount();
+  });
+
+  testWidgets('911 live badge contains the Arabic text at 250 percent', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, live: true, textScale: 2.5);
+    final text = find.text('مباشر');
+    final bounds = tester.getRect(text);
+    final pill = find
+        .ancestor(of: text, matching: find.byType(Container))
+        .first;
+    expect(tester.getRect(pill).contains(bounds.topLeft), isTrue);
+    expect(tester.getRect(pill).bottom, greaterThanOrEqualTo(bounds.bottom));
+    expect(tester.getSize(pill).height, greaterThanOrEqualTo(2.5 * 11));
+    expect(tester.takeException(), isNull);
+    await fixture.unmount();
+  });
+}
+
+class _Controller extends PlayerController {
+  _Controller(this.live);
+  final bool live;
+  final seeks = <Duration>[];
+
+  @override
+  PlayerState build() => PlayerState(isLive: live, sourceSessionId: 1);
+
+  void switchSource() =>
+      state = state.copyWith(sourceSessionId: state.sourceSessionId + 1);
+
+  @override
+  Future<void> seekTo(Duration position, {bool fast = false}) async {
+    seeks.add(position);
+  }
+}
+
+class _MediaKit extends mk.PlatformPlayer {
+  _MediaKit(Duration duration)
+    : super(configuration: const mk.PlayerConfiguration()) {
+    state = state.copyWith(
+      duration: duration,
+      position: const Duration(seconds: 5),
+    );
+  }
+
+  void publishDuration(Duration duration) {
+    state = state.copyWith(duration: duration);
+    durationController.add(duration);
+  }
+}
+
+class _Settings extends PlayerSettingsNotifier {
+  @override
+  Future<PlayerSettings> build() async => const PlayerSettings();
+
+  @override
+  Future<void> setShowRemainingTime(bool value) async {
+    state = AsyncData(state.requireValue.copyWith(showRemainingTime: value));
+  }
+}
+
+class _Fixture {
+  _Fixture(this.tester, this.controller, this.media);
+  final WidgetTester tester;
+  final _Controller controller;
+  final _MediaKit media;
+  final focus = FocusNode();
+  int ends = 0;
+
+  Finder get track => find.descendant(
+    of: find.byType(PlayerProgressBar),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is GestureDetector && widget.onHorizontalDragStart != null,
+    ),
+  );
+
+  Future<void> unmount() => tester.pumpWidget(const SizedBox.shrink());
+}
+
+Future<_Fixture> _mount(
+  WidgetTester tester, {
+  bool tv = false,
+  bool live = false,
+  double textScale = 1,
+  Duration duration = const Duration(minutes: 2),
+}) async {
+  final media = _MediaKit(duration);
+  final player = mk.Player(platformPlayer: media);
+  final fixture = _Fixture(tester, _Controller(live), media);
+  addTearDown(player.dispose);
+  addTearDown(fixture.focus.dispose);
+
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        playerControllerProvider.overrideWith(() => fixture.controller),
+        playerSettingsProvider.overrideWith(_Settings.new),
+      ],
+      child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData(
+          platform: TargetPlatform.iOS,
+          brightness: Brightness.dark,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(textScale)),
+              child: PlayerLtr(
+                child: Center(
+                  child: SizedBox(
+                    width: 430,
+                    child: PlayerProgressBar(
+                      player: player,
+                      isTv: tv,
+                      focusNode: fixture.focus,
+                      onSeekEnd: () => fixture.ends++,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return fixture;
+}

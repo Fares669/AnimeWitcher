@@ -53,14 +53,20 @@ class SeekIcon extends StatelessWidget {
             // Sits a touch below centre: the arrowhead takes the top of the
             // ring, so centring the number in the box reads as high.
             padding: EdgeInsets.only(top: size * 0.08),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: fontSize,
-                fontWeight: FontWeight.w700,
-                height: 1.0,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            child: ExcludeSemantics(
+              child: Text(
+                label,
+                // The number is part of the glyph, not body copy. Its action
+                // exposes the full localized duration via the button tooltip.
+                textScaler: TextScaler.noScaling,
+                textDirection: TextDirection.ltr,
+                style: TextStyle(
+                  color: color,
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w700,
+                  height: 1.0,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
           ),

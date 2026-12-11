@@ -43,9 +43,14 @@ const pages = <MangaPage>[
 ];
 
 final class _ReaderProvider extends AnimeWitcherProvider {
-  _ReaderProvider({this.emptyPages = false, this.onMangaPageRequest});
+  _ReaderProvider({
+    this.emptyPages = false,
+    this.onMangaPageRequest,
+    this.pagesForChapter,
+  });
 
   final bool emptyPages;
+  final List<MangaPage> Function(MangaChapter)? pagesForChapter;
   final Future<void> Function(MangaChapter)? onMangaPageRequest;
   final List<String> requestedChapterIds = <String>[];
   @override
@@ -94,7 +99,9 @@ final class _ReaderProvider extends AnimeWitcherProvider {
     requestedChapterIds.add(chapter.id);
     final callback = onMangaPageRequest;
     if (callback != null) await callback(chapter);
-    return emptyPages ? const <MangaPage>[] : pages;
+    return emptyPages
+        ? const <MangaPage>[]
+        : (pagesForChapter?.call(chapter) ?? pages);
   }
 }
 
@@ -2056,7 +2063,7 @@ void main() {
     },
   );
 
-  testWidgets('page indicator is a compact LTR dark pill at the screen edge', (
+  testWidgets('page indicator is a compact LTR dark pill above the gesture inset', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -2101,7 +2108,7 @@ void main() {
         .first;
     final container = tester.widget<Container>(containerFinder);
     expect(container.decoration, isA<BoxDecoration>());
-    expect(tester.getRect(containerFinder).bottom, 844);
+    expect(tester.getRect(containerFinder).bottom, 844 - 30);
 
     final screenSource = File(
       'lib/features/manga/reader/manga_reader_screen.dart',
@@ -2219,6 +2226,81 @@ void main() {
     expect(tester.getRect(bottomChrome).bottom, lessThanOrEqualTo(844 - 30));
   });
 
+  for (final lateError in [false, true]) {
+    test(
+      'late chapter source ${lateError ? 'error' : 'success'} cannot replace chosen chapter',
+      () async {
+        const first = MangaChapter(
+          id: 'a',
+          mangaId: 'stale-reader',
+          url: '/a',
+          name: 'A',
+          number: 1,
+        );
+        const second = MangaChapter(
+          id: 'b',
+          mangaId: 'stale-reader',
+          url: '/b',
+          name: 'B',
+          number: 2,
+        );
+        final firstStarted = Completer<void>();
+        final firstPending = Completer<void>();
+        final provider = _ReaderProvider(
+          pagesForChapter: (chapter) => chapter == first
+              ? const [MangaPage(index: 0, imageUrl: 'fixture:/old.png')]
+              : pages,
+          onMangaPageRequest: (chapter) async {
+            if (chapter == first) {
+              if (!firstStarted.isCompleted) firstStarted.complete();
+              await firstPending.future;
+            }
+          },
+        );
+        final progress = _RecordingReaderProgressRepository();
+        await progress.save(
+          const MangaReadingProgress(
+            mangaId: 'stale-reader',
+            chapterId: 'b',
+            pageIndex: 2,
+            pageCount: 3,
+            updatedAt: 4000,
+          ),
+        );
+        final cache = _MemoryReaderPageCache();
+        final controller = MangaReaderController(
+          provider: provider,
+          progressRepository: progress,
+          manga: MultimediaItem(
+            title: 'Book',
+            url: '/stale-book',
+            posterUrl: '',
+          ),
+          chapter: first,
+          chapters: const [first, second],
+          pageCache: cache,
+        );
+        addTearDown(controller.close);
+        final loadingFirst = controller.load();
+        await firstStarted.future;
+        await controller.openChapter(second);
+        expect(controller.currentChapter, second);
+        expect(controller.pageIndex, 2);
+        final secondPages = controller.pages;
+        if (lateError) {
+          firstPending.completeError(StateError('Old request failed'));
+        } else {
+          firstPending.complete();
+        }
+        await loadingFirst.timeout(const Duration(seconds: 2));
+        expect(controller.currentChapter, second);
+        expect(controller.error, isNull);
+        expect(identical(controller.pages, secondPages), isTrue);
+        expect(controller.pageIndex, 2);
+        expect(controller.isLoading, isFalse);
+      },
+    );
+  }
   test('reader retry button sits slightly right of center', () {
     final source = File('lib/features/manga/reader/manga_reader_screen.dart')
         .readAsStringSync();

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 
 import 'widgets/download_log_dialog.dart';
@@ -96,7 +97,11 @@ class SettingsScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context)!;
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(title: l10n.settings, canPop: canPop),
+      appBar: AppPageAppBar.adaptive(
+        context,
+        title: l10n.settings,
+        canPop: canPop,
+      ),
       body: _buildSettingsList(context, ref),
     );
   }
@@ -113,7 +118,7 @@ class SettingsScreen extends ConsumerWidget {
         ),
         child: ListView(
           padding: EdgeInsets.only(
-            top: appPageHeaderContentTopInset(context),
+            top: appPageAdaptiveHeaderContentTopInset(context),
             bottom: 100,
           ),
           children: [
@@ -257,16 +262,13 @@ class _SettingsSectionView extends ConsumerWidget {
                             (enabledIds) => enabledIds.contains(id),
                           ),
                         );
-                    return SettingsTile(
+                    return SettingsToggleTile(
                       key: ValueKey('settings-latest-episodes-$id'),
                       icon: Icons.new_releases_outlined,
                       title: 'أحدث الحلقات (${source.name})',
                       subtitle: active ? 'المصدر النشط' : null,
-                      trailing: Switch(
-                        value: enabled,
-                        onChanged: active ? null : toggle,
-                      ),
-                      onTap: active ? null : () => toggle(!enabled),
+                      value: enabled,
+                      onChanged: active ? null : toggle,
                     );
                   },
                 );
@@ -277,7 +279,7 @@ class _SettingsSectionView extends ConsumerWidget {
             subtitle: sectionRef.watch(seasonsBarStyleProvider).label(),
             onTap: () => showSeasonsBarStylePicker(routeContext, ref),
           ),
-          SettingsTile(
+          SettingsToggleTile(
             key: const ValueKey<String>('settings-auto-source-selection'),
             icon: Icons.auto_awesome_rounded,
             title: appText(
@@ -294,15 +296,10 @@ class _SettingsSectionView extends ConsumerWidget {
                   'يختار المصدر تلقائيًا للتشغيل والتنزيل. أولوية الجودة '
                   'تُطبق دائمًا قبل أولوية السيرفر.',
             ),
-            trailing: Switch(
-              value: settings.autoSelectStreamSource,
-              onChanged: (value) => ref
-                  .read(generalSettingsProvider.notifier)
-                  .setAutoSelectStreamSource(value),
-            ),
-            onTap: () => ref
+            value: settings.autoSelectStreamSource,
+            onChanged: (value) => ref
                 .read(generalSettingsProvider.notifier)
-                .setAutoSelectStreamSource(!settings.autoSelectStreamSource),
+                .setAutoSelectStreamSource(value),
           ),
           if (settings.autoSelectStreamSource) ...[
             SettingsTile(
@@ -346,25 +343,16 @@ class _SettingsSectionView extends ConsumerWidget {
               settings.defaultHomeScreen,
             ),
           ),
-          SettingsTile(
+          SettingsToggleTile(
             key: const ValueKey<String>('settings-manga-tab'),
             icon: Icons.menu_book_rounded,
             title: 'قسم المانجا منفصل',
             subtitle: 'المانجا في الشريط بقسم خاص بدل الصفحة الرئيسية',
-            trailing: Switch(
-              value: !settings.hiddenTaskbarItems.contains(
-                TaskbarDestination.manga.id,
-              ),
-              onChanged: (show) =>
-                  ref.read(generalSettingsProvider.notifier).setMangaTab(show),
+            value: !settings.hiddenTaskbarItems.contains(
+              TaskbarDestination.manga.id,
             ),
-            onTap: () => ref
-                .read(generalSettingsProvider.notifier)
-                .setMangaTab(
-                  settings.hiddenTaskbarItems.contains(
-                    TaskbarDestination.manga.id,
-                  ),
-                ),
+            onChanged: (show) =>
+                ref.read(generalSettingsProvider.notifier).setMangaTab(show),
           ),
           SettingsTile(
             icon: Icons.dashboard_customize_rounded,
@@ -742,7 +730,7 @@ class _SettingsSectionView extends ConsumerWidget {
       return SettingsGroup(
         title: SettingsSection.images.title(context),
         children: [
-          SettingsTile(
+          SettingsToggleTile(
             icon: Icons.image_rounded,
             title: appText(
               context,
@@ -754,19 +742,12 @@ class _SettingsSectionView extends ConsumerWidget {
               english: 'Use episode images from AniZip',
               arabic: 'استخدام صور الحلقات من AniZip',
             ),
-            trailing: Switch(
-              value: animeDataSettings.episodeImagesFromAniZip,
-              onChanged: (value) => ref
-                  .read(animeDataSourceSettingsProvider.notifier)
-                  .setEpisodeImagesFromAniZip(value),
-            ),
-            onTap: () => ref
+            value: animeDataSettings.episodeImagesFromAniZip,
+            onChanged: (value) => ref
                 .read(animeDataSourceSettingsProvider.notifier)
-                .setEpisodeImagesFromAniZip(
-                  !animeDataSettings.episodeImagesFromAniZip,
-                ),
+                .setEpisodeImagesFromAniZip(value),
           ),
-          SettingsTile(
+          SettingsToggleTile(
             icon: Icons.hd_rounded,
             title: appText(
               context,
@@ -778,17 +759,12 @@ class _SettingsSectionView extends ConsumerWidget {
               english: 'Off loads the standard posters and uses less memory',
               arabic: 'عند التعطيل يتم تحميل البوسترات العادية باستهلاك أقل',
             ),
-            trailing: Switch(
-              value: animeDataSettings.highQualityPosters,
-              onChanged: (value) => ref
-                  .read(animeDataSourceSettingsProvider.notifier)
-                  .setHighQualityPosters(value),
-            ),
-            onTap: () => ref
+            value: animeDataSettings.highQualityPosters,
+            onChanged: (value) => ref
                 .read(animeDataSourceSettingsProvider.notifier)
-                .setHighQualityPosters(!animeDataSettings.highQualityPosters),
+                .setHighQualityPosters(value),
           ),
-          SettingsTile(
+          SettingsToggleTile(
             icon: Icons.image_search_rounded,
             title: appText(
               context,
@@ -804,16 +780,11 @@ class _SettingsSectionView extends ConsumerWidget {
                   'فعّله فقط إذا كانت البوسترات لا تظهر: يبحث عنها في '
                   'AniList عند حجب المصدر المعتاد',
             ),
-            trailing: Switch(
-              value: animeDataSettings.artworkFallback,
-              onChanged: (value) => ref
-                  .read(animeDataSourceSettingsProvider.notifier)
-                  .setArtworkFallback(value),
-            ),
-            isLast: true,
-            onTap: () => ref
+            value: animeDataSettings.artworkFallback,
+            onChanged: (value) => ref
                 .read(animeDataSourceSettingsProvider.notifier)
-                .setArtworkFallback(!animeDataSettings.artworkFallback),
+                .setArtworkFallback(value),
+            isLast: true,
           ),
         ],
       );
@@ -824,9 +795,7 @@ class _SettingsSectionView extends ConsumerWidget {
         title: SettingsSection.appData.title(context),
         children: [
           if (!kIsWeb)
-            _ClearCacheTile(
-              onTap: () => showClearCacheDialog(routeContext, ref),
-            ),
+            _ClearCacheTile(onTap: () => showClearCacheDialog(routeContext)),
           SettingsTile(
             icon: Icons.delete_forever_rounded,
             title: l10n.factoryReset,
@@ -843,59 +812,47 @@ class _SettingsSectionView extends ConsumerWidget {
       return SettingsGroup(
         title: SettingsSection.about.title(context),
         children: [
-          SettingsTile(
+          _AboutExternalLinkTile(
             icon: Icons.language_rounded,
             title: appText(
               context,
               english: 'AnimeWitcher Website',
               arabic: 'موقع AnimeWitcher',
             ),
-            subtitle: 'animewitcher.com',
-            onTap: () => launchUrl(
-              Uri.parse('https://www.animewitcher.com'),
-              mode: LaunchMode.externalApplication,
-            ),
+            destination: 'animewitcher.com',
+            uri: Uri.parse("https://www.animewitcher.com"),
           ),
-          SettingsTile(
+          _AboutExternalLinkTile(
             icon: Icons.support_agent_rounded,
             title: appText(
               context,
               english: 'Technical Support',
               arabic: 'الدعم الفني',
             ),
-            subtitle: 't.me/animewitcher_support',
-            onTap: () => launchUrl(
-              Uri.parse('https://t.me/animewitcher_support'),
-              mode: LaunchMode.externalApplication,
-            ),
+            destination: 't.me/animewitcher_support',
+            uri: Uri.parse("https://t.me/animewitcher_support"),
           ),
-          SettingsTile(
+          _AboutExternalLinkTile(
             icon: Icons.email_outlined,
             title: appText(
               context,
               english: 'Email Support',
               arabic: 'التواصل عبر البريد',
             ),
-            subtitle: 'animewitcher1@gmail.com',
-            onTap: () => launchUrl(
-              Uri.parse(
-                'mailto:animewitcher1@gmail.com?subject=${Uri.encodeComponent('AnimeWitcher Support')}',
-              ),
-              mode: LaunchMode.externalApplication,
+            destination: 'animewitcher1@gmail.com',
+            uri: Uri.parse(
+              "mailto:animewitcher1@gmail.com?subject=${Uri.encodeComponent('AnimeWitcher Support')}",
             ),
           ),
-          SettingsTile(
+          _AboutExternalLinkTile(
             icon: Icons.send_rounded,
             title: appText(
               context,
               english: 'Telegram Channel',
               arabic: 'قناة التلجرام',
             ),
-            subtitle: 't.me/AnimeWitcherUpdates',
-            onTap: () => launchUrl(
-              Uri.parse('https://t.me/AnimeWitcherUpdates'),
-              mode: LaunchMode.externalApplication,
-            ),
+            destination: 't.me/AnimeWitcherUpdates',
+            uri: Uri.parse("https://t.me/AnimeWitcherUpdates"),
           ),
           SettingsTile(
             key: const ValueKey('component-licenses-settings'),
@@ -951,6 +908,12 @@ class _ClearCacheTileState extends ConsumerState<_ClearCacheTile>
   Widget build(BuildContext context) {
     super.build(context);
     final l10n = AppLocalizations.of(context)!;
+    final status = ref.watch(cacheClearProvider);
+    final message = switch (status) {
+      CacheClearStatus.idle => null,
+      CacheClearStatus.running => 'جارٍ مسح الذاكرة المؤقتة…',
+      CacheClearStatus.failed => 'تعذّر مسح الذاكرة المؤقتة. جرّب مرة ثانية.',
+    };
     return SettingsTile(
       icon: Icons.cleaning_services_rounded,
       title: l10n.clearCache,
@@ -962,7 +925,23 @@ class _ClearCacheTileState extends ConsumerState<_ClearCacheTile>
             loading: () => l10n.calculating,
             error: (_, _) => l10n.clearCacheSubtitle,
           ),
-      onTap: widget.onTap,
+      onTap: status == CacheClearStatus.running ? null : widget.onTap,
+      below: message == null
+          ? null
+          : Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  message,
+                  style: TextStyle(
+                    color: status == CacheClearStatus.failed
+                        ? Theme.of(context).colorScheme.error
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
     );
   }
 }
@@ -980,4 +959,97 @@ String _formatBytes(int bytes) {
       ? size.toStringAsFixed(0)
       : size.toStringAsFixed(1);
   return '$value ${units[unitIndex]}';
+}
+
+/// Leaves privacy-safe ways to recover when the OS has no external handler.
+class _AboutExternalLinkTile extends StatefulWidget {
+  const _AboutExternalLinkTile({
+    required this.icon,
+    required this.title,
+    required this.destination,
+    required this.uri,
+  });
+
+  final IconData icon;
+  final String title;
+  final String destination;
+  final Uri uri;
+
+  @override
+  State<_AboutExternalLinkTile> createState() => _AboutExternalLinkTileState();
+}
+
+class _AboutExternalLinkTileState extends State<_AboutExternalLinkTile> {
+  var _launching = false;
+  var _copying = false;
+  String? _message;
+  var _failed = false;
+
+  Future<void> _launch() async {
+    if (_launching || _copying) return;
+    setState(() {
+      _launching = true;
+      _message = null;
+      _failed = false;
+    });
+    var ok = false;
+    try {
+      ok = await launchUrl(widget.uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      // Do not surface platform exception details in the About pane.
+    }
+    if (!mounted) return;
+    setState(() {
+      _launching = false;
+      _failed = !ok;
+      _message = ok ? null : 'تعذّر فتح الرابط. يمكنك نسخه وفتحه يدويًا.';
+    });
+  }
+
+  Future<void> _copy() async {
+    if (_copying) return;
+    _copying = true;
+    String message;
+    try {
+      final uri = widget.uri;
+      final text = uri.scheme == 'mailto' ? uri.path : uri.toString();
+      await Clipboard.setData(ClipboardData(text: text));
+      message = 'تم النسخ';
+    } catch (_) {
+      message = 'تعذّر النسخ. جرّب مرة ثانية.';
+    } finally {
+      _copying = false;
+    }
+    if (!mounted) return;
+    setState(() => _message = message);
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    icon: widget.icon,
+    title: widget.title,
+    subtitle: widget.destination,
+    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+    onTap: _launching ? null : _launch,
+    below: _message == null
+        ? null
+        : Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(liveRegion: true, child: Text(_message!)),
+                if (_failed)
+                  TextButton(
+                    onPressed: _copy,
+                    child: Text(
+                      widget.uri.scheme == 'mailto'
+                          ? 'نسخ البريد'
+                          : 'نسخ الرابط',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+  );
 }

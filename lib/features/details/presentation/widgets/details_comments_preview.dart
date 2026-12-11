@@ -51,6 +51,7 @@ class DetailsCommentsPreview extends ConsumerStatefulWidget {
 class _DetailsCommentsPreviewState
     extends ConsumerState<DetailsCommentsPreview> {
   final _reviews = <AnimeWitcherComment>[];
+  final _reviewPaths = <String>{};
   // A desktop box still mounts every row. Handset slivers build on demand
   // and retain a bounded window of stable widget configs across pagination.
   final _reviewRows = <Widget>[];
@@ -63,7 +64,9 @@ class _DetailsCommentsPreviewState
   bool _loadingMore = false;
   bool _hasMore = true;
   FirestoreDocument? _cursor;
-  Object? _error;
+  bool _loadFailed = false;
+  bool _loadMoreFailed = false;
+  int _requestGeneration = 0;
   ScrollPosition? _watchedPosition;
 
   AnimeWitcherCommentTarget? _cachedTarget;
@@ -93,7 +96,13 @@ class _DetailsCommentsPreviewState
     }
     // Completed/loading pages cannot request more. Avoid rebuilding the
     // canonical review target on every pixel of a scroll in that state.
-    if (_loading || _loadingMore || !_hasMore) return;
+    if (_loading ||
+        _loadingMore ||
+        _loadFailed ||
+        _loadMoreFailed ||
+        !_hasMore) {
+      return;
+    }
     final position = _watchedPosition;
     if (position == null || !position.hasContentDimensions) return;
     final remaining = position.maxScrollExtent - position.pixels;
@@ -153,49 +162,49 @@ class _DetailsCommentsPreviewState
   @override
   void didUpdateWidget(covariant DetailsCommentsPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final urlChanged = oldWidget.item.url != widget.item.url;
     if (oldWidget.sliver != widget.sliver) {
       _reviewRows.clear();
       _nearbyRows.clear();
       if (!widget.sliver) _reviewRows.addAll(_reviews.map(_reviewRow));
     }
-    if (urlChanged ||
-        oldWidget.item.title != widget.item.title ||
-        oldWidget.item.provider != widget.item.provider) {
-      _targetResolved = false;
-      _cachedTarget = null;
-    }
-    if (urlChanged) {
+    final sourceChanged =
+        oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider;
+    if (sourceChanged) {
+      ++_requestGeneration;
       _startedLoading = false;
       _clearReviews();
       _loading = true;
       _loadingMore = false;
       _hasMore = true;
       _cursor = null;
-      _error = null;
+      _loadFailed = false;
+      _loadMoreFailed = false;
+    }
+    if (sourceChanged || oldWidget.item.title != widget.item.title) {
+      _targetResolved = false;
+      _cachedTarget = null;
     }
   }
 
+  bool _accepts(int generation) => mounted && _requestGeneration == generation;
+
   Future<void> _load() async {
-    final itemUrl = widget.item.url;
     final target = _target;
-    if (target == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
-    }
+    if (target == null) return;
+    final generation = ++_requestGeneration;
     setState(() {
-      _clearReviews();
+      _startedLoading = true;
       _loading = true;
       _loadingMore = false;
-      _hasMore = true;
-      _cursor = null;
-      _error = null;
+      _loadFailed = false;
+      _loadMoreFailed = false;
     });
     try {
       final page = await ref
           .read(animeWitcherAccountServiceProvider)
           .loadComments(target, limit: kDetailsCommentsPageSize);
-      if (!mounted || widget.item.url != itemUrl) return;
+      if (!_accepts(generation)) return;
       setState(() {
         _clearReviews();
         _appendReviews(page.items);
@@ -203,44 +212,56 @@ class _DetailsCommentsPreviewState
         _hasMore = page.hasMore;
         _loading = false;
       });
-    } catch (error) {
-      if (!mounted || widget.item.url != itemUrl) return;
+    } catch (_) {
+      if (!_accepts(generation)) return;
       setState(() {
-        _error = error;
+        _loadFailed = true;
         _loading = false;
       });
     }
   }
 
   Future<void> _loadMore() async {
-    final itemUrl = widget.item.url;
     final target = _target;
     if (target == null || _loading || _loadingMore || !_hasMore) return;
-    setState(() => _loadingMore = true);
+    final generation = _requestGeneration;
+    final cursor = _cursor;
+    setState(() {
+      _loadingMore = true;
+      _loadMoreFailed = false;
+    });
     try {
       final page = await ref
           .read(animeWitcherAccountServiceProvider)
           .loadComments(
             target,
-            cursor: _cursor,
+            cursor: cursor,
             limit: kDetailsCommentsPageSize,
           );
-      if (!mounted || widget.item.url != itemUrl) return;
+      if (!_accepts(generation)) return;
       setState(() {
         _appendReviews(page.items);
         _cursor = page.cursor;
-        // A page that came back short is the end of them, whatever it says.
-        _hasMore = page.hasMore && page.items.isNotEmpty;
+        // Don't skip a later valid page if this one filtered out unpublished
+        // text. A repeated real cursor cannot advance any further, though.
+        _hasMore =
+            page.hasMore &&
+            (cursor != null || page.cursor != null
+                ? cursor?.path != page.cursor?.path
+                : page.items.isNotEmpty);
         _loadingMore = false;
       });
     } catch (_) {
-      if (!mounted || widget.item.url != itemUrl) return;
-      // The ones already read stay on the page; the next scroll tries again.
-      setState(() => _loadingMore = false);
+      if (!_accepts(generation)) return;
+      setState(() {
+        _loadMoreFailed = true;
+        _loadingMore = false;
+      });
     }
   }
 
   Future<void> _openReplies(AnimeWitcherComment comment) async {
+    final generation = _requestGeneration;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AnimeWitcherRepliesScreen(parentComment: comment),
@@ -248,10 +269,11 @@ class _DetailsCommentsPreviewState
     );
     // The count on the row is part of the comment as it was read, so it is
     // re-read rather than guessed at after a reply is left.
-    if (mounted) _load();
+    if (_accepts(generation)) await _load();
   }
 
   Future<void> _openAll() async {
+    final generation = _requestGeneration;
     final target = _target;
     if (target == null) return;
     await Navigator.of(context).push(
@@ -259,18 +281,22 @@ class _DetailsCommentsPreviewState
         builder: (_) => AnimeWitcherCommentsScreen(target: target),
       ),
     );
-    if (mounted) _load();
+    if (_accepts(generation)) await _load();
   }
 
   void _clearReviews() {
     _reviews.clear();
+    _reviewPaths.clear();
     _reviewRows.clear();
     _nearbyRows.clear();
   }
 
   void _appendReviews(List<AnimeWitcherComment> page) {
-    _reviews.addAll(page);
-    if (!widget.sliver) _reviewRows.addAll(page.map(_reviewRow));
+    for (final review in page) {
+      if (!_reviewPaths.add(review.path)) continue;
+      _reviews.add(review);
+      if (!widget.sliver) _reviewRows.add(_reviewRow(review));
+    }
   }
 
   Widget _nearbyReview(int index) {
@@ -310,25 +336,29 @@ class _DetailsCommentsPreviewState
     final title = appText(context, english: 'Reviews', arabic: 'المراجعات');
     final heading = Row(
       children: [
-        Text(
-          title,
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.bold,
+        Expanded(
+          child: Text(
+            title,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ),
-        const Spacer(),
-        HomeViewAllButton(onTap: _openAll),
+        const SizedBox(width: 8),
+        Flexible(child: HomeViewAllButton(onTap: _openAll)),
       ],
     );
     final Widget? notice;
     if (!_startedLoading) {
       notice = const SizedBox(height: 84);
+    } else if (_reviews.isNotEmpty) {
+      notice = null;
     } else if (_loading) {
       notice = const Padding(
         padding: EdgeInsets.symmetric(vertical: 24),
         child: Center(child: CircularProgressIndicator()),
       );
-    } else if (_error != null) {
+    } else if (_loadFailed) {
       notice = _PreviewNotice(
         text: appText(
           context,
@@ -336,6 +366,7 @@ class _DetailsCommentsPreviewState
           arabic: 'تعذر تحميل المراجعات',
         ),
         onTap: _load,
+        retry: true,
       );
     } else if (_reviews.isEmpty) {
       notice = _PreviewNotice(
@@ -349,10 +380,27 @@ class _DetailsCommentsPreviewState
     } else {
       notice = null;
     }
-    const progress = Padding(
-      padding: EdgeInsets.symmetric(vertical: 16),
-      child: Center(child: CircularProgressIndicator()),
-    );
+    final footer = switch ((
+      _loading || _loadingMore,
+      _loadFailed,
+      _loadMoreFailed,
+    )) {
+      (true, _, _) => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: CircularProgressIndicator()),
+      ),
+      (_, true, _) => _PreviewNotice(
+        text: 'تعذر تحديث المراجعات',
+        onTap: _load,
+        retry: true,
+      ),
+      (_, _, true) => _PreviewNotice(
+        text: 'تعذر تحميل المزيد من المراجعات',
+        onTap: _loadMore,
+        retry: true,
+      ),
+      _ => null,
+    };
 
     return KeyedSubtree(
       key: kDetailsCommentsPreviewKey,
@@ -368,11 +416,11 @@ class _DetailsCommentsPreviewState
                 ),
                 if (notice == null)
                   SliverList.builder(
-                    itemCount: _reviews.length + (_loadingMore ? 1 : 0),
-                    itemBuilder: (context, index) => index < _reviews.length
-                        ? _nearbyReview(index)
-                        : progress,
+                    itemCount: _reviews.length,
+                    itemBuilder: (_, index) => _nearbyReview(index),
                   ),
+                if (notice == null && footer != null)
+                  SliverToBoxAdapter(child: footer),
               ],
             )
           : Column(
@@ -380,12 +428,7 @@ class _DetailsCommentsPreviewState
               children: [
                 heading,
                 const SizedBox(height: 12),
-                if (notice != null)
-                  notice
-                else ...[
-                  ..._reviewRows,
-                  if (_loadingMore) progress,
-                ],
+                if (notice != null) notice else ...[..._reviewRows, ?footer],
               ],
             ),
     );
@@ -416,75 +459,19 @@ class _CommentRow extends StatelessWidget {
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(14),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: colors.surfaceContainerHighest,
-                backgroundImage: avatarImage(
-                  context,
-                  comment.userPhotoUrl,
-                  radius: 18,
-                ),
-                child:
-                    (comment.userPhotoUrl == null ||
-                        comment.userPhotoUrl!.isEmpty)
-                    ? Icon(
-                        Icons.person,
-                        size: 18,
-                        color: colors.onSurfaceVariant,
-                      )
-                    : null,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      comment.userName,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      // A comment marked as a spoiler stays covered here:
-                      // this is a page for deciding what to watch.
-                      comment.spoiler
-                          ? appText(
-                              context,
-                              english: 'Spoiler — open to read',
-                              arabic: 'يحتوي على حرق — افتح للقراءة',
-                            )
-                          : comment.text,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: comment.spoiler
-                            ? colors.onSurfaceVariant
-                            : colors.onSurface.withValues(alpha: 0.86),
-                        fontStyle: comment.spoiler
-                            ? FontStyle.italic
-                            : FontStyle.normal,
-                        height: 1.45,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final scaled = MediaQuery.textScalerOf(context).scale(14);
+              final stack = constraints.maxWidth < 250 * scaled / 14;
+              final tallies = Wrap(
+                spacing: 14,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   _CommentTally(
                     icon: Icons.favorite_rounded,
                     count: comment.likes,
                   ),
-                  const SizedBox(width: 14),
-                  // The replies are their own conversation, so the count is
-                  // the way into it rather than a number beside the text.
                   _CommentTally(
                     icon: Icons.mode_comment_outlined,
                     count: comment.replies,
@@ -496,8 +483,78 @@ class _CommentRow extends StatelessWidget {
                     ),
                   ),
                 ],
-              ),
-            ],
+              );
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: colors.surfaceContainerHighest,
+                    backgroundImage: avatarImage(
+                      context,
+                      comment.userPhotoUrl,
+                      radius: 18,
+                    ),
+                    child:
+                        (comment.userPhotoUrl == null ||
+                            comment.userPhotoUrl!.isEmpty)
+                        ? Icon(
+                            Icons.person,
+                            size: 18,
+                            color: colors.onSurfaceVariant,
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          comment.userName,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          // The details page is for deciding what to watch.
+                          comment.spoiler
+                              ? appText(
+                                  context,
+                                  english: 'Spoiler — open to read',
+                                  arabic: 'يحتوي على حرق — افتح للقراءة',
+                                )
+                              : comment.text,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: comment.spoiler
+                                ? colors.onSurfaceVariant
+                                : colors.onSurface.withValues(alpha: 0.86),
+                            fontStyle: comment.spoiler
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            height: 1.45,
+                          ),
+                        ),
+                        if (stack) ...[const SizedBox(height: 8), tallies],
+                      ],
+                    ),
+                  ),
+                  if (!stack) ...[
+                    const SizedBox(width: 12),
+                    // Even malformed counts shouldn't make a row wider than its card.
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * 0.45,
+                      ),
+                      child: tallies,
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -506,10 +563,15 @@ class _CommentRow extends StatelessWidget {
 }
 
 class _PreviewNotice extends StatelessWidget {
-  const _PreviewNotice({required this.text, required this.onTap});
+  const _PreviewNotice({
+    required this.text,
+    required this.onTap,
+    this.retry = false,
+  });
 
   final String text;
   final VoidCallback onTap;
+  final bool retry;
 
   @override
   Widget build(BuildContext context) {
@@ -518,13 +580,33 @@ class _PreviewNotice extends StatelessWidget {
       color: colors.surfaceContainerHighest.withValues(alpha: 0.35),
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-          child: Text(text, style: TextStyle(color: colors.onSurfaceVariant)),
-        ),
-      ),
+      child: retry
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(text, style: TextStyle(color: colors.onSurfaceVariant)),
+                  TextButton(
+                    onPressed: onTap,
+                    child: const Text('إعادة المحاولة'),
+                  ),
+                ],
+              ),
+            )
+          : InkWell(
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 20,
+                ),
+                child: Text(
+                  text,
+                  style: TextStyle(color: colors.onSurfaceVariant),
+                ),
+              ),
+            ),
     );
   }
 }

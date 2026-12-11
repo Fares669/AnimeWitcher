@@ -10,7 +10,6 @@ import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:animewitcher/shared/widgets/taskbar_visibility.dart';
 
 import 'news_list_screen.dart';
-import 'news_utils.dart';
 
 /// Opens the full news list from anywhere in the app — the news button in
 /// the side rail and the top bar, which take the news off the home page.
@@ -30,7 +29,6 @@ void openNewsScreen(BuildContext context, WidgetRef ref) {
         initialItems: initial,
         loadPage: (offset, limit) =>
             provider.getNewsPage(offset: offset, limit: limit),
-        onOpen: openNewsUrl,
         onAnimeTap: (item) => openLinkedNewsAnime(routeContext, provider, item),
       ),
     ),

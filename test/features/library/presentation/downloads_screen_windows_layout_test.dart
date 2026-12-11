@@ -22,6 +22,8 @@ Future<void> _pumpScreen(
   required Size size,
   TextDirection direction = TextDirection.rtl,
   double safeTop = 0,
+  double safeLeft = 0,
+  double safeRight = 0,
   VoidCallback? openMenu,
 }) async {
   debugWindowControlsInsetOverride = platform == TargetPlatform.windows
@@ -49,7 +51,11 @@ Future<void> _pumpScreen(
         home: MediaQuery(
           data: MediaQueryData(
             size: size,
-            padding: EdgeInsets.only(top: safeTop),
+            padding: EdgeInsets.only(
+              top: safeTop,
+              left: safeLeft,
+              right: safeRight,
+            ),
           ),
           child: Directionality(
             textDirection: direction,
@@ -66,6 +72,35 @@ Future<void> _pumpScreen(
 }
 
 void main() {
+  testWidgets('UI567 iPad download navigation clears the top system overlay', (
+    tester,
+  ) async {
+    await _pumpScreen(
+      tester,
+      platform: TargetPlatform.iOS,
+      size: const Size(1024, 768),
+      safeTop: 32,
+      safeLeft: 26,
+      safeRight: 30,
+    );
+    final tabs = find.byType(FilterStyleTabBar);
+    expect(
+      tester.getTopLeft(tabs).dy,
+      32 + 8 + LayoutConstants.dashboardHeaderHeight,
+    );
+    expect(tester.getTopLeft(tabs).dx, greaterThanOrEqualTo(26));
+    expect(tester.getTopRight(tabs).dx, lessThanOrEqualTo(994));
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DownloadsScreen)),
+    )!;
+    await tester.tap(find.text(l10n.downloadsTabCompleted));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(l10n.noCompletedDownloadsYet).hitTestable(),
+      findsOneWidget,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final direction in TextDirection.values) {
     for (final width in [500.0, 1200.0]) {
       testWidgets('Windows tabs replace heading at $width in $direction', (

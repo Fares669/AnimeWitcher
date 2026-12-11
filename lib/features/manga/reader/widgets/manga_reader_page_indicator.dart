@@ -2,21 +2,28 @@
 // See docs/third_party/MANGAYOMI_READER_NOTICE.md.
 import 'package:flutter/material.dart';
 
+String mangaReaderPageSemantics(String label, int count) => label.contains('-')
+    ? 'الصفحتان ${label.replaceFirst('-', ' إلى ')} من $count'
+    : 'الصفحة $label من $count';
+
 class MangaReaderPageIndicator extends StatelessWidget {
   const MangaReaderPageIndicator({
     super.key,
     required this.visible,
     required this.currentPage,
     required this.totalPages,
+    this.currentLabel,
   });
 
   final bool visible;
   final int currentPage;
   final int totalPages;
+  final String? currentLabel;
 
   @override
   Widget build(BuildContext context) {
     if (!visible || totalPages <= 0) return const SizedBox.shrink();
+    final label = currentLabel ?? currentPage.toString();
     return SafeArea(
       top: false,
       child: Align(
@@ -30,14 +37,14 @@ class MangaReaderPageIndicator extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
             ),
             child: Text(
-              '$currentPage/$totalPages',
+              '$label/$totalPages',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
               textAlign: TextAlign.center,
-              semanticsLabel: 'الصفحة $currentPage من $totalPages',
+              semanticsLabel: mangaReaderPageSemantics(label, totalPages),
             ),
           ),
         ),

@@ -17,6 +17,7 @@ import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/latest_episodes_provider.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/media_horizontal_list.dart';
+import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/home/presentation/widgets/news_section.dart';
 import 'package:animewitcher/features/news/presentation/news_list_screen.dart';
@@ -24,6 +25,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -389,6 +391,84 @@ class _CountedHomeRanking extends ListBase<MultimediaItem> {
       throw UnsupportedError('read-only provider list');
 }
 
+final class _MutableHomeSource extends _FakeHomeSource {
+  _MutableHomeSource(
+    this.rows, {
+    this.withManga = false,
+    this.withNews = false,
+  });
+
+  Map<String, List<MultimediaItem>> rows;
+  bool withManga;
+  bool withNews;
+  bool failNews = false;
+  Object? nextError;
+  int loads = 0;
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async {
+    loads++;
+    final error = nextError;
+    nextError = null;
+    if (error != null) throw error;
+    return Map<String, List<MultimediaItem>>.of(rows);
+  }
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaPage({
+    int offset = 0,
+    int limit = 30,
+  }) async => withManga
+      ? await super.getLatestMangaPage(offset: offset, limit: limit)
+      : const MangaLatestChapterPage(items: [], nextOffset: 0, hasMore: false);
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({
+    int offset = 0,
+    int limit = 10,
+  }) async {
+    if (failNews) throw StateError('fixture side source error');
+    return ProviderNewsPage(
+      items: [
+        if (withNews)
+          const NewsItem(id: 'only-news', title: 'خبر متاح وحده', imageUrl: ''),
+      ],
+      nextOffset: withNews ? 1 : 0,
+      hasMore: false,
+    );
+  }
+
+  @override
+  Future<ProviderNewsPage> getNewsPage({int offset = 0, int limit = 20}) =>
+      getHomeNewsPage(offset: offset, limit: limit);
+}
+
+Future<void> _openMutableHome(
+  WidgetTester tester,
+  _MutableHomeSource source, {
+  bool mangaOnOwnTab = true,
+}) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    _app(nativeSource: source, mangaOnOwnTab: mangaOnOwnTab),
+  );
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 32));
+  }
+}
+
+Future<void> _pullHome(WidgetTester tester) async {
+  final refresh = tester.widget<RefreshIndicator>(
+    find.byType(RefreshIndicator).first,
+  );
+  final finished = refresh.onRefresh();
+  await tester.pump();
+  await finished;
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   VisibilityDetectorController.instance.updateInterval = Duration.zero;
@@ -396,6 +476,192 @@ void main() {
   tearDown(() {
     VisibilityDetectorController.instance.notifyNow();
   });
+
+  testWidgets(
+    '258 Home with a successful empty catalogue explains it and refreshes the same source',
+    (t) async {
+      final source = _MutableHomeSource({
+        'Trending': [],
+        'فصول جديدة': [_item('غير قابل للعرض')],
+      });
+      await _openMutableHome(t, source);
+      final empty = find.text('لا توجد أعمال معروضة الآن');
+      debugPrint(
+        'DISC258 emptyHomeNotice=${empty.evaluate().length} requests=${source.loads}',
+      );
+      expect(empty, findsOneWidget);
+      expect(find.text('تعذر الاتصال بالإنترنت'), findsNothing);
+      expect(find.text('غير قابل للعرض'), findsNothing);
+      final button = find.widgetWithText(FilledButton, 'تحديث').hitTestable();
+      expect(button, findsOneWidget);
+      source.rows = {
+        'Trending': [_item('عاد كتالوج المصدر')],
+      };
+      await t.tap(button);
+      for (var i = 0; i < 8; i++) {
+        await t.pump(const Duration(milliseconds: 55));
+      }
+      expect(source.loads, 2);
+      expect(find.text('عاد كتالوج المصدر'), findsWidgets);
+      expect(empty, findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '259 Home promotes a usable fallback hero when an earlier shelf is empty',
+    (t) async {
+      final source = _MutableHomeSource({
+        'أحدث الإضافات': [],
+        'اختيارات للعرض': [_item('بطل قابل للعرض')],
+      });
+      await _openMutableHome(t, source);
+      final carousel = t.widget<HomeHeroCarousel>(
+        find.byType(HomeHeroCarousel),
+      );
+      debugPrint('DISC259 firstFallbackMovies=${carousel.movies.length}');
+      expect(carousel.movies.single.title, 'بطل قابل للعرض');
+      expect(find.text('لا توجد أعمال معروضة الآن'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '260 explicit empty Trending keeps a regular shelf from being duplicated as a hero',
+    (t) async {
+      final source = _MutableHomeSource({
+        'Trending': [],
+        'واجهة الكتالوج': [_item('صورة العرض')],
+      });
+      await _openMutableHome(t, source);
+      final hero = find.byType(HomeHeroCarousel);
+      if (hero.evaluate().isNotEmpty) {
+        expect(t.widget<HomeHeroCarousel>(hero).movies, isEmpty);
+      }
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is MultimediaCard && w.title == 'صورة العرض',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('لا توجد أعمال معروضة الآن'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '261 latest manga remains reachable with no anime-episode shelf',
+    (t) async {
+      final source = _MutableHomeSource({}, withManga: true);
+      await _openMutableHome(t, source, mangaOnOwnTab: false);
+      final latest = find.text('Latest Manga');
+      debugPrint('DISC261 latestMangaOnly=${latest.evaluate().length}');
+      expect(latest, findsWidgets);
+      expect(find.byType(LatestMangaChapterCard).hitTestable(), findsOneWidget);
+      expect(find.text('لا توجد أعمال معروضة الآن'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '262 incoming News remains usable by itself in an otherwise empty Home feed',
+    (t) async {
+      final source = _MutableHomeSource({}, withNews: true);
+      await _openMutableHome(t, source);
+      expect(find.text('خبر متاح وحده').hitTestable(), findsOneWidget);
+      expect(find.text('لا توجد أعمال معروضة الآن'), findsNothing);
+      final button = find.byType(HomeViewAllButton).hitTestable();
+      expect(button, findsOneWidget);
+      await t.tap(button);
+      await t.pumpAndSettle();
+      expect(find.byType(NewsListScreen), findsOneWidget);
+      expect(find.text('خبر متاح وحده').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '263 manual Home refresh failure retains the existing catalogue and shows a retry',
+    (t) async {
+      final source = _MutableHomeSource({
+        'Trending': [_item('عمل من الكتالوج المؤقت')],
+      });
+      await _openMutableHome(t, source);
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(HomeScreen)),
+      );
+      final previous = scope.read(homeDataProvider);
+      source.nextError = StateError('fixture source timeout');
+      await _pullHome(t);
+      expect(source.loads, 2);
+      expect(scope.read(homeDataProvider), same(previous));
+      expect(find.text('عمل من الكتالوج المؤقت'), findsWidgets);
+      final notice = find.text('تعذر تحديث الصفحة. حاول مرة أخرى.');
+      debugPrint(
+        'DISC263 failedHomeNotice=${notice.evaluate().length} retained=true',
+      );
+      expect(notice.hitTestable(), findsOneWidget);
+      expect(find.byType(SnackBarAction).hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '264 real Home refresh retry recovers once without dropping the previous list prematurely',
+    (t) async {
+      final source = _MutableHomeSource({
+        'Trending': [_item('محتوى محفوظ')],
+      });
+      await _openMutableHome(t, source);
+      source.nextError = StateError('fixture one bad response');
+      await _pullHome(t);
+      expect(find.text('محتوى محفوظ'), findsWidgets);
+      final retry = find.byType(SnackBarAction).hitTestable();
+      expect(retry, findsOneWidget);
+      source.rows = {
+        'Trending': [_item('محتوى متجدد')],
+      };
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(source.loads, 3);
+      expect(find.text('محتوى متجدد'), findsWidgets);
+      expect(find.text('محتوى محفوظ'), findsNothing);
+      expect(find.text('تعذر تحديث الصفحة. حاول مرة أخرى.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '265 a failed Home background fetch does not interrupt the visible catalogue',
+    (t) async {
+      final source = _MutableHomeSource({
+        'Trending': [_item('محفوظ للخلفية')],
+      });
+      await _openMutableHome(t, source);
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(HomeScreen)),
+      );
+      source.nextError = StateError('fixture account background timeout');
+      await scope.read(homeDataProvider.notifier).fetch(keepCurrent: true);
+      await t.pump();
+      expect(source.loads, 2);
+      expect(find.text('محفوظ للخلفية'), findsWidgets);
+      expect(find.byType(SnackBar), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '266 optional News failure does not misreport a healthy manual Home refresh',
+    (t) async {
+      final source = _MutableHomeSource({
+        'Trending': [_item('القديم')],
+      });
+      await _openMutableHome(t, source);
+      source.rows = {
+        'Trending': [_item('الجديد')],
+      };
+      source.failNews = true;
+      await _pullHome(t);
+      expect(source.loads, 2);
+      expect(find.text('الجديد'), findsWidgets);
+      expect(find.byType(SnackBar), findsNothing);
+    },
+  );
 
   for (final count in [4, 40]) {
     testWidgets('Home lazy rails $count: late news keeps the mounted rail', (

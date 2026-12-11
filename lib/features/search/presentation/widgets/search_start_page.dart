@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
+import '../search_text_direction.dart';
 
 /// Recent searches embedded above the catalogue in its scroll view.
 class SearchStartPage extends StatelessWidget {
@@ -73,6 +74,10 @@ class SearchStartPage extends StatelessWidget {
                     key: ValueKey<String>('search-recent-$recent'),
                     label: Text(
                       recent,
+                      textDirection: searchTextDirection(
+                        recent,
+                        fallback: Directionality.of(context),
+                      ),
                       maxLines: 1,
                       softWrap: false,
                       overflow: TextOverflow.ellipsis,

@@ -104,43 +104,86 @@ void showDefaultHomeScreenDialog(
 ) {
   final l10n = AppLocalizations.of(context)!;
   final settings = ref.read(generalSettingsProvider);
-  final options =
-      visibleTaskbarDestinations(
-            settings.taskbarOrder,
-            settings.hiddenTaskbarItems,
-          )
-          .map(
-            (destination) => <String, String>{
-              'label': destination.label(l10n),
-              'route': destination.route,
-            },
-          )
-          .toList(growable: false);
+  final write = ref.read(generalSettingsProvider.notifier).setDefaultHomeScreen;
+  final options = visibleTaskbarDestinations(
+    settings.taskbarOrder,
+    settings.hiddenTaskbarItems,
+  );
+  final selected = options.any((item) => item.route == current)
+      ? current
+      : options.first.route;
+  String? pending;
+  bool saveFailed = false;
 
   showGlassDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.defaultHomeScreen),
-      content: RadioGroup<String>(
-        groupValue: current,
-        onChanged: (val) {
-          if (val == null) return;
-          ref.read(generalSettingsProvider.notifier).setDefaultHomeScreen(val);
-          Navigator.pop<void>(context);
-        },
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options.map((opt) {
-              return RadioListTile<String>(
-                title: Text(opt['label']!),
-                value: opt['route']!,
-              );
-            }).toList(),
+    builder: (_) => StatefulBuilder(
+      builder: (context, setState) {
+        Future<void> save(String? value) async {
+          if (value == null || value == selected || pending != null) return;
+          setState(() {
+            pending = value;
+            saveFailed = false;
+          });
+          try {
+            await write(value);
+            if (context.mounted) Navigator.of(context).pop<void>();
+          } catch (_) {
+            if (!context.mounted) return;
+            setState(() {
+              pending = null;
+              saveFailed = true;
+            });
+          }
+        }
+
+        return PopScope(
+          canPop: pending == null,
+          child: AlertDialog(
+            scrollable: true,
+            surfaceTintColor: Colors.transparent,
+            title: Text(l10n.defaultHomeScreen),
+            content: RadioGroup<String>(
+              groupValue: pending ?? selected,
+              onChanged: save,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (pending != null || saveFailed)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        saveFailed
+                            ? 'تعذّر حفظ صفحة البداية. جرّب مرة ثانية.'
+                            : 'جارٍ حفظ صفحة البداية…',
+                        style: saveFailed
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              )
+                            : null,
+                      ),
+                    ),
+                  for (final option in options)
+                    RadioListTile<String>(
+                      title: Text(option.label(l10n)),
+                      value: option.route,
+                      enabled: pending == null,
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: pending != null
+                    ? null
+                    : () => Navigator.pop<void>(context),
+                child: Text(l10n.cancel),
+              ),
+            ],
           ),
-        ),
-      ),
+        );
+      },
     ),
   );
 }
@@ -478,6 +521,11 @@ String downloadNotificationsSubtitle(DownloadNotificationPrefs prefs) {
 
 void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
   var prefs = ref.read(generalSettingsProvider).downloadNotifications;
+  final write = ref
+      .read(generalSettingsProvider.notifier)
+      .setDownloadNotificationPrefs;
+  var applying = false;
+  var updateFailed = false;
   final l10n = AppLocalizations.of(context)!;
 
   showGlassDialog<void>(
@@ -485,59 +533,114 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
     builder: (ctx) => StatefulBuilder(
       builder: (context, setState) {
         Future<void> apply(DownloadNotificationPrefs next) async {
-          await ref
-              .read(generalSettingsProvider.notifier)
-              .setDownloadNotificationPrefs(next);
-          setState(() => prefs = next);
+          if (applying) return;
+          setState(() {
+            applying = true;
+            updateFailed = false;
+          });
+          try {
+            await write(next);
+            if (!context.mounted) return;
+            setState(() {
+              prefs = next;
+              applying = false;
+            });
+          } catch (_) {
+            if (!context.mounted) return;
+            setState(() {
+              applying = false;
+              updateFailed = true;
+            });
+          }
         }
+
+        final enabledCount = [
+          prefs.running,
+          prefs.complete,
+          prefs.paused,
+          prefs.canceled,
+          prefs.error,
+        ].where((enabled) => enabled).length;
 
         return AlertDialog(
           surfaceTintColor: Colors.transparent,
+          scrollable: true,
+          insetPadding: MediaQuery.sizeOf(context).height < 360
+              ? const EdgeInsets.symmetric(horizontal: 20, vertical: 16)
+              : null,
           title: Text(downloadNotificationsTitle()),
           content: RepaintBoundary(
             key: const ValueKey('download-notifications-dialog'),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SwitchListTile(
-                    secondary: const Icon(Icons.notifications_active_rounded),
-                    title: const Text('كل الإشعارات'),
-                    value: prefs.allEnabled,
-                    onChanged: (val) => apply(prefs.copyAll(val)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (applying || updateFailed)
+                  Semantics(
+                    liveRegion: true,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        applying
+                            ? 'جارٍ تحديث الإشعارات…'
+                            : 'تعذّر تحديث الإشعارات. جرّب مرة ثانية.',
+                        style: updateFailed
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              )
+                            : null,
+                      ),
+                    ),
                   ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.play_arrow_rounded),
-                    title: const Text('البدء'),
-                    value: prefs.running,
-                    onChanged: (val) => apply(prefs.copyWith(running: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.check_circle_rounded),
-                    title: const Text('الانتهاء'),
-                    value: prefs.complete,
-                    onChanged: (val) => apply(prefs.copyWith(complete: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.pause_rounded),
-                    title: const Text('الإيقاف'),
-                    value: prefs.paused,
-                    onChanged: (val) => apply(prefs.copyWith(paused: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.cancel_rounded),
-                    title: const Text('الإلغاء'),
-                    value: prefs.canceled,
-                    onChanged: (val) => apply(prefs.copyWith(canceled: val)),
-                  ),
-                  SwitchListTile(
-                    secondary: const Icon(Icons.error_outline_rounded),
-                    title: const Text('التوقف أو الفشل'),
-                    value: prefs.error,
-                    onChanged: (val) => apply(prefs.copyWith(error: val)),
-                  ),
-                ],
-              ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.notifications_active_rounded),
+                  title: const Text('كل الإشعارات'),
+                  subtitle: Text('مفعّلة: $enabledCount من 5'),
+                  value: prefs.allEnabled,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyAll(val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.play_arrow_rounded),
+                  title: const Text('البدء'),
+                  value: prefs.running,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(running: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.check_circle_rounded),
+                  title: const Text('الانتهاء'),
+                  value: prefs.complete,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(complete: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.pause_rounded),
+                  title: const Text('الإيقاف'),
+                  value: prefs.paused,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(paused: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.cancel_rounded),
+                  title: const Text('الإلغاء'),
+                  value: prefs.canceled,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(canceled: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.error_outline_rounded),
+                  title: const Text('التوقف أو الفشل'),
+                  value: prefs.error,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(error: val)),
+                ),
+              ],
             ),
           ),
           actions: [
@@ -749,52 +852,47 @@ void showFactoryResetDialog(BuildContext context, WidgetRef ref) {
   );
 }
 
-/// Shows a dialog to clear the image & video cache.
-void showClearCacheDialog(BuildContext context, WidgetRef ref) {
+/// Confirms a cache clear without blocking unrelated settings during I/O.
+Future<void> showClearCacheDialog(BuildContext context) async {
   final l10n = AppLocalizations.of(context)!;
-  final callerContext = context;
-  showGlassDialog<void>(
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(cacheClearProvider) == CacheClearStatus.running) return;
+  var confirmed = false;
+  final result = await showGlassDialog<bool>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
+    builder: (context) => AlertDialog(
+      scrollable: true,
       surfaceTintColor: Colors.transparent,
       title: Text(l10n.clearCacheDialogTitle),
       content: Text(l10n.clearCacheDialogContent),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop<void>(dialogContext),
+          onPressed: () => Navigator.pop<bool>(context, false),
           child: Text(
             l10n.cancel,
             style: TextStyle(
-              color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
         ),
         TextButton(
-          onPressed: () async {
-            Navigator.pop<void>(dialogContext);
-            final repository = ref.read(settingsRepositoryProvider);
-            final notifications = ref.read(notificationServiceProvider);
-            try {
-              await repository.clearImageVideoCache();
-              if (callerContext.mounted) {
-                notifications.showSuccess(l10n.cacheCleared);
-              }
-            } catch (error) {
-              if (callerContext.mounted) {
-                notifications.showError(l10n.errorPrefix(error.toString()));
-              }
-            } finally {
-              if (callerContext.mounted) ref.invalidate(cacheSizeProvider);
-            }
+          onPressed: () {
+            if (confirmed) return;
+            confirmed = true;
+            Navigator.pop<bool>(context, true);
           },
           style: TextButton.styleFrom(
-            foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.error,
           ),
           child: Text(l10n.clearCacheNow),
         ),
       ],
     ),
   );
+  if (result != true || !context.mounted) return;
+  final notifications = container.read(notificationServiceProvider);
+  final ok = await container.read(cacheClearProvider.notifier).clear();
+  if (ok && context.mounted) notifications.showSuccess(l10n.cacheCleared);
 }
 
 /// Shows a dialog to toggle the visibility of individual player control

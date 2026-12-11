@@ -7,6 +7,7 @@ import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
@@ -368,6 +369,15 @@ void main() {
         await onRefresh();
         await tester.pump();
         expect(account.recentRequests - beforeManual, 2);
+        final feedback = container.read(notificationServiceProvider);
+        expect(feedback.toasts.single.type, ToastType.error);
+        expect(
+          feedback.toasts.single.message,
+          contains('السجل المحفوظ لا يزال متاحًا'),
+        );
+        // Drive the real toast's auto-dismiss timer before ending the fixture.
+        await tester.pump(NotificationService.defaultDuration);
+        expect(feedback.toasts, isEmpty);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

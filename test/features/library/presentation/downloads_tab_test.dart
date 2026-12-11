@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
@@ -43,6 +44,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../core/services/download_v2/download_v2_test_support.dart';
 import '../../../support/test_fonts.dart';
+import '../../../support/memory_storage_service.dart';
 import '../../../support/debug_shots.dart';
 import '../../../support/widget_completion.dart';
 
@@ -1194,6 +1196,10 @@ void main() {
       expect(transferChanges, expected);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
+      // The global cache can still have a cleanup timer after an episode
+      // fallback reads metadata. Let that housekeeping finish only after
+      // checking poster identity, pixels, focus, and every live-build counter.
+      await tester.pump(const Duration(seconds: 10));
     },
   );
 

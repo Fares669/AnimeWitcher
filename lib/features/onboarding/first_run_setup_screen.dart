@@ -38,21 +38,22 @@ class FirstRunSetup {
     }
   }
 
-  static void markDone(StorageService storage) {
-    try {
+  static Future<void> markDone(StorageService storage) =>
       storage.setString(storageKey, 'done');
-    } catch (_) {
-      // At worst the setup is offered once more.
-    }
-  }
 }
 
 /// Opens the setup over everything, and waits until it is finished.
 Future<void> showFirstRunSetup(BuildContext context) {
+  final duration = MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 250);
   return Navigator.of(context, rootNavigator: true).push<void>(
     PageRouteBuilder<void>(
       opaque: true,
-      transitionDuration: const Duration(milliseconds: 250),
+      transitionDuration: duration,
+      reverseTransitionDuration: duration == Duration.zero
+          ? Duration.zero
+          : const Duration(milliseconds: 300),
       pageBuilder: (_, _, _) => const FirstRunSetupScreen(),
       transitionsBuilder: (_, animation, _, child) =>
           FadeTransition(opacity: animation, child: child),
@@ -96,7 +97,10 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
     // The pinned Next button stays visible even at the bottom of a preview.
     // Always start the new step at its title rather than mid-way through it.
     if (_optionsScroll.hasClients) _optionsScroll.jumpTo(0);
-    setState(() => _selectedStep = step);
+    setState(() {
+      _selectedStep = step;
+      _finishFailed = false;
+    });
   }
 
   @override
@@ -106,6 +110,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   }
 
   bool _finishing = false;
+  bool _finishFailed = false;
 
   /// Desktops and tablets choose among three layouts; phones have one.
   bool get _isDesktop => appLayoutsAvailable(context);
@@ -146,11 +151,17 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
 
   Future<void> _finish() async {
     if (_finishing) return;
-    _finishing = true;
+    setState(() {
+      _finishing = true;
+      _finishFailed = false;
+    });
     try {
       await _saveChoicesAndFinish();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _finishFailed = true);
     } finally {
-      _finishing = false;
+      if (mounted) setState(() => _finishing = false);
     }
   }
 
@@ -191,6 +202,9 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
     if (_anime4k && _mode != player.anime4kMode) {
       await settings.setAnime4kMode(_mode);
     }
+    // Keep the setup visible if final preferences cannot be recorded, and
+    // don't start an optional shader download again on a persistence retry.
+    await FirstRunSetup.markDone(container.read(storageServiceProvider));
     if (_anime4k && player.anime4kShaderDirectory.trim().isEmpty) {
       // The shaders are a separate download. It runs behind the app rather
       // than in front of the first screen; the player applies them once
@@ -210,7 +224,6 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       );
     }
 
-    FirstRunSetup.markDone(ref.read(storageServiceProvider));
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -261,6 +274,8 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       },
       onBack: index == 0 ? null : () => _goTo(steps[index - 1]),
       onNext: isLast ? _finish : () => _goTo(steps[index + 1]),
+      busy: _finishing,
+      finishFailed: _finishFailed,
       nextLabel: isLast ? 'ابدأ المشاهدة' : 'التالي',
       children: switch (step) {
         _Step.appearance => [
@@ -432,11 +447,11 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                   ? profile.userName!.trim()
                   : 'تم تسجيل الدخول',
               subtitle: profile.email ?? '',
-              onTap: _openSignIn,
+              onTap: _finishing ? null : _openSignIn,
             )
           else ...[
             FilledButton.tonalIcon(
-              onPressed: _openSignIn,
+              onPressed: _finishing ? null : _openSignIn,
               icon: const Icon(Icons.login_rounded),
               label: Text('تسجيل الدخول'),
               style: FilledButton.styleFrom(
@@ -580,6 +595,8 @@ class _StepPanel extends StatelessWidget {
     required this.onBack,
     required this.onNext,
     required this.nextLabel,
+    required this.busy,
+    required this.finishFailed,
   });
 
   final int stepNumber;
@@ -590,6 +607,8 @@ class _StepPanel extends StatelessWidget {
   final VoidCallback? onBack;
   final VoidCallback onNext;
   final String nextLabel;
+  final bool busy;
+  final bool finishFailed;
 
   /// Back and Next, kept apart from the choices so the screen can pin them
   /// to its foot: a long step must never push Next out of sight.
@@ -598,7 +617,7 @@ class _StepPanel extends StatelessWidget {
       children: [
         if (onBack != null) ...[
           OutlinedButton(
-            onPressed: onBack,
+            onPressed: busy ? null : onBack,
             style: OutlinedButton.styleFrom(
               foregroundColor: Colors.white,
               side: BorderSide(color: Colors.white.withValues(alpha: 0.25)),
@@ -613,7 +632,7 @@ class _StepPanel extends StatelessWidget {
         ],
         Expanded(
           child: FilledButton(
-            onPressed: onNext,
+            onPressed: busy ? null : onNext,
             style: FilledButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 14),
               shape: RoundedRectangleBorder(
@@ -659,7 +678,9 @@ class _StepPanel extends StatelessWidget {
                 children: [
                   for (var i = 1; i <= stepCount; i++)
                     AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 200),
                       margin: const EdgeInsetsDirectional.only(start: 5),
                       width: i == stepNumber ? 22 : 8,
                       height: 8,
@@ -696,6 +717,21 @@ class _StepPanel extends StatelessWidget {
             description,
             style: TextStyle(color: muted, fontSize: 13, height: 1.5),
           ),
+          if (busy || finishFailed)
+            Semantics(
+              liveRegion: true,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  busy
+                      ? 'جارٍ حفظ خياراتك…'
+                      : 'تعذّر حفظ الخيارات. جرّب مرة ثانية.',
+                  style: TextStyle(
+                    color: busy ? Colors.white70 : Colors.orangeAccent,
+                  ),
+                ),
+              ),
+            ),
           const SizedBox(height: 16),
           for (final child in children) ...[child, const SizedBox(height: 10)],
         ],
@@ -740,7 +776,7 @@ class _OptionTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

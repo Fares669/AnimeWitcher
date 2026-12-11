@@ -8,6 +8,7 @@ import 'package:animewitcher/features/player/presentation/player_platform_servic
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/features/player/presentation/widgets/next_episode_overlay.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
@@ -141,9 +142,10 @@ class _LocalDownload extends DownloadedFiles {
 }
 
 class _PausedMediaKit extends mk.PlatformPlayer {
-  _PausedMediaKit() : super(configuration: const mk.PlayerConfiguration()) {
+  _PausedMediaKit({bool playing = false})
+    : super(configuration: const mk.PlayerConfiguration()) {
     state = state.copyWith(
-      playing: false,
+      playing: playing,
       duration: const Duration(seconds: 18),
     );
   }
@@ -165,11 +167,16 @@ void main() {
     tester,
   ) async {
     _wide(tester);
-    final display = ValueNotifier((playing: true, title: _nextTitle, runtime: 93));
+    final display = ValueNotifier((
+      playing: true,
+      title: _nextTitle,
+      runtime: 93,
+    ));
     addTearDown(display.dispose);
     Widget thumbnailClip() {
       Widget? result;
-      tester.element(find.byType(ThumbnailErrorPlaceholder))
+      tester
+          .element(find.byType(ThumbnailErrorPlaceholder))
           .visitAncestorElements((element) {
             if (element.widget is! ClipRRect) return true;
             result = element.widget;
@@ -352,6 +359,65 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       open.dispose();
       node.dispose();
+    }
+  });
+
+  testWidgets('921 next autoplay waits while the viewer chooses settings', (
+    tester,
+  ) async {
+    _wide(tester);
+    _mockVolume(tester);
+    final controller = _Playback();
+    final downloads = _LocalDownload(File('/synthetic/local-episode2.mp4'));
+    final player = mk.Player(platformPlayer: _PausedMediaKit(playing: true));
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            deviceProfileProvider.overrideWith(
+              (ref) async => const DeviceProfile(isTv: false),
+            ),
+            playerControllerProvider.overrideWith(() => controller),
+            playerSettingsProvider.overrideWith(_Settings.new),
+            downloadedFilesProvider.overrideWith(() => downloads),
+          ],
+          child: _app(
+            PlayerLtr(
+              child: AnimeWitcherPlayerControls(
+                player: player,
+                platformService: PlayerPlatformService(nativePip: false),
+                onBackPointer: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final controls = find.byType(AnimeWitcherPlayerControls);
+      tester.state<AnimeWitcherPlayerControlsState>(controls).showControls();
+      await tester.pumpAndSettle();
+      final gear = find.byKey(const ValueKey('playerSettingsButton'));
+      await tester.tap(gear);
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+      controller.showPrompt();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(controller.played, isEmpty);
+      expect(downloads.lookups, isEmpty);
+      await tester.tapAt(const Offset(250, 350));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerSettingsPanel), findsNothing);
+      expect(find.byType(NextEpisodeOverlay), findsOneWidget);
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(controller.played.single?.url, downloads.file.uri.toString());
+      expect(downloads.lookups, [controller.episode.url]);
+      expect(find.byType(NextEpisodeOverlay), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
     }
   });
 

@@ -118,10 +118,13 @@ class AnimeWitcherAccountController
   }
 
   Future<void> sendPasswordResetEmail(String email) async {
-    await _run(() async {
+    try {
       await _service.sendPasswordResetEmail(email);
-      return _service.snapshot;
-    }, bumpData: false);
+    } on AnimeWitcherAccountException catch (error) {
+      // In this endpoint, invalid credentials can mean no account has this
+      // address. Keep the public password-reset response neutral.
+      if (error.code != 'invalid-credentials') rethrow;
+    }
   }
 
   Future<void> updateProfile({

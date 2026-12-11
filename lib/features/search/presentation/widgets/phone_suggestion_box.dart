@@ -4,6 +4,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
+import '../search_text_direction.dart';
 
 /// On a phone, the box under the search field while it is typed in: the
 /// first few results as compact rows, and a last row that runs the full
@@ -15,6 +16,7 @@ class PhoneSuggestionBox extends StatefulWidget {
     required this.items,
     this.animation = const <MultimediaItem>[],
     this.manga = const <MultimediaItem>[],
+    this.firstItemFocusNode,
     required this.loading,
     required this.onOpen,
     required this.onSeeAll,
@@ -27,6 +29,7 @@ class PhoneSuggestionBox extends StatefulWidget {
   final List<MultimediaItem> animation;
   final List<MultimediaItem> manga;
   final bool loading;
+  final FocusNode? firstItemFocusNode;
   final ValueChanged<MultimediaItem> onOpen;
   final VoidCallback onSeeAll;
 
@@ -43,7 +46,8 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.items, widget.items) ||
         !identical(oldWidget.animation, widget.animation) ||
-        !identical(oldWidget.manga, widget.manga)) {
+        !identical(oldWidget.manga, widget.manga) ||
+        oldWidget.firstItemFocusNode != widget.firstItemFocusNode) {
       _rows = _buildRows();
     }
   }
@@ -52,7 +56,13 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
     final rows = <Widget>[];
     for (final group in [widget.items, widget.animation, widget.manga]) {
       for (final item in group.take(_shown - rows.length)) {
-        rows.add(_PhoneSuggestionRow(item: item, onOpen: _open));
+        rows.add(
+          _PhoneSuggestionRow(
+            item: item,
+            onOpen: _open,
+            focusNode: rows.isEmpty ? widget.firstItemFocusNode : null,
+          ),
+        );
       }
       if (rows.length == _shown) break;
     }
@@ -80,20 +90,23 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
               if (_rows.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 22),
-                  child: Text(
-                    widget.loading
-                        ? appText(
-                            context,
-                            english: 'Searching…',
-                            arabic: 'جارٍ البحث…',
-                          )
-                        : appText(
-                            context,
-                            english: 'No results found',
-                            arabic: 'لم يتم العثور على نتائج',
-                          ),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: colors.onSurfaceVariant),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      widget.loading
+                          ? appText(
+                              context,
+                              english: 'Searching…',
+                              arabic: 'جارٍ البحث…',
+                            )
+                          : appText(
+                              context,
+                              english: 'No results found',
+                              arabic: 'لم يتم العثور على نتائج',
+                            ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
                   ),
                 )
               else
@@ -174,10 +187,15 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
 }
 
 class _PhoneSuggestionRow extends StatelessWidget {
-  const _PhoneSuggestionRow({required this.item, required this.onOpen});
+  const _PhoneSuggestionRow({
+    required this.item,
+    required this.onOpen,
+    this.focusNode,
+  });
 
   final MultimediaItem item;
   final ValueChanged<MultimediaItem> onOpen;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -198,6 +216,7 @@ class _PhoneSuggestionRow extends StatelessWidget {
     final year = item.year;
     return InkWell(
       key: ValueKey<String>('phone-suggestion-${item.url}'),
+      focusNode: focusNode,
       onTap: () => onOpen(item),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -225,6 +244,10 @@ class _PhoneSuggestionRow extends StatelessWidget {
                 children: [
                   Text(
                     item.title,
+                    textDirection: searchTextDirection(
+                      item.title,
+                      fallback: Directionality.of(context),
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(

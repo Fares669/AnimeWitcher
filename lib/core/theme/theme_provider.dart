@@ -128,6 +128,8 @@ final appThemeStyleProvider =
 
 class AppThemeStyleNotifier extends Notifier<AppThemeStyle> {
   static const String storageKey = 'app_theme_style';
+  Future<void> _writes = Future<void>.value();
+  int _revision = 0;
 
   @override
   AppThemeStyle build() {
@@ -144,14 +146,28 @@ class AppThemeStyleNotifier extends Notifier<AppThemeStyle> {
         : AppThemeStyle.dark;
   }
 
-  Future<void> select(AppThemeStyle style) async {
+  Future<void> select(AppThemeStyle style) {
+    final revision = ++_revision;
+    final storage = ref.read(storageServiceProvider);
+    final legacyMode = ref.read(appThemeModeProvider.notifier);
+    // Paint the tapped theme immediately; neither disk write is a UI gate.
     state = style;
-    // The older setting follows, so anything still reading it agrees.
-    await ref.read(appThemeModeProvider.notifier).setThemeMode(style.themeMode);
-    try {
-      await ref.read(storageServiceProvider).setString(storageKey, style.name);
-    } catch (_) {
-      // Worst case the previous theme comes back next launch.
-    }
+    final write = _writes.then((_) async {
+      if (revision != _revision) return;
+      try {
+        // Keep the older light/dark setting in sync for legacy readers.
+        await legacyMode.setThemeMode(style.themeMode);
+      } catch (_) {
+        // The current style is the primary stored preference. Still try it.
+      }
+      if (revision != _revision) return;
+      try {
+        await storage.setString(storageKey, style.name);
+      } catch (_) {
+        // A later selection can still save, even after an I/O failure.
+      }
+    });
+    _writes = write;
+    return write;
   }
 }

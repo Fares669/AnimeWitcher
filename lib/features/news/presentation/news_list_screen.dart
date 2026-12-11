@@ -53,11 +53,12 @@ class _NewsListScreenState extends State<NewsListScreen> {
   static const _columnGap = 12.0;
 
   late final ScrollController _scrollController;
-  late AppPageAppBar _appBar = _makeAppBar();
+  late AppPageAppBar _appBar;
 
   // Feed page updates do not change the progressive header. Keep the same
   // header widget so its theme-aware tree only rebuilds for its own inputs.
-  AppPageAppBar _makeAppBar() => AppPageAppBar(
+  AppPageAppBar _makeAppBar() => AppPageAppBar.adaptive(
+    context,
     title: widget.title,
     onBack: () => Navigator.of(context).maybePop(),
   );
@@ -83,6 +84,13 @@ class _NewsListScreenState extends State<NewsListScreen> {
     if (_items.isEmpty && _hasMore) {
       _scheduleLoad();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Refresh on theme or text-scale changes, not on normal article appends.
+    _appBar = _makeAppBar();
   }
 
   @override
@@ -174,6 +182,15 @@ class _NewsListScreenState extends State<NewsListScreen> {
     try {
       final page = await request;
       if (!isCurrent()) return;
+      if (page.hasMore && page.nextOffset <= offset) {
+        // Stop automatic scrolling at a stuck cursor, but keep this page
+        // explicitly retryable. A broken response is not a genuinely empty feed.
+        setState(() {
+          if (page.items.isNotEmpty) _appendItems(page.items);
+          _pageLoadFailed = true;
+        });
+        return;
+      }
       setState(() {
         _appendItems(page.items);
         _nextOffset = page.nextOffset;
@@ -232,6 +249,9 @@ class _NewsListScreenState extends State<NewsListScreen> {
       // The callback can change while a pull is pending. Its old result
       // cannot replace the selected source's list or pagination state.
       if (!mounted || generation != _sourceGeneration) return;
+      if (page.hasMore && page.nextOffset <= 0) {
+        throw StateError('The news page cursor did not advance.');
+      }
       setState(() {
         if (_pendingSnapshotAppend != null) {
           // The old positive-offset page may still complete, but only the
@@ -265,13 +285,30 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final safe = MediaQuery.paddingOf(context);
     final columns = newsListColumnCount(size);
     final galleryCoverSize = _galleryCoverSize(size);
-    final landscapeExtent = newsListLandscapeMainAxisExtent(
-      size: size,
-      padding: MediaQuery.paddingOf(context),
+    final resize = MediaQuery.textScalerOf(context);
+    // The grid needs room for its three-line title, date and image actions.
+    // Grow only at accessibility sizes; the standard two-column extent stays.
+    final toolbarHeight = _appBar.preferredSize.height;
+    final landscapeExtent = math.max(
+      newsListLandscapeMainAxisExtent(
+        size: size,
+        padding: safe,
+        toolbarHeight: toolbarHeight,
+      ),
+      64 + resize.scale(15) * 3 * 1.35 + resize.scale(11) * 1.55,
     );
-    final headerTop = appPageHeaderContentTopInset(context);
+    final headerTop = safe.top + toolbarHeight;
+    final feedPadding = EdgeInsets.fromLTRB(
+      _sideInset + safe.left,
+      headerTop + 12,
+      _sideInset + safe.right,
+      28 + safe.bottom,
+    );
+    final itemCount =
+        _items.length + (_hasMore || _isLoading || _pageLoadFailed ? 1 : 0);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: _appBar,
@@ -301,7 +338,12 @@ class _NewsListScreenState extends State<NewsListScreen> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
                   SliverPadding(
-                    padding: EdgeInsets.fromLTRB(24, headerTop + 16, 24, 24),
+                    padding: EdgeInsets.fromLTRB(
+                      24 + safe.left,
+                      headerTop + 16,
+                      24 + safe.right,
+                      24 + safe.bottom,
+                    ),
                     sliver: SliverFillRemaining(
                       hasScrollBody: false,
                       child: Center(
@@ -320,15 +362,9 @@ class _NewsListScreenState extends State<NewsListScreen> {
             : columns == 1
             ? ListView.separated(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  _sideInset,
-                  headerTop + 12,
-                  _sideInset,
-                  28,
-                ),
+                padding: feedPadding,
                 physics: const AlwaysScrollableScrollPhysics(),
-                itemCount:
-                    _items.length + (_isLoading || _pageLoadFailed ? 1 : 0),
+                itemCount: itemCount,
                 separatorBuilder: (_, index) {
                   if (index >= _items.length - 1) {
                     return const SizedBox.shrink();
@@ -343,12 +379,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
               )
             : GridView.builder(
                 controller: _scrollController,
-                padding: EdgeInsets.fromLTRB(
-                  _sideInset,
-                  headerTop + 12,
-                  _sideInset,
-                  28,
-                ),
+                padding: feedPadding,
                 physics: const AlwaysScrollableScrollPhysics(),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: 2,
@@ -356,8 +387,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   crossAxisSpacing: _columnGap,
                   mainAxisExtent: landscapeExtent,
                 ),
-                itemCount:
-                    _items.length + (_isLoading || _pageLoadFailed ? 1 : 0),
+                itemCount: itemCount,
                 itemBuilder: (context, index) => _newsItem(
                   index,
                   expandToFill: true,
@@ -418,20 +448,31 @@ class _NewsListScreenState extends State<NewsListScreen> {
           ),
         );
       }
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Center(child: CircularProgressIndicator()),
+      if (_isLoading) {
+        return const Padding(
+          padding: EdgeInsets.all(16),
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+
+      // Also reachable by keyboard, or when the returned page is shorter than
+      // the viewport and there is nothing to scroll to trigger a fetch.
+      return Center(
+        child: TextButton.icon(
+          onPressed: _loadMore,
+          icon: const Icon(Icons.expand_more_rounded),
+          label: const Text('تحميل المزيد'),
+        ),
       );
     }
 
     final item = _items[index];
-    final onOpen = widget.onOpen == null
-        ? () {
-            openNewsUrl(item);
-          }
-        : () {
-            widget.onOpen!(item);
-          };
+    final customOpen = widget.onOpen;
+    final onOpen = customOpen != null
+        ? () => customOpen(item)
+        : newsArticleUri(item) != null
+        ? () => openNewsUrl(item)
+        : null;
     return NewsCard(
       item: item,
       compact: false,

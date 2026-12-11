@@ -227,6 +227,12 @@ class CustomTextField extends StatefulWidget {
   final String? hintText;
   final bool obscureText;
   final TextInputType? keyboardType;
+  final bool? enabled;
+  final TextDirection? textDirection;
+  final Iterable<String>? autofillHints;
+  final ValueChanged<String>? onChanged;
+  final bool autocorrect;
+  final bool enableSuggestions;
 
   const CustomTextField({
     super.key,
@@ -238,6 +244,12 @@ class CustomTextField extends StatefulWidget {
     this.hintText,
     this.obscureText = false,
     this.keyboardType,
+    this.enabled,
+    this.textDirection,
+    this.autofillHints,
+    this.onChanged,
+    this.autocorrect = true,
+    this.enableSuggestions = true,
   });
 
   @override
@@ -316,6 +328,12 @@ class _CustomTextFieldState extends State<CustomTextField> {
       textInputAction: widget.textInputAction ?? TextInputAction.done,
       obscureText: widget.obscureText,
       keyboardType: widget.keyboardType,
+      enabled: widget.enabled,
+      textDirection: widget.textDirection,
+      autofillHints: widget.autofillHints,
+      onChanged: widget.onChanged,
+      autocorrect: widget.autocorrect,
+      enableSuggestions: widget.enableSuggestions,
       onSubmitted: (value) {
         // Call user callback first — it may navigate away or close a host
         // dialog, so bail out if we got unmounted before moving focus.
@@ -416,12 +434,10 @@ class _CustomButtonState extends State<CustomButton> {
               ? Color.lerp(primaryColor, Colors.white, 0.18)
               : (widget.backgroundColor ?? primaryColor),
           foregroundColor: Theme.of(context).colorScheme.onPrimary,
-          disabledBackgroundColor: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.12),
-          disabledForegroundColor: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.38),
+          disabledBackgroundColor: Theme.of(context).colorScheme.onSurface
+              .withValues(alpha: 0.12),
+          disabledForegroundColor: Theme.of(context).colorScheme.onSurface
+              .withValues(alpha: 0.38),
           // No inner side on focus — the outer accent ring (below) is the
           // focus indicator. Mixing both produced double rings.
           side: BorderSide.none,
@@ -445,9 +461,8 @@ class _CustomButtonState extends State<CustomButton> {
           foregroundColor: _isFocused
               ? Theme.of(context).colorScheme.onSurface
               : Theme.of(context).colorScheme.onSurfaceVariant,
-          disabledForegroundColor: Theme.of(
-            context,
-          ).colorScheme.onSurface.withValues(alpha: 0.38),
+          disabledForegroundColor: Theme.of(context).colorScheme.onSurface
+              .withValues(alpha: 0.38),
           side: widget.isOutlined
               ? BorderSide(color: Theme.of(context).colorScheme.outline)
               : BorderSide.none,

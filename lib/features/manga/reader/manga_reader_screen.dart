@@ -89,6 +89,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   final MangaZoomNavigationController _zoomNavigationController =
       MangaZoomNavigationController();
   final ScrollController _continuousController = ScrollController();
+  // Dragging the page scrubber updates only the dock; the artwork follows
+  // once at gesture end instead of decoding every interpolated position.
+  final _scrubPreview = ValueNotifier<({MangaChapter chapter, int index})?>(
+    null,
+  );
   final FocusNode _keyboardFocusNode = FocusNode();
 
   /// Keeps the pages as they are when a filter is switched on or off: the
@@ -97,6 +102,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   final GlobalKey _readerBodyKey = GlobalKey();
 
   Timer? _autoScrollTimer;
+  double? _activeAutoScrollSpeed;
   bool _autoScrollRouteVisible = false;
   late bool _autoScrollAppVisible;
   Timer? _flashTimer;
@@ -105,6 +111,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     ({
       String mangaTitle,
       String chapterName,
+      bool loading,
       Color background,
       Color foreground,
       Color secondaryForeground,
@@ -163,6 +170,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   int _streamAdoptionRequest = 0;
   int _streamGeneration = 0;
   bool _settingsPanelOpen = false;
+  bool _readerSheetOpen = false;
   MangaReaderPanelTab _panelTab = MangaReaderPanelTab.mode;
 
   /// A short note in the middle of the page — the reading mode as a chapter
@@ -215,6 +223,19 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         )?.destinationPath;
       },
       initialMode: settings.modeForManga(_readerMangaId),
+    );
+    ref.listenManual(
+      mangaReaderSettingsProvider.select(
+        (value) => value.autoScrollForManga(_readerMangaId).enabled,
+      ),
+      (_, enabled) {
+        if (!mounted || _autoScrollRunning == enabled) return;
+        // A changed preference can enable the current book too, including
+        // after visiting the full settings route. Speed changes alone must
+        // not resume an auto-scroll session that the reader paused.
+        setState(() => _autoScrollRunning = enabled);
+        _syncAutoScroll(ref.read(mangaReaderSettingsProvider));
+      },
     );
     _controller.addListener(_handleControllerChanged);
     _controller.load();
@@ -288,6 +309,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   Future<void> _assembleStream() async {
     final generation = ++_streamGeneration;
+    _streamAppending = false;
     final anchor = _controller.currentChapter;
     final anchorPages = _controller.pages;
     if (!mounted || generation != _streamGeneration) return;
@@ -460,10 +482,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (_streamSegments.any((segment) => segment.chapter.id == next.id)) {
       return;
     }
+    final generation = _streamGeneration;
     _streamAppending = true;
     try {
       final pages = await _controller.fetchChapterPages(next);
-      if (!mounted || pages.isEmpty) return;
+      if (!mounted || generation != _streamGeneration || pages.isEmpty) return;
       if (_streamSegments.any((segment) => segment.chapter.id == next.id)) {
         return;
       }
@@ -474,7 +497,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         ], appending: true);
       });
     } finally {
-      _streamAppending = false;
+      if (generation == _streamGeneration) _streamAppending = false;
     }
   }
 
@@ -585,6 +608,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       );
     }
     _continuousController.dispose();
+    _scrubPreview.dispose();
     _keyboardFocusNode.dispose();
     _controller.removeListener(_handleControllerChanged);
     _controller.dispose();
@@ -678,6 +702,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   void _stopAutoScrollTimer() {
     _autoScrollTimer?.cancel();
     _autoScrollTimer = null;
+    _activeAutoScrollSpeed = null;
   }
 
   void _syncAutoScroll(MangaReaderSettings settings) {
@@ -685,6 +710,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final shouldRun =
         _autoScrollRouteVisible &&
         _autoScrollAppVisible &&
+        !_readerOverlayOpen &&
+        !_readerSheetOpen &&
         _autoScrollRunning &&
         autoScroll.enabled &&
         _controller.mode.isContinuous;
@@ -692,7 +719,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       _stopAutoScrollTimer();
       return;
     }
-    if (_autoScrollTimer?.isActive == true) return;
+    if (_autoScrollTimer?.isActive == true &&
+        _activeAutoScrollSpeed == autoScroll.speed) {
+      return;
+    }
+    _stopAutoScrollTimer();
+    _activeAutoScrollSpeed = autoScroll.speed;
     _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!mounted || !_continuousController.hasClients) return;
       final position = _continuousController.position;
@@ -734,19 +766,24 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   void _setAutoScroll({required bool enabled, required double speed}) {
     final settings = ref.read(mangaReaderSettingsProvider);
+    final previous = settings.autoScrollForManga(_readerMangaId);
     final next = settings.withMangaAutoScroll(
       _readerMangaId,
       enabled: enabled,
       speed: speed,
     );
-    setState(() => _autoScrollRunning = enabled);
+    if (previous.enabled != enabled) {
+      setState(() => _autoScrollRunning = enabled);
+    }
     unawaited(ref.read(mangaReaderSettingsProvider.notifier).setSettings(next));
     _syncAutoScroll(next);
   }
 
-  void _toggleAutoScroll(MangaReaderSettings settings) {
-    final current = settings.autoScrollForManga(_readerMangaId);
-    _setAutoScroll(enabled: !current.enabled, speed: current.speed);
+  void _toggleAutoScroll() {
+    // Pause just this reading session. Switching off the saved preference
+    // would also remove the only way to resume from the page.
+    setState(() => _autoScrollRunning = !_autoScrollRunning);
+    _syncAutoScroll(ref.read(mangaReaderSettingsProvider));
   }
 
   void _setMode(MangaReaderMode mode, MangaReaderSettings settings) {
@@ -778,7 +815,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   void _maybeFlashOnPageChange(MangaReaderSettings settings) {
     _pageChangeCount++;
-    if (!settings.flashOnPageChange ||
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !settings.flashOnPageChange ||
         _pageChangeCount % settings.flashInterval != 0) {
       return;
     }
@@ -791,8 +829,15 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   void _jumpToPage(int index) {
     if (_controller.pages.isEmpty) return;
+    final page = index.clamp(0, _controller.pages.length - 1).toInt();
+    // The scrubber and a tap at a book boundary can target the current
+    // page. Recreating it would discard zoom, pan and already decoded tiles.
+    if (page == _controller.pageIndex) return;
     _controller.setPageIndex(
-      index.clamp(0, _controller.pages.length - 1).toInt(),
+      page,
+      autoReadDuplicateChapters: ref
+          .read(mangaReaderSettingsProvider)
+          .autoReadDuplicateChapters,
     );
     setState(() => _readerEpoch++);
   }
@@ -884,12 +929,6 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   void _toggleControls() {
-    // A tap that begins while the page is still moving is usually the reader
-    // catching the page, not a request for the bars.
-    if (_tapBeganWhileScrolling) {
-      _tapBeganWhileScrolling = false;
-      return;
-    }
     setState(() {
       _controlsVisible = !_controlsVisible;
       // The panel belongs to the bars: it goes when they do.
@@ -903,6 +942,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     Size size,
     MangaReaderSettings settings,
   ) {
+    // Catching an in-motion page is always a stop, regardless of which
+    // zone happens to be under the finger. A later tap acts normally.
+    if (_tapBeganWhileScrolling) {
+      _tapBeganWhileScrolling = false;
+      return;
+    }
     if (!settings.usePageTapZones || settings.navigationLayout == 5) {
       _toggleControls();
       return;
@@ -1059,7 +1104,35 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
               : const Color(0xFF202020),
       };
 
-  Future<void> _showChapterList() async {
+  void _refreshReader() {
+    if (_controller.isLoading) return;
+    if (_streamModeActive) {
+      // A reload must install the fresh pages, not revive the old flattened
+      // Webtoon snapshot because it happens to contain this chapter ID.
+      _streamGeneration++;
+      _streamAdoptionRequest++;
+      _streamAppending = false;
+      _streamAdopting = false;
+      _streamReady = false;
+      _streamAnchorChapterId = null;
+      _replaceStreamSegments(const <_StreamSegment>[]);
+    }
+    unawaited(_controller.reload());
+  }
+
+  Future<void> _withReaderSheet(Future<void> Function() body) async {
+    if (_readerSheetOpen) return;
+    _readerSheetOpen = true;
+    _syncAutoScroll(ref.read(mangaReaderSettingsProvider));
+    try {
+      await body();
+    } finally {
+      _readerSheetOpen = false;
+      if (mounted) _syncAutoScroll(ref.read(mangaReaderSettingsProvider));
+    }
+  }
+
+  Future<void> _showChapterList() => _withReaderSheet(() async {
     final chapter = await showModalBottomSheet<MangaChapter>(
       context: context,
       showDragHandle: true,
@@ -1075,7 +1148,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (chapter.id == current.id && chapter.url == current.url) return;
     await _controller.openChapter(chapter);
     if (mounted) setState(() => _readerEpoch++);
-  }
+  });
 
   bool get _readerOverlayOpen => _settingsPanelOpen || _showNavigationOverlay;
 
@@ -1153,6 +1226,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                   : null,
               onOrientation: _canRotate ? _setOrientation : null,
               showVolumeKeys: _hasVolumeKeys,
+              autoScroll: settings.autoScrollForManga(_readerMangaId),
+              onAutoScrollChanged: (enabled, speed) =>
+                  _setAutoScroll(enabled: enabled, speed: speed),
               touchDevice: _canRotate,
               onMode: (mode) =>
                   _setMode(mode, ref.read(mangaReaderSettingsProvider)),
@@ -1178,7 +1254,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     ];
   }
 
-  Future<void> _showImageActions() async {
+  Future<void> _showImageActions() => _withReaderSheet(() async {
     if (_controller.pages.isEmpty) return;
     final index = _controller.pageIndex
         .clamp(0, _controller.pages.length - 1)
@@ -1203,7 +1279,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         },
       ),
     );
-  }
+  });
 
   Future<void> _setReaderCover(MangaPage page) async {
     final confirmed = await showDialog<bool>(
@@ -1386,7 +1462,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         child: Transform.translate(
           offset: const Offset(20, 0),
           child: FilledButton.tonalIcon(
-            onPressed: _controller.load,
+            onPressed: _refreshReader,
             icon: const Icon(Icons.refresh_rounded),
             label: Text(
               AppLocalizations.of(context)?.retry ?? 'إعادة المحاولة',
@@ -1397,8 +1473,21 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     }
     if (_controller.pages.isEmpty) {
       return Center(
-        child: Text(
-          AppLocalizations.of(context)?.mangaNoPages ?? 'لا توجد صفحات',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: _pill(
+            context,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text(
+                AppLocalizations.of(context)?.mangaNoPages ?? 'لا توجد صفحات',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
         ),
       );
     }
@@ -1518,6 +1607,22 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         child: child,
       );
 
+  Widget _visibleReaderChrome(Widget child) {
+    final interactive = _controlsVisible && !_readerOverlayOpen;
+    return ExcludeFocus(
+      excluding: !interactive,
+      child: ExcludeSemantics(
+        excluding: !interactive,
+        child: IgnorePointer(ignoring: !interactive, child: child),
+      ),
+    );
+  }
+
+  Duration _chromeDuration(BuildContext context, int milliseconds) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : Duration(milliseconds: milliseconds);
+
   /// The top of the floating layout: the manga and chapter in one pill,
   /// the chapter list and refresh in another, clear of the window's own
   /// buttons in whichever corner they are.
@@ -1525,15 +1630,15 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final padding = MediaQuery.paddingOf(context);
     final top = padding.top + 8;
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 300),
+      duration: _chromeDuration(context, 300),
       curve: Curves.ease,
       left: 8 + math.max(padding.left, windowControlsLeadingInset),
       right: 8 + math.max(padding.right, windowControlsTrailingInset),
       top: _controlsVisible ? top : -120,
       child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 200),
+        duration: _chromeDuration(context, 200),
         opacity: _controlsVisible ? 1 : 0,
-        child: _topChrome(context),
+        child: _visibleReaderChrome(_topChrome(context)),
       ),
     );
   }
@@ -1545,6 +1650,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final key = (
       mangaTitle: widget.manga.title,
       chapterName: _controller.currentChapter.displayName,
+      loading: _controller.isLoading,
       background: colors.surfaceContainerLow,
       foreground: colors.onSurface,
       secondaryForeground: colors.onSurfaceVariant,
@@ -1622,8 +1728,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                   icon: const Icon(Icons.format_list_numbered_rounded),
                 ),
                 IconButton(
-                  tooltip: 'تحديث الصفحات',
-                  onPressed: _controller.load,
+                  tooltip: key.loading ? 'جارٍ تحميل الصفحات' : 'تحديث الصفحات',
+                  onPressed: key.loading ? null : _refreshReader,
                   icon: const Icon(Icons.refresh_rounded),
                 ),
               ],
@@ -1692,15 +1798,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       key: const ValueKey<String>('manga-reader-previous-chapter'),
       style: round,
       tooltip: 'الفصل السابق',
-      onPressed: key.canPrevious
-          ? () async {
-              await _controller.previousChapter();
-              if (mounted) setState(() => _readerEpoch++);
-            }
-          : null,
+      onPressed: key.canPrevious ? _openPreviousChapter : null,
       icon: Icon(
         key.vertical
             ? Icons.keyboard_double_arrow_up_rounded
+            : key.mode.isRtl
+            ? Icons.skip_next_rounded
             : Icons.skip_previous_rounded,
       ),
     );
@@ -1708,15 +1811,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       key: const ValueKey<String>('manga-reader-next-chapter'),
       style: round,
       tooltip: 'الفصل التالي',
-      onPressed: key.canNext
-          ? () async {
-              await _controller.nextChapter();
-              if (mounted) setState(() => _readerEpoch++);
-            }
-          : null,
+      onPressed: key.canNext ? _openNextChapter : null,
       icon: Icon(
         key.vertical
             ? Icons.keyboard_double_arrow_down_rounded
+            : key.mode.isRtl
+            ? Icons.skip_previous_rounded
             : Icons.skip_next_rounded,
       ),
     );
@@ -1786,22 +1886,33 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     return controls;
   }
 
+  bool _usesDoublePage(BuildContext context, MangaReaderSettings settings) =>
+      shouldUseMangaDoublePage(
+        settings: settings,
+        viewport: MediaQuery.sizeOf(context),
+        mode: _controller.mode,
+        forceDoublePage: _forceDoublePage,
+      );
+
+  String _pageLabel(int page, bool paired, MangaReaderSettings settings) =>
+      mangaReaderPageLabel(
+        pageIndex: page,
+        pageCount: _controller.pages.length,
+        doublePage: paired,
+        singleFirst: settings.doublePageSingleFirstPage,
+      );
+
   /// The bars at the foot, and Mihon's vertical navigator down the side in
   /// the modes that use it.
   List<Widget> _bottomBars(BuildContext context, MangaReaderSettings settings) {
     final max = (_controller.pages.length - 1).clamp(0, 1 << 30).toInt();
-    final doublePage = shouldUseMangaDoublePage(
-      settings: settings,
-      viewport: MediaQuery.sizeOf(context),
-      mode: _controller.mode,
-      forceDoublePage: _forceDoublePage,
-    );
-    final currentLabel = mangaReaderPageLabel(
-      pageIndex: _controller.pageIndex,
-      pageCount: _controller.pages.length,
-      doublePage: doublePage,
-      singleFirst: settings.doublePageSingleFirstPage,
-    );
+    final doublePage = _usesDoublePage(context, settings);
+    final scrub = _scrubPreview.value;
+    final pageIndex = identical(scrub?.chapter, _controller.currentChapter)
+        ? scrub!.index
+        : _controller.pageIndex;
+    final currentLabel = _pageLabel(pageIndex, doublePage, settings);
+    final totalLabel = _controller.pages.length.toString();
     final readerDirection = _controller.mode.isRtl
         ? TextDirection.rtl
         : TextDirection.ltr;
@@ -1815,8 +1926,22 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     // the user's saved per-mode side navigator preference.
     final minimumSideHeight =
         48.0 * (_canRotate ? 6 : 5) + 2 * media.textScaler.scale(13) * 1.8 + 80;
+    // Size for the longest label in this chapter, so moving between pages
+    // doesn't shift the track. Reserve a place for the full spread range.
+    final digitWidth = media.textScaler.scale(13) * .75;
+    final currentWidth = math.max(
+      40.0,
+      (doublePage ? totalLabel.length * 2 + 1 : totalLabel.length) *
+              digitWidth +
+          8,
+    );
+    final totalWidth = math.max(40.0, totalLabel.length * digitWidth + 8);
+    final sideWidth = math.max(56.0, math.max(currentWidth, totalWidth));
+    final availableWidth = media.size.width - media.padding.horizontal;
     final vertical =
-        settings.usesVerticalBar(_controller.mode) && room >= minimumSideHeight;
+        settings.usesVerticalBar(_controller.mode) &&
+        room >= minimumSideHeight &&
+        sideWidth <= availableWidth / 4;
     final (previous: previous, next: next, actions: actions) = _dockControls(
       context,
       (
@@ -1841,44 +1966,83 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         min: 0,
         max: max.toDouble(),
         divisions: max <= 0 ? null : max,
-        value: _controller.pageIndex.clamp(0, max).toDouble(),
+        value: pageIndex.clamp(0, max).toDouble(),
         label: currentLabel,
-        semanticFormatterCallback: (v) {
-          final page = mangaReaderPageLabel(
-            pageIndex: v.round(),
-            pageCount: _controller.pages.length,
-            doublePage: doublePage,
-            singleFirst: settings.doublePageSingleFirstPage,
-          );
-          return 'الصفحة $page من ${_controller.pages.length}';
-        },
-        onChanged: max <= 0 ? null : (value) => _jumpToPage(value.toInt()),
+        semanticFormatterCallback: (v) => mangaReaderPageSemantics(
+          _pageLabel(v.round(), doublePage, settings),
+          _controller.pages.length,
+        ),
+        onChangeStart: max <= 0
+            ? null
+            : (_) {
+                _scrubPreview.value = (
+                  chapter: _controller.currentChapter,
+                  index: _controller.pageIndex,
+                );
+              },
+        onChanged: max <= 0
+            ? null
+            : (value) {
+                final preview = _scrubPreview.value;
+                if (preview == null ||
+                    !identical(preview.chapter, _controller.currentChapter)) {
+                  return;
+                }
+                _scrubPreview.value = (
+                  chapter: preview.chapter,
+                  index: value.round(),
+                );
+              },
+        onChangeEnd: max <= 0
+            ? null
+            : (value) {
+                final chapter = _scrubPreview.value?.chapter;
+                _scrubPreview.value = null;
+                if (identical(chapter, _controller.currentChapter)) {
+                  _jumpToPage(value.round());
+                }
+              },
       ),
     );
-    final pageSlider = Row(
+    Widget label(String text) => Text(
+      text,
+      textAlign: TextAlign.center,
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: labelStyle,
+    );
+    final pageSlider = Directionality(
       key: const ValueKey<String>('manga-reader-page-pill'),
       textDirection: readerDirection,
-      children: <Widget>[
-        SizedBox(
-          width: 40,
-          child: Text(
-            currentLabel,
-            textAlign: TextAlign.center,
-            style: labelStyle,
-          ),
-        ),
-        Expanded(
-          child: Directionality(textDirection: readerDirection, child: slider),
-        ),
-        SizedBox(
-          width: 40,
-          child: Text(
-            _controller.pages.length.toString(),
-            textAlign: TextAlign.center,
-            style: labelStyle,
-          ),
-        ),
-      ],
+      child: LayoutBuilder(
+        builder: (context, box) {
+          if (currentWidth + totalWidth + 64 > box.maxWidth) {
+            // Accessibility text stays full-size when there isn't space
+            // beside a usable track; move the numbers to their own row.
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(child: label(currentLabel)),
+                    Flexible(child: label(totalLabel)),
+                  ],
+                ),
+                slider,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              SizedBox(width: currentWidth, child: label(currentLabel)),
+              Expanded(child: slider),
+              SizedBox(width: totalWidth, child: label(totalLabel)),
+            ],
+          );
+        },
+      ),
     );
     Widget divider({required bool vertical}) => Container(
       width: vertical ? 28 : 1,
@@ -1897,45 +2061,50 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       final left = settings.verticalBarLeft;
       final offset = _controlsVisible
           ? 10.0 + (left ? media.padding.left : media.padding.right)
-          : -90.0;
+          : -sideWidth - 8;
       return <Widget>[
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 300),
+          duration: _chromeDuration(context, 300),
           curve: Curves.ease,
           top: top + (room - height) / 2,
           height: height,
-          width: 56,
+          width: sideWidth,
           left: left ? offset : null,
           right: left ? null : offset,
-          child: IconTheme(
-            data: IconThemeData(color: colors.onSurface),
-            child: Material(
-              key: const ValueKey<String>('manga-reader-page-bar-vertical'),
-              color: _barColor(context),
-              elevation: 3,
-              shadowColor: Colors.black54,
-              borderRadius: BorderRadius.circular(99),
-              child: Column(
-                children: <Widget>[
-                  const SizedBox(height: 6),
-                  previous,
-                  Text(currentLabel, style: labelStyle),
-                  // Top to bottom in every language: page one at the top.
-                  Expanded(
-                    child: RotatedBox(
-                      quarterTurns: 1,
-                      child: Directionality(
-                        textDirection: TextDirection.ltr,
-                        child: slider,
+          child: _visibleReaderChrome(
+            IconTheme(
+              data: IconThemeData(color: colors.onSurface),
+              child: Material(
+                key: const ValueKey<String>('manga-reader-page-bar-vertical'),
+                color: _barColor(context),
+                elevation: 3,
+                shadowColor: Colors.black54,
+                borderRadius: BorderRadius.circular(99),
+                child: Column(
+                  children: <Widget>[
+                    const SizedBox(height: 6),
+                    previous,
+                    Text(currentLabel, style: labelStyle),
+                    // Top to bottom in every language: page one at the top.
+                    Expanded(
+                      child: RotatedBox(
+                        quarterTurns: 1,
+                        child: Directionality(
+                          textDirection: TextDirection.ltr,
+                          child: slider,
+                        ),
                       ),
                     ),
-                  ),
-                  Text(_controller.pages.length.toString(), style: labelStyle),
-                  next,
-                  divider(vertical: true),
-                  ...actions,
-                  const SizedBox(height: 6),
-                ],
+                    Text(
+                      _controller.pages.length.toString(),
+                      style: labelStyle,
+                    ),
+                    next,
+                    divider(vertical: true),
+                    ...actions,
+                    const SizedBox(height: 6),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1945,7 +2114,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
     // The dock at the foot: one capsule on a wide window, two rows in a
     // rounded card on a narrow one.
-    final wide = media.size.width >= 720;
+    final wide = media.size.width - media.padding.horizontal >= 720;
     final dock = wide
         ? Row(
             children: <Widget>[
@@ -1982,28 +2151,30 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           );
     return <Widget>[
       AnimatedPositioned(
-        duration: const Duration(milliseconds: 300),
+        duration: _chromeDuration(context, 300),
         curve: Curves.ease,
         left: media.padding.left + 12,
         right: media.padding.right + 12,
         bottom: _controlsVisible ? media.padding.bottom + 12 : -220,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
-            child: IconTheme(
-              data: IconThemeData(color: colors.onSurface),
-              child: Material(
-                key: const ValueKey<String>('manga-reader-page-bar'),
-                color: _barColor(context),
-                elevation: 3,
-                shadowColor: Colors.black54,
-                borderRadius: BorderRadius.circular(wide ? 99 : 28),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
+        child: _visibleReaderChrome(
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 820),
+              child: IconTheme(
+                data: IconThemeData(color: colors.onSurface),
+                child: Material(
+                  key: const ValueKey<String>('manga-reader-page-bar'),
+                  color: _barColor(context),
+                  elevation: 3,
+                  shadowColor: Colors.black54,
+                  borderRadius: BorderRadius.circular(wide ? 99 : 28),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    child: dock,
                   ),
-                  child: dock,
                 ),
               ),
             ),
@@ -2074,11 +2245,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                           onDoubleTap: () {},
                           onLongPress: () {},
                           onSecondaryTap: _showImageActions,
-                          child: MangaReaderFilterLayer(
-                            settings: settings,
-                            child: KeyedSubtree(
-                              key: _readerBodyKey,
-                              child: _readerBody(context, settings),
+                          child: ExcludeFocus(
+                            excluding: _readerOverlayOpen,
+                            child: MangaReaderFilterLayer(
+                              settings: settings,
+                              child: KeyedSubtree(
+                                key: _readerBodyKey,
+                                child: _readerBody(context, settings),
+                              ),
                             ),
                           ),
                         ),
@@ -2098,12 +2272,21 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                       ),
                     ),
                     _topBar(context),
-                    ..._bottomBars(context, settings),
+                    ValueListenableBuilder(
+                      valueListenable: _scrubPreview,
+                      builder: (context, _, _) =>
+                          _bottomBars(context, settings).single,
+                    ),
                     ..._settingsPanel(context, settings),
                     MangaReaderPageIndicator(
                       visible: !_controlsVisible && settings.showPageNumber,
                       currentPage: _controller.pageIndex + 1,
                       totalPages: _controller.pages.length,
+                      currentLabel: _pageLabel(
+                        _controller.pageIndex,
+                        _usesDoublePage(context, settings),
+                        settings,
+                      ),
                     ),
                     SafeArea(
                       child: MangaReaderAutoScrollButton(
@@ -2113,7 +2296,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                             .autoScrollForManga(_readerMangaId)
                             .enabled,
                         isPlaying: _autoScrollRunning,
-                        onToggle: () => _toggleAutoScroll(settings),
+                        onToggle: _toggleAutoScroll,
                       ),
                     ),
                     IgnorePointer(
@@ -2150,11 +2333,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
                     if (_showNavigationOverlay)
                       Positioned.fill(
                         child: MangaReaderNavigationOverlay(
-                          navigationLayout: settings.navigationLayout,
+                          navigationLayout: settings.usePageTapZones
+                              ? settings.navigationLayout
+                              : 5,
                           tappingInversion: settings.tappingInversion,
                           isRtl: _controller.mode.isRtl,
-                          onClose: () =>
-                              setState(() => _showNavigationOverlay = false),
+                          onClose: _closeReaderOverlay,
                         ),
                       ),
                   ],

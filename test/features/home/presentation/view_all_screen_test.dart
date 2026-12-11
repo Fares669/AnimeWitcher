@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -15,6 +16,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../support/test_fonts.dart';
+
 ProviderMediaPage _page(List<MultimediaItem> items, {bool hasMore = false}) {
   return ProviderMediaPage(
     items: items,
@@ -29,6 +32,40 @@ MultimediaItem _item(String title, String id) {
     url: 'https://animewitcher.com/watch/$id',
     posterUrl: '',
   );
+}
+
+Future<void> _loadViewAllFixtureFonts(WidgetTester t) => t.runAsync(() async {
+  await TestFonts.loadFamily('Readex Pro', [
+    for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+      'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+  ]);
+  await TestFonts.loadFamily('MaterialIcons', [
+    TestFonts.materialFont('MaterialIcons-Regular.otf'),
+  ]);
+});
+
+Future<void> _viewAllRecoveryShot(
+  WidgetTester t, {
+  String name = 'viewall-accessible-retry',
+}) async {
+  final dir = Platform.environment['ANIMEWITCHER_DISCOVERY_SHOTS'];
+  if (dir == null || dir.isEmpty) return;
+  await t.runAsync(() async {
+    final boundary = t.renderObject<RenderRepaintBoundary>(
+      find.byKey(const ValueKey('view-all-recovery-frame')),
+    );
+    final image = await boundary.toImage();
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      final output = File('$dir/$name.png');
+      await output.parent.create(recursive: true);
+      await output.writeAsBytes(
+        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
 }
 
 void main() {
@@ -232,6 +269,219 @@ void main() {
     grid.controller!.jumpTo(grid.controller!.position.maxScrollExtent);
     await tester.pump();
   }
+
+  testWidgets(
+    '272 View All paging error is readable and retryable at iOS accessibility text size',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 844);
+      addTearDown(t.view.reset);
+      await _loadViewAllFixtureFonts(t);
+      final requests = <int>[];
+      ProviderMediaPage next() => ProviderMediaPage(
+        items: [_item('نتيجة وصلت بعد المحاولة', 'after-retry')],
+        nextOffset: 11,
+        hasMore: false,
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData(
+            fontFamily: 'Readex Pro',
+            platform: TargetPlatform.iOS,
+          ),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(3)),
+            child: RepaintBoundary(
+              key: const ValueKey('view-all-recovery-frame'),
+              child: child!,
+            ),
+          ),
+          home: ViewAllScreen(
+            title: 'المجموعة',
+            initialMediaList: [
+              for (var i = 0; i < 10; i++) _item('عمل $i', '$i'),
+            ],
+            category: ViewAllCategory.providerContent,
+            loadPage: (offset) async {
+              requests.add(offset);
+              if (requests.length == 1) throw StateError('fixture page error');
+              return next();
+            },
+            initialOffset: 10,
+            forcePortrait: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await scrollToBottom(t);
+      await t.pumpAndSettle();
+      final err = t.takeException();
+      debugPrint('DISC272 error=$err requests=$requests');
+      expect(requests, [10]);
+      await _viewAllRecoveryShot(t);
+      expect(err, isNull);
+      final retry = find.text('إعادة المحاولة');
+      await t.ensureVisible(retry);
+      await t.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(requests, [10, 10]);
+      expect(find.text('نتيجة وصلت بعد المحاولة'), findsWidgets);
+      expect(retry, findsNothing);
+    },
+  );
+
+  testWidgets(
+    '273 an exhausted, genuinely empty View All catalogue explains why there are no posters',
+    (t) async {
+      final requests = <int>[];
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ViewAllScreen(
+            title: 'المجموعة',
+            initialMediaList: const [],
+            category: ViewAllCategory.providerContent,
+            loadPage: (offset) async {
+              requests.add(offset);
+              return _page([]);
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final notice = find.text('لا توجد عناوين في هذه المجموعة.');
+      debugPrint(
+        'DISC273 genuineEmptyNotice=${notice.evaluate().length} requests=$requests',
+      );
+      expect(notice.hitTestable(), findsOneWidget);
+      expect(requests, [0]);
+      expect(find.text('إعادة المحاولة'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '274 empty View All keeps its explicit category-specific screen message',
+    (t) async {
+      await t.pumpWidget(
+        MaterialApp(
+          home: ViewAllScreen(
+            title: 'This category',
+            initialMediaList: const [],
+            category: ViewAllCategory.providerContent,
+            initialHasMore: false,
+            emptyMessage: 'No favourite series in this group.',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('No favourite series in this group.'), findsOneWidget);
+      expect(find.text('No titles in this collection.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '275 View All catalogue cards stay inside both landscape display cutouts',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(844, 390);
+      t.view.padding = const FakeViewPadding(left: 47, right: 47);
+      t.view.viewPadding = const FakeViewPadding(left: 47, right: 47);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData(platform: TargetPlatform.iOS),
+          home: ViewAllScreen(
+            title: 'مجموعة منوعة',
+            initialMediaList: [
+              for (var i = 0; i < 16; i++) _item('عمل $i', '$i'),
+            ],
+            category: ViewAllCategory.providerContent,
+            initialHasMore: false,
+            forcePortrait: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final rects = find
+          .byType(MultimediaCard)
+          .evaluate()
+          .map((e) => t.getRect(find.byWidget(e.widget)))
+          .toList();
+      expect(rects.length, greaterThan(3));
+      final bounds = rects.reduce((a, b) => a.expandToInclude(b));
+      debugPrint('DISC275 posterBounds=${bounds.left}..${bounds.right}');
+      expect(bounds.left, greaterThanOrEqualTo(47));
+      expect(bounds.right, lessThanOrEqualTo(797));
+    },
+  );
+
+  testWidgets(
+    '276 View All accessibility title is visible below the top safe area without overlapping the grid',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(600, 270);
+      t.view.padding = const FakeViewPadding(top: 24);
+      t.view.viewPadding = const FakeViewPadding(top: 24);
+      addTearDown(t.view.reset);
+      await _loadViewAllFixtureFonts(t);
+      await t.pumpWidget(
+        MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData(
+            fontFamily: 'Readex Pro',
+            platform: TargetPlatform.iOS,
+          ),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(3)),
+            child: RepaintBoundary(
+              key: const ValueKey('view-all-recovery-frame'),
+              child: child!,
+            ),
+          ),
+          home: ViewAllScreen(
+            title: 'المجموعة',
+            initialMediaList: [_item('عمل', 'g')],
+            category: ViewAllCategory.providerContent,
+            initialHasMore: false,
+            forcePortrait: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final paragraph = t.renderObject<RenderParagraph>(find.text('المجموعة'));
+      final glyph = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: 'المجموعة'.length),
+          )
+          .first;
+      final bottom = paragraph
+          .localToGlobal(Offset(glyph.right, glyph.bottom))
+          .dy;
+      final header = t.getBottomLeft(find.byType(AppBar)).dy;
+      final firstCard = t.getTopLeft(find.byType(MultimediaCard)).dy;
+      debugPrint(
+        'DISC276 glyphBottom=$bottom headerBottom=$header firstCard=$firstCard',
+      );
+      await _viewAllRecoveryShot(t, name: 'viewall-accessible-toolbar');
+      expect(bottom, lessThanOrEqualTo(header));
+      expect(firstCard, greaterThanOrEqualTo(header + 16));
+      expect(t.takeException(), isNull);
+    },
+  );
 
   for (final title in ['الأفضل', 'رائج الآن', 'الأكثر مشاهدة']) {
     testWidgets('Home View all keeps the seeded cursor for $title', (

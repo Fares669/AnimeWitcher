@@ -313,9 +313,7 @@ void main() {
       (w) => w is LinearProgressIndicator && w.value == 1,
     );
     expect(progress, findsNWidgets(4));
-    debugPrint(
-      'PLAYBACK0846_WATCHED_HISTORY_READS ${history.total}',
-    );
+    debugPrint('PLAYBACK0846_WATCHED_HISTORY_READS ${history.total}');
     expect(history.total, 0);
 
     final beforeRows = watched.reads;
@@ -590,9 +588,82 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('917 drawer width is bounded by the actual player region', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const viewport = Key('nested-player');
+    const card = Key('drawer-body');
+    var dismissed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 240,
+              height: 330,
+              key: viewport,
+              child: PlayerSidePanel(
+                isVisible: true,
+                onDismiss: () => dismissed++,
+                child: const ColoredBox(key: card, color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final frame = tester.getRect(find.byKey(viewport));
+    final panel = tester.getRect(find.byKey(card));
+    expect(panel.left, greaterThan(frame.left));
+    expect(panel.right, frame.right);
+    await tester.tapAt(frame.centerLeft + const Offset(3, 0));
+    expect(dismissed, 1);
+  });
+
+  testWidgets('918 reduce motion snaps episode drawer fully open and shut', (
+    tester,
+  ) async {
+    final visible = ValueNotifier(false);
+    addTearDown(visible.dispose);
+    final widget = MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: visible,
+              builder: (_, value, _) => PlayerSidePanel(
+                isVisible: value,
+                onDismiss: () => visible.value = false,
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(widget);
+    final overflow = find.byType(OverflowBox);
+    expect(tester.getSize(overflow).width, 0);
+    visible.value = true;
+    await tester.pump();
+    expect(tester.getSize(overflow).width, greaterThan(250));
+    visible.value = false;
+    await tester.pump();
+    expect(tester.getSize(overflow).width, 0);
+  });
+
   for (final anchorInViewport in [true, false]) {
     testWidgets(
-      'player projects only laid-out drawer rows, anchor visible: $anchorInViewport',
+      anchorInViewport
+          ? 'player projects only laid-out drawer rows when its anchor is visible'
+          : '919 remote episode can be reached without materializing the catalogue',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 720);
         tester.view.devicePixelRatio = 1;
@@ -859,6 +930,19 @@ void main() {
           expect(controller.startedEpisodes.single.$1, same(next));
           expect(controller.startedEpisodes.single.$2?.source, 'محلي');
         } else {
+          final beforeJump = watched.reads;
+          final jump = find.byTooltip('انتقل إلى الحلقة الحالية');
+          expect(jump, findsOneWidget);
+          await tester.tap(jump);
+          await tester.pumpAndSettle();
+          expect(find.text('Story 3-400').hitTestable(), findsOneWidget);
+          expect(find.text('Story 3-399').hitTestable(), findsOneWidget);
+          expect(find.text('Story 1-1'), findsNothing);
+          expect(
+            FocusManager.instance.primaryFocus?.debugLabel,
+            'episodes_panel_anchor',
+          );
+          expect(watched.reads - beforeJump, inInclusiveRange(1, 80));
           controlsKey.currentState!.closeActivePanel();
           await tester.pumpAndSettle();
         }

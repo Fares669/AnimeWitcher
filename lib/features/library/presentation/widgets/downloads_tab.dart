@@ -164,7 +164,10 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     final notifications = ref.read(notificationServiceProvider);
     try {
       if (action == 'delete') {
-        if (!await notifier.removeDownloads(items)) failed++;
+        final complete = await notifier.removeDownloads(items);
+        if (!complete) {
+          notifications.showError('لم يكتمل حذف التنزيلات. حاول مجددًا.');
+        }
         if (mounted) {
           final latest = ref.read(downloadsProvider);
           if (latest.hasValue) {
@@ -182,14 +185,18 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             } else if (action == 'resume' && item.status == TaskStatus.paused) {
               await notifier.resumeDownload(item.id);
             }
-          } catch (error) {
+          } catch (_) {
+            // Bulk actions can fail for several downloads at once. One
+            // summary is useful; individual and summary toasts compete.
             failed++;
-            showDownloadActionError(notifications, error);
           }
         }
       }
       if (failed > 0) {
-        notifications.showError('تعذر تنفيذ العملية على $failed تنزيل');
+        final failedAction = action == 'pause' ? 'إيقاف' : 'إكمال';
+        notifications.showError(
+          'تعذّر $failedAction $failed من التنزيلات. حاول مجددًا من صف التنزيل.',
+        );
       }
     } catch (error) {
       showDownloadActionError(notifications, error);
@@ -601,13 +608,30 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                   ),
                   Directionality(
                     textDirection: TextDirection.ltr,
-                    child: _CompletedDownloadsList(
-                      items: completed,
-                      emptyMessage: l10n.noCompletedDownloadsYet,
-                      selectedIds: currentSelectedIds,
-                      onToggleSelection: _toggleSelected,
-                      onToggleGroupSelection: _toggleGroupSelection,
-                    ),
+                    child: completed.isEmpty && downloadsAsync.isLoading
+                        ? const Center(
+                            child: AppLoadingIndicator(
+                              key: ValueKey('downloads-archive-loading'),
+                            ),
+                          )
+                        : completed.isEmpty && downloadsAsync.hasError
+                        ? _DownloadsEmptyState(
+                            icon: Icons.error_outline_rounded,
+                            message: 'تعذر عرض التنزيلات المكتملة',
+                            action: FilledButton.tonalIcon(
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: Text(l10n.retry),
+                              onPressed: () =>
+                                  ref.invalidate(downloadsProvider),
+                            ),
+                          )
+                        : _CompletedDownloadsList(
+                            items: completed,
+                            emptyMessage: l10n.noCompletedDownloadsYet,
+                            selectedIds: currentSelectedIds,
+                            onToggleSelection: _toggleSelected,
+                            onToggleGroupSelection: _toggleGroupSelection,
+                          ),
                   ),
                 ],
               ),
@@ -746,6 +770,7 @@ class _ActiveDownloadsList extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ListView.separated(
+        key: const PageStorageKey('downloads-active-scroll'),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
         itemCount: items.length,
         separatorBuilder: (context, index) => const SizedBox(height: 16),
@@ -891,6 +916,7 @@ class _CompletedDownloadsListState extends State<_CompletedDownloadsList> {
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ListView.separated(
+        key: const PageStorageKey('downloads-completed-scroll'),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
         itemCount: groups.length,
         separatorBuilder: (context, index) => const SizedBox(height: 16),
@@ -1010,7 +1036,11 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       width: 80,
       height: 120,
       color: dividerColor,
-      child: const Icon(Icons.movie_outlined),
+      child: Icon(
+        items.first.mediaKind == DownloadMediaKind.mangaChapter
+            ? Icons.menu_book_outlined
+            : Icons.movie_outlined,
+      ),
     );
 
     final url = AppImageFallbacks.poster(rawUrl);
@@ -1260,13 +1290,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                                 ),
                           onDelete: () => widget.selectedIds.isNotEmpty
                               ? widget.onToggleSelection(download)
-                              : unawaited(
-                                  confirmAndRemoveDownload(
-                                    context,
-                                    ref,
-                                    download,
-                                  ),
-                                ),
+                              : unawaited(_confirmDeleteOne(context, download)),
                         )
                       : CompletedDownloadEpisodeCard(
                           key: ValueKey(download.id),
@@ -1278,13 +1302,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                               : _playLocalFile(context, ref, download, l10n),
                           onDelete: () => widget.selectedIds.isNotEmpty
                               ? widget.onToggleSelection(download)
-                              : unawaited(
-                                  confirmAndRemoveDownload(
-                                    context,
-                                    ref,
-                                    download,
-                                  ),
-                                ),
+                              : unawaited(_confirmDeleteOne(context, download)),
                         ),
                 ),
               ),
@@ -1344,6 +1362,19 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
           resolveUrl: () => _resolveLocalPlaybackUrl(ref, item),
           onMissingFile: () => _removeMissingDownload(context, ref, item, l10n),
         );
+  }
+
+  Future<void> _confirmDeleteOne(
+    BuildContext context,
+    DownloadItem download,
+  ) async {
+    if (_deleteInFlight) return;
+    _deleteInFlight = true;
+    try {
+      await confirmAndRemoveDownload(context, ref, download);
+    } finally {
+      if (mounted) _deleteInFlight = false;
+    }
   }
 
   Future<void> _confirmDeleteAll(BuildContext context, WidgetRef ref) async {
@@ -1431,18 +1462,24 @@ class _CompletedDownloadRowsState
   }) {
     return isManga
         ? (List<DownloadItem>.from(items)..sort((a, b) {
-            final an = a.chapter?.number;
-            final bn = b.chapter?.number;
+            final aNumber = a.chapter?.number;
+            final bNumber = b.chapter?.number;
+            final an = aNumber?.isFinite == true ? aNumber : null;
+            final bn = bNumber?.isFinite == true ? bNumber : null;
+            // Keep bonus/unknown chapters together after the numbered run.
+            // Comparing by name only when *one* number is absent creates
+            // contradictory pairwise results and can scramble that run.
+            if ((an == null) != (bn == null)) return an == null ? 1 : -1;
             if (an != null && bn != null) {
-              final compare = an.compareTo(bn);
-              if (compare != 0) {
-                return ascending ? compare : -compare;
-              }
+              final value = an.compareTo(bn);
+              if (value != 0) return ascending ? value : -value;
             }
-            final compare = (a.chapter?.name ?? '').compareTo(
+            final name = (a.chapter?.name ?? '').compareTo(
               b.chapter?.name ?? '',
             );
-            return ascending ? compare : -compare;
+            return name == 0
+                ? a.id.compareTo(b.id)
+                : (ascending ? name : -name);
           }))
         : episodeItemsInDisplayOrder(
             items,
@@ -1475,11 +1512,11 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
 
   DownloadItem get item => widget.item;
 
-  (String, Color)? _posterInputs;
+  (String, Color, DownloadMediaKind)? _posterInputs;
   Widget? _posterWidget;
 
   Widget _posterFor(String url, Color errorColor) {
-    final inputs = (url, errorColor);
+    final inputs = (url, errorColor, item.mediaKind);
     final previous = _posterWidget;
     if (previous != null && _posterInputs == inputs) return previous;
     _posterInputs = inputs;
@@ -1488,7 +1525,11 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       width: 80,
       height: 120,
       color: errorColor,
-      child: const Icon(Icons.movie_outlined),
+      child: Icon(
+        item.mediaKind == DownloadMediaKind.mangaChapter
+            ? Icons.menu_book_outlined
+            : Icons.movie_outlined,
+      ),
     );
 
     // A missing poster is already known to be unavailable. Do not start a
@@ -1544,7 +1585,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
               );
       }),
     );
-    final progress = progressData?.$1 ?? item.progress;
+    final rawProgress = progressData?.$1 ?? item.progress;
+    final progress = rawProgress.isFinite ? rawProgress.clamp(0.0, 1.0) : 0.0;
     final status = progressData?.$2 ?? item.status;
     final isDone = status == TaskStatus.complete;
     final isQueued = status == TaskStatus.enqueued;
@@ -1561,9 +1603,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
             isFinal: item.episode!.isFinal,
             serverName: item.episode!.serverName,
           );
-    final unitLabel = item.mediaKind == DownloadMediaKind.mangaChapter
-        ? item.chapter?.name
-        : episodeLabel;
+    final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
+    final unitLabel = isChapter ? item.chapter?.displayName : episodeLabel;
 
     final poster = _posterFor(
       AppImageFallbacks.poster(item.item.posterUrl) ?? '',
@@ -1664,7 +1705,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                         ),
                       ),
                       Text(
-                        '${item.activeConnections}×  ${(progress.clamp(0.0, 1.0) * 100).floor()}%',
+                        isChapter
+                            ? '${(progress * 100).floor()}%'
+                            : '${item.activeConnections}×  ${(progress * 100).floor()}%',
                         textDirection: TextDirection.ltr,
                         textAlign: TextAlign.end,
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -1882,8 +1925,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
             current: selected.episode,
           ),
           episode: selected.episode,
-          resolveUrl: () => _resolveLocalPlaybackUrl(ref, item),
-          onMissingFile: () => _removeMissingDownload(context, ref, item, l10n),
+          resolveUrl: () => _resolveLocalPlaybackUrl(ref, selected),
+          onMissingFile: () =>
+              _removeMissingDownload(context, ref, selected, l10n),
         );
   }
 

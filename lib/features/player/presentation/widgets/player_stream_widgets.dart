@@ -114,7 +114,8 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   double? _dragValue;
   late final FocusNode _scrubFocusNode;
   static const double _sliderTrackInset = 24;
-  ProviderSubscription<int>? _streamIndexSub;
+  ProviderSubscription<(int, int, bool)>? _sourceSub;
+  int _gestureRevision = 0;
 
   @override
   void initState() {
@@ -124,22 +125,34 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   }
 
   void _watchStreamChanges() {
-    // `currentStreamIndex` ticks every time the active source changes
-    // (source picker, quality switch, episode autoplay). Cheap int
-    // comparison; no allocations.
-    _streamIndexSub = ref.listenManual<int>(
-      playerControllerProvider.select((s) => s.currentStreamIndex),
-      (prev, next) {
-        if (prev != null && prev != next && _dragValue != null && mounted) {
-          setState(() => _dragValue = null);
+    _sourceSub = ref.listenManual(
+      playerControllerProvider.select(
+        (state) => (
+          state.sourceSessionId,
+          state.currentStreamIndex,
+          state.useExoPlayer,
+        ),
+      ),
+      (previous, next) {
+        if (previous != null && previous != next) {
+          _cancelGesture(invalidate: true);
         }
       },
     );
   }
 
+  void _cancelGesture({bool invalidate = false}) {
+    if (!mounted || _dragValue == null) return;
+    setState(() {
+      _dragValue = null;
+      if (invalidate) _gestureRevision++;
+    });
+    widget.onSeekEnd?.call();
+  }
+
   @override
   void dispose() {
-    _streamIndexSub?.close();
+    _sourceSub?.close();
     if (widget.focusNode == null) {
       _scrubFocusNode.dispose();
     }
@@ -157,8 +170,8 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
         child: Align(
           alignment: Alignment.centerLeft,
           child: Container(
-            height: 22,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            constraints: const BoxConstraints(minHeight: 22),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             decoration: BoxDecoration(
               color: Colors.red.withValues(alpha: 0.16),
               borderRadius: BorderRadius.circular(4),
@@ -188,22 +201,40 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       );
     }
 
+    final actionLabel = showRemaining
+        ? appText(
+            context,
+            english: 'Show elapsed time',
+            arabic: 'عرض الوقت المنقضي',
+          )
+        : appText(
+            context,
+            english: 'Show remaining time',
+            arabic: 'عرض الوقت المتبقي',
+          );
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              ref
-                  .read(playerSettingsProvider.notifier)
-                  .setShowRemainingTime(!showRemaining);
-            },
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: label!,
+        child: Semantics(
+          label: actionLabel,
+          button: true,
+          textDirection: TextDirection.rtl,
+          child: Tooltip(
+            message: actionLabel,
+            excludeFromSemantics: true,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: () => ref
+                    .read(playerSettingsProvider.notifier)
+                    .setShowRemainingTime(!showRemaining),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: label!,
+                ),
+              ),
             ),
           ),
         ),
@@ -249,6 +280,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       videoViewController: videoViewController,
       builder: (context, duration, signals) {
         final durationMs = duration.inMilliseconds.toDouble();
+        final canScrub = canSeek && durationMs > 0;
         final fixedPosition = _dragValue == null
             ? null
             : Duration(milliseconds: _dragValue!.toInt());
@@ -257,10 +289,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (isLive)
-              _buildTimeHeader(
-                isLive: true,
-                showRemaining: false,
-              )
+              _buildTimeHeader(isLive: true, showRemaining: false)
             else
               _buildTimeHeader(
                 isLive: false,
@@ -284,26 +313,31 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                 focusNode: _scrubFocusNode,
                 onArrowUp: widget.onArrowUp,
                 onArrowDown: widget.onArrowDown,
-                canSeek: canSeek,
+                canSeek: canScrub,
+                gestureRevision: _gestureRevision,
                 skipSegments: skipSegments,
-                onChanged: canSeek
-                    ? (val) => setState(() => _dragValue = val)
+                onChanged: canScrub
+                    ? (val) {
+                        if (_dragValue == null) return;
+                        setState(() => _dragValue = val);
+                      }
                     : null,
-                onChangeStart: canSeek
+                onChangeStart: canScrub
                     ? (val) {
                         widget.onSeekStart?.call();
                         setState(() => _dragValue = val);
                       }
                     : null,
-                onChangeEnd: canSeek
+                onChangeEnd: canScrub
                     ? (val) {
+                        if (_dragValue == null) return;
                         ref
                             .read(playerControllerProvider.notifier)
                             .seekTo(Duration(milliseconds: val.toInt()));
-                        widget.onSeekEnd?.call();
-                        setState(() => _dragValue = null);
+                        _cancelGesture();
                       }
                     : null,
+                onChangeCancel: _cancelGesture,
               ),
             ),
           ],
@@ -524,7 +558,8 @@ class _ProgressClockState extends State<_ProgressClock> {
   void _onVideoViewDuration() {
     _setDuration(
       Duration(
-        milliseconds: widget.videoViewController!.mediaInfo.value?.duration ?? 0,
+        milliseconds:
+            widget.videoViewController!.mediaInfo.value?.duration ?? 0,
       ),
     );
   }
@@ -532,8 +567,12 @@ class _ProgressClockState extends State<_ProgressClock> {
   void _detach(_ProgressClock oldWidget) {
     if (!_listening) return;
     _listening = false;
-    oldWidget.videoViewController?.position.removeListener(_onVideoViewPosition);
-    oldWidget.videoViewController?.mediaInfo.removeListener(_onVideoViewDuration);
+    oldWidget.videoViewController?.position.removeListener(
+      _onVideoViewPosition,
+    );
+    oldWidget.videoViewController?.mediaInfo.removeListener(
+      _onVideoViewDuration,
+    );
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -1008,6 +1047,8 @@ class _SeekBar extends StatefulWidget {
   final VoidCallback? onArrowUp;
   final VoidCallback? onArrowDown;
   final bool canSeek;
+  final int gestureRevision;
+  final VoidCallback onChangeCancel;
   final List<SkipSegment> skipSegments;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeStart;
@@ -1024,6 +1065,8 @@ class _SeekBar extends StatefulWidget {
     this.onArrowUp,
     this.onArrowDown,
     required this.canSeek,
+    required this.gestureRevision,
+    required this.onChangeCancel,
     required this.skipSegments,
     this.onChanged,
     this.onChangeStart,
@@ -1051,6 +1094,7 @@ class _SeekBar extends StatefulWidget {
 
 class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   bool _isDragging = false;
+  bool _pointerDragging = false;
   double? _pendingDpadSeek;
   PlaybackChromeDeadline? _dpadCommit;
 
@@ -1062,6 +1106,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   FocusNode? get suppliedSliderFocusNode => widget.focusNode;
 
   void _handleDpadSeek(double newValue) {
+    if (_pointerDragging) return;
     if (!_isDragging) {
       setState(() {
         _isDragging = true;
@@ -1078,16 +1123,44 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
   }
 
   void _commitDpadSeek() {
-    final value = _pendingDpadSeek!;
+    final value = _pendingDpadSeek;
     _pendingDpadSeek = null;
-    widget.onChangeEnd?.call(value);
+    if (value != null && widget.canSeek) widget.onChangeEnd?.call(value);
     setState(() => _isDragging = false);
+  }
+
+  void _cancelDpadCommit() {
+    _dpadCommit?.cancel();
+    _pendingDpadSeek = null;
+  }
+
+  @override
+  void didUpdateWidget(_SeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.gestureRevision != widget.gestureRevision ||
+        oldWidget.canSeek && !widget.canSeek) {
+      _cancelDpadCommit();
+      _isDragging = false;
+      _pointerDragging = false;
+      _lastDragValue = null;
+      _hoverX = 0;
+    }
   }
 
   @override
   void dispose() {
     _dpadCommit?.cancel();
     super.dispose();
+  }
+
+  void _cancelPointerDrag() {
+    if (!_pointerDragging) return;
+    setState(() {
+      _isDragging = false;
+      _pointerDragging = false;
+    });
+    _lastDragValue = null;
+    widget.onChangeCancel();
   }
 
   double _getValueFromOffset(double localX, double trackWidth) {
@@ -1102,7 +1175,8 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     double max,
     double width,
     List<_TrackInterval> intervals,
-  })? _trackIntervals;
+  })?
+  _trackIntervals;
 
   List<_TrackInterval> _visualIntervals(double trackWidth) {
     final cached = _trackIntervals;
@@ -1118,21 +1192,21 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
     final List<_TrackInterval> intervals = [];
     if (widget.max <= widget.min || widget.skipSegments.isEmpty) {
       intervals.add(
-        _TrackInterval(
-          start: 0.0,
-          end: trackWidth,
-          isSkipSegment: false,
-        ),
+        _TrackInterval(start: 0.0, end: trackWidth, isSkipSegment: false),
       );
     } else {
       final List<_TrackInterval> rawIntervals = [];
       for (final seg in widget.skipSegments) {
         final double startMs = seg.startTime * 1000.0;
         final double endMs = seg.endTime * 1000.0;
-        final double startRatio = (startMs / (widget.max - widget.min))
-            .clamp(0.0, 1.0);
-        final double endRatio = (endMs / (widget.max - widget.min))
-            .clamp(0.0, 1.0);
+        final double startRatio = (startMs / (widget.max - widget.min)).clamp(
+          0.0,
+          1.0,
+        );
+        final double endRatio = (endMs / (widget.max - widget.min)).clamp(
+          0.0,
+          1.0,
+        );
         if (startRatio < endRatio) {
           rawIntervals.add(
             _TrackInterval(
@@ -1161,11 +1235,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
         final double segEnd = seg.end.clamp(segStart, trackWidth);
         if (segStart < segEnd) {
           intervals.add(
-            _TrackInterval(
-              start: segStart,
-              end: segEnd,
-              isSkipSegment: true,
-            ),
+            _TrackInterval(start: segStart, end: segEnd, isSkipSegment: true),
           );
           currentX = segEnd;
         }
@@ -1451,8 +1521,10 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: widget.canSeek
                     ? (details) {
+                        _cancelDpadCommit();
                         setState(() {
                           _isDragging = true;
+                          _pointerDragging = true;
                           _hoverX = details.localPosition.dx;
                         });
                         final val = _getValueFromOffset(
@@ -1465,6 +1537,7 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     : null,
                 onHorizontalDragUpdate: widget.canSeek
                     ? (details) {
+                        if (!_pointerDragging) return;
                         setState(() {
                           _hoverX = details.localPosition.dx;
                         });
@@ -1478,16 +1551,26 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                     : null,
                 onHorizontalDragEnd: widget.canSeek
                     ? (details) {
+                        if (!_pointerDragging) return;
                         setState(() {
                           _isDragging = false;
+                          _pointerDragging = false;
                         });
                         widget.onChangeEnd?.call(
                           _lastDragValue ?? widget.value,
                         );
+                        _lastDragValue = null;
                       }
                     : null,
-                onTapDown: widget.canSeek
+                onHorizontalDragCancel: widget.canSeek
+                    ? _cancelPointerDrag
+                    : null,
+                onTapUp: widget.canSeek
                     ? (details) {
+                        if (_pendingDpadSeek != null) {
+                          _cancelDpadCommit();
+                          setState(() => _isDragging = false);
+                        }
                         final val = _getValueFromOffset(
                           details.localPosition.dx,
                           trackWidth,
@@ -1497,120 +1580,130 @@ class _SeekBarState extends State<_SeekBar> with DpadSliderLifecycle<_SeekBar> {
                         widget.onChangeEnd?.call(val);
                       }
                     : null,
-                child: Container(
-                  height: 36.0,
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12.0),
-                  child: Stack(
-                    alignment: Alignment.centerLeft,
-                    clipBehavior: Clip.none,
-                    children: [
-                      ...layers.children,
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  // Raw cancel fires before the ancestor drag recognizer,
+                  // which can otherwise report end for an already-won drag.
+                  onPointerCancel: (_) => _cancelPointerDrag(),
+                  child: Container(
+                    height: 36.0,
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 12.0),
+                    child: Stack(
+                      alignment: Alignment.centerLeft,
+                      clipBehavior: Clip.none,
+                      children: [
+                        ...layers.children,
 
-                      // 3.5 Hover Vertical Line (only when hovered and not dragging)
-                      if (_isTrackHovered && !_isDragging)
-                        (() {
-                          final height = hoveredIntervalIndex == -1
-                              ? 8.0
-                              : 7.0;
+                        // 3.5 Hover Vertical Line (only when hovered and not dragging)
+                        if (_isTrackHovered && !_isDragging)
+                          (() {
+                            final height = hoveredIntervalIndex == -1
+                                ? 8.0
+                                : 7.0;
 
-                          return Positioned(
-                            left: _hoverX,
-                            child: FractionalTranslation(
-                              translation: const Offset(-0.5, 0.0),
-                              child: Align(
-                                alignment: Alignment.center,
-                                child: Container(
-                                  width: 1.5,
-                                  height: height,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          );
-                        }()),
-
-                      // 3.6 Hover/Drag Timestamp Tooltip (visible on hover and during active drag)
-                      if (_isTrackHovered || _isDragging)
-                        (() {
-                          final double tooltipPositionX =
-                              (_isDragging && _hoverX == 0.0)
-                              ? extent.value(buffered: false)
-                              : _hoverX;
-
-                          return Positioned(
-                            left: tooltipPositionX.clamp(
-                              20.0,
-                              trackWidth - 20.0,
-                            ),
-                            top: -38.0, // Float higher above the seek bar
-                            child: FractionalTranslation(
-                              translation: const Offset(-0.5, 0.0),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10.0,
-                                  vertical: 5.0,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(
-                                    0xE61A1A1A,
-                                  ), // rgba(26, 26, 26, 0.9) - dark grey
-                                  borderRadius: BorderRadius.circular(
-                                    16.0,
-                                  ), // Pill shape
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.15),
-                                    width: 0.5,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.25,
-                                      ),
-                                      blurRadius: 4.0,
-                                      offset: const Offset(0.0, 2.0),
-                                    ),
-                                  ],
-                                ),
-                                child: _tooltipTime(
-                                  _getValueFromOffset(
-                                    tooltipPositionX,
-                                    trackWidth,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }()),
-
-                      // The thumb also follows the clock in paint. Its
-                      // independently animated hover/focus size is unchanged.
-                      if (widget.canSeek)
-                        Positioned(
-                          left: 0,
-                          child: IgnorePointer(
-                            child: _PlayheadOffset(
-                              extent: extent,
+                            return Positioned(
+                              left: _hoverX,
                               child: FractionalTranslation(
                                 translation: const Offset(-0.5, 0.0),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: const Cubic(0.4, 0.0, 0.2, 1.0),
-                                  width: thumbWidth,
-                                  height: thumbHeight,
+                                child: Align(
+                                  alignment: Alignment.center,
+                                  child: Container(
+                                    width: 1.5,
+                                    height: height,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }()),
+
+                        // 3.6 Hover/Drag Timestamp Tooltip (visible on hover and during active drag)
+                        if (_isTrackHovered || _isDragging)
+                          (() {
+                            final double tooltipPositionX =
+                                (_isDragging && _hoverX == 0.0)
+                                ? extent.value(buffered: false)
+                                : _hoverX;
+
+                            return Positioned(
+                              left: tooltipPositionX.clamp(
+                                20.0,
+                                trackWidth - 20.0,
+                              ),
+                              top: -38.0, // Float higher above the seek bar
+                              child: FractionalTranslation(
+                                translation: const Offset(-0.5, 0.0),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10.0,
+                                    vertical: 5.0,
+                                  ),
                                   decoration: BoxDecoration(
-                                    color: Theme.of(context).colorScheme.primary
-                                        .withValues(alpha: thumbOpacity),
+                                    color: const Color(
+                                      0xE61A1A1A,
+                                    ), // rgba(26, 26, 26, 0.9) - dark grey
                                     borderRadius: BorderRadius.circular(
-                                      thumbRadius,
+                                      16.0,
+                                    ), // Pill shape
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.15,
+                                      ),
+                                      width: 0.5,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.25,
+                                        ),
+                                        blurRadius: 4.0,
+                                        offset: const Offset(0.0, 2.0),
+                                      ),
+                                    ],
+                                  ),
+                                  child: _tooltipTime(
+                                    _getValueFromOffset(
+                                      tooltipPositionX,
+                                      trackWidth,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }()),
+
+                        // The thumb also follows the clock in paint. Its
+                        // independently animated hover/focus size is unchanged.
+                        if (widget.canSeek)
+                          Positioned(
+                            left: 0,
+                            child: IgnorePointer(
+                              child: _PlayheadOffset(
+                                extent: extent,
+                                child: FractionalTranslation(
+                                  translation: const Offset(-0.5, 0.0),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 150),
+                                    curve: const Cubic(0.4, 0.0, 0.2, 1.0),
+                                    width: thumbWidth,
+                                    height: thumbHeight,
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary
+                                          .withValues(alpha: thumbOpacity),
+                                      borderRadius: BorderRadius.circular(
+                                        thumbRadius,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

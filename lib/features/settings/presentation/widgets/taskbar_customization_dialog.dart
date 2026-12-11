@@ -1,122 +1,65 @@
-import '../../../../shared/widgets/glass_dialog.dart';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/navigation/taskbar_destination.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../general_settings_provider.dart';
+import 'reorder_settings_dialog.dart';
 
 Future<void> showTaskbarCustomizationDialog(
   BuildContext context,
   WidgetRef ref,
   List<String> currentOrder,
   Set<String> currentHidden,
-) async {
+) {
   final l10n = AppLocalizations.of(context)!;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final order = normalizeTaskbarOrder(currentOrder);
+  final originalHidden = normalizeHiddenTaskbarItems(currentHidden);
+  final hidden = originalHidden.toSet();
+  // Match the visible navigation's legacy all-hidden fallback in the editor.
+  if (hidden.length == order.length) hidden.remove(TaskbarDestination.home.id);
 
-  final order = normalizeTaskbarOrder(currentOrder).toList(growable: true);
-  final hidden = normalizeHiddenTaskbarItems(currentHidden).toSet();
-
-  await showGlassDialog<void>(
+  return showReorderSettingsDialog<TaskbarDestination>(
     context: context,
-    builder: (dialogContext) => StatefulBuilder(
-      builder: (context, setState) {
-        final viewport = MediaQuery.sizeOf(context);
-        final maxHeight = (viewport.height - 120)
-            .clamp(160.0, 560.0)
-            .toDouble();
-        final contentWidth = (viewport.width - 64)
-            .clamp(240.0, 520.0)
-            .toDouble();
-
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          insetPadding: const EdgeInsets.symmetric(
-            horizontal: 20,
-            vertical: 16,
-          ),
-          contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-          title: Text('تخصيص شريط المهام'),
-          content: SizedBox(
-            width: contentWidth,
-            height: maxHeight,
-            child: ReorderableListView.builder(
-              buildDefaultDragHandles: false,
-              header: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  'اسحب العناصر لتغيير ترتيبها، وأخفِ ما لا تحتاجه. الإعدادات متاحة من القائمة الجانبية.',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              ),
-              itemCount: order.length,
-              onReorderItem: (oldIndex, newIndex) => setState(
-                () => order.insert(newIndex, order.removeAt(oldIndex)),
-              ),
-              itemBuilder: (context, index) {
-                final destination = order[index];
-                final visible = !hidden.contains(destination.id);
-                return Card(
-                  key: ValueKey(destination.id),
-                  margin: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: SwitchListTile(
-                          contentPadding: const EdgeInsetsDirectional.fromSTEB(
-                            10,
-                            0,
-                            4,
-                            0,
-                          ),
-                          title: Text(destination.label(l10n)),
-                          value: visible,
-                          onChanged: (value) => setState(() {
-                            if (value) {
-                              hidden.remove(destination.id);
-                            } else {
-                              hidden.add(destination.id);
-                            }
-                          }),
-                        ),
-                      ),
-                      ReorderableDragStartListener(
-                        index: index,
-                        child: const SizedBox(
-                          width: 48,
-                          height: 48,
-                          child: Icon(Icons.drag_handle_rounded),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
+    title: 'تخصيص شريط المهام',
+    instructions: 'اسحب العناصر لتغيير ترتيبها، أو اضغط على مقبضها. اترك عنصرًا واحدًا ظاهرًا على الأقل.',
+    initialOrder: order,
+    label: (destination) => destination.label(l10n),
+    itemKey: (destination) => ValueKey(destination.id),
+    onSave: (order) => container
+        .read(generalSettingsProvider.notifier)
+        .setTaskbarPreferences(
+          order.map((destination) => destination.id).toList(growable: false),
+          Set<String>.unmodifiable(hidden),
+        ),
+    hasExtraChanges: () => !setEquals(originalHidden, hidden),
+    rowBuilder: (context, destination, move, saving, edit) {
+      final visible = !hidden.contains(destination.id);
+      final isLastVisible = visible && hidden.length == order.length - 1;
+      return Row(
+        children: [
+          Expanded(
+            child: SwitchListTile(
+              contentPadding: const EdgeInsetsDirectional.fromSTEB(10, 0, 4, 0),
+              title: Text(destination.label(l10n)),
+              subtitle: isLastVisible ? const Text('آخر عنصر ظاهر') : null,
+              value: visible,
+              onChanged: saving || isLastVisible
+                  ? null
+                  : (value) => edit(() {
+                      if (value) {
+                        hidden.remove(destination.id);
+                      } else {
+                        hidden.add(destination.id);
+                      }
+                    }),
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(l10n.cancel),
-            ),
-            FilledButton(
-              onPressed: () async {
-                await ref
-                    .read(generalSettingsProvider.notifier)
-                    .setTaskbarPreferences(
-                      order.map((destination) => destination.id).toList(),
-                      hidden,
-                    );
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop();
-                }
-              },
-              child: Text(l10n.save),
-            ),
-          ],
-        );
-      },
-    ),
+          move,
+        ],
+      );
+    },
   );
 }

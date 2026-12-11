@@ -795,6 +795,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // it. Short enough not to eat an intentional fast double-press.
       return true;
     }
+    if (_controlsKeyFinal.currentState?.closeSettingsPanel() == true) {
+      _lastBackAt = now;
+      return true;
+    }
     if (_controlsKeyFinal.currentState?.isFullscreen == true) {
       _lastBackAt = now;
       unawaited(_controlsKeyFinal.currentState?.toggleFullscreen());

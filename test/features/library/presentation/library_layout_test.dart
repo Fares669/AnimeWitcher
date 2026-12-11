@@ -322,6 +322,376 @@ void main() {
       ]);
     }
   });
+  Future<void> searchFor(WidgetTester tester, String query) async {
+    await tester.enterText(find.byKey(const ValueKey('library-search')), query);
+    await tester.pump(const Duration(milliseconds: 510));
+    await tester.pump();
+  }
+
+  testWidgets(
+    'UI551 Arabic title search finds vocalized alif and yeh variants without changing the displayed name',
+    (tester) async {
+      const title = 'أُسْطُورَةُ الهُدَى';
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'watching': [_item(title)],
+        },
+      );
+      await searchFor(tester, 'اسطورة الهدي');
+      expect(find.text(title).hitTestable(), findsWidgets);
+      expect(find.text('Frieren'), findsNothing);
+      expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    },
+  );
+
+  testWidgets('UI552 Arabic keyboard numbers find a title with Latin digits', (
+    tester,
+  ) async {
+    const title = 'الموسم 12';
+    await _pump(
+      tester,
+      size: const Size(390, 844),
+      kind: 'anime',
+      extraLists: {
+        'watching': [_item(title), _item('الموسم 11')],
+      },
+    );
+    await searchFor(tester, 'الموسم ١٢');
+    expect(find.text(title).hitTestable(), findsWidgets);
+    expect(find.text('الموسم 11'), findsNothing);
+  });
+
+  testWidgets(
+    'UI553 pasted Persian keyboard numbers match Android title data but preserve title glyphs',
+    (tester) async {
+      const title = 'موسم ۱۲';
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'watching': [_item(title), _item('موسم ۱۲۳')],
+        },
+      );
+      await searchFor(tester, 'موسم 12');
+      expect(find.text(title).hitTestable(), findsWidgets);
+      expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI554 typing decoration only does not replace the current shelf with a global result grid',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'pinned': [_item('Only in favorites')],
+        },
+      );
+      await searchFor(tester, '  ـــَ ْ ');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-watching')),
+        findsOneWidget,
+      );
+      expect(find.text('Frieren').hitTestable(), findsWidgets);
+      expect(find.text('Only in favorites'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI555 clearing from the result body returns to the selected shelf without a settings detour',
+    (tester) async {
+      await _pump(tester, size: const Size(360, 780), visualAudit: true);
+      await searchFor(tester, 'no matching title');
+      await captureLibrary('ui555-library-search-no-results', tester);
+      final clear = find.text('مسح البحث').hitTestable();
+      expect(clear, findsOneWidget);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-grid-manga-watching')),
+        findsOneWidget,
+      );
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI556 rapid activation of the filter does not stack a second sheet',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      final filter = tester.widget<IconButton>(
+        find.byKey(const ValueKey('library-filter')),
+      );
+      filter.onPressed!();
+      filter.onPressed!();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      final route = tester.element(
+        find.byKey(const ValueKey('library-filter-sheet')),
+      );
+      Navigator.of(route).pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+      expect(find.text('Vagabond').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI557 no-match search message is discoverable with the accessible action and a live region',
+    (tester) async {
+      await _pump(tester, size: const Size(320, 680));
+      final handle = tester.ensureSemantics();
+      try {
+        await searchFor(tester, 'nothing');
+        final empty = find.byKey(const ValueKey('library-search-empty'));
+        expect(tester.getSemantics(empty).flagsCollection.isLiveRegion, isTrue);
+        expect(find.text('مسح البحث').hitTestable(), findsOneWidget);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'UI558 search input containing actual zero is not mistaken for an empty query',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'watching': [_item('الحلقة 0'), _item('الحلقة 1')],
+        },
+      );
+      await searchFor(tester, '٠');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsOneWidget,
+      );
+      expect(find.text('الحلقة 0').hitTestable(), findsWidgets);
+      expect(find.text('الحلقة 1'), findsNothing);
+    },
+  );
+
+  testWidgets('UI568 tablet shelf menu clears asymmetric safe edges', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 28, left: 47, right: 33);
+    addTearDown(tester.view.resetPadding);
+    await _pump(
+      tester,
+      size: const Size(1024, 768),
+      kind: 'manga',
+      showPageMenuButtons: true,
+    );
+    final menu = find
+        .byKey(const ValueKey('app-side-menu-button'))
+        .hitTestable();
+    final list = find.byKey(const ValueKey('library-side-list'));
+    final title = find.byKey(const ValueKey('library-pane-title'));
+    expect(menu, findsOneWidget);
+    expect(tester.getTopLeft(menu).dx, greaterThanOrEqualTo(47));
+    expect(tester.getTopLeft(menu).dy, greaterThanOrEqualTo(28));
+    expect(tester.getTopLeft(list).dy, greaterThanOrEqualTo(28));
+    expect(tester.getTopRight(title).dx, lessThanOrEqualTo(1024 - 33));
+    expect(find.text('Berserk').hitTestable(), findsWidgets);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'UI569 a second desktop filter activation cannot leave another dialog behind',
+    (tester) async {
+      await _pump(tester, size: const Size(1400, 900));
+      final filter = tester.widget<IconButton>(
+        find.byKey(const ValueKey('library-side-filter')),
+      );
+      filter.onPressed!();
+      filter.onPressed!();
+      await tester.pumpAndSettle();
+      final panel = find
+          .byKey(const ValueKey('library-filter-sheet'))
+          .hitTestable();
+      expect(panel, findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI571 desktop library keeps a sort that was changed in its narrow layout',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('السنة'));
+      await tester.pumpAndSettle();
+      Navigator.of(
+        tester.element(find.byKey(const ValueKey('library-filter-sheet'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      final grid = tester.widget<LibraryItemsGrid>(
+        find.byType(LibraryItemsGrid),
+      );
+      expect(
+        grid.items.map((item) => item.title),
+        orderedEquals(['Vagabond', 'Berserk']),
+      );
+    },
+  );
+
+  testWidgets(
+    'UI572 tablet library applies hide-empty without reopening after resize',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('library-filter-hide-empty')));
+      await tester.pumpAndSettle();
+      Navigator.of(
+        tester.element(find.byKey(const ValueKey('library-filter-sheet'))),
+      ).pop();
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-side-manga-completed')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-side-manga-watching')).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'UI573 resizing with the old mobile filter open restores usable wide shelf controls',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+      final filter = find
+          .byKey(const ValueKey('library-side-filter'))
+          .hitTestable();
+      expect(filter, findsOneWidget);
+      await tester.tap(filter);
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'UI579 a hidden Recent shelf skips the handset history startup read',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        strings: const {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      expect(history.serverRefreshes, 0);
+      expect(
+        find.byKey(const ValueKey('library-list-tab-recent')),
+        findsNothing,
+      );
+      expect(find.text('Frieren').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI580 opting back into Recent starts one deferred refresh and subsequent filter choices do not restart it',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        kind: 'anime',
+        strings: const {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryPhoneShelves)),
+      );
+      final history = container.read(watchHistoryProvider.notifier) as _History;
+      final initial = history.serverRefreshes;
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('library-filter-recent')));
+      await tester.pumpAndSettle();
+      expect(history.serverRefreshes - initial, 1);
+      await tester.tap(find.text('السنة'));
+      await tester.pumpAndSettle();
+      expect(history.serverRefreshes - initial, 1);
+      expect(
+        find.byKey(
+          const ValueKey('library-list-tab-recent'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'UI581 desktop Library does not scan progress snapshots for a hidden Recent shelf',
+    (tester) async {
+      await _pump(
+        tester,
+        size: const Size(1400, 900),
+        kind: 'anime',
+        strings: const {'library_shelves_hidden': 'recent'},
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(LibraryScreen)),
+      );
+      final recent = container.read(watchHistoryProvider.notifier) as _History;
+      final updated = _CountedHistorySnapshot([
+        for (var i = 0; i < 32; i++)
+          HistoryItem(
+            item: _item('History $i'),
+            timestamp: i,
+            position: 100,
+            duration: 200,
+          ),
+      ]);
+      recent.publishReadOnlySnapshot(updated);
+      await tester.pump();
+      expect(updated.reads, 0);
+      expect(find.byKey(const ValueKey('library-side-recent')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('library-side-anime-watching')).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
   // Drive the real phone Library controls; storage and account are local fixtures.
   testWidgets('UI035 a pending search cannot bleed into a different section', (
     tester,
@@ -519,7 +889,7 @@ void main() {
   );
 
   testWidgets(
-    'phone Library reads saved shelf sort once per preferences snapshot',
+    'UI574 handset and wide library share one persistent preferences read',
     (tester) async {
       final storage = await _pump(
         tester,
@@ -536,7 +906,7 @@ void main() {
         orderedEquals(['Vagabond', 'Berserk']),
       );
       debugPrint('NAV0736 phone_prefs_sort_reads=${storage.sortReads}');
-      expect(storage.sortReads, 2);
+      expect(storage.sortReads, 1);
     },
   );
 

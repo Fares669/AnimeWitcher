@@ -9,7 +9,6 @@ import '../../../../core/extensions/extension_manager.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/extensions/providers/witanime_provider.dart';
 import '../../../../core/storage/library_category.dart';
-import '../../../../core/storage/storage_service.dart';
 import '../../../../shared/widgets/app_search_field.dart';
 import '../../../../shared/widgets/app_side_menu.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
@@ -68,7 +67,11 @@ typedef _LibrarySearchResults = ({
 /// concrete list; the filter chooses Anime, Manga, or favorite Characters and
 /// which list tabs are visible.
 class LibraryPhoneShelves extends ConsumerStatefulWidget {
-  const LibraryPhoneShelves({super.key});
+  const LibraryPhoneShelves({super.key, required this.prefs});
+
+  // Keep the same stored filter choices if the library crosses the wide
+  // breakpoint during resizing, split view or device rotation.
+  final LibraryShelfPrefs prefs;
 
   @override
   ConsumerState<LibraryPhoneShelves> createState() =>
@@ -81,8 +84,17 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final TextEditingController _search = TextEditingController();
   String _selectedListKey = LibraryCategory.watching.storageKey;
   String _query = '';
+  LibraryTitleQuery _parsedQuery = LibraryTitleQuery('');
+
+  void _updateQuery(String value) {
+    _query = value;
+    _parsedQuery = LibraryTitleQuery(value);
+  }
+
   final _canClear = ValueNotifier(false);
   bool _startedHistorySync = false;
+  bool _filterOpen = false;
+  ModalRoute<void>? _filterRoute;
 
   Timer? _typing;
   static const Duration _typingPause = Duration(milliseconds: 500);
@@ -99,8 +111,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   @override
   void initState() {
     super.initState();
-    _prefs = LibraryShelfPrefs(ref.read(storageServiceProvider))
-      ..addListener(_onShelfPrefsChanged);
+    _prefs = widget.prefs..addListener(_onShelfPrefsChanged);
     final library = ref.read(libraryProvider);
     _section = library.mediaKind == LibraryMediaKind.manga
         ? LibraryPhoneSection.manga
@@ -122,7 +133,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   void _syncHistoryIfNeeded() {
-    if (_startedHistorySync || _section != LibraryPhoneSection.anime) return;
+    if (_startedHistorySync ||
+        _section != LibraryPhoneSection.anime ||
+        !_prefs.showsRecent()) {
+      return;
+    }
     _startedHistorySync = true;
     unawaited(_syncHistory());
   }
@@ -140,7 +155,16 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     _typing?.cancel();
     _search.dispose();
     _canClear.dispose();
-    _prefs.dispose();
+    _prefs.removeListener(_onShelfPrefsChanged);
+    final staleFilter = _filterRoute;
+    if (staleFilter != null) {
+      // The old handset filter never gets to mutate an unmounted section.
+      // Remove only its exact route, without popping a newer overlay.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (staleFilter.isActive)
+          staleFilter.navigator?.removeRoute(staleFilter);
+      });
+    }
     super.dispose();
   }
 
@@ -181,7 +205,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   ) {
     if (library.runtimeType != Library ||
         _prefs.sort != LibrarySort.name ||
-        _query.trim().isNotEmpty ||
+        !_parsedQuery.isEmpty ||
         view.mediaKind != _sectionKind(_section) ||
         view.category.storageKey != _selectedListKey ||
         !_prefs.shows(view.category)) {
@@ -239,15 +263,19 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
 
   void _forgetSearchResults() => _searchResults = null;
 
-  void _onShelfPrefsChanged() => setState(() {
-    _nativeNameSortSource = null;
-    _forgetSearchResults();
-  });
+  void _onShelfPrefsChanged() {
+    setState(() {
+      _nativeNameSortSource = null;
+      _forgetSearchResults();
+    });
+    if (TickerMode.valuesOf(context).enabled) _syncHistoryIfNeeded();
+  }
 
   List<MultimediaItem> _searchItems(
     LibraryMediaKind kind,
     List<HistoryItem> history, {
     required bool witanimeAnime,
+    required LibraryTitleQuery query,
   }) {
     // WatchHistory publishes immutable snapshots. Manga and hidden history
     // do not participate in the search, so their updates need not reset it.
@@ -261,7 +289,6 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         identical(prior.history, sourceHistory);
     if (reusable && prior.input == _query) return prior.items;
 
-    final query = LibraryTitleQuery(_query);
     final List<MultimediaItem> items;
     if (reusable && query.sameWordsAs(prior.query)) {
       items = prior.items;
@@ -393,7 +420,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     _canClear.value = false;
     setState(() {
       _section = section;
-      _query = '';
+      _updateQuery('');
       _search.clear();
       _selectedListKey = kind == null
           ? 'characters'
@@ -411,7 +438,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     final witanimeActive =
         ref.watch(activeProviderProvider) is WitanimeProvider;
     final dataRevision = ref.watch(accountDataRevisionProvider);
-    final searching = _query.trim().isNotEmpty;
+    final query = _parsedQuery;
+    final searching = !query.isEmpty;
     final showsRecent =
         _section == LibraryPhoneSection.anime && _prefs.showsRecent();
     // A hidden Recent tab contributes neither a badge nor searchable rows.
@@ -505,14 +533,10 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 kind!,
                 history,
                 witanimeAnime: witanimeAnime,
+                query: query,
               );
               body = shown.isEmpty
-                  ? Center(
-                      child: Text(
-                        _t(context, 'Nothing matches', 'لا توجد نتائج'),
-                        key: const ValueKey<String>('library-search-empty'),
-                      ),
-                    )
+                  ? _LibrarySearchEmpty(onClear: _clearSearch)
                   : LibraryItemsGrid(
                       key: ValueKey<String>(
                         'library-grid-${kind.storageKey}-search',
@@ -606,17 +630,17 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                             _canClear.value = value.isNotEmpty;
                             if (value.isEmpty) {
                               if (_query.isNotEmpty) {
-                                setState(() => _query = '');
+                                setState(() => _updateQuery(''));
                               }
                               return;
                             }
                             _typing = Timer(_typingPause, () {
-                              if (mounted) setState(() => _query = value);
+                              if (mounted) setState(() => _updateQuery(value));
                             });
                           },
                           onSubmitted: (value) {
                             _typing?.cancel();
-                            setState(() => _query = value);
+                            setState(() => _updateQuery(value));
                           },
                           suffixIcon: canClear
                               ? IconButton(
@@ -625,12 +649,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                                     Icons.close_rounded,
                                     size: 18,
                                   ),
-                                  onPressed: () {
-                                    _search.clear();
-                                    _canClear.value = false;
-                                    _typing?.cancel();
-                                    setState(() => _query = '');
-                                  },
+                                  onPressed: _clearSearch,
                                 )
                               : null,
                         ),
@@ -675,27 +694,79 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     );
   }
 
-  void _openFilterSheet(BuildContext context) {
-    var section = _section;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (_) => StatefulBuilder(
-        builder: (context, setSheetState) => SafeArea(
-          child: LibraryFilterPanel(
-            prefs: _prefs,
-            kind: _sectionKind(section),
-            phoneSection: section,
-            onPhoneSectionChanged: (value) {
-              setSheetState(() => section = value);
-              _selectSection(value);
-            },
-          ),
-        ),
-      ),
-    );
+  void _clearSearch() {
+    _search.clear();
+    _canClear.value = false;
+    _typing?.cancel();
+    if (_query.isNotEmpty) setState(() => _updateQuery(''));
   }
+
+  Future<void> _openFilterSheet(BuildContext context) async {
+    if (_filterOpen) return;
+    _filterOpen = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    var section = _section;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (_) => StatefulBuilder(
+          builder: (context, setSheetState) {
+            _filterRoute = ModalRoute.of<void>(context);
+            return SafeArea(
+              child: LibraryFilterPanel(
+                prefs: _prefs,
+                kind: _sectionKind(section),
+                phoneSection: section,
+                onPhoneSectionChanged: (value) {
+                  if (!mounted) return;
+                  setSheetState(() => section = value);
+                  _selectSection(value);
+                },
+              ),
+            );
+          },
+        ),
+      );
+    } finally {
+      _filterOpen = false;
+      _filterRoute = null;
+    }
+  }
+}
+
+class _LibrarySearchEmpty extends StatelessWidget {
+  const _LibrarySearchEmpty({required this.onClear});
+
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              'لا توجد نتائج',
+              key: const ValueKey<String>('library-search-empty'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: onClear,
+            child: const Text('مسح البحث', textAlign: TextAlign.center),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// The library filter. On phone it also chooses Anime, Manga, or favorite

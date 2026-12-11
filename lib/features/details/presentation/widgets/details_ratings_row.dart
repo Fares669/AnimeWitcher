@@ -215,8 +215,12 @@ class DetailsRatingsSummary extends StatelessWidget {
       alignment: alignment,
       child: Directionality(
         textDirection: TextDirection.ltr,
-        child: ratings.isManga
-            ? Wrap(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            if (ratings.isManga ||
+                (scores.length > 1 && constraints.maxWidth < 150 * scale)) {
+              return Wrap(
                 key: kDetailsRatingsCompactKey,
                 alignment: alignment.x > 0
                     ? WrapAlignment.end
@@ -228,33 +232,36 @@ class DetailsRatingsSummary extends StatelessWidget {
                   for (final score in scores)
                     FittedBox(fit: BoxFit.scaleDown, child: score),
                 ],
-              )
-            : FittedBox(
-                key: kDetailsRatingsCompactKey,
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < scores.length; i++) ...[
-                      if (i != 0)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 5),
-                          child: Text(
-                            '•',
-                            style: scoreStyle?.copyWith(
-                              color: colors.onSurfaceVariant.withValues(
-                                alpha: 0.55,
-                              ),
-                              fontWeight: FontWeight.w600,
+              );
+            }
+            return FittedBox(
+              key: kDetailsRatingsCompactKey,
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < scores.length; i++) ...[
+                    if (i != 0)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Text(
+                          '•',
+                          style: scoreStyle?.copyWith(
+                            color: colors.onSurfaceVariant.withValues(
+                              alpha: 0.55,
                             ),
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      scores[i],
-                    ],
+                      ),
+                    scores[i],
                   ],
-                ),
+                ],
               ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -280,6 +287,8 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   bool _loadedRating = false;
   bool _ratingLoadScheduled = false;
   String? _loadedAnimeId;
+  int _routeGeneration = 0;
+  int _loadGeneration = 0;
 
   AnimeDetailsRatings get _ratings => AnimeDetailsRatings.fromItem(widget.item);
 
@@ -303,81 +312,67 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   @override
   void didUpdateWidget(covariant DetailsRatingsRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.item.url != widget.item.url) {
+    if (oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider) {
+      ++_routeGeneration;
+      _userRating = null;
+      _loadedRating = false;
       _loadUserRating();
     }
   }
 
-  Future<void> _loadUserRating() async {
-    if (widget.item.provider == Anime3rbProvider.id) {
-      final a3Account = ref.read(anime3rbAccountServiceProvider);
-      if (!a3Account.isSignedIn) {
-        if (mounted) {
-          setState(() {
-            _userRating = null;
-            _loadingRating = false;
-            _loadedRating = true;
-            _loadedAnimeId = widget.item.url;
-          });
-        }
-        return;
-      }
-      setState(() {
-        _loadingRating = true;
-        _loadedAnimeId = widget.item.url;
-      });
-      try {
-        final rating = await ref
-            .read(anime3rbLibraryServiceProvider)
-            .loadUserRating(widget.item);
-        if (!mounted) return;
-        setState(() {
-          _userRating = rating;
-          _loadingRating = false;
-          _loadedRating = true;
-        });
-      } catch (_) {
-        if (!mounted) return;
-        setState(() {
-          _loadingRating = false;
-          _loadedRating = true;
-        });
-      }
-      return;
-    }
+  bool _isCurrent(int generation) => mounted && _routeGeneration == generation;
 
-    final service = ref.read(animeWitcherAccountServiceProvider);
-    final animeId = animeWitcherAnimeIdFromItem(widget.item);
-    if (!service.isSignedIn || animeId.isEmpty) {
-      if (mounted) {
-        setState(() {
-          _userRating = null;
-          _loadingRating = false;
-          _loadedRating = true;
-          _loadedAnimeId = animeId;
-        });
-      }
+  Future<void> _loadUserRating() async {
+    final generation = ++_loadGeneration;
+    final item = widget.item;
+    final isAnime3rb = item.provider == Anime3rbProvider.id;
+    final nativeService = isAnime3rb
+        ? null
+        : ref.read(animeWitcherAccountServiceProvider);
+    final id = isAnime3rb ? item.url : animeWitcherAnimeIdFromItem(item);
+    final signedIn = isAnime3rb
+        ? ref.read(anime3rbAccountServiceProvider).isSignedIn
+        : nativeService!.isSignedIn;
+    if (!signedIn || id.isEmpty) {
+      setState(() {
+        _userRating = null;
+        _loadingRating = false;
+        _loadedRating = false;
+        _loadedAnimeId = id;
+      });
       return;
     }
     setState(() {
       _loadingRating = true;
-      _loadedAnimeId = animeId;
+      _loadedAnimeId = id;
     });
     try {
-      final rating = await service.loadAnimeUserRating(animeId);
-      if (!mounted) return;
+      final rating = isAnime3rb
+          ? await ref.read(anime3rbLibraryServiceProvider).loadUserRating(item)
+          : await nativeService!.loadAnimeUserRating(id);
+      if (!mounted || _loadGeneration != generation) return;
       setState(() {
         _userRating = rating;
         _loadingRating = false;
         _loadedRating = true;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _loadGeneration != generation) return;
       setState(() {
         _loadingRating = false;
         _loadedRating = true;
       });
     }
+  }
+
+  void _setRating(int? value) {
+    ++_loadGeneration;
+    setState(() {
+      _userRating = value;
+      _loadingRating = false;
+      _loadedRating = true;
+    });
   }
 
   void _toast(String message, {bool info = true}) {
@@ -390,16 +385,18 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   }
 
   Future<void> _onRatePressed() async {
+    final generation = _routeGeneration;
+    final ratings = _ratings;
     if (widget.item.provider == Anime3rbProvider.id) {
       final outcome = await openAnimeRatingDialog(
         context,
         ref,
-        ratings: _ratings,
+        ratings: ratings,
         item: widget.item,
         initialRating: _userRating ?? 0,
       );
-      if (!mounted || !outcome.changed) return;
-      setState(() => _userRating = outcome.rating);
+      if (!_isCurrent(generation) || !outcome.changed) return;
+      _setRating(outcome.rating);
       return;
     }
 
@@ -408,27 +405,27 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
       _toast(kRateLoginRequiredToast);
       return;
     }
-    if (!_ratings.canRate) return;
+    if (!ratings.canRate) return;
     final selected = await showAnimeRatingDialog(
       context,
       initialRating: _userRating ?? 0,
     );
-    if (!mounted || selected == null) return;
+    if (!_isCurrent(generation) || selected == null) return;
     try {
       if (selected == 0) {
-        await service.clearAnimeUserRating(_ratings.animeId);
-        if (!mounted) return;
-        setState(() => _userRating = null);
+        await service.clearAnimeUserRating(ratings.animeId);
+        if (!_isCurrent(generation)) return;
+        _setRating(null);
       } else {
         final saved = await service.saveAnimeUserRating(
-          _ratings.animeId,
+          ratings.animeId,
           selected,
         );
-        if (!mounted) return;
-        setState(() => _userRating = saved);
+        if (!_isCurrent(generation)) return;
+        _setRating(saved);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!_isCurrent(generation)) return;
       if (error is AnimeWitcherAccountException &&
           error.code == 'not-signed-in') {
         _toast(kRateLoginRequiredToast);
@@ -439,6 +436,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   }
 
   Future<void> _onReviewsPressed() async {
+    final generation = _routeGeneration;
     if (widget.item.provider == Anime3rbProvider.id) {
       final a3Target = Anime3rbCommentTarget.fromAnime(widget.item);
       if (a3Target == null || !mounted) return;
@@ -458,7 +456,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     if (service.isSignedIn && ratings.animeId.isNotEmpty) {
       try {
         final closed = await service.isAnimeReviewsClosed(ratings.animeId);
-        if (!mounted) return;
+        if (!_isCurrent(generation)) return;
         if (closed) {
           _toast(kReviewsClosedToast);
           return;
@@ -468,7 +466,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
       }
     }
     final target = animeWitcherAnimeReviewTarget(widget.item);
-    if (target == null || !mounted) return;
+    if (target == null || !_isCurrent(generation)) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AnimeWitcherCommentsScreen(target: target),
@@ -492,6 +490,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     final ratings = _ratings;
     final animeId = isAnime3rb ? widget.item.url : ratings.animeId;
     if (signedIn &&
+        animeId.isNotEmpty &&
         !_loadingRating &&
         (!_loadedRating || _loadedAnimeId != animeId)) {
       _scheduleUserRatingLoad();
@@ -500,6 +499,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final showExternal = ratings.showExternalColumn;
+    final shownRating = signedIn ? _userRating ?? 0 : 0;
 
     return DecoratedBox(
       key: kDetailsRatingsRowKey,
@@ -521,7 +521,9 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(child: _witcherColumn(context, ratings)),
+                    Expanded(
+                      child: _witcherColumn(context, ratings, shownRating),
+                    ),
                     if (showExternal) ...[
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -550,15 +552,13 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
                     Expanded(
                       child: _RatingsActionButton(
                         key: kDetailsRatingsRateButtonKey,
-                        icon: (_userRating ?? 0) > 0
+                        icon: shownRating > 0
                             ? Icons.star_rounded
                             : Icons.star_outline_rounded,
-                        iconColor: (_userRating ?? 0) > 0
+                        iconColor: shownRating > 0
                             ? AppTheme.animeWitcherAccent
                             : null,
-                        label: (_userRating ?? 0) > 0
-                            ? '${_userRating!}/10'
-                            : 'قيّم',
+                        label: shownRating > 0 ? '$shownRating/10' : 'قيّم',
                         onPressed: _onRatePressed,
                       ),
                     ),
@@ -581,7 +581,11 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     );
   }
 
-  Widget _witcherColumn(BuildContext context, AnimeDetailsRatings ratings) {
+  Widget _witcherColumn(
+    BuildContext context,
+    AnimeDetailsRatings ratings,
+    int shownRating,
+  ) {
     final theme = Theme.of(context);
     final score = ratings.witcherScore;
     return KeyedSubtree(
@@ -632,7 +636,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
               fit: BoxFit.scaleDown,
               child: ScaleRatingBar(
                 key: kDetailsRatingsUserStarsKey,
-                rating: _userRating ?? 0,
+                rating: shownRating,
                 enabled: ratings.canRate,
                 starSize: 18,
                 padding: const EdgeInsets.symmetric(horizontal: 1),

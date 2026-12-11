@@ -104,15 +104,21 @@ class SimilarAnimeScreen extends StatelessWidget {
 
 class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
   final List<MultimediaItem> _items = <MultimediaItem>[];
-  Object? _error;
+  bool _failed = false;
   bool _loading = true;
+  bool _requestPending = false;
   int _generation = 0;
 
   @override
   void initState() {
     super.initState();
+    _scheduleLoad();
+  }
+
+  void _scheduleLoad() {
+    final generation = _generation;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_load());
+      if (mounted && generation == _generation) unawaited(_load());
     });
   }
 
@@ -120,30 +126,32 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
   void didUpdateWidget(covariant ExtraAnimeListScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.source.url != widget.source.url ||
-        oldWidget.source.provider != widget.source.provider) {
+        oldWidget.source.provider != widget.source.provider ||
+        oldWidget.keyPrefix != widget.keyPrefix) {
       ++_generation;
       _items.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_load());
-      });
+      _failed = false;
+      _loading = true;
+      _requestPending = false;
+      _scheduleLoad();
     }
   }
 
   Future<void> _load() async {
+    if (!mounted || _requestPending) return;
     final generation = ++_generation;
     final provider = ref.read(itemSourceProvider(widget.source.provider));
     if (provider == null) {
-      if (mounted) {
-        setState(() {
-          _error = StateError('Source provider unavailable');
-          _loading = false;
-        });
-      }
+      setState(() {
+        _failed = true;
+        _loading = false;
+      });
       return;
     }
     setState(() {
+      _requestPending = true;
       _loading = true;
-      _error = null;
+      _failed = false;
     });
     try {
       final items = await widget.load(provider);
@@ -153,12 +161,14 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
           ..clear()
           ..addAll(items);
         _loading = false;
+        _requestPending = false;
       });
-    } catch (error) {
+    } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
-        _error = error;
         _loading = false;
+        _requestPending = false;
+        _failed = true;
       });
     }
   }
@@ -179,7 +189,28 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
       builder: (context, topInset) => CatalogBody(
         topInset: topInset,
         isLoading: _loading,
-        errorMessage: _error != null ? 'تعذر تحميل النتائج' : null,
+        errorMessage: _failed ? 'تعذر تحميل النتائج' : null,
+        footer: _failed && _items.isNotEmpty
+            ? CatalogFooter.retry
+            : CatalogFooter.none,
+        footerBuilder: _failed && _items.isNotEmpty
+            ? (_, _) => Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'تعذر تحديث النتائج',
+                      textAlign: TextAlign.center,
+                    ),
+                    IconButton(
+                      tooltip: 'إعادة محاولة تحديث النتائج',
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded),
+                    ),
+                  ],
+                ),
+              )
+            : null,
         onRetry: _load,
         emptyMessage: widget.emptyMessage,
         onRefresh: _load,

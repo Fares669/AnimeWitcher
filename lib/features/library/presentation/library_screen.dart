@@ -40,6 +40,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   /// The favourite characters are picked rather than a list.
   bool _characters = false;
+  bool _filterOpen = false;
 
   /// The filter's settings, shared with the phone's shelves.
   late final LibraryShelfPrefs _prefs;
@@ -68,20 +69,26 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     super.dispose();
   }
 
-  void _openFilter(LibraryMediaKind kind) {
-    showDialog<void>(
-      context: context,
-      builder: (_) => Dialog(
-        clipBehavior: Clip.antiAlias,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: LibraryFilterPanel(prefs: _prefs, kind: kind),
+  Future<void> _openFilter(LibraryMediaKind kind) async {
+    if (_filterOpen) return;
+    _filterOpen = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => Dialog(
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: LibraryFilterPanel(prefs: _prefs, kind: kind),
+            ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _filterOpen = false;
+    }
   }
 
   @override
@@ -96,7 +103,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final isWidescreen = isTv || context.isTabletOrLarger;
     if (isWidescreen) return _buildWide(context);
 
-    const phone = LibraryPhoneShelves();
+    final phone = LibraryPhoneShelves(prefs: _prefs);
     if (!appleUsesPersistentLiquidGlassHeader) return phone;
     return ApplePersistentGlassHeaderScope(
       branchIndex: TaskbarDestination.library.branchIndex,
@@ -132,118 +139,119 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       listenable: _prefs,
       builder: (context, _) => Scaffold(
         backgroundColor: Colors.transparent,
-        body: Stack(
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: 272,
-                  // Watch-history changes affect only this badge, not the
-                  // selected shelf or the other counts' storage projection.
-                  child: Consumer(
-                    builder: (context, ref, _) {
-                      final recentCount = ref.watch(
-                        watchHistoryProvider.select(
-                          animeLibraryRecentCount,
-                        ),
-                      );
-                      return LibrarySideList(
-                        kind: kind,
-                        category: category,
-                        witanimeAnime: witanimeActive,
-                        recentSelected: _recent,
-                        charactersSelected: _characters,
-                        onCharacters: () => setState(() {
-                          _recent = false;
-                          _characters = true;
-                        }),
-                        counts: counts,
-                        recentCount: recentCount,
-                        prefs: _prefs,
-                        onFilter: () => _openFilter(kind),
-                        onRecent: () {
-                          setState(() {
-                            _recent = true;
-                            _characters = false;
-                          });
-                        },
-                        onSelect: (listKind, listCategory) {
-                          setState(() {
+        body: SafeArea(
+          bottom: false,
+          child: Stack(
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: 272,
+                    // Watch-history changes affect only this badge, not the
+                    // selected shelf or the other counts' storage projection.
+                    child: Consumer(
+                      builder: (context, ref, _) {
+                        final recentCount = _prefs.showsRecent() || _recent
+                            ? ref.watch(
+                                watchHistoryProvider.select(
+                                  animeLibraryRecentCount,
+                                ),
+                              )
+                            : 0;
+                        return LibrarySideList(
+                          kind: kind,
+                          category: category,
+                          witanimeAnime: witanimeActive,
+                          recentSelected: _recent,
+                          charactersSelected: _characters,
+                          onCharacters: () => setState(() {
                             _recent = false;
-                            _characters = false;
-                          });
-                          unawaited(
-                            ref
-                                .read(libraryProvider.notifier)
-                                .select(listKind, listCategory),
-                          );
-                        },
-                      );
-                    },
+                            _characters = true;
+                          }),
+                          counts: counts,
+                          recentCount: recentCount,
+                          prefs: _prefs,
+                          onFilter: () => _openFilter(kind),
+                          onRecent: () {
+                            setState(() {
+                              _recent = true;
+                              _characters = false;
+                            });
+                          },
+                          onSelect: (listKind, listCategory) {
+                            setState(() {
+                              _recent = false;
+                              _characters = false;
+                            });
+                            unawaited(
+                              ref
+                                  .read(libraryProvider.notifier)
+                                  .select(listKind, listCategory),
+                            );
+                          },
+                        );
+                      },
+                    ),
                   ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        height: LayoutConstants.dashboardHeaderHeight,
-                        padding: EdgeInsets.only(
-                          top: 8,
-                          left: showPageMenu
-                              ? 64
-                              : LayoutConstants.dashboardContentPadding,
-                          right: LayoutConstants.dashboardContentPadding,
-                        ),
-                        alignment: AlignmentDirectional.centerStart,
-                        child: Text(
-                          _recent || _characters
-                              ? title
-                              : '${libraryKindLabel(context, kind)} · $title',
-                          key: const ValueKey<String>('library-pane-title'),
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          height: LayoutConstants.dashboardHeaderHeight,
+                          padding: EdgeInsets.only(
+                            top: 8,
+                            left: showPageMenu
+                                ? 64
+                                : LayoutConstants.dashboardContentPadding,
+                            right: LayoutConstants.dashboardContentPadding,
+                          ),
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            _recent || _characters
+                                ? title
+                                : '${libraryKindLabel(context, kind)} · $title',
+                            key: const ValueKey<String>('library-pane-title'),
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        child: _characters
-                            ? const CharactersScreen(
-                                key: ValueKey<String>('library-characters'),
-                                favoritesOnly: true,
-                                embedded: true,
-                              )
-                            : _recent
-                            ? RecentWatchedBody(
-                                key: const ValueKey<String>('library-recent'),
-                                sort: _prefs.sort,
-                              )
-                            // Keep the active shelf widget stable on display-
-                            // only filter changes. It still watches library data.
-                            : switch (_prefs.sort) {
-                                LibrarySort.added => const BookmarksTab(
-                                  sort: LibrarySort.added,
-                                ),
-                                LibrarySort.name => const BookmarksTab(
-                                  sort: LibrarySort.name,
-                                ),
-                                LibrarySort.year => const BookmarksTab(
-                                  sort: LibrarySort.year,
-                                ),
-                              },
-                      ),
-                    ],
+                        Expanded(
+                          child: _characters
+                              ? const CharactersScreen(
+                                  key: ValueKey<String>('library-characters'),
+                                  favoritesOnly: true,
+                                  embedded: true,
+                                )
+                              : _recent
+                              ? RecentWatchedBody(
+                                  key: const ValueKey<String>('library-recent'),
+                                  sort: _prefs.sort,
+                                )
+                              // Keep the active shelf widget stable on display-
+                              // only filter changes. It still watches library data.
+                              : switch (_prefs.sort) {
+                                  LibrarySort.added => const BookmarksTab(
+                                    sort: LibrarySort.added,
+                                  ),
+                                  LibrarySort.name => const BookmarksTab(
+                                    sort: LibrarySort.name,
+                                  ),
+                                  LibrarySort.year => const BookmarksTab(
+                                    sort: LibrarySort.year,
+                                  ),
+                                },
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-            Positioned(
-              top: MediaQuery.viewPaddingOf(context).top + 8,
-              left: 12,
-              child: const AppSideMenuButton(),
-            ),
-          ],
+                ],
+              ),
+              Positioned(top: 8, left: 12, child: const AppSideMenuButton()),
+            ],
+          ),
         ),
       ),
     );

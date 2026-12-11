@@ -1,5 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' show Bidi;
+
 import '../player_gesture_handler.dart';
 import 'hotstar_edge_rail.dart';
 
@@ -123,52 +127,87 @@ class PlayerOsdOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!showOSD) return const SizedBox.shrink();
-    final bool showBoostState =
-        supportsVolumeBoost &&
-        (osdValue ?? 0) > 1.0 &&
-        !(osdLabel == "Brightness" || osdLabel == "Auto");
+    final safe = MediaQuery.viewPaddingOf(context);
+    final isBrightness = osdLabel == 'Brightness' || osdLabel == 'Auto';
+    final value = osdValue;
 
-    final isBrightness = osdLabel == "Brightness" || osdLabel == "Auto";
-    if (osdValue != null) {
-      return Align(
-        alignment: isBrightness ? Alignment.centerRight : Alignment.centerLeft,
+    if (value != null) {
+      final level = value.isFinite
+          ? value
+                .clamp(0, isBrightness || !supportsVolumeBoost ? 1 : 2)
+                .toDouble()
+          : 0.0;
+      final label = isBrightness ? 'مستوى السطوع' : 'مستوى الصوت';
+      return IgnorePointer(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 42),
-          child: HotstarEdgeRail(
-            icon: osdIcon,
-            value: osdValue!,
-            label: osdLabel,
-            isBoosted: showBoostState,
-            supportsVolumeBoost: supportsVolumeBoost,
+          padding: EdgeInsets.fromLTRB(
+            math.max(42, safe.left),
+            safe.top,
+            math.max(42, safe.right),
+            safe.bottom,
+          ),
+          child: Align(
+            alignment: isBrightness
+                ? Alignment.centerRight
+                : Alignment.centerLeft,
+            child: Semantics(
+              label: label,
+              value: '${(level * 100).round()}%',
+              textDirection: TextDirection.rtl,
+              child: ExcludeSemantics(
+                child: HotstarEdgeRail(
+                  icon: osdIcon,
+                  value: level,
+                  label: osdLabel,
+                  isBoosted: !isBrightness && level > 1,
+                  supportsVolumeBoost: supportsVolumeBoost,
+                ),
+              ),
+            ),
           ),
         ),
       );
     }
 
-    return Align(
-      alignment: osdAlignment,
+    return IgnorePointer(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.8),
-            borderRadius: BorderRadius.circular(30),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(osdIcon, color: Colors.white, size: 24),
-              const SizedBox(width: 12),
-              Text(
-                osdLabel,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
+        padding: EdgeInsets.fromLTRB(
+          math.max(24, safe.left),
+          math.max(32, safe.top),
+          math.max(24, safe.right),
+          math.max(32, safe.bottom),
+        ),
+        child: Align(
+          alignment: osdAlignment,
+          child: Semantics(
+            liveRegion: true,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.8),
+                borderRadius: BorderRadius.circular(30),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(osdIcon, color: Colors.white, size: 24),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      osdLabel,
+                      textDirection: Bidi.startsWithRtl(osdLabel)
+                          ? TextDirection.rtl
+                          : TextDirection.ltr,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

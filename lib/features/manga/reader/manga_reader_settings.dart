@@ -5,6 +5,23 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+/// Display names shared by the reader's quick panel and full settings.
+String mangaReaderNavigationLayoutName(int value) => switch (value) {
+  1 => 'حرف L',
+  2 => 'مثل كيندل',
+  3 => 'الحواف',
+  4 => 'يمين ويسار',
+  5 => 'معطل',
+  _ => 'الافتراضي',
+};
+
+String mangaReaderTapInversionName(int value) => switch (value) {
+  1 => 'أفقي',
+  2 => 'عمودي',
+  3 => 'كلاهما',
+  _ => 'بدون',
+};
+
 enum MangaReaderMode {
   vertical,
   pagedLtr,
@@ -271,8 +288,8 @@ class MangaReaderSettings {
   ({bool enabled, double speed}) autoScrollForManga(String mangaId) {
     final id = mangaId.trim();
     return (
-      enabled: personalAutoScrollEnabled[id] ?? false,
-      speed: personalAutoScrollSpeed[id] ?? 10,
+      enabled: personalAutoScrollEnabled[id] ?? autoScrollEnabled,
+      speed: personalAutoScrollSpeed[id] ?? autoScrollSpeed,
     );
   }
 

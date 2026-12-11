@@ -14,10 +14,13 @@ import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_image_actions_sheet.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -46,6 +49,7 @@ const _second = MangaChapter(
 
 final class _Ticks {
   int fired = 0;
+  int created = 0;
 
   Future<void> watch(Future<void> Function() action) => runZoned(
     action,
@@ -57,6 +61,7 @@ final class _Ticks {
             )) {
           return parent.createPeriodicTimer(zone, interval, callback);
         }
+        created++;
         return parent.createPeriodicTimer(zone, interval, (timer) {
           fired++;
           callback(timer);
@@ -149,16 +154,38 @@ final class _Downloads extends DownloadsNotifier {
 }
 
 final class _Settings extends MangaReaderSettingsNotifier {
+  _Settings({this.global, this.personal});
+  final ({bool enabled, double speed})? global;
+  final ({bool enabled, double speed})? personal;
+
   @override
-  MangaReaderSettings build() => const MangaReaderSettings(
-    defaultMode: MangaReaderMode.webtoon,
-    fullScreen: false,
-    showReadingMode: false,
-    keepScreenOn: false,
-    splitWidePages: false,
-    pagePreloadAmount: 2,
-    readerHideThreshold: 3,
-  ).withMangaAutoScroll(_mangaId, enabled: true, speed: 20);
+  MangaReaderSettings build() {
+    const settings = MangaReaderSettings(
+      defaultMode: MangaReaderMode.webtoon,
+      fullScreen: false,
+      showReadingMode: false,
+      keepScreenOn: false,
+      splitWidePages: false,
+      pagePreloadAmount: 2,
+      readerHideThreshold: 3,
+    );
+    final inherited = global;
+    final override = personal;
+    if (inherited == null) {
+      return settings.withMangaAutoScroll(_mangaId, enabled: true, speed: 20);
+    }
+    final defaults = settings.copyWith(
+      autoScrollEnabled: inherited.enabled,
+      autoScrollSpeed: inherited.speed,
+    );
+    return override == null
+        ? defaults
+        : defaults.withMangaAutoScroll(
+            _mangaId,
+            enabled: override.enabled,
+            speed: override.speed,
+          );
+  }
 
   @override
   Future<void> setSettings(MangaReaderSettings value) async => state = value;
@@ -248,13 +275,19 @@ final class _Fixture {
         listen: false,
       ).read(mangaReaderSettingsProvider.notifier);
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    ({bool enabled, double speed})? global,
+    ({bool enabled, double speed})? personal,
+  }) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           extensionManagerProvider.overrideWith(() => _Manager(source)),
           mangaReadingRepositoryProvider.overrideWithValue(progress),
-          mangaReaderSettingsProvider.overrideWith(_Settings.new),
+          mangaReaderSettingsProvider.overrideWith(
+            () => _Settings(global: global, personal: personal),
+          ),
           downloadsProvider.overrideWith(_Downloads.new),
         ],
         child: MaterialApp(
@@ -363,6 +396,160 @@ Future<int> _interval(
 }
 
 void main() {
+  void handset(WidgetTester tester) {
+    tester.view.physicalSize = const Size(390, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
+
+  testWidgets(
+    'pref guard: untouched shipped defaults produce no auto-scroll work',
+    (tester) async {
+      handset(tester);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final defaultValue = const MangaReaderSettings().autoScrollForManga(
+          _mangaId,
+        );
+        expect(defaultValue, (enabled: false, speed: 10.0));
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester, global: defaultValue);
+        await _interval(
+          tester,
+          ticks,
+          fixture.controller(tester).position,
+          moving: false,
+        );
+        expect(ticks.created, 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
+    'pref guard: an explicitly disabled book ignores a global enable',
+    (tester) async {
+      handset(tester);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(
+          tester,
+          global: (enabled: false, speed: 20),
+          personal: (enabled: false, speed: 7),
+        );
+        await fixture
+            .settings(tester)
+            .update(
+              (old) =>
+                  old.copyWith(autoScrollEnabled: true, autoScrollSpeed: 26),
+            );
+        await tester.pump();
+        await _interval(
+          tester,
+          ticks,
+          fixture.controller(tester).position,
+          moving: false,
+        );
+        expect(ticks.created, 0);
+        final settings = ProviderScope.containerOf(
+          tester.element(_Fixture.reader()),
+        ).read(mangaReaderSettingsProvider);
+        expect(settings.autoScrollForManga(_mangaId), (
+          enabled: false,
+          speed: 7.0,
+        ));
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
+    'pref guard: an unrelated setting neither restarts the running timer nor rewrites progress',
+    (tester) async {
+      handset(tester);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester);
+        final position = fixture.controller(tester).position;
+        await _interval(tester, ticks, position, moving: true);
+        final created = ticks.created;
+        final saves = fixture.progress.saves.length;
+        await fixture
+            .settings(tester)
+            .update((old) => old.copyWith(showPageNumber: !old.showPageNumber));
+        await tester.pump();
+        expect(ticks.created, created);
+        expect(fixture.controller(tester).position, same(position));
+        expect(fixture.progress.saves.length, saves);
+        await _interval(tester, ticks, position, moving: true);
+        expect(ticks.created, created);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
+  testWidgets(
+    'pref C727: an untouched book reads at its selected global speed',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester, global: (enabled: true, speed: 20));
+        await _interval(
+          tester,
+          ticks,
+          fixture.controller(tester).position,
+          moving: true,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
+    'pref C728: changing default in actual settings works when returning to the book',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester, global: (enabled: false, speed: 20));
+        final scroll = fixture.controller(tester).position;
+        await _interval(tester, ticks, scroll, moving: false);
+        await fixture.openActualSettings(tester);
+        final setting = find.byWidgetPredicate(
+          (w) =>
+              w is SwitchListTile &&
+              w.title is Text &&
+              [
+                'تمرير تلقائي',
+                'التمرير التلقائي افتراضيًا',
+              ].contains((w.title as Text).data),
+        );
+        await tester.ensureVisible(setting);
+        await tester.pumpAndSettle();
+        await tester.tap(setting);
+        await tester.pumpAndSettle();
+        final settings = ProviderScope.containerOf(tester.element(setting))
+            .read(mangaReaderSettingsProvider);
+        expect(settings.autoScrollEnabled, isTrue);
+        await tester.binding.handlePopRoute();
+        await _Fixture.finishRoute(tester);
+        await _interval(tester, ticks, scroll, moving: true);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
   setUp(() {
     final oldInterval = VisibilityDetectorController.instance.updateInterval;
     VisibilityDetectorController.instance.updateInterval = Duration.zero;
@@ -494,6 +681,248 @@ void main() {
     },
   );
 
+  testWidgets(
+    'auto-scroll can pause and resume without changing its saved setting',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester);
+        final position = fixture.controller(tester).position;
+        final pause = find.byTooltip('إيقاف التمرير التلقائي مؤقتًا');
+        final play = find.byTooltip('تشغيل التمرير التلقائي');
+        // Opening the reader starts with its tools visible; tap the menu
+        // zone once to reveal the float control without navigating a page.
+        await tester.tapAt(const Offset(195, 360));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump();
+        expect(pause, findsOneWidget);
+        await tester.tap(pause);
+        await tester.pump();
+        expect(play, findsOneWidget);
+        expect(
+          ProviderScope.containerOf(tester.element(_Fixture.reader()))
+              .read(mangaReaderSettingsProvider)
+              .autoScrollForManga(_mangaId)
+              .enabled,
+          isTrue,
+        );
+        await _interval(tester, ticks, position, moving: false);
+        await tester.tap(play);
+        await tester.pump();
+        expect(pause, findsOneWidget);
+        await _interval(tester, ticks, position, moving: true);
+        expect(fixture.source.calls, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
+  testWidgets(
+    'settings panel exposes continuous auto-scroll speed and pauses behind it',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester);
+        final position = fixture.controller(tester).position;
+        await tester.tap(
+          find.byKey(const ValueKey('manga-reader-settings-button')),
+        );
+        await tester.pump();
+        final toggle = find.byKey(
+          const ValueKey('manga-reader-switch-auto-scroll'),
+        );
+        final speed = find.byKey(
+          const ValueKey('manga-reader-slider-auto-scroll-speed'),
+        );
+        expect(toggle, findsOneWidget);
+        expect(speed, findsOneWidget);
+        await _interval(tester, ticks, position, moving: false);
+        await tester.ensureVisible(speed);
+        await tester.pump();
+        await tester.tapAt(tester.getCenter(speed));
+        await tester.pump();
+        final revised = ProviderScope.containerOf(
+          tester.element(_Fixture.reader()),
+        ).read(mangaReaderSettingsProvider).autoScrollForManga(_mangaId);
+        expect(revised.enabled, isTrue);
+        expect(revised.speed, isNot(20));
+        final offset = position.pixels;
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(_period);
+        }
+        expect(
+          position.pixels - offset,
+          closeTo(revised.speed * 0.15 * 10, .01),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
+  testWidgets(
+    'next C725: the actual chapter picker parks the auto-scroll clock',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester);
+        final scroll = fixture.controller(tester).position;
+        await _interval(tester, ticks, scroll, moving: true);
+        await tester.tap(find.byTooltip('الفصول'));
+        await _Fixture.finishRoute(tester);
+        expect(find.byType(BottomSheet), findsOneWidget);
+        await _interval(tester, ticks, scroll, moving: false);
+        expect(fixture.source.calls, isEmpty);
+        await tester.binding.handlePopRoute();
+        await _Fixture.finishRoute(tester);
+        expect(find.byType(BottomSheet), findsNothing);
+        await _interval(tester, ticks, scroll, moving: true);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
+    'next C726: the real image actions keep its page still while open',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester);
+        final scroll = fixture.controller(tester).position;
+        await _interval(tester, ticks, scroll, moving: true);
+        await tester.tapAt(
+          const Offset(195, 360),
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryButton,
+        );
+        await _Fixture.finishRoute(tester);
+        expect(find.byType(MangaReaderImageActionsSheet), findsOneWidget);
+        await _interval(tester, ticks, scroll, moving: false);
+        await tester.binding.handlePopRoute();
+        await _Fixture.finishRoute(tester);
+        expect(find.byType(MangaReaderImageActionsSheet), findsNothing);
+        await _interval(tester, ticks, scroll, moving: true);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
+    'companion C712: the inline sheet parks the live auto-scroll clock',
+    (t) async {
+      t.view.physicalSize = const Size(390, 720);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(t, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(t);
+        await fixture.pump(t);
+        final scroll = fixture.controller(t).position;
+        await _interval(t, ticks, scroll, moving: true);
+        await t.tap(find.byKey(const ValueKey('manga-reader-settings-button')));
+        await t.pump();
+        expect(
+          find.byKey(const ValueKey('manga-reader-settings-panel')),
+          findsOneWidget,
+        );
+        await _interval(t, ticks, scroll, moving: false);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pump();
+        await _interval(t, ticks, scroll, moving: true);
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
+    'companion C713: an active reader advances at the revised speed',
+    (t) async {
+      t.view.physicalSize = const Size(390, 720);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(t, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(t);
+        await fixture.pump(t);
+        final scroll = fixture.controller(t).position;
+        await _interval(t, ticks, scroll, moving: true);
+        await fixture
+            .settings(t)
+            .update(
+              (old) =>
+                  old.withMangaAutoScroll(_mangaId, enabled: true, speed: 10),
+            );
+        await t.pump();
+        final offset = scroll.pixels;
+        final frames = ticks.fired;
+        for (var i = 0; i < 10; i++) {
+          await t.pump(_period);
+        }
+        expect(ticks.fired - frames, 10);
+        expect(scroll.pixels - offset, closeTo(15, .001));
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets('companion C722: Webtoon refresh uses a changed local manifest', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(390, 720);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final fixture = await _Fixture.create(t);
+    await fixture.pump(t);
+    int pages() =>
+        t.widget<MangaWebtoonReader>(_Fixture.webtoon()).pages.length;
+    expect(pages(), 8);
+    await t.runAsync(() async {
+      await const MangaChapterManifestV2(
+        version: MangaChapterManifestV2.currentVersion,
+        mangaId: _mangaId,
+        chapterId: 'auto-first',
+        pageCount: 5,
+        completedIndexes: {0, 1, 2, 3, 4},
+        isComplete: true,
+      ).writeTo(fixture.directory);
+    });
+    final refresh = find.byTooltip('تحديث الصفحات');
+    await t.tap(refresh);
+    await t.pump();
+    for (var i = 0; i < 70; i++) {
+      if (_Fixture.webtoon().evaluate().isNotEmpty && pages() == 5) break;
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 8)),
+      );
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(_Fixture.webtoon(), findsOneWidget);
+    expect(pages(), 5);
+    // The selected chapter stays local. The existing speculative
+    // adjacent-chapter preload is independent and may run once.
+    expect(fixture.source.calls, isNot(contains(_first.id)));
+    expect(fixture.source.calls.length, lessThanOrEqualTo(1));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets(
     'actual Webtoon auto-scroll still appends one next chapter near the end',
     (tester) async {

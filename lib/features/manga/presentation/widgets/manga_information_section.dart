@@ -50,7 +50,7 @@ class MangaInformationSection extends StatelessWidget {
     add(
       'العنوان الإنجليزي',
       'English title',
-      sync['englishTitle'] ?? sync['awEnglishTitle'],
+      _clean(sync['englishTitle']) ?? sync['awEnglishTitle'],
     );
 
     if (entries.isEmpty) return const SizedBox.shrink();
@@ -67,8 +67,6 @@ class MangaInformationSection extends StatelessWidget {
         children: <Widget>[
           Text(
             entry.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: textTheme.titleSmall?.copyWith(
               color: colors.onSurface,
               fontWeight: FontWeight.w700,

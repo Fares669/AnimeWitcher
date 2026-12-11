@@ -154,6 +154,21 @@ List<HistoryItem> sortLibrarySearchHistory(
   };
 }
 
+// Search keys only. Keep the actual titles, their spelling and sort order.
+final _arabicSearchVariants = RegExp(r'[أإآٱىیـً-ٰٟ٠-٩۰-۹]');
+
+String _librarySearchKey(String value) =>
+    value.toLowerCase().replaceAllMapped(_arabicSearchVariants, (match) {
+      final code = match[0]!.codeUnitAt(0);
+      if (code >= 0x660 && code <= 0x669) return '${code - 0x660}';
+      if (code >= 0x6f0 && code <= 0x6f9) return '${code - 0x6f0}';
+      return switch (match[0]!) {
+        'أ' || 'إ' || 'آ' || 'ٱ' => 'ا',
+        'ى' || 'ی' => 'ي',
+        _ => '',
+      };
+    });
+
 /// Search all shelf titles with the same case-insensitive query words.
 List<MultimediaItem> filterLibraryTitles(
   Iterable<MultimediaItem> items,
@@ -162,11 +177,13 @@ List<MultimediaItem> filterLibraryTitles(
 
 class LibraryTitleQuery {
   LibraryTitleQuery(String query)
-    : _words = query.toLowerCase().split(_wordSeparator)
+    : _words = _librarySearchKey(query).split(_wordSeparator)
         ..removeWhere((word) => word.isEmpty);
 
   static final _wordSeparator = RegExp(r'\s+');
   final List<String> _words;
+
+  bool get isEmpty => _words.isEmpty;
 
   bool sameWordsAs(LibraryTitleQuery other) => listEquals(_words, other._words);
 
@@ -190,13 +207,13 @@ class LibraryTitleQuery {
     if (_words.length == 1) {
       final word = _words.single;
       for (final item in items) {
-        if (item.title.toLowerCase().contains(word)) matches.add(item);
+        if (_librarySearchKey(item.title).contains(word)) matches.add(item);
       }
       return matches;
     }
     candidate:
     for (final item in items) {
-      final title = item.title.toLowerCase();
+      final title = _librarySearchKey(item.title);
       for (final word in _words) {
         if (!title.contains(word)) continue candidate;
       }

@@ -1,0 +1,907 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
+import 'package:animewitcher/features/search/data/recent_searches.dart';
+import 'package:animewitcher/features/search/presentation/search_domain.dart';
+import 'package:animewitcher/features/search/presentation/search_provider.dart';
+import 'package:animewitcher/features/search/presentation/search_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/animated_sort_menu_button.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../../support/memory_storage_service.dart';
+import '../../../../support/test_fonts.dart';
+
+const _title = 'الإبلاغ عن رحلة إلى المريخ';
+const _capture = ValueKey<String>('discovery-search-route-frame');
+final _row = MultimediaItem(
+  title: _title,
+  url: '/catalog/mars',
+  posterUrl: '',
+  provider: 'fixture',
+);
+
+final class _Catalog extends WitanimeProvider {
+  _Catalog()
+    : super((uri, {cancelToken}) async {
+        throw StateError('Unexpected external catalog request');
+      });
+
+  final filters = <ProviderSearchFilters>[];
+  final searchPageQueries = <String>[];
+  final suggestions = <String>[];
+  Completer<ProviderMediaPage>? pendingPage;
+  Completer<ProviderMediaPage>? pendingSortedPage;
+  bool paginate = false;
+  int initialCount = 30;
+  bool emptyFirst = false;
+  final offsets = <int>[];
+  Completer<ProviderMediaPage>? append;
+
+  @override
+  Future<ProviderMediaPage> searchPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) async {
+    this.filters.add(filters);
+    searchPageQueries.add(query);
+    offsets.add(offset);
+    if (pendingSortedPage case final hold? when filters.sort == 'name_desc') {
+      pendingSortedPage = null;
+      return hold.future;
+    }
+    if (paginate && offset > 0) return append!.future;
+    if (emptyFirst && offset == 0) {
+      return ProviderMediaPage(
+        items: const [],
+        nextOffset: paginate ? 30 : 0,
+        hasMore: paginate,
+      );
+    }
+    if (paginate) {
+      return ProviderMediaPage(
+        items: [
+          for (var i = 0; i < initialCount; i++)
+            MultimediaItem(
+              title: 'عنوان القائمة $i',
+              url: '/result/$i',
+              posterUrl: '',
+              provider: 'fixture',
+            ),
+        ],
+        nextOffset: 30,
+        hasMore: true,
+      );
+    }
+    if (pendingPage case final hold? when query.isNotEmpty) {
+      return hold.future;
+    }
+    return ProviderMediaPage(items: [_row], nextOffset: 30, hasMore: false);
+  }
+
+  @override
+  Future<List<MultimediaItem>> search(
+    String query, {
+    CancelToken? cancelToken,
+  }) async {
+    suggestions.add(query);
+    return [_row];
+  }
+}
+
+final class _Extensions extends ExtensionManager {
+  _Extensions(this.catalog);
+  final _Catalog catalog;
+  @override
+  List<AnimeWitcherProvider> build() => [catalog];
+}
+
+final class _Route {
+  final catalog = _Catalog();
+  late final ProviderContainer container;
+
+  Future<void> start(
+    WidgetTester t, {
+    Size size = const Size(390, 844),
+    double scale = 1,
+    double keyboard = 0,
+    TargetPlatform platform = TargetPlatform.iOS,
+    ProviderSearchFilters? filters,
+    bool empty = false,
+    List<String> recents = const [],
+    bool all = false,
+  }) async {
+    final fallback = artworkFallbackEnabled.value;
+    artworkFallbackEnabled.value = false;
+    debugDefaultTargetPlatformOverride = platform;
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = size;
+    t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+    addTearDown(() {
+      t.view.reset();
+      debugDefaultTargetPlatformOverride = null;
+      artworkFallbackEnabled.value = fallback;
+    });
+    await t.runAsync(() async {
+      await TestFonts.loadFamily('Readex Pro', [
+        for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+          'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+      ]);
+      await TestFonts.loadFamily('MaterialIcons', [
+        TestFonts.materialFont('MaterialIcons-Regular.otf'),
+      ]);
+    });
+    container = ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(empty ? null : catalog),
+        extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+      ],
+    );
+    addTearDown(container.dispose);
+    if (all)
+      container.read(searchDomainProvider.notifier).set(SearchDomain.all);
+    final history = container.read(recentSearchesProvider.notifier);
+    for (final query in recents.reversed) {
+      history.record(query);
+    }
+    if (filters != null) {
+      container.read(searchProviderFiltersProvider.notifier).set(filters);
+    }
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: AppTheme.createLightTheme(null),
+          debugShowCheckedModeBanner: false,
+          builder: (context, navigator) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: RepaintBoundary(key: _capture, child: navigator!),
+          ),
+          home: const SearchScreen(),
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
+  }
+
+  ScrollPosition resultsPosition(WidgetTester t) {
+    final scroll = find
+        .byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        )
+        .first;
+    return t.state<ScrollableState>(scroll).position;
+  }
+
+  Future<void> triggerAppend(WidgetTester t) async {
+    resultsPosition(t).jumpTo(resultsPosition(t).maxScrollExtent - 30);
+    await t.pump(const Duration(milliseconds: 150));
+    expect(catalog.offsets, [0, 30]);
+  }
+
+  EditableText edit(WidgetTester t) =>
+      t.widget<EditableText>(find.byType(EditableText).first);
+  ProviderSearchFilters get current =>
+      container.read(searchProviderFiltersProvider);
+}
+
+Future<void> _shot(WidgetTester t, String name) async {
+  final dir = Platform.environment['ANIMEWITCHER_DISCOVERY_SHOTS'];
+  if (dir == null || dir.isEmpty) return;
+  await t.runAsync(() async {
+    final boundary = t.renderObject<RenderRepaintBoundary>(
+      find.byKey(_capture),
+    );
+    final image = await boundary.toImage();
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      final output = File('$dir/$name.png');
+      await output.parent.create(recursive: true);
+      await output.writeAsBytes(
+        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
+Future<void> _failSearchSort(WidgetTester t, _Route route) async {
+  final held = route.catalog.pendingSortedPage = Completer<ProviderMediaPage>();
+  await t.tap(find.byType(AnimatedSortMenuButton));
+  await t.pumpAndSettle();
+  final choice = find.text('الاسم من ي إلى أ');
+  expect(choice.hitTestable(), findsOneWidget);
+  await t.tap(choice);
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 450));
+  expect(route.catalog.filters.last.sort, 'name_desc');
+  held.completeError(StateError('fixture page-zero sort failure'));
+  await t.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    '277 Search with one visible non-scrollable result can advance the provider cursor',
+    (t) async {
+      final route = _Route();
+      route.catalog.paginate = true;
+      route.catalog.initialCount = 1;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      final position = route.resultsPosition(t);
+      final more = find.text('تحميل نتائج أكثر');
+      debugPrint(
+        'DISC277 maxScroll=${position.maxScrollExtent} continuation=${more.evaluate().length} offsets=${route.catalog.offsets}',
+      );
+      expect(position.maxScrollExtent, 0);
+      expect(route.catalog.offsets, [0]);
+      expect(find.text('عنوان القائمة 0'), findsWidgets);
+      expect(more.hitTestable(), findsOneWidget);
+      await t.tap(more);
+      await t.pump(const Duration(milliseconds: 150));
+      expect(route.catalog.offsets, [0, 30]);
+      route.catalog.append!.complete(
+        ProviderMediaPage(
+          items: [
+            MultimediaItem(
+              title: 'عنوان منتظر',
+              url: '/next-result',
+              posterUrl: '',
+            ),
+          ],
+          nextOffset: 31,
+          hasMore: false,
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('عنوان القائمة 0'), findsWidgets);
+      expect(find.text('عنوان منتظر'), findsWidgets);
+      expect(more, findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '269 failed Search sort labels visible results as old instead of making them look current',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      final before = route.container.read(searchPagedResultsProvider).results;
+      expect(before.single.results.single.title, _title);
+      await _failSearchSort(t, route);
+      final notice = find.text('تعذّر تحديث البحث. هذه هي النتائج السابقة.');
+      debugPrint('DISC269 visibleStaleNotice=${notice.evaluate().length}');
+      expect(
+        route.container.read(searchPagedResultsProvider).results,
+        same(before),
+      );
+      await _shot(t, 'search-sort-stale');
+      expect(notice.hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '270 retry of failed sort keeps prior cards in flight and requests the same visible sort',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      await _failSearchSort(t, route);
+      final before = route.container.read(searchPagedResultsProvider).results;
+      final retry = find.text('إعادة محاولة تحديث البحث');
+      expect(retry.hitTestable(), findsOneWidget);
+      final hold = route.catalog.pendingSortedPage =
+          Completer<ProviderMediaPage>();
+      await t.tap(retry);
+      await t.pump(const Duration(milliseconds: 150));
+      expect(route.catalog.offsets, [0, 0, 0]);
+      expect(route.catalog.filters.map((f) => f.sort), [
+        'favorites',
+        'name_desc',
+        'name_desc',
+      ]);
+      expect(
+        route.container.read(searchPagedResultsProvider).results,
+        same(before),
+      );
+      expect(find.text('جارٍ تحديث البحث…'), findsOneWidget);
+      hold.complete(
+        ProviderMediaPage(
+          items: [
+            MultimediaItem(
+              title: 'النتيجة بعد الترتيب',
+              url: '/sorted',
+              posterUrl: '',
+            ),
+          ],
+          nextOffset: 1,
+          hasMore: false,
+        ),
+      );
+      await t.pumpAndSettle();
+      final active = route.container.read(searchPagedResultsProvider).results;
+      expect(active.single.results.single.title, 'النتيجة بعد الترتيب');
+      expect(retry, findsNothing);
+      expect(
+        find.text('تعذّر تحديث البحث. هذه هي النتائج السابقة.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    '271 an older failed sort cannot label a newer successful search as stale',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      final pending = route.catalog.pendingSortedPage =
+          Completer<ProviderMediaPage>();
+      route.container
+          .read(searchProviderFiltersProvider.notifier)
+          .set(const ProviderSearchFilters(sort: 'name_desc'));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.enterText(find.byType(TextField), 'اختبار البحث الجديد');
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pumpAndSettle();
+      pending.completeError(StateError('superseded fixture response'));
+      await t.pumpAndSettle();
+      expect(route.catalog.searchPageQueries.last, 'اختبار البحث الجديد');
+      expect(
+        route.container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .single,
+        same(_row),
+      );
+      expect(
+        find.text('تعذّر تحديث البحث. هذه هي النتائج السابقة.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    '251 short Search viewport leaves history scrollable under the keyboard',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        size: const Size(644, 320),
+        keyboard: 236,
+        scale: 2,
+        empty: true,
+        recents: const ['Monster (2004)', 'ون بيس'],
+      );
+      final err = t.takeException();
+      debugPrint('DISC251 shortRecentSearchError=${err.runtimeType}');
+      expect(err, isNull);
+      expect(find.byType(TextField).hitTestable(), findsOneWidget);
+      t.view.viewInsets = const FakeViewPadding();
+      await t.pumpAndSettle();
+      expect(find.text('Monster (2004)').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '252 Search All leaves history scrollable under its short keyboard viewport',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        size: const Size(644, 320),
+        keyboard: 236,
+        scale: 2,
+        empty: true,
+        recents: const ['Monster (2004)'],
+        all: true,
+      );
+      expect(t.takeException(), isNull);
+      expect(find.byType(TextField).hitTestable(), findsOneWidget);
+      t.view.viewInsets = const FakeViewPadding();
+      await t.pumpAndSettle();
+      expect(find.text('Monster (2004)').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '253 Arrow Down moves from phone search to its actual first suggestion',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      await t.enterText(find.byType(TextField), 'تجربة رائجة');
+      await t.pump(const Duration(milliseconds: 420));
+      await t.pump();
+      final suggestion = find.byKey(
+        const ValueKey<String>('phone-suggestion-/catalog/mars'),
+      );
+      expect(suggestion.hitTestable(), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pump();
+      final ink = t.widget<InkWell>(suggestion);
+      final moved = ink.focusNode?.hasFocus == true;
+      debugPrint(
+        'DISC253 suggestionsReceivesFocus=$moved fieldFocused=${route.edit(t).focusNode.hasFocus}',
+      );
+      expect(moved, isTrue);
+      expect(route.edit(t).focusNode.hasFocus, isFalse);
+    },
+  );
+
+  testWidgets(
+    '254 Arrow Up from the first phone suggestion returns to its unchanged input',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      await t.enterText(find.byType(TextField), 'تجربة أخرى');
+      await t.pump(const Duration(milliseconds: 420));
+      await t.pump();
+      final suggestion = find.byKey(
+        const ValueKey<String>('phone-suggestion-/catalog/mars'),
+      );
+      expect(suggestion.hitTestable(), findsOneWidget);
+      // Use the row's actually mounted focus region in both versions, not
+      // the candidate-only focus-node injection from the Down-entry fix.
+      final label = find.descendant(
+        of: suggestion,
+        matching: find.text(_title),
+      );
+      final node = Focus.of(t.element(label));
+      node.requestFocus();
+      await t.pump();
+      expect(route.edit(t).focusNode.hasFocus, isFalse);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await t.pump();
+      expect(route.edit(t).focusNode.hasFocus, isTrue);
+      expect(route.edit(t).controller.text, 'تجربة أخرى');
+    },
+  );
+
+  testWidgets(
+    '255 an empty Search page with a forward cursor still offers continuation',
+    (t) async {
+      final route = _Route();
+      route.catalog.emptyFirst = true;
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      final next = find.text('تحميل نتائج أكثر');
+      debugPrint('DISC255 sparsePageControls=${next.evaluate().length}');
+      expect(next.hitTestable(), findsOneWidget);
+      await t.tap(next);
+      await t.pump();
+      expect(route.catalog.offsets, [0, 30]);
+      route.catalog.append!.complete(
+        ProviderMediaPage(items: [_row], nextOffset: 31, hasMore: false),
+      );
+      await t.pumpAndSettle();
+      expect(find.text(_title), findsWidgets);
+      expect(next, findsNothing);
+    },
+  );
+
+  testWidgets(
+    '256 an exhausted empty Search page never shows a continuation control',
+    (t) async {
+      final route = _Route();
+      route.catalog.emptyFirst = true;
+      await route.start(t);
+      expect(find.text('تحميل نتائج أكثر'), findsNothing);
+      expect(route.catalog.offsets, [0]);
+      expect(route.container.read(searchPagedResultsProvider).hasMore, isFalse);
+    },
+  );
+
+  testWidgets(
+    '257 after an available sparse page fails its next request, retry is visible in the empty state',
+    (t) async {
+      final route = _Route();
+      route.catalog.emptyFirst = true;
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      // Start the same paged request in both versions to isolate the error
+      // feedback from whether the previous continuation button is present.
+      final request = route.container
+          .read(searchPagedResultsProvider.notifier)
+          .loadMore();
+      await t.pump();
+      route.catalog.append!.completeError(
+        StateError('fixture sparse request failed'),
+      );
+      await request;
+      await t.pumpAndSettle();
+      final next = find.text('تحميل نتائج أكثر');
+      final retry = find.text('إعادة محاولة تحميل المزيد');
+      expect(next, findsNothing);
+      expect(retry.hitTestable(), findsOneWidget);
+      expect(route.catalog.offsets, [0, 30]);
+    },
+  );
+
+  testWidgets('243 append failure keeps existing results and exposes retry', (
+    t,
+  ) async {
+    final route = _Route();
+    route.catalog.paginate = true;
+    route.catalog.append = Completer<ProviderMediaPage>();
+    await route.start(t);
+    await route.triggerAppend(t);
+    final old = route.container
+        .read(searchPagedResultsProvider)
+        .results
+        .first
+        .results;
+    route.catalog.append!.completeError(StateError('fixture page error'));
+    await t.pumpAndSettle();
+    final live = route.container
+        .read(searchPagedResultsProvider)
+        .results
+        .first
+        .results;
+    final retry = find.text('إعادة محاولة تحميل المزيد');
+    debugPrint(
+      'DISC243 retainedRows=${live.length} appendRetry=${retry.evaluate().length}',
+    );
+    expect(identical(old, live), isTrue);
+    await t.ensureVisible(retry);
+    await t.pumpAndSettle();
+    expect(retry.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+    '244 scrolling after a failed append does not silently request the same page again',
+    (t) async {
+      final route = _Route();
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      await route.triggerAppend(t);
+      route.catalog.append!.completeError(
+        StateError('fixture repeatable failure'),
+      );
+      await t.pumpAndSettle();
+      final position = route.resultsPosition(t);
+      for (var i = 0; i < 4; i++) {
+        position.jumpTo(position.maxScrollExtent - 8 - i);
+        await t.pumpAndSettle();
+      }
+      debugPrint('DISC244 scrollAfterFailedOffsets=${route.catalog.offsets}');
+      expect(route.catalog.offsets, [0, 30]);
+    },
+  );
+
+  testWidgets(
+    '245 an explicitly retried append uses the failed cursor, without resetting to page zero',
+    (t) async {
+      final route = _Route();
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      await route.triggerAppend(t);
+      route.catalog.append!.completeError(
+        StateError('fixture recoverable failure'),
+      );
+      await t.pumpAndSettle();
+
+      final retry = find.text('إعادة محاولة تحميل المزيد');
+      expect(retry, findsOneWidget);
+      await t.ensureVisible(retry);
+      await t.pumpAndSettle();
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await t.tap(retry);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(route.catalog.offsets, [0, 30, 30]);
+      route.catalog.append!.complete(
+        ProviderMediaPage(
+          items: [
+            MultimediaItem(
+              title: 'صفحة جديدة مؤكدة',
+              url: '/catalog/new/31',
+              posterUrl: '',
+            ),
+          ],
+          nextOffset: 31,
+          hasMore: false,
+        ),
+      );
+      await t.pumpAndSettle();
+      final result = route.container
+          .read(searchPagedResultsProvider)
+          .results
+          .single
+          .results;
+      expect(result.length, 31);
+      expect(result.last.title, 'صفحة جديدة مؤكدة');
+      expect(retry, findsNothing);
+    },
+  );
+
+  testWidgets(
+    '246 an inconsistent advancing flag shows recovery instead of an endless cursor',
+    (t) async {
+      final route = _Route();
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      await route.triggerAppend(t);
+      route.catalog.append!.complete(
+        const ProviderMediaPage(items: [], nextOffset: 30, hasMore: true),
+      );
+      await t.pumpAndSettle();
+      final retry = find.text('إعادة محاولة تحميل المزيد');
+      debugPrint('DISC246 stalledCursorRetry=${retry.evaluate().length}');
+      expect(retry, findsOneWidget);
+      expect(route.catalog.offsets, [0, 30]);
+    },
+  );
+
+  testWidgets(
+    '247 search footers do not show retry on a legitimately exhausted result',
+    (t) async {
+      final route = _Route();
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      await route.triggerAppend(t);
+      route.catalog.append!.complete(
+        const ProviderMediaPage(items: [], nextOffset: 30, hasMore: false),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('إعادة محاولة تحميل المزيد'), findsNothing);
+      expect(route.container.read(searchPagedResultsProvider).hasMore, isFalse);
+      expect(route.catalog.offsets, [0, 30]);
+    },
+  );
+
+  testWidgets(
+    '248 a blocked append control disappears after typing a different submitted query',
+    (t) async {
+      final route = _Route();
+      route.catalog.paginate = true;
+      route.catalog.append = Completer<ProviderMediaPage>();
+      await route.start(t);
+      await route.triggerAppend(t);
+      route.catalog.append!.completeError(StateError('fixture page error'));
+      await t.pumpAndSettle();
+      final retry = find.text('إعادة محاولة تحميل المزيد');
+      expect(retry, findsOneWidget);
+      route.catalog.paginate = false;
+      await t.enterText(find.byType(TextField), 'بحث آخر');
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pumpAndSettle();
+      expect(retry, findsNothing);
+      expect(route.container.read(searchQueryProvider), 'بحث آخر');
+      expect(route.catalog.offsets, [0, 30, 0]);
+    },
+  );
+
+  testWidgets(
+    '225 committed studio is visible and removable from the Search header',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        filters: const ProviderSearchFilters(studios: {'MAPPA'}),
+      );
+      await _shot(t, 'search-committed-studio');
+      final chip = find.text('MAPPA');
+      debugPrint('DISC225 studioChips=${chip.evaluate().length}');
+      expect(chip, findsOneWidget);
+      await t.tap(find.byTooltip('إزالة الفلتر: MAPPA').hitTestable());
+      await t.pumpAndSettle();
+      expect(route.current.studios, isEmpty);
+      expect(route.catalog.filters.last.studios, isEmpty);
+    },
+  );
+
+  testWidgets('226 committed source is visible and independently removable', (
+    t,
+  ) async {
+    final route = _Route();
+    await route.start(
+      t,
+      filters: const ProviderSearchFilters(
+        sources: {'رواية خفيفة'},
+        genres: {'مغامرات'},
+      ),
+    );
+    final chip = find.text('رواية خفيفة');
+    debugPrint('DISC226 sourceChips=${chip.evaluate().length}');
+    expect(chip, findsOneWidget);
+    await t.tap(find.byTooltip('إزالة الفلتر: رواية خفيفة').hitTestable());
+    await t.pumpAndSettle();
+    expect(route.current.sources, isEmpty);
+    expect(route.current.genres, {'مغامرات'});
+  });
+
+  testWidgets('227 committed release version is visible and removable', (
+    t,
+  ) async {
+    final route = _Route();
+    await route.start(
+      t,
+      filters: const ProviderSearchFilters(versions: {'مدبلج'}),
+    );
+    final chip = find.text('مدبلج');
+    debugPrint('DISC227 releaseVersionChips=${chip.evaluate().length}');
+    expect(chip, findsOneWidget);
+    await t.tap(find.byTooltip('إزالة الفلتر: مدبلج').hitTestable());
+    await t.pumpAndSettle();
+    expect(route.current.versions, isEmpty);
+    expect(find.text('مدبلج'), findsNothing);
+  });
+
+  testWidgets('228 each active filter announces its own remove label', (
+    t,
+  ) async {
+    final route = _Route();
+    await route.start(
+      t,
+      filters: const ProviderSearchFilters(genres: {'أكشن'}, years: {'2026'}),
+    );
+    final removeGenre = find.byTooltip('إزالة الفلتر: أكشن');
+    final removeYear = find.byTooltip('إزالة الفلتر: 2026');
+    debugPrint(
+      'DISC228 specificControls=${removeGenre.evaluate().length + removeYear.evaluate().length}',
+    );
+    expect(removeGenre, findsOneWidget);
+    expect(removeYear, findsOneWidget);
+    await t.tap(removeGenre);
+    await t.pumpAndSettle();
+    expect(route.current.genres, isEmpty);
+    expect(route.current.years, {'2026'});
+  });
+
+  testWidgets(
+    '229 choosing a numeric-prefix Latin title changes the real field direction',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      await t.enterText(find.byType(TextField), '٢٠٢٤ Dandadan');
+      await t.pump();
+      expect(route.edit(t).textDirection, TextDirection.ltr);
+    },
+  );
+
+  testWidgets(
+    '230 a non-trailing arrow on an Arabic desktop query does not move focus into Clear',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        size: const Size(1120, 800),
+        platform: TargetPlatform.linux,
+      );
+      const query = 'ناروتو';
+      await t.enterText(find.byType(TextField), query);
+      route.edit(t).controller.selection = const TextSelection.collapsed(
+        offset: query.length,
+      );
+      await t.pump();
+      expect(route.edit(t).focusNode.hasFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump();
+      final stayed = route.edit(t).focusNode.hasFocus;
+      debugPrint('DISC230 rightArrowKeepsArabicFieldFocus=$stayed');
+      expect(stayed, isTrue);
+    },
+  );
+
+  testWidgets(
+    '231 short landscape keyboard viewport does not overflow the Search invitation',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        size: const Size(644, 320),
+        keyboard: 236,
+        scale: 2,
+        empty: true,
+      );
+      final error = t.takeException();
+      debugPrint(
+        'DISC231 keyboardInsets=236 viewportHeight=320 error=${error.runtimeType}',
+      );
+      expect(error, isNull);
+      expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '232 clearing a held submitted query stays available while waiting',
+    (t) async {
+      final route = _Route();
+      route.catalog.pendingPage = Completer<ProviderMediaPage>();
+      await route.start(t);
+      const query = 'عنوان مختلف';
+      await t.enterText(find.byType(TextField), query);
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(route.catalog.searchPageQueries, contains(query));
+      final clear = find.byTooltip('مسح');
+      debugPrint('DISC232 clearWhileBusy=${clear.evaluate().length}');
+      expect(clear.hitTestable(), findsOneWidget);
+      await t.tap(clear);
+      await t.pump();
+      expect(route.edit(t).controller.text, isEmpty);
+      expect(route.container.read(searchQueryProvider), isEmpty);
+      route.catalog.pendingPage!.complete(
+        ProviderMediaPage(
+          items: [
+            MultimediaItem(
+              title: 'نتيجة قديمة محجوزة',
+              url: '/stale',
+              posterUrl: '',
+            ),
+          ],
+          nextOffset: 30,
+          hasMore: false,
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('نتيجة قديمة محجوزة'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '233 the filter count excludes sorting, without dispatching sort as a filter',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        filters: const ProviderSearchFilters(sort: 'name_desc'),
+      );
+      expect(route.current.count, 0);
+      expect(find.text('الاسم من ي إلى أ'), findsNothing);
+      expect(find.byTooltip('الترتيب حسب: الاسم من ي إلى أ'), findsOneWidget);
+      expect(route.catalog.filters.last.sort, 'name_desc');
+    },
+  );
+
+  testWidgets(
+    '234 phone full results commits the current query, not stale provider rows',
+    (t) async {
+      final route = _Route();
+      await route.start(t);
+      await t.enterText(find.byType(TextField), 'تجربة رائجة');
+      await t.pump(const Duration(milliseconds: 420));
+      await t.pump();
+      final footer = find.byKey(
+        const ValueKey<String>('phone-suggestion-see-all'),
+      );
+      expect(footer.hitTestable(), findsOneWidget);
+      await t.tap(footer);
+      await t.pumpAndSettle();
+      expect(route.catalog.searchPageQueries.last, 'تجربة رائجة');
+      expect(route.container.read(searchQueryProvider), 'تجربة رائجة');
+      expect(footer, findsNothing);
+    },
+  );
+}

@@ -69,12 +69,16 @@ class MoreScreen extends ConsumerWidget {
     final twoPane =
         size.width >= twoPaneMinimumWidth &&
         size.shortestSide >= twoPaneMinimumShortestSide;
-    final headerTop = appPageHeaderContentTopInset(context);
+    final headerTop = appPageAdaptiveHeaderContentTopInset(context);
     final pageTitle = 'المزيد';
     if (twoPane) {
       return Scaffold(
         extendBodyBehindAppBar: true,
-        appBar: AppPageAppBar(title: pageTitle, canPop: false),
+        appBar: AppPageAppBar.adaptive(
+          context,
+          title: pageTitle,
+          canPop: false,
+        ),
         body: Padding(
           padding: EdgeInsets.only(top: headerTop),
           child: MoreSidebarShell(
@@ -164,9 +168,11 @@ class MoreScreen extends ConsumerWidget {
     final bottomPadding = MediaQuery.viewPaddingOf(context).bottom + 88;
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
+      appBar: AppPageAppBar.adaptive(
+        context,
         title: pageTitle,
         canPop: false,
+        titleActionClearance: AppSideMenuButton.size + 20,
         actions: <Widget>[
           AppSideMenuButton(padding: EdgeInsetsDirectional.only(end: 12)),
         ],
@@ -393,50 +399,58 @@ class _MoreTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
 
     return Material(
       color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              // The glyph on its own, as the settings rows draw theirs: one
-              // list style across the app rather than a second one here.
-              leading ??
-                  SizedBox.square(
-                    dimension: 26,
-                    child: Icon(icon, size: 22, color: colors.primary),
-                  ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
+      child: Semantics(
+        button: true,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                // The glyph on its own, as the settings rows draw theirs: one
+                // list style across the app rather than a second one here.
+                leading ??
+                    SizedBox.square(
+                      dimension: 26,
+                      child: Icon(icon, size: 22, color: colors.primary),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        height: 1.3,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: largeText ? null : 1,
+                        overflow: largeText
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: largeText ? null : 2,
+                        overflow: largeText
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              trailing ?? const Icon(Icons.chevron_right_rounded, size: 20),
-            ],
+                const SizedBox(width: 10),
+                trailing ?? const Icon(Icons.chevron_right_rounded, size: 20),
+              ],
+            ),
           ),
         ),
       ),

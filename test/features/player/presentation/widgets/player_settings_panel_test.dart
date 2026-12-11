@@ -32,6 +32,44 @@ void main() {
   _addSourceProjectionTest();
   _addPlayerRouteTest();
   _addNativeQualityTests();
+  for (final (id, input) in [
+    (924, const Color(0xFF223046)),
+    (925, const Color(0xFFFFCF47)),
+  ]) {
+    testWidgets('$id player accent remains readable on fixed dark surface', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(colorScheme: ColorScheme.light(primary: input)),
+          home: Scaffold(
+            body: PlayerSettingsPanel(
+              showAnime4k: true,
+              anime4kMode: Anime4kMode.a,
+              onAnime4kMode: (_) {},
+              showResize: false,
+              resizeIndex: 0,
+              resizeLabels: const [],
+              onResize: (_) {},
+              showSpeed: false,
+              speed: 1,
+              maxSpeed: 3,
+              onSpeed: (_) {},
+            ),
+          ),
+        ),
+      );
+      const surface = Color(0xff252523);
+      final active = tester.widget<Text>(find.text('الصورة')).style!.color!;
+      final ratio =
+          (active.computeLuminance() + .05) /
+          (surface.computeLuminance() + .05);
+      debugPrint('PLAYER_DARK_ACCENT cycle=$id ratio=$ratio');
+      expect(ratio, greaterThanOrEqualTo(4.5));
+      if (id == 925) expect(active, input);
+    });
+  }
+
   testWidgets('player picker shows only available language and sub/dub modes', (
     tester,
   ) async {
@@ -522,6 +560,9 @@ class _RouteController extends PlayerController {
   void reportSource(StreamResult source) =>
       state = state.copyWith(currentStream: source);
 
+  void reportEpisode(String url) =>
+      state = state.copyWith(activeEpisodeUrl: url);
+
   @override
   Future<List<StreamResult>> episodeSources() {
     reads++;
@@ -723,6 +764,228 @@ void _addPlayerRouteTest() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(sourceReads, 2);
+  });
+
+  testWidgets('885 late quality responses cannot populate a new episode', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    const previous = StreamResult(
+      url: 'https://offline.test/old',
+      source: 'OLD (عربي مترجم)',
+      quality: '720p',
+    );
+    final pending = controller.choices;
+    controller.choices = Completer<List<StreamResult>>()..complete([]);
+    controller.reportEpisode('new episode');
+    await tester.pump();
+    pending.complete([previous]);
+    await tester.pumpAndSettle();
+    expect(find.text('OLD'), findsNothing);
+    expect(find.text('1080p · PD'), findsOneWidget);
+    expect(controller.reads, 1);
+    await tester.tap(find.text('1080p · PD'));
+    await tester.pumpAndSettle();
+    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsOneWidget);
+    expect(controller.reads, 2);
+    expect(controller.switched, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('886 resolved quality buttons cannot select a prior episode', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    const previous = StreamResult(
+      url: 'https://offline.test/old',
+      source: 'OLD (عربي مترجم)',
+      quality: '720p',
+    );
+    controller.choices.complete([previous]);
+    await tester.pumpAndSettle();
+    expect(find.text('OLD'), findsOneWidget);
+    controller.reportEpisode('another episode');
+    await tester.pumpAndSettle();
+    expect(find.text('OLD'), findsNothing);
+    expect(find.text('1080p · PD'), findsOneWidget);
+    expect(controller.reads, 1);
+    expect(controller.switched, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('887 quality switch updates selection without refetching', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    const alternate = StreamResult(
+      url: 'https://offline.test/alternate',
+      source: 'MF (عربي مدبلج)',
+      quality: '720p',
+    );
+    controller.choices.complete([_RouteController.active, alternate]);
+    await tester.pumpAndSettle();
+    final dubbed = find.byKey(const ValueKey('player-source-mode-dubbed'));
+    await tester.tap(dubbed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MF'));
+    await tester.pumpAndSettle();
+    controller.choices = Completer<List<StreamResult>>()
+      ..complete([_RouteController.active, alternate]);
+    await tester.tap(find.text('720p · MF'));
+    await tester.pumpAndSettle();
+    expect(controller.reads, 1);
+    expect(tester.widget<ChoiceChip>(dubbed).selected, isTrue);
+    final nodes = tester.widgetList<Semantics>(
+      find.ancestor(of: find.text('MF'), matching: find.byType(Semantics)),
+    );
+    expect(nodes.any((node) => node.properties.selected == true), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('888 gear remains owned when keyboard activity restarts idle', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    final controls = find.byType(AnimeWitcherPlayerControls);
+    tester.state<AnimeWitcherPlayerControlsState>(controls).onUserInteraction();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('playerSettingsButton')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.byType(PlayerSettingsPanel), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('889 outside tap resumes normal chrome inactivity timeout', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    await tester.tapAt(const Offset(250, 350));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerSettingsPanel), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('playerSettingsButton')).hitTestable(),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('890 gear location clears the landscape notch', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.viewPadding = const FakeViewPadding(right: 68, top: 14);
+    addTearDown(tester.view.resetViewPadding);
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    final gear = tester.getRect(find.byType(PlayerSettingsPanel));
+    expect(gear.right, lessThanOrEqualTo(1280 - 68));
+    expect(gear.top, greaterThanOrEqualTo(14));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('891 gear quality rows are full-height touch actions', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    controller.choices.complete([_RouteController.active]);
+    await tester.pumpAndSettle();
+    final row = find.ancestor(
+      of: find.text('PD'),
+      matching: find.byType(InkWell),
+    );
+    expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+    await tester.tapAt(tester.getCenter(row) + const Offset(0, 20));
+    await tester.pumpAndSettle();
+    expect(controller.switched, [_RouteController.active]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('892 gear current-quality row has a 48-point touch target', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller, openChoices: false);
+    final row = find.ancestor(
+      of: find.text('1080p · PD'),
+      matching: find.byType(InkWell),
+    );
+    expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('926 pending quality load has a spoken state', (tester) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    expect(find.bySemanticsLabel('جارٍ تحميل مصادر الحلقة'), findsOneWidget);
+    controller.choices.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('جارٍ تحميل مصادر الحلقة'), findsNothing);
+    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    '927 filtering quality starts new source group at its first row',
+    (tester) async {
+      final controller = _RouteController();
+      await _openPlayerQuality(tester, controller);
+      controller.choices.complete([
+        for (final pair in [('Sub', 'مترجم'), ('Dub', 'مدبلج')])
+          for (var index = 0; index < 20; index++)
+            StreamResult(
+              url: 'https://offline.test/${pair.$1}-$index',
+              source: '${pair.$1}-$index (عربي ${pair.$2})',
+              quality: '1080p',
+            ),
+      ]);
+      await tester.pumpAndSettle();
+      final list = find.descendant(
+        of: find.byType(PlayerSettingsPanel),
+        matching: find.byType(Scrollable),
+      );
+      await tester.drag(list, const Offset(0, -320));
+      await tester.pumpAndSettle();
+      expect(
+        tester.state<ScrollableState>(list).position.pixels,
+        greaterThan(0),
+      );
+      await tester.tap(find.byKey(const ValueKey('player-source-mode-dubbed')));
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(list).position.pixels, 0);
+      expect(find.text('Dub-0').hitTestable(), findsOneWidget);
+      expect(controller.reads, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('928 selected source has a visual marker beyond color', (
+    tester,
+  ) async {
+    final controller = _RouteController();
+    await _openPlayerQuality(tester, controller);
+    controller.choices.complete([_RouteController.active]);
+    await tester.pumpAndSettle();
+    final row = find.ancestor(
+      of: find.text('PD'),
+      matching: find.byType(InkWell),
+    );
+    final marker = find.descendant(
+      of: row,
+      matching: find.byIcon(Icons.radio_button_checked_rounded),
+    );
+    expect(marker, findsOneWidget);
+    expect(controller.switched, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('open gear reuses a steady source label during chrome updates', (

@@ -45,6 +45,9 @@ class PlayerSubtitleOverlay extends ConsumerWidget {
     return _SubtitlePlacement(
       controlsVisible: controlsVisible,
       child: SubtitleView(
+        // A wrapper can be recreated without replacing its media stream.
+        // SubtitleView subscribes in initState; remount only for a new player.
+        key: ObjectKey(controller.player),
         controller: controller,
         configuration: SubtitleViewConfiguration(
           style: TextStyle(
@@ -82,23 +85,72 @@ class _SubtitlePlacement extends ConsumerWidget {
       ),
     );
     final safe = MediaQuery.viewPaddingOf(context);
-    final subtitleOffset =
-        (100 - position) * (MediaQuery.sizeOf(context).height * 0.008);
+    final boundedPosition = position.isFinite
+        ? position.clamp(0.0, 100.0).toDouble()
+        : 100.0;
 
     return ValueListenableBuilder<bool>(
       valueListenable: controlsVisible,
       child: child,
-      builder: (context, visible, child) => Positioned(
-        bottom:
-            math.max(
-              safe.bottom,
-              visible ? HotstarPlayerStyle.bottomChromeHeight : 20.0,
-            ) +
-            subtitleOffset,
-        left: math.max(20.0, safe.left),
-        right: math.max(20.0, safe.right),
-        child: child!,
+      builder: (context, visible, child) => Positioned.fill(
+        child: ClipRect(
+          child: CustomSingleChildLayout(
+            delegate: _CaptionLayout(
+              left: math.max(20.0, safe.left),
+              top: safe.top,
+              right: math.max(20.0, safe.right),
+              baseBottom: math.max(
+                safe.bottom,
+                visible ? HotstarPlayerStyle.bottomChromeHeight : 20.0,
+              ),
+              position: boundedPosition,
+            ),
+            child: child,
+          ),
+        ),
       ),
     );
   }
+}
+
+/// Keep natural caption height and the MediaKit view's existing text scaling.
+/// Clamp placement after the wrapped lines have actually been measured,
+/// using the player surface rather than a full-screen window estimate.
+class _CaptionLayout extends SingleChildLayoutDelegate {
+  const _CaptionLayout({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.baseBottom,
+    required this.position,
+  });
+
+  final double left;
+  final double top;
+  final double right;
+  final double baseBottom;
+  final double position;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints.tightFor(
+        width: math.max(0, constraints.maxWidth - left - right),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final offset = (100 - position) * (size.height * 0.008);
+    return Offset(
+      left,
+      math.max(top, size.height - baseBottom - offset - childSize.height),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_CaptionLayout oldDelegate) =>
+      left != oldDelegate.left ||
+      top != oldDelegate.top ||
+      right != oldDelegate.right ||
+      baseBottom != oldDelegate.baseBottom ||
+      position != oldDelegate.position;
 }

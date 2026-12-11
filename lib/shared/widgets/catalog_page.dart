@@ -19,6 +19,7 @@ class CatalogPage extends StatelessWidget {
     required this.builder,
     this.onBack,
     this.canPop = true,
+    this.adaptiveHeader = false,
     this.background,
   });
 
@@ -26,17 +27,29 @@ class CatalogPage extends StatelessWidget {
   final Widget Function(BuildContext context, double topInset) builder;
   final VoidCallback? onBack;
   final bool canPop;
+  final bool adaptiveHeader;
 
   /// Painted behind the body, edge to edge (a page gradient, say).
   final Widget? background;
 
   @override
   Widget build(BuildContext context) {
-    final topInset = appPageHeaderContentTopInset(context);
+    final appBar = adaptiveHeader
+        ? AppPageAppBar.adaptive(
+            context,
+            title: title,
+            canPop: canPop,
+            onBack: onBack,
+          )
+        : AppPageAppBar(title: title, canPop: canPop, onBack: onBack);
+    // Use the preferred height already measured by the bar, so it and the
+    // feed always agree without laying out the accessibility title twice.
+    final topInset =
+        MediaQuery.paddingOf(context).top + appBar.preferredSize.height;
     final body = builder(context, topInset);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(title: title, canPop: canPop, onBack: onBack),
+      appBar: appBar,
       body: background == null
           ? body
           : Stack(fit: StackFit.expand, children: [background!, body]),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,6 +23,8 @@ import 'widgets/anime3rb_account_section.dart';
 import 'widgets/settings_widgets.dart';
 import 'widgets/witanime_account_section.dart';
 
+final _accountEmailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+
 enum _AccountFormMode { signIn, createAccount }
 
 class AnimeWitcherAccountScreen extends ConsumerStatefulWidget {
@@ -40,6 +43,24 @@ class _AnimeWitcherAccountScreenState
   final _confirmController = TextEditingController();
   _AccountFormMode _mode = _AccountFormMode.signIn;
   bool _submitting = false;
+  String? _formError;
+  bool _editedAfterFailure = false;
+
+  void _editSignInDraft() {
+    if (_formError == null && _editedAfterFailure) return;
+    setState(() {
+      _formError = null;
+      _editedAfterFailure = true;
+    });
+  }
+
+  void _switchFormMode(_AccountFormMode mode) {
+    if (mode == _mode) return;
+    _passwordController.clear();
+    _confirmController.clear();
+    _editSignInDraft();
+    setState(() => _mode = mode);
+  }
 
   @override
   void dispose() {
@@ -74,10 +95,17 @@ class _AnimeWitcherAccountScreenState
     final inProgress = _submitting || account.isLoading;
     final busy = inProgress || !configured;
     final canPop = Navigator.of(context).canPop();
+    // In the extended Scaffold body, MediaQuery already includes the full
+    // app bar. Read the actual safe area here so it is only applied once.
+    final headerTop = appPageAdaptiveHeaderContentTopInset(context);
 
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
+      appBar: AppPageAppBar.adaptive(
+        context,
+        // A large title should only reserve the actual notification-button
+        // width plus its gutter, not the generic multi-action space.
+        titleActionClearance: kMinInteractiveDimension + 8,
         title: appText(context, english: 'Account', arabic: 'الحساب'),
         canPop: canPop,
         actions: [if (profile != null) const AccountNotificationsButton()],
@@ -89,9 +117,7 @@ class _AnimeWitcherAccountScreenState
           // bottom of the screen and sign out had to be scrolled to.
           if (profile != null && constraints.maxWidth >= 900) {
             return Padding(
-              padding: EdgeInsets.only(
-                top: appPageHeaderContentTopInset(context),
-              ),
+              padding: EdgeInsets.only(top: headerTop),
               child: _buildSignedInWide(profile, busy),
             );
           }
@@ -99,10 +125,7 @@ class _AnimeWitcherAccountScreenState
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: ListView(
-                padding: EdgeInsets.only(
-                  top: appPageHeaderContentTopInset(context),
-                  bottom: 100,
-                ),
+                padding: EdgeInsets.only(top: headerTop, bottom: 100),
                 children: [
                   const SizedBox(height: LayoutConstants.spacingMd),
                   if (profile != null)
@@ -207,131 +230,161 @@ class _AnimeWitcherAccountScreenState
           children: [
             Padding(
               padding: const EdgeInsets.all(LayoutConstants.spacingMd),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SegmentedButton<_AccountFormMode>(
-                    segments: [
-                      ButtonSegment<_AccountFormMode>(
-                        value: _AccountFormMode.signIn,
-                        icon: const Icon(Icons.login_rounded),
-                        label: Text(
-                          appText(context, english: 'Sign in', arabic: 'دخول'),
-                        ),
-                      ),
-                      ButtonSegment<_AccountFormMode>(
-                        value: _AccountFormMode.createAccount,
-                        icon: const Icon(Icons.person_add_alt_1_rounded),
-                        label: Text(
-                          appText(
-                            context,
-                            english: 'New account',
-                            arabic: 'حساب جديد',
+              child: AutofillGroup(
+                onDisposeAction: AutofillContextAction.cancel,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SegmentedButton<_AccountFormMode>(
+                      segments: [
+                        ButtonSegment<_AccountFormMode>(
+                          value: _AccountFormMode.signIn,
+                          icon: const Icon(Icons.login_rounded),
+                          label: Text(
+                            appText(
+                              context,
+                              english: 'Sign in',
+                              arabic: 'دخول',
+                            ),
                           ),
                         ),
+                        ButtonSegment<_AccountFormMode>(
+                          value: _AccountFormMode.createAccount,
+                          icon: const Icon(Icons.person_add_alt_1_rounded),
+                          label: Text(
+                            appText(
+                              context,
+                              english: 'New account',
+                              arabic: 'حساب جديد',
+                            ),
+                          ),
+                        ),
+                      ],
+                      selected: <_AccountFormMode>{_mode},
+                      onSelectionChanged: busy
+                          ? null
+                          : (selection) => _switchFormMode(selection.first),
+                    ),
+                    const SizedBox(height: LayoutConstants.spacingLg),
+                    if (isCreate) ...[
+                      CustomTextField(
+                        controller: _nameController,
+                        enabled: !busy,
+                        onChanged: (_) => _editSignInDraft(),
+                        autofillHints: [AutofillHints.nickname],
+
+                        decoration: const InputDecoration(
+                          labelText: 'اسم المستخدم',
+                        ),
+                        textInputAction: TextInputAction.next,
                       ),
+                      const SizedBox(height: LayoutConstants.spacingMd),
                     ],
-                    selected: <_AccountFormMode>{_mode},
-                    onSelectionChanged: busy
-                        ? null
-                        : (selection) {
-                            setState(() => _mode = selection.first);
-                          },
-                  ),
-                  const SizedBox(height: LayoutConstants.spacingLg),
-                  if (isCreate) ...[
                     CustomTextField(
-                      controller: _nameController,
-                      hintText: appText(
-                        context,
-                        english: 'User name',
-                        arabic: 'اسم المستخدم',
+                      controller: _emailController,
+                      enabled: !busy,
+                      onChanged: (_) => _editSignInDraft(),
+                      autofillHints: [AutofillHints.email],
+                      textDirection: TextDirection.ltr,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(
+                        labelText: 'البريد الإلكتروني',
                       ),
+                      keyboardType: TextInputType.emailAddress,
                       textInputAction: TextInputAction.next,
                     ),
                     const SizedBox(height: LayoutConstants.spacingMd),
-                  ],
-                  CustomTextField(
-                    controller: _emailController,
-                    hintText: appText(
-                      context,
-                      english: 'Email address',
-                      arabic: 'البريد الإلكتروني',
-                    ),
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next,
-                  ),
-                  const SizedBox(height: LayoutConstants.spacingMd),
-                  CustomTextField(
-                    controller: _passwordController,
-                    hintText: appText(
-                      context,
-                      english: 'Password',
-                      arabic: 'كلمة المرور',
-                    ),
-                    obscureText: true,
-                    textInputAction: isCreate
-                        ? TextInputAction.next
-                        : TextInputAction.done,
-                    onSubmitted: (_) {
-                      if (!isCreate && !busy) _submitEmail();
-                    },
-                  ),
-                  if (isCreate) ...[
-                    const SizedBox(height: LayoutConstants.spacingMd),
                     CustomTextField(
-                      controller: _confirmController,
-                      hintText: appText(
-                        context,
-                        english: 'Confirm password',
-                        arabic: 'تأكيد كلمة المرور',
+                      controller: _passwordController,
+                      enabled: !busy,
+                      onChanged: (_) => _editSignInDraft(),
+                      autofillHints: [
+                        isCreate
+                            ? AutofillHints.newPassword
+                            : AutofillHints.password,
+                      ],
+
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(
+                        labelText: 'كلمة المرور',
                       ),
                       obscureText: true,
+                      textInputAction: isCreate
+                          ? TextInputAction.next
+                          : TextInputAction.done,
                       onSubmitted: (_) {
-                        if (!busy) _submitEmail();
+                        if (!isCreate && !busy) _submitEmail();
                       },
                     ),
-                  ],
-                  if (asyncError != null) ...[
-                    const SizedBox(height: LayoutConstants.spacingMd),
-                    _ErrorBanner(message: _localizedError(asyncError)),
-                  ],
-                  const SizedBox(height: LayoutConstants.spacingLg),
-                  FilledButton.icon(
-                    onPressed: busy ? null : _submitEmail,
-                    icon: inProgress
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            isCreate
-                                ? Icons.person_add_alt_1_rounded
-                                : Icons.login_rounded,
-                          ),
-                    label: Text(
-                      appText(
-                        context,
-                        english: isCreate ? 'Create account' : 'Sign in',
-                        arabic: isCreate ? 'إنشاء الحساب' : 'تسجيل الدخول',
+                    if (isCreate) ...[
+                      const SizedBox(height: LayoutConstants.spacingMd),
+                      CustomTextField(
+                        controller: _confirmController,
+                        enabled: !busy,
+                        onChanged: (_) => _editSignInDraft(),
+                        autofillHints: [AutofillHints.newPassword],
+
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: const InputDecoration(
+                          labelText: 'تأكيد كلمة المرور',
+                        ),
+                        obscureText: true,
+                        onSubmitted: (_) {
+                          if (!busy) _submitEmail();
+                        },
                       ),
-                    ),
-                  ),
-                  if (!isCreate)
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: TextButton(
-                        onPressed: busy ? null : _showPasswordResetDialog,
-                        child: Text(
-                          appText(
-                            context,
-                            english: 'Forgot password?',
-                            arabic: 'نسيت كلمة المرور؟',
-                          ),
+                    ],
+                    if (_formError ??
+                            (_editedAfterFailure || asyncError == null
+                                ? null
+                                : _localizedError(asyncError))
+                        case final message?) ...[
+                      const SizedBox(height: LayoutConstants.spacingMd),
+                      Semantics(
+                        liveRegion: true,
+                        child: _ErrorBanner(message: message),
+                      ),
+                    ],
+                    const SizedBox(height: LayoutConstants.spacingLg),
+                    FilledButton.icon(
+                      onPressed: busy ? null : _submitEmail,
+                      icon: inProgress
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              isCreate
+                                  ? Icons.person_add_alt_1_rounded
+                                  : Icons.login_rounded,
+                            ),
+                      label: Text(
+                        appText(
+                          context,
+                          english: isCreate ? 'Create account' : 'Sign in',
+                          arabic: isCreate ? 'إنشاء الحساب' : 'تسجيل الدخول',
                         ),
                       ),
                     ),
-                ],
+                    if (!isCreate)
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TextButton(
+                          onPressed: busy ? null : _showPasswordResetDialog,
+                          child: Text(
+                            appText(
+                              context,
+                              english: 'Forgot password?',
+                              arabic: 'نسيت كلمة المرور؟',
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -395,54 +448,56 @@ class _AnimeWitcherAccountScreenState
   /// The account across the top of its page: cover behind, avatar and name on
   /// it, the way a profile header reads everywhere else.
   Widget _buildIdentityBanner(AnimeWitcherProfile profile) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
     final photoUrl = profile.photoUrl?.trim() ?? '';
     final coverUrl = profile.coverUrl?.trim() ?? '';
+    final name = profile.userName?.trim() ?? '';
+    final email = profile.email?.trim() ?? '';
     final bio = profile.bio?.trim() ?? '';
     final country = profile.country?.trim() ?? '';
     final birthYear = profile.birthYear?.trim() ?? '';
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(20),
-      child: SizedBox(
-        height: 168,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (coverUrl.isEmpty)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: AlignmentDirectional.topStart,
-                    end: AlignmentDirectional.bottomEnd,
-                    colors: [
-                      colors.primaryContainer,
-                      colors.secondaryContainer,
-                    ],
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: coverUrl.isEmpty
+                ? DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: AlignmentDirectional.topStart,
+                        end: AlignmentDirectional.bottomEnd,
+                        colors: [
+                          colors.primaryContainer,
+                          colors.secondaryContainer,
+                        ],
+                      ),
+                    ),
+                  )
+                // Decode with the displayed width instead of using the
+                // original cover's full-size bitmap to paint the banner.
+                : ArtworkDecode(
+                    paintedWidth: MediaQuery.sizeOf(context).width,
+                    builder: (context, decodeWidth) => Image(
+                      image: ResizeImage.resizeIfNeeded(
+                        decodeWidth,
+                        null,
+                        accountProfileCover(profile.uid, coverUrl),
+                      ),
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              )
-            else
-              // A profile cover can be four thousand pixels wide. Decoded
-              // whole it is tens of megabytes of RAM to paint a strip a few
-              // hundred pixels tall, and every paint rescales it.
-              ArtworkDecode(
-                paintedWidth: MediaQuery.sizeOf(context).width,
-                builder: (context, decodeWidth) => Image(
-                  image: ResizeImage.resizeIfNeeded(
-                    decodeWidth,
-                    null,
-                    accountProfileCover(profile.uid, coverUrl),
-                  ),
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => DecoratedBox(
-                    decoration: BoxDecoration(color: colors.primaryContainer),
-                  ),
-                ),
-              ),
-            // The name and address sit on artwork nobody chose for legibility,
-            // so they get their own ground rather than trusting the cover.
-            DecoratedBox(
+          ),
+          Positioned.fill(
+            child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: AlignmentDirectional.centerStart,
@@ -454,9 +509,15 @@ class _AnimeWitcherAccountScreenState
                 ),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(
+          ),
+          // Retain the usual cover height, but allow a long, intentionally
+          // revealed address or large type to extend it without clipping.
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 168),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
                 horizontal: LayoutConstants.spacingLg,
+                vertical: largeText ? LayoutConstants.spacingSm : 0,
               ),
               child: Row(
                 children: [
@@ -489,19 +550,21 @@ class _AnimeWitcherAccountScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          profile.userName ?? profile.email ?? 'AnimeWitcher',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
+                          // The address is private, not a fallback username.
+                          name.isEmpty ? 'AnimeWitcher' : name,
+                          maxLines: largeText ? null : 1,
+                          overflow: largeText
+                              ? TextOverflow.clip
+                              : TextOverflow.ellipsis,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                        if (profile.email != null) ...[
+                        if (email.isNotEmpty) ...[
                           const SizedBox(height: 2),
                           _RevealableEmail(
-                            email: profile.email!,
+                            email: email,
                             color: Colors.white.withValues(alpha: 0.82),
                           ),
                         ],
@@ -511,23 +574,22 @@ class _AnimeWitcherAccountScreenState
                             bio,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(
-                                  color: Colors.white.withValues(alpha: 0.78),
-                                ),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: Colors.white.withValues(alpha: 0.78),
+                            ),
                           ),
                         ],
                         if (country.isNotEmpty || birthYear.isNotEmpty) ...[
                           const SizedBox(height: 10),
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
                             children: [
                               if (country.isNotEmpty)
                                 _BannerFact(
                                   icon: Icons.public_rounded,
                                   label: country,
                                 ),
-                              if (country.isNotEmpty && birthYear.isNotEmpty)
-                                const SizedBox(width: 8),
                               if (birthYear.isNotEmpty)
                                 _BannerFact(
                                   icon: Icons.cake_rounded,
@@ -542,8 +604,8 @@ class _AnimeWitcherAccountScreenState
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -834,80 +896,81 @@ class _AnimeWitcherAccountScreenState
   }
 
   Future<void> _submitEmail() async {
+    if (_submitting) return;
+
+    void explain(String message) => setState(() => _formError = message);
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     final isCreate = _mode == _AccountFormMode.createAccount;
     if (email.isEmpty || password.isEmpty) {
-      _showMessage(
+      explain(
         appText(
           context,
           english: 'Enter your email address and password.',
           arabic: 'أدخل البريد الإلكتروني وكلمة المرور.',
         ),
-        isError: true,
       );
       return;
     }
-    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-      _showMessage(
+    if (!_accountEmailPattern.hasMatch(email)) {
+      explain(
         appText(
           context,
           english: 'Enter a valid email address.',
           arabic: 'أدخل بريدًا إلكترونيًا صحيحًا.',
         ),
-        isError: true,
       );
       return;
     }
     if (isCreate) {
       final userName = _nameController.text.trim();
       if (userName.length < 5 || userName.length > 25) {
-        _showMessage(
+        explain(
           appText(
             context,
             english: 'The user name must contain 5 to 25 characters.',
             arabic: 'يجب أن يتكون اسم المستخدم من 5 إلى 25 حرفًا.',
           ),
-          isError: true,
         );
         return;
       }
       if (!AnimeWitcherAccountConfig.isTrustedRegistrationEmail(email)) {
-        _showMessage(
+        explain(
           appText(
             context,
             english: 'Use a Gmail, Outlook, or Yahoo email address.',
             arabic: 'استخدم بريد Gmail أو Outlook أو Yahoo.',
           ),
-          isError: true,
         );
         return;
       }
       if (password.length < 6) {
-        _showMessage(
+        explain(
           appText(
             context,
             english: 'The password must contain at least six characters.',
             arabic: 'يجب أن تحتوي كلمة المرور على 6 أحرف على الأقل.',
           ),
-          isError: true,
         );
         return;
       }
       if (password != _confirmController.text) {
-        _showMessage(
+        explain(
           appText(
             context,
             english: 'The two passwords do not match.',
             arabic: 'كلمتا المرور غير متطابقتين.',
           ),
-          isError: true,
         );
         return;
       }
     }
 
-    setState(() => _submitting = true);
+    setState(() {
+      _submitting = true;
+      _formError = null;
+      _editedAfterFailure = false;
+    });
     try {
       final controller = ref.read(
         animeWitcherAccountControllerProvider.notifier,
@@ -931,10 +994,11 @@ class _AnimeWitcherAccountScreenState
         );
       } else {
         await controller.signInWithEmail(email: email, password: password);
+        if (mounted) TextInput.finishAutofillContext();
       }
     } catch (error) {
       if (!mounted) return;
-      _showMessage(_localizedError(error), isError: true);
+      explain(_localizedError(error));
       if (error is AnimeWitcherAccountException &&
           error.code == 'email-not-verified') {
         _offerVerificationResend(email, password);
@@ -984,62 +1048,19 @@ class _AnimeWitcherAccountScreenState
   }
 
   Future<void> _showPasswordResetDialog() async {
-    final controller = TextEditingController(text: _emailController.text);
-    final email = await showGlassDialog<String>(
+    final auth = ref.read(animeWitcherAccountControllerProvider.notifier);
+    final requested = await showGlassDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(
-          appText(
-            dialogContext,
-            english: 'Reset password',
-            arabic: 'استعادة كلمة المرور',
-          ),
-        ),
-        content: CustomTextField(
-          controller: controller,
-          keyboardType: TextInputType.emailAddress,
-          hintText: appText(
-            dialogContext,
-            english: 'Email address',
-            arabic: 'البريد الإلكتروني',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(
-              appText(dialogContext, english: 'Cancel', arabic: 'إلغاء'),
-            ),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text),
-            child: Text(
-              appText(dialogContext, english: 'Send', arabic: 'إرسال'),
-            ),
-          ),
-        ],
+      barrierDismissible: false,
+      builder: (context) => _PasswordResetRequestDialog(
+        initialEmail: _emailController.text,
+        request: auth.sendPasswordResetEmail,
       ),
     );
-    controller.dispose();
-    if (email == null || email.trim().isEmpty || !mounted) return;
-    setState(() => _submitting = true);
-    try {
-      await ref
-          .read(animeWitcherAccountControllerProvider.notifier)
-          .sendPasswordResetEmail(email.trim());
-      if (mounted) {
-        _showMessage(
-          appText(
-            context,
-            english: 'Password reset email sent.',
-            arabic: 'تم إرسال رابط استعادة كلمة المرور.',
-          ),
-        );
-      }
-    } catch (error) {
-      if (mounted) _showMessage(_localizedError(error), isError: true);
-    } finally {
-      if (mounted) setState(() => _submitting = false);
+    if (requested == true && mounted) {
+      _showMessage(
+        'إذا كان البريد مرتبطًا بحساب، فسيصلك رابط استعادة كلمة المرور.',
+      );
     }
   }
 
@@ -1088,6 +1109,98 @@ class _AnimeWitcherAccountScreenState
   void _showMessage(String message, {bool isError = false}) {
     showAnimeWitcherAccountMessage(context, message, isError: isError);
   }
+}
+
+class _PasswordResetRequestDialog extends StatefulWidget {
+  const _PasswordResetRequestDialog({
+    required this.initialEmail,
+    required this.request,
+  });
+
+  final String initialEmail;
+  final Future<void> Function(String) request;
+
+  @override
+  State<_PasswordResetRequestDialog> createState() =>
+      _PasswordResetRequestDialogState();
+}
+
+class _PasswordResetRequestDialogState
+    extends State<_PasswordResetRequestDialog> {
+  late final _email = TextEditingController(text: widget.initialEmail);
+  bool _sending = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_sending) return;
+    final email = _email.text.trim();
+    if (!_accountEmailPattern.hasMatch(email)) {
+      setState(() => _error = 'أدخل بريدًا إلكترونيًا صحيحًا.');
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      await widget.request(email);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = localizedAnimeWitcherAccountError(context, error);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_sending,
+    child: AlertDialog(
+      scrollable: true,
+      title: const Text('استعادة كلمة المرور'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CustomTextField(
+            controller: _email,
+            keyboardType: TextInputType.emailAddress,
+            textDirection: TextDirection.ltr,
+            autocorrect: false,
+            enableSuggestions: false,
+            enabled: !_sending,
+            decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
+            onSubmitted: (_) => _send(),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+          ),
+          if (_error case final error?) ...[
+            const SizedBox(height: 12),
+            Semantics(liveRegion: true, child: _ErrorBanner(message: error)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _sending ? null : () => Navigator.of(context).pop(false),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: _sending ? null : _send,
+          child: Text(_sending ? 'جارٍ الإرسال…' : 'إرسال'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _ErrorBanner extends StatelessWidget {
@@ -1140,6 +1253,12 @@ class _RevealableEmail extends StatefulWidget {
 class _RevealableEmailState extends State<_RevealableEmail> {
   bool _shown = false;
 
+  @override
+  void didUpdateWidget(covariant _RevealableEmail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.email != oldWidget.email) _shown = false;
+  }
+
   /// Enough of it to recognise as yours, not enough to read out: the first
   /// letter and the domain, with the rest covered.
   String get _masked {
@@ -1158,18 +1277,23 @@ class _RevealableEmailState extends State<_RevealableEmail> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          _shown ? widget.email : _masked,
-          textDirection: TextDirection.ltr,
-          style: TextStyle(color: color),
+        Flexible(
+          child: Text(
+            _shown ? widget.email : _masked,
+            textDirection: TextDirection.ltr,
+            style: TextStyle(color: color),
+          ),
         ),
         const SizedBox(width: 6),
         IconButton(
           onPressed: () => setState(() => _shown = !_shown),
           iconSize: 18,
-          visualDensity: VisualDensity.compact,
+          visualDensity: VisualDensity.standard,
           padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          constraints: const BoxConstraints(
+            minWidth: kMinInteractiveDimension,
+            minHeight: kMinInteractiveDimension,
+          ),
           tooltip: _shown
               ? appText(context, english: 'Hide email', arabic: 'إخفاء البريد')
               : appText(context, english: 'Show email', arabic: 'إظهار البريد'),
@@ -1203,10 +1327,12 @@ class _BannerFact extends StatelessWidget {
         children: [
           Icon(icon, size: 15, color: Colors.white.withValues(alpha: 0.9)),
           const SizedBox(width: 6),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium
-                ?.copyWith(color: Colors.white.withValues(alpha: 0.9)),
+          Flexible(
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.labelMedium
+                  ?.copyWith(color: Colors.white.withValues(alpha: 0.9)),
+            ),
           ),
         ],
       ),

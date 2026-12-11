@@ -42,9 +42,12 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
       _ContinueWatchingCardState();
 }
 
+enum _ContinueWatchingAction { details, remove }
+
 class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   bool _isHovered = false;
   bool _isOpening = false;
+  bool _showingActions = false;
   ({double width, String? episode, String? backdrop, String poster})?
   _artworkInputs;
   Widget? _artwork;
@@ -173,23 +176,109 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     return null;
   }
 
+  Future<void> _openActions(MultimediaItem item) async {
+    if (_showingActions || _isOpening) return;
+    _showingActions = true;
+    final route = ModalRoute.of(context);
+    try {
+      final action = await showModalOverTaskbar<_ContinueWatchingAction>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => SafeArea(
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.title,
+                  textAlign: TextAlign.start,
+                  style: Theme.of(sheetContext).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: Text(AppLocalizations.of(sheetContext)!.viewDetails),
+                  onTap: () => Navigator.pop(
+                    sheetContext,
+                    _ContinueWatchingAction.details,
+                  ),
+                ),
+                ListTile(
+                  leading: Icon(
+                    Icons.delete_outline,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: Text(
+                    'إزالة من مواصلة المشاهدة',
+                    style: TextStyle(
+                      color: Theme.of(sheetContext).colorScheme.error,
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(
+                    sheetContext,
+                    _ContinueWatchingAction.remove,
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.close),
+                  title: Text(AppLocalizations.of(sheetContext)!.cancel),
+                  onTap: () => Navigator.pop(sheetContext),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (!mounted || action == null) return;
+      if (action == _ContinueWatchingAction.details) {
+        await item.openDetails(context);
+        return;
+      }
+      final notifier = ref.read(continueWatchingProvider.notifier);
+      final notifications = ref.read(notificationServiceProvider);
+      try {
+        await notifier.removeForItem(item);
+        if (route?.isCurrent ?? mounted) {
+          notifications.showSuccess(
+            'تمت إزالة ${item.title} من مواصلة المشاهدة',
+          );
+        }
+      } catch (_) {
+        if (route?.isCurrent ?? mounted) {
+          notifications.showError(
+            'تعذّرت الإزالة من مواصلة المشاهدة. حاول مجددًا.',
+          );
+        }
+      }
+    } finally {
+      _showingActions = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final item = widget.historyItem.item;
-    final double progress = widget.historyItem.progress;
+    final history = widget.historyItem;
+    final item = history.item;
 
     final isLivestream = item.contentType == MultimediaContentType.livestream;
     final isSeries = item.contentType == MultimediaContentType.series;
     final isAnime = item.contentType == MultimediaContentType.anime;
     final hasEpisodes = isSeries || isAnime;
+    final hasProgress =
+        !isLivestream &&
+        (history.progressPercentage != null || history.duration > 0);
 
-    final artwork = _artworkFor(widget.historyItem, hasEpisodes: hasEpisodes);
+    final artwork = _artworkFor(history, hasEpisodes: hasEpisodes);
 
-    final labels = _labelsFor(widget.historyItem);
+    final labels = _labelsFor(history);
     final primaryLabel = labels.primary;
     final secondaryTitle = labels.secondary;
-    final hasPrimaryLabel = primaryLabel.isNotEmpty;
-    final hasSecondaryTitle = secondaryTitle.isNotEmpty;
+    final hasPrimaryLabel = primaryLabel.trim().isNotEmpty;
+    final hasSecondaryTitle = secondaryTitle.trim().isNotEmpty;
+    final hasEpisodeLabel = hasPrimaryLabel || hasSecondaryTitle;
     return CardsWrapper(
       onTap: () async {
         if (_isOpening) return;
@@ -235,69 +324,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
           _isOpening = false;
         }
       },
-      onLongPress: () {
-        final origin = context;
-        showModalOverTaskbar<void>(
-          context: origin,
-          builder: (sheetContext) => SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.title,
-                    textDirection: TextDirection.ltr,
-                    textAlign: TextAlign.start,
-                    style: Theme.of(sheetContext).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  ListTile(
-                    leading: const Icon(Icons.info_outline),
-                    title: Text(AppLocalizations.of(sheetContext)!.viewDetails),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      if (!origin.mounted) return;
-                      unawaited(item.openDetails(origin));
-                    },
-                  ),
-                  ListTile(
-                    leading: Icon(
-                      Icons.delete_outline,
-                      color: Theme.of(sheetContext).colorScheme.error,
-                    ),
-                    title: Text(
-                      AppLocalizations.of(sheetContext)!.removeFromHistory,
-                      style: TextStyle(
-                        color: Theme.of(sheetContext).colorScheme.error,
-                      ),
-                    ),
-                    onTap: () {
-                      ref
-                          .read(continueWatchingProvider.notifier)
-                          .removeForItem(item);
-                      Navigator.pop(sheetContext);
-                      if (!origin.mounted) return;
-                      ref
-                          .read(notificationServiceProvider)
-                          .showSuccess(
-                            AppLocalizations.of(origin)!
-                                .removedFromHistory(item.title),
-                          );
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.close),
-                    title: Text(AppLocalizations.of(sheetContext)!.cancel),
-                    onTap: () => Navigator.pop(sheetContext),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+      onLongPress: () => unawaited(_openActions(item)),
       borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
       child: MouseRegion(
         onEnter: (_) => setState(() => _isHovered = true),
@@ -348,9 +375,9 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                 ),
 
-                // Duration badge (bottom-right)
-                if (!isLivestream)
-                  // Progress bar (bottom edge)
+                // Progress is only determinate when a duration or percentage
+                // is available. A known zero still belongs in the semantics.
+                if (hasProgress)
                   Positioned(
                     bottom: 0,
                     left: 0,
@@ -358,7 +385,12 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                     child: SizedBox(
                       height: 4,
                       child: LinearProgressIndicator(
-                        value: progress,
+                        value: history.progress,
+                        semanticsLabel: appText(
+                          context,
+                          english: 'Watch progress',
+                          arabic: 'نسبة المشاهدة',
+                        ),
                         backgroundColor: Colors.transparent,
                         valueColor: const AlwaysStoppedAnimation<Color>(
                           Colors.white,
@@ -383,7 +415,8 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (hasEpisodes || isLivestream) ...[
+                        if (isLivestream ||
+                            (hasEpisodes && hasEpisodeLabel)) ...[
                           Text(
                             item.title,
                             textDirection: TextDirection.ltr,
@@ -424,7 +457,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                               ),
                             ),
                           )
-                        else if (hasPrimaryLabel || hasSecondaryTitle) ...[
+                        else if (hasEpisodeLabel) ...[
                           if (hasPrimaryLabel)
                             Text(
                               primaryLabel,

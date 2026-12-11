@@ -21,6 +21,7 @@ part 'home_provider.g.dart';
 @Riverpod(keepAlive: true)
 class HomeData extends _$HomeData {
   int _fetchGeneration = 0;
+  int _lastPreservedFailureGeneration = -1;
   // Account restoration can emit several revisions without changing the
   // public Home feed. This window is shorter than the regular account sync
   // cadence so it doesn't turn off the occasional background refresh.
@@ -164,6 +165,18 @@ class HomeData extends _$HomeData {
     await fetch();
   }
 
+  /// A user-initiated refresh keeps the usable page, but reports a failure
+  /// from its own still-current request so the UI can offer an actionable retry.
+  Future<void> refreshVisible() async {
+    final generation = _fetchGeneration + 1;
+    await fetch(keepCurrent: true);
+    if (ref.mounted &&
+        generation == _fetchGeneration &&
+        generation == _lastPreservedFailureGeneration) {
+      throw StateError('Could not refresh the visible Home catalogue.');
+    }
+  }
+
   /// Loads home sections.
   ///
   /// When [keepCurrent] is true and the page already has data, the visible
@@ -252,7 +265,10 @@ class HomeData extends _$HomeData {
     } catch (e) {
       if (!ref.mounted || generation != _fetchGeneration) return;
       _nativeDemand = null;
-      if (preserveCurrent) return;
+      if (preserveCurrent) {
+        _lastPreservedFailureGeneration = generation;
+        return;
+      }
       state = HomeError(e.toString());
       return;
     }

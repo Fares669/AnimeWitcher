@@ -160,11 +160,11 @@ class _ActionIcon extends StatelessWidget {
             ? 'عدد الفلاتر المفعّلة: $badgeCount'
             : null,
         onTap: onPressed,
-        child: GestureDetector(
-          // Own the entire square ourselves instead of relying on IconButton's
-          // platform tap-target geometry. This keeps the painted filter icon
-          // and its hitbox pixel-aligned inside RTL AppBar leading slots on iOS.
-          behavior: HitTestBehavior.opaque,
+        child: InkWell(
+          // Keep the whole square, including RTL AppBar corners, tappable.
+          // InkWell also exposes Tab/Enter activation and visible focus.
+          borderRadius: BorderRadius.circular(size / 2),
+          excludeFromSemantics: true,
           onTap: onPressed,
           child: SizedBox(
             width: size,
@@ -235,6 +235,49 @@ class SearchFilterBadge extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Keeps cancellation reachable even when a submitted search is still busy.
+/// The progress ring occupies the same trailing slot as the clear action.
+class SearchFieldClearButton extends StatelessWidget {
+  const SearchFieldClearButton({
+    super.key,
+    required this.focusNode,
+    required this.searching,
+    required this.onPressed,
+  });
+
+  final FocusNode focusNode;
+  final bool searching;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = IconButton(
+      focusNode: focusNode,
+      tooltip: 'مسح',
+      icon: const Icon(Icons.close_rounded, size: 18),
+      onPressed: onPressed,
+    );
+    if (!searching) return button;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        ExcludeSemantics(
+          child: IgnorePointer(
+            child: SizedBox.square(
+              dimension: 26,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+          ),
+        ),
+        button,
+      ],
     );
   }
 }

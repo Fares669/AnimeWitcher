@@ -168,12 +168,15 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
               for (var g = 0; g < widget.groups.length; g++) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                  child: Text(
-                    widget.groups[g].heading,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      widget.groups[g].heading,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.8,
+                      ),
                     ),
                   ),
                 ),
@@ -253,6 +256,7 @@ class MoreSidebarHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final photo = photoUrl?.trim() ?? '';
+    final largeText = MediaQuery.textScalerOf(context).scale(14) >= 20;
 
     return AppleLiquidGlassSurface(
       borderRadius: BorderRadius.circular(14),
@@ -267,16 +271,15 @@ class MoreSidebarHeader extends StatelessWidget {
             CircleAvatar(
               radius: 20,
               backgroundColor: colors.surfaceContainerHighest,
-              backgroundImage: photo.isEmpty
+              foregroundImage: photo.isEmpty
                   ? null
                   : AccountProfileAvatar(NetworkImage(photo)),
-              child: photo.isEmpty
-                  ? Icon(
-                      Icons.person_rounded,
-                      size: 20,
-                      color: colors.onSurfaceVariant,
-                    )
-                  : null,
+              onForegroundImageError: photo.isEmpty ? null : (_, _) {},
+              child: Icon(
+                Icons.person_rounded,
+                size: 20,
+                color: colors.onSurfaceVariant,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -285,15 +288,19 @@ class MoreSidebarHeader extends StatelessWidget {
                 children: [
                   Text(
                     name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: largeText ? null : 1,
+                    overflow: largeText
+                        ? TextOverflow.clip
+                        : TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
                   Text(
                     subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: largeText ? null : 1,
+                    overflow: largeText
+                        ? TextOverflow.clip
+                        : TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant.withValues(alpha: 0.8),
                     ),

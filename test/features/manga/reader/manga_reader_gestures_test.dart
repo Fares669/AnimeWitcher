@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -16,10 +17,12 @@ import 'package:animewitcher/features/manga/reader/subsampling/ffi_image_decoder
 import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_zoom_surface.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_image_actions_sheet.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_settings_panel.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_navigation_overlay.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -86,10 +89,16 @@ Future<ProviderContainer> _pumpReader(
   bool usePageTapZones = true,
   int navigationLayout = 0,
   bool doublePage = false,
+  bool navigateToPan = true,
   bool showActionsOnLongTap = true,
   bool webtoonDoubleTapZoomEnabled = true,
   bool verticalBar = false,
   bool withPreviousRoute = false,
+  bool showNavigationOverlayOnStart = false,
+  bool reduceMotion = false,
+  bool flashOnPageChange = false,
+  int pageCount = 4,
+  double textScale = 1,
 }) async {
   // Real local static pages exercise the nested image, zoom, and scroll
   // recognizers. An empty-page screen would miss their gesture competition.
@@ -114,16 +123,16 @@ Future<ProviderContainer> _pumpReader(
     for (var offset = 54; offset < data.length; offset += 4) {
       header.setUint32(offset, 0xff326496, Endian.little);
     }
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < pageCount; i++) {
       File('${directory.path}/${(i + 1).toString().padLeft(4, '0')}.bmp')
           .writeAsBytesSync(data);
     }
-    await const MangaChapterManifestV2(
+    await MangaChapterManifestV2(
       version: MangaChapterManifestV2.currentVersion,
       mangaId: 'gesture-manga',
       chapterId: 'gesture-chapter',
-      pageCount: 4,
-      completedIndexes: {0, 1, 2, 3},
+      pageCount: pageCount,
+      completedIndexes: {for (var i = 0; i < pageCount; i++) i},
       isComplete: true,
     ).writeTo(directory);
   });
@@ -133,7 +142,13 @@ Future<ProviderContainer> _pumpReader(
     keepScreenOn: false,
     fullScreen: false,
     usePageTapZones: usePageTapZones,
+    showNavigationOverlayOnStart: showNavigationOverlayOnStart,
+    flashOnPageChange: flashOnPageChange,
+    flashInterval: 1,
+    flashDurationMs: 500,
+
     navigationLayout: navigationLayout,
+    navigateToPan: navigateToPan,
     personalDoublePage: <String, bool>{'gesture-manga': doublePage},
     showActionsOnLongTap: showActionsOnLongTap,
     webtoonDoubleTapZoomEnabled: webtoonDoubleTapZoomEnabled,
@@ -167,6 +182,16 @@ Future<ProviderContainer> _pumpReader(
         mangaReaderSettingsProvider.overrideWith(() => _Settings(settings)),
       ],
       child: MaterialApp(
+        theme: textScale == 1
+            ? null
+            : ThemeData(fontFamily: 'ReaderFixtureFont'),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: reduceMotion,
+          ),
+          child: child!,
+        ),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -241,14 +266,336 @@ double _zoom(WidgetTester tester, MangaReaderMode mode) {
 }
 
 void main() {
-  setUpAll(
-    () => VisibilityDetectorController.instance.updateInterval = Duration.zero,
-  );
+  setUpAll(() async {
+    VisibilityDetectorController.instance.updateInterval = Duration.zero;
+    final font = FontLoader('ReaderFixtureFont')
+      ..addFont(
+        rootBundle.load('assets/fonts/readex_pro/ReadexPro-Regular.ttf'),
+      );
+    await font.load();
+  });
   tearDownAll(() async {
     await ffiImageDecoder.stop();
     for (final directory in _fixtureDirectories) {
       directory.deleteSync(recursive: true);
     }
+  });
+
+  testWidgets('next C723: catching a moving strip at an edge does not jump', (
+    tester,
+  ) async {
+    await _pumpReader(tester, MangaReaderMode.horizontalContinuous);
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    final canvas = tester.getRect(find.byType(MangaReaderScreen));
+    expect(position.maxScrollExtent, greaterThan(800));
+    unawaited(
+      position.animateTo(
+        position.maxScrollExtent / 2,
+        duration: const Duration(milliseconds: 900),
+        curve: Curves.linear,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(position.isScrollingNotifier.value, isTrue);
+    final atCatch = position.pixels;
+    final edge = Offset(canvas.right - 20, canvas.center.dy);
+    await tester.tapAt(edge);
+    await _settleTap(tester);
+    expect(position.pixels, closeTo(atCatch, .5));
+    // At rest the very same edge still advances, not disabled wholesale.
+    await tester.tapAt(edge);
+    await _settleTap(tester);
+    expect(position.pixels, greaterThan(atCatch + 30));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'next C724: the refresh tool communicates and blocks an in-flight load',
+    (tester) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      final refresh = find.byTooltip('تحديث الصفحات');
+      await tester.tap(refresh);
+      await tester.pump();
+      final pending = find.byTooltip('جارٍ تحميل الصفحات');
+      expect(pending, findsOneWidget);
+      IconButton buttonFor(Finder tooltip) => tester.widget<IconButton>(
+        find.ancestor(of: tooltip, matching: find.byType(IconButton)).first,
+      );
+      expect(buttonFor(pending).onPressed, isNull);
+      for (
+        var i = 0;
+        i < 80 && find.byType(SubsamplingImageRenderWidget).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(pending, findsNothing);
+      expect(buttonFor(refresh).onPressed, isNotNull);
+      expect(find.byType(SubsamplingImageRenderWidget), findsWidgets);
+    },
+  );
+  group('reader route interaction witnesses', () {
+    testWidgets('the side-touch guide draws the true central menu zone', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedLtr,
+        navigationLayout: 4,
+        showNavigationOverlayOnStart: true,
+      );
+      final guide = find.byType(MangaReaderNavigationOverlay);
+      final menu = find.descendant(of: guide, matching: find.text('القائمة'));
+      final middle = tester.getCenter(guide);
+      expect(menu, findsOneWidget);
+      expect(tester.getCenter(menu).dx, closeTo(middle.dx, 1));
+      await tester.tapAt(middle);
+      await _settleTap(tester);
+      await tester.tapAt(Offset(middle.dx * 0.8, middle.dy));
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      _expectBars(tester, visible: false);
+    });
+
+    testWidgets('disabled touch zones do not display a page-turn guide', (
+      tester,
+    ) async {
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        navigationLayout: 3,
+        usePageTapZones: false,
+        showNavigationOverlayOnStart: true,
+      );
+      final guide = find.byType(MangaReaderNavigationOverlay);
+      expect(
+        find.descendant(of: guide, matching: find.text('التالي')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: guide, matching: find.text('القائمة')),
+        findsOneWidget,
+      );
+      final middle = tester.getCenter(guide);
+      await tester.tapAt(middle);
+      await _settleTap(tester);
+      await tester.tapAt(Offset(20, middle.dy));
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      _expectBars(tester, visible: false);
+    });
+
+    testWidgets(
+      'the guide offers one dismiss action and hides covered book controls',
+      (tester) async {
+        await _pumpReader(
+          tester,
+          MangaReaderMode.pagedRtl,
+          showNavigationOverlayOnStart: true,
+          withPreviousRoute: true,
+        );
+        final close = find.bySemanticsLabel('إغلاق دليل مناطق اللمس');
+        expect(close, findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('Gesture manga')), findsNothing);
+        expect(find.bySemanticsLabel(RegExp('تحديث الصفحات')), findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settleTap(tester);
+        expect(close, findsNothing);
+        expect(find.bySemanticsLabel(RegExp('Gesture manga')), findsWidgets);
+        expect(find.byType(MangaReaderScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets('hidden controls are removed from the accessibility tree', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      final refresh = find.bySemanticsLabel(RegExp('Gesture manga'));
+      expect(refresh, findsWidgets);
+      await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
+      // At the start of the exit animation the bar is still on-screen.
+      await tester.pump(const Duration(milliseconds: 310));
+      await tester.pump();
+      expect(refresh, findsNothing);
+      await _settleTap(tester);
+      await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
+      await _settleTap(tester);
+      expect(refresh, findsWidgets);
+    });
+
+    testWidgets('reduced motion suppresses the optional full-screen flash', (
+      tester,
+    ) async {
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedLtr,
+        flashOnPageChange: true,
+        reduceMotion: true,
+      );
+      final flash = find.byWidgetPredicate(
+        (w) =>
+            w is AnimatedOpacity &&
+            w.child is ColoredBox &&
+            (w.child as ColoredBox).color == Colors.black,
+      );
+      expect(flash, findsOneWidget);
+      await tester.drag(find.byType(PageView), const Offset(-650, 0));
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(_page(tester), greaterThan(0));
+      expect(tester.widget<AnimatedOpacity>(flash).opacity, 0);
+    });
+
+    testWidgets('refresh retains a page scrubbed less than a second ago', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(_page(tester), 1);
+      await tester.tap(find.byTooltip('تحديث الصفحات'));
+      await tester.pump();
+      for (
+        var i = 0;
+        i < 80 && find.byType(SubsamplingImageRenderWidget).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 8)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(_page(tester), 1);
+      expect(find.byType(SubsamplingImageRenderWidget), findsWidgets);
+    });
+
+    testWidgets('backward at the first page preserves a zoomed image', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr, navigateToPan: false);
+      final center = tester.getCenter(find.byType(MangaReaderScreen));
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(center);
+      await _settleTap(tester);
+      final zoom = _zoom(tester, MangaReaderMode.pagedLtr);
+      expect(zoom, greaterThan(1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      expect(_zoom(tester, MangaReaderMode.pagedLtr), closeTo(zoom, .001));
+    });
+  });
+
+  group('reader scrubber presentation', () {
+    testWidgets(
+      'scrubbing previews positions but remounts artwork only on release',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await _pumpReader(tester, MangaReaderMode.pagedLtr, pageCount: 20);
+        final original = tester.state(find.byType(PageView));
+        final bounds = tester.getRect(_slider);
+        final drag = await tester.startGesture(
+          Offset(bounds.left + 18, bounds.center.dy),
+        );
+        for (var i = 0; i < 6; i++) {
+          await drag.moveBy(const Offset(20, 0));
+          await tester.pump(const Duration(milliseconds: 25));
+          expect(tester.state(find.byType(PageView)), same(original));
+        }
+        final preview = _page(tester);
+        expect(preview, greaterThan(0));
+        await drag.up();
+        await _settleTap(tester);
+        expect(_page(tester), preview);
+        expect(tester.state(find.byType(PageView)), isNot(same(original)));
+      },
+    );
+
+    testWidgets('an accessible adjustment commits one reader page', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      final original = tester.state(find.byType(PageView));
+      tester.semantics.increase(find.semantics.byValue('الصفحة 1 من 4'));
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      expect(tester.state(find.byType(PageView)), isNot(same(original)));
+    });
+
+    testWidgets('long two-page ranges stay on one line at 200 percent', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedLtr,
+        doublePage: true,
+        pageCount: 30,
+        textScale: 2,
+      );
+      await tester.tapAt(tester.getCenter(_slider));
+      await _settleTap(tester);
+      final text = tester.widget<Slider>(_slider).label!;
+      expect(text.contains('-'), isTrue);
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('manga-reader-page-pill')),
+              matching: find.text(text),
+            )
+            .first,
+      );
+      expect(paragraph.didExceedMaxLines, isFalse);
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: text.length),
+      );
+      expect(boxes.map((box) => box.top).toSet(), hasLength(1));
+      expect(tester.getSize(_slider).width, greaterThanOrEqualTo(64));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('immersive page badge still shows both pages of a spread', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedRtl, doublePage: true);
+      expect(tester.widget<Slider>(_slider).label, '1-2');
+      await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
+      await _settleTap(tester);
+      final label = find.text('1-2/4');
+      expect(label, findsOneWidget);
+      expect(find.bySemanticsLabel('الصفحتان 1 إلى 2 من 4'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('horizontal chapter arrows point to reading order in RTL', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedRtl);
+      final prev = find.byKey(const ValueKey('manga-reader-previous-chapter'));
+      final next = find.byKey(const ValueKey('manga-reader-next-chapter'));
+      expect(tester.getCenter(next).dx, lessThan(tester.getCenter(prev).dx));
+      expect(
+        (tester.widget<IconButton>(next).icon as Icon).icon,
+        Icons.skip_previous_rounded,
+      );
+      expect(
+        (tester.widget<IconButton>(prev).icon as Icon).icon,
+        Icons.skip_next_rounded,
+      );
+    });
   });
 
   group('reader adaptive controls', () {
@@ -437,35 +784,36 @@ void main() {
     MangaReaderMode.horizontalContinuousRtl,
     MangaReaderMode.horizontalContinuous,
   ]) {
-    testWidgets('${mode.name}: swipe in selected direction advances in Arabic', (
-      tester,
-    ) async {
-      await _pumpReader(tester, mode);
-      final screen = find.byType(MangaReaderScreen);
-      expect(Directionality.of(tester.element(screen)), TextDirection.rtl);
-      final center = tester.getCenter(screen);
-      final width = tester.getSize(screen).width;
-      expect(_page(tester), 0);
-      // Specify the real gesture instead of deriving it from the scrollable:
-      // in RTL the next page is to the left, exposed by dragging right.
-      await tester.dragFrom(
-        center,
-        Offset(width * (mode.isRtl ? .75 : -.75), 0),
-      );
-      // Decoding an exposed page may still animate its loading indicator.
-      // Wait for the navigation value, not for every animation to stop.
-      for (var frame = 0; frame < 60 && _page(tester) == 0; frame++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 2)),
+    testWidgets(
+      '${mode.name}: swipe in selected direction advances in Arabic',
+      (tester) async {
+        await _pumpReader(tester, mode);
+        final screen = find.byType(MangaReaderScreen);
+        expect(Directionality.of(tester.element(screen)), TextDirection.rtl);
+        final center = tester.getCenter(screen);
+        final width = tester.getSize(screen).width;
+        expect(_page(tester), 0);
+        // Specify the real gesture instead of deriving it from the scrollable:
+        // in RTL the next page is to the left, exposed by dragging right.
+        await tester.dragFrom(
+          center,
+          Offset(width * (mode.isRtl ? .75 : -.75), 0),
         );
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      expect(_page(tester), greaterThan(0));
-      // A successful page turn also created double-tap gesture timers.
-      // Let those finish even if navigation completed on the very first drag.
-      await _settleTap(tester);
-      await tester.pumpWidget(const SizedBox.shrink());
-    });
+        // Decoding an exposed page may still animate its loading indicator.
+        // Wait for the navigation value, not for every animation to stop.
+        for (var frame = 0; frame < 60 && _page(tester) == 0; frame++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(_page(tester), greaterThan(0));
+        // A successful page turn also created double-tap gesture timers.
+        // Let those finish even if navigation completed on the very first drag.
+        await _settleTap(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   for (final mode in MangaReaderMode.values) {

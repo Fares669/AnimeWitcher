@@ -404,24 +404,47 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) =>
               update((s) => s.copyWith(usePageTapZones: value)),
         ),
-        _sliderTile(
-          _t(context, 'Navigation layout', 'تخطيط مناطق التنقل'),
-          max: 5,
-          divisions: 5,
-          value: settings.navigationLayout.toDouble(),
-          label: settings.navigationLayout.toString(),
-          onChanged: (value) =>
-              update((s) => s.copyWith(navigationLayout: value.toInt())),
-        ),
-        _sliderTile(
-          _t(context, 'Tap inversion', 'عكس النقر'),
-          max: 3,
-          divisions: 3,
-          value: settings.tappingInversion.toDouble(),
-          label: settings.tappingInversion.toString(),
-          onChanged: (value) =>
-              update((s) => s.copyWith(tappingInversion: value.toInt())),
-        ),
+        if (settings.usePageTapZones) ...<Widget>[
+          ListTile(
+            title: Text(_t(context, 'Navigation layout', 'تخطيط مناطق التنقل')),
+            subtitle: Text(
+              mangaReaderNavigationLayoutName(settings.navigationLayout),
+            ),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: () async {
+              final value = await _choose<int>(
+                context: context,
+                title: _t(context, 'Navigation layout', 'تخطيط مناطق التنقل'),
+                value: settings.navigationLayout,
+                values: const [0, 1, 2, 3, 4, 5],
+                label: mangaReaderNavigationLayoutName,
+              );
+              if (value != null && context.mounted) {
+                await update((s) => s.copyWith(navigationLayout: value));
+              }
+            },
+          ),
+          if (settings.navigationLayout != 5)
+            ListTile(
+              title: Text(_t(context, 'Tap inversion', 'عكس النقر')),
+              subtitle: Text(
+                mangaReaderTapInversionName(settings.tappingInversion),
+              ),
+              trailing: const Icon(Icons.arrow_drop_down),
+              onTap: () async {
+                final value = await _choose<int>(
+                  context: context,
+                  title: _t(context, 'Tap inversion', 'عكس النقر'),
+                  value: settings.tappingInversion,
+                  values: const [0, 1, 2, 3],
+                  label: mangaReaderTapInversionName,
+                );
+                if (value != null && context.mounted) {
+                  await update((s) => s.copyWith(tappingInversion: value));
+                }
+              },
+            ),
+        ],
         SwitchListTile(
           title: Text(
             _t(context, 'Navigate while zoomed', 'التنقل أثناء التكبير'),
@@ -478,8 +501,12 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) =>
               update((s) => s.copyWith(webtoonDoubleTapZoomEnabled: value)),
         ),
+        _section(context, 'التمرير التلقائي'),
         SwitchListTile(
-          title: Text(_t(context, 'Auto scroll', 'تمرير تلقائي')),
+          title: const Text('التمرير التلقائي افتراضيًا'),
+          subtitle: const Text(
+            'يُطبّق على السلاسل التي لا تملك إعداد تمرير خاصًا.',
+          ),
           value: settings.autoScrollEnabled,
           onChanged: (value) =>
               update((s) => s.copyWith(autoScrollEnabled: value)),

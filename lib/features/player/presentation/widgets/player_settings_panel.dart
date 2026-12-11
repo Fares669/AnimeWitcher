@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show Bidi;
 
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
@@ -33,6 +34,8 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.onAdaptiveLines,
     this.qualityLabel,
     this.loadQualityChoices,
+    this.qualityContext,
+    this.qualitySelection,
   });
 
   /// Independent line enhancement can still be selected with Anime4K Off.
@@ -60,6 +63,13 @@ class PlayerSettingsPanel extends StatefulWidget {
   /// the same list the picker before playback shows.
   final Future<List<PlayerPanelChoice>> Function()? loadQualityChoices;
 
+  /// Episode identity: the prior episode's list must never live on.
+  final Object? qualityContext;
+
+  /// Active source in the current episode. Reopening marks the new choice
+  /// without losing the episode's completed source inventory.
+  final Object? qualitySelection;
+
   /// Whether the panel has anything to show; the ⚙ button is left out
   /// when it would open an empty panel.
   static bool hasContent({
@@ -71,6 +81,29 @@ class PlayerSettingsPanel extends StatefulWidget {
 
   @override
   State<PlayerSettingsPanel> createState() => _PlayerSettingsPanelState();
+}
+
+// The player panel stays dark in either app theme. Resolve text accents
+// against the brightest composite of its translucent surface rather than
+// blindly adopting a dark primary from the light Material color scheme.
+Color _panelAccent(Color primary) {
+  const maxSurface = 0xff252523;
+  final background = const Color(maxSurface).computeLuminance();
+  final minimum = (background + .05) * 4.5 - .05;
+  final opaque = primary.withValues(alpha: 1);
+  if (opaque.computeLuminance() >= minimum) return opaque;
+  var lower = 0.0;
+  var upper = 1.0;
+  for (var iteration = 0; iteration < 8; iteration++) {
+    final factor = (lower + upper) * .5;
+    final blended = Color.lerp(opaque, Colors.white, factor)!;
+    if (blended.computeLuminance() >= minimum) {
+      upper = factor;
+    } else {
+      lower = factor;
+    }
+  }
+  return Color.lerp(opaque, Colors.white, upper)!;
 }
 
 enum _Tab { picture, speed }
@@ -88,6 +121,7 @@ class PlayerPanelChoice {
     this.sectionLabel,
     this.language,
     this.audioType,
+    this.selectionKey,
   });
 
   final String label;
@@ -96,6 +130,7 @@ class PlayerPanelChoice {
   final String? sectionLabel;
   final StreamSourceLanguage? language;
   final StreamSourceAudioType? audioType;
+  final Object? selectionKey;
 }
 
 /// The picker owns one completed source snapshot. Group it once instead of
@@ -183,15 +218,26 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   /// The source projection, shared for this opening unless the user retries.
   Future<_QualitySources>? _qualityFuture;
+  Object? _visibleQualitySelection;
   ({
     List<PlayerPanelChoice> choices,
     Color accent,
     double maxHeight,
+    Object? selection,
     Widget body,
   })?
   _qualityRows;
   StreamSourceLanguage? _sourceLanguage;
   StreamSourceAudioType? _sourceAudioType;
+  ({Color raw, Color resolved})? _accent;
+
+  Color _visibleAccent(Color raw) {
+    final cached = _accent;
+    if (cached != null && cached.raw == raw) return cached.resolved;
+    final resolved = _panelAccent(raw);
+    _accent = (raw: raw, resolved: resolved);
+    return resolved;
+  }
 
   List<_Tab> get _tabs => [
     if (widget.showAnime4k ||
@@ -225,12 +271,34 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     _qualityRows = null;
   });
 
+  void _openQuality() => setState(() {
+    _sub = _Sub.quality;
+    _visibleQualitySelection = widget.qualitySelection;
+  });
+
+  @override
+  void didUpdateWidget(PlayerSettingsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.qualityContext != oldWidget.qualityContext) {
+      _qualityFuture = null;
+      _qualityRows = null;
+      _visibleQualitySelection = null;
+      _sourceLanguage = null;
+      _sourceAudioType = null;
+      if (_sub == _Sub.quality) _sub = _Sub.none;
+    }
+    if (_sub == _Sub.quality && widget.qualityLabel == null ||
+        _sub == _Sub.size && !widget.showResize) {
+      _sub = _Sub.none;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tabs = _tabs;
     if (tabs.isEmpty) return const SizedBox.shrink();
     if (!tabs.contains(_tab)) _tab = tabs.first;
-    final accent = Theme.of(context).colorScheme.primary;
+    final accent = _visibleAccent(Theme.of(context).colorScheme.primary);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -338,7 +406,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                               arabic: 'الجودة',
                             ),
                             value: widget.qualityLabel!,
-                            onTap: () => setState(() => _sub = _Sub.quality),
+                            onTap: _openQuality,
                           ),
                       ],
                       _Tab.speed => [
@@ -429,12 +497,20 @@ extension on _PlayerSettingsPanelState {
             future: _qualityFuture ??= _loadQuality(),
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
-                return const Padding(
-                  padding: EdgeInsets.all(18),
-                  child: Center(
-                    child: SizedBox.square(
-                      dimension: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                return Semantics(
+                  liveRegion: true,
+                  label: appText(
+                    context,
+                    english: 'Loading episode sources',
+                    arabic: 'جارٍ تحميل مصادر الحلقة',
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.all(18),
+                    child: Center(
+                      child: SizedBox.square(
+                        dimension: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.4),
+                      ),
                     ),
                   ),
                 );
@@ -498,7 +574,9 @@ extension on _PlayerSettingsPanelState {
 
   Widget _sourceChoices(_QualitySources sources, Color accent) {
     final languages = sources.languages;
-    if (languages.isEmpty) return _choiceItems(sources.ungrouped, accent);
+    if (languages.isEmpty) {
+      return _choiceItems(sources.ungrouped, accent, retainQualityRows: true);
+    }
 
     final language = languages.contains(_sourceLanguage)
         ? _sourceLanguage!
@@ -570,16 +648,25 @@ extension on _PlayerSettingsPanelState {
     // Only the grouped, app-owned completed snapshot is reused. Keep one
     // current list with the same focusable rows and callbacks.
     final previous = retainQualityRows ? _qualityRows : null;
+    final selection = retainQualityRows ? _visibleQualitySelection : null;
     if (previous != null &&
+        previous.selection == selection &&
         identical(previous.choices, list) &&
         previous.accent == accent &&
         previous.maxHeight == maxHeight) {
       return previous.body;
     }
 
+    bool isSelected(PlayerPanelChoice item) =>
+        selection == null || item.selectionKey == null
+        ? item.selected
+        : selection == item.selectionKey;
+
     final body = ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(
+        key: ObjectKey(list),
+        primary: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -600,7 +687,7 @@ extension on _PlayerSettingsPanelState {
                 ),
               Semantics(
                 button: true,
-                selected: list[index].selected,
+                selected: isSelected(list[index]),
                 inMutuallyExclusiveGroup: true,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(8),
@@ -608,7 +695,8 @@ extension on _PlayerSettingsPanelState {
                     list[index].onTap();
                     _back();
                   },
-                  child: Padding(
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 48),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
                       vertical: 8,
@@ -618,7 +706,7 @@ extension on _PlayerSettingsPanelState {
                         if (list[index].sectionLabel != null) ...[
                           Icon(
                             Icons.play_circle_outline_rounded,
-                            color: list[index].selected
+                            color: isSelected(list[index])
                                 ? accent
                                 : Colors.white70,
                             size: 24,
@@ -628,20 +716,31 @@ extension on _PlayerSettingsPanelState {
                         Expanded(
                           child: Text(
                             list[index].label,
+                            textDirection: Bidi.startsWithRtl(list[index].label)
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
                             style: TextStyle(
-                              color: list[index].selected
+                              color: isSelected(list[index])
                                   ? accent
                                   : Colors.white,
                               fontSize: 13,
-                              fontWeight: list[index].selected
+                              fontWeight: isSelected(list[index])
                                   ? FontWeight.w700
                                   : FontWeight.w500,
                             ),
                           ),
                         ),
-                        if (list[index].selected &&
-                            list[index].sectionLabel == null)
-                          Icon(Icons.check_rounded, color: accent, size: 18),
+                        if (isSelected(list[index]))
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(start: 6),
+                            child: Icon(
+                              list[index].sectionLabel == null
+                                  ? Icons.check_rounded
+                                  : Icons.radio_button_checked_rounded,
+                              color: accent,
+                              size: 18,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -657,6 +756,7 @@ extension on _PlayerSettingsPanelState {
         choices: list,
         accent: accent,
         maxHeight: maxHeight,
+        selection: selection,
         body: body,
       );
     }
@@ -681,7 +781,8 @@ class _ValueRow extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
-      child: Padding(
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [

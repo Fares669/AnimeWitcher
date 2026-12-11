@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -96,6 +97,30 @@ class _FakeAccountService extends AnimeWitcherAccountService {
     );
   }
 }
+
+class _DeferredRating extends _FakeAccountService {
+  _DeferredRating() : super(signedIn: true);
+
+  final readGates = <String, Completer<int?>>{};
+  final reviewsGate = Completer<bool>();
+
+  @override
+  Future<int?> loadAnimeUserRating(String animeId) {
+    reads.add(animeId);
+    return readGates.putIfAbsent(animeId, Completer<int?>.new).future;
+  }
+
+  @override
+  Future<bool> isAnimeReviewsClosed(String animeId) {
+    reviewChecks.add(animeId);
+    return reviewsGate.future;
+  }
+}
+
+MultimediaItem _otherRatingTitle() => _item(syncData: _ratedSync()).copyWith(
+  title: 'العنوان الثاني',
+  url: 'https://animewitcher.com/anime/next-anime',
+);
 
 class _FixedAccountController extends AnimeWitcherAccountController {
   @override
@@ -245,6 +270,153 @@ Map<String, String> _ratedSync({
 }
 
 void main() {
+  testWidgets(
+    'C435 previous title late rating does not overwrite the next anime',
+    (t) async {
+      final service = _DeferredRating();
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(service.reads, ['test-anime']);
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      expect(service.reads, ['test-anime', 'next-anime']);
+      service.readGates['next-anime']!.complete(9);
+      await t.pumpAndSettle();
+      service.readGates['test-anime']!.complete(2);
+      await t.pumpAndSettle();
+      expect(find.text('9/10'), findsOneWidget);
+      expect(find.text('2/10'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'C436 previous title rating is never shown while next title is loading',
+    (t) async {
+      final service = _DeferredRating();
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      service.readGates['test-anime']!.complete(7);
+      await t.pumpAndSettle();
+      expect(find.text('7/10'), findsOneWidget);
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      expect(find.text('7/10'), findsNothing);
+      service.readGates['next-anime']!.complete(null);
+      await t.pumpAndSettle();
+      expect(find.text('قيّم'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'C437 a rating dialog for a replaced title cannot rate a different title',
+    (t) async {
+      final service = _FakeAccountService(signedIn: true);
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsRateButtonKey));
+      await t.pumpAndSettle();
+      await t.tap(find.bySemanticsLabel('7').last);
+      await t.pumpAndSettle();
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      await t.tap(find.text('تأكيد'));
+      await t.pumpAndSettle();
+      expect(service.writes, isEmpty);
+      expect(find.text('7/10'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'C438 late reviews permission cannot open a different title thread',
+    (t) async {
+      final service = _DeferredRating();
+      final selected = ValueNotifier(_item(syncData: _ratedSync()));
+      addTearDown(selected.dispose);
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: ValueListenableBuilder(
+            valueListenable: selected,
+            builder: (_, item, _) =>
+                DetailsRatingsRow(item: item, showSummary: false),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pumpAndSettle();
+      expect(service.reviewChecks, ['test-anime']);
+      selected.value = _otherRatingTitle();
+      await t.pumpAndSettle();
+      service.reviewsGate.complete(false);
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+      expect(find.byKey(kDetailsRatingsReviewsButtonKey), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'C439 compact AnimeWitcher score scales without losing MAL at large type',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(180, 640));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        _app(
+          service: _FakeAccountService(),
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(2)),
+              child: DetailsRatingsSummary(
+                ratings: AnimeDetailsRatings.fromItem(
+                  _item(syncData: _ratedSync()),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final native = t.getRect(find.byKey(kDetailsRatingsCompactWitcherKey));
+      final external = t.getRect(find.byKey(kDetailsRatingsCompactExternalKey));
+      expect(external.top, greaterThanOrEqualTo(native.bottom));
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'rate and review metadata only projects once per signed-in build',
     (tester) async {

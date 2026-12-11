@@ -70,6 +70,115 @@ class _VideoController extends Fake implements VideoController {
 }
 
 void main() {
+  testWidgets('901 subtitle source replacement detaches the old cue stream', (
+    tester,
+  ) async {
+    final old = _MediaPlayer(['قديمة']);
+    final next = _MediaPlayer(['جديدة']);
+    final controller = ValueNotifier<VideoController>(_VideoController(old));
+    final controls = ValueNotifier(false);
+    addTearDown(controller.dispose);
+    addTearDown(controls.dispose);
+    addTearDown(old.cues.close);
+    addTearDown(next.cues.close);
+    await tester.pumpWidget(
+      _captionShell(
+        _MemorySettings(),
+        ValueListenableBuilder<VideoController>(
+          valueListenable: controller,
+          builder: (_, video, _) => PlayerSubtitleOverlay(
+            controller: video,
+            controlsVisible: controls,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('قديمة'), findsOneWidget);
+    final oldState = tester.state(find.byType(SubtitleView));
+    // Replacing a controller wrapper for the same player is not a new
+    // stream and must not drop the current caption or remount the renderer.
+    controller.value = _VideoController(old);
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(SubtitleView)), same(oldState));
+
+    controller.value = _VideoController(next);
+    await tester.pumpAndSettle();
+    expect(old.cues.hasListener, isFalse);
+    expect(next.cues.hasListener, isTrue);
+    expect(find.text('قديمة'), findsNothing);
+    expect(find.text('جديدة'), findsOneWidget);
+    old.emit(['قديمة متأخرة']);
+    await tester.pumpAndSettle();
+    expect(find.text('قديمة متأخرة'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    '902 elevated multiline cue cannot move above landscape safe area',
+    (tester) async {
+      tester.view.physicalSize = const Size(780, 280);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      const lines = ['سطر أول للترجمة', 'سطر ثاني للترجمة', 'سطر ثالث'];
+      final player = _MediaPlayer(lines);
+      final controls = ValueNotifier(true);
+      addTearDown(controls.dispose);
+      addTearDown(player.cues.close);
+
+      final storage = _MemorySettings();
+      await storage.setPlayerSetting('player_sub_pos', 25.0);
+      await storage.setPlayerSetting('player_sub_size', 28.0);
+      await tester.pumpWidget(
+        _captionShell(
+          storage,
+          PlayerSubtitleOverlay(
+            controller: _VideoController(player),
+            controlsVisible: controls,
+          ),
+          padding: const EdgeInsets.fromLTRB(48, 14, 48, 20),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(find.text(lines.join('\n')));
+      expect(rect.top, greaterThanOrEqualTo(14));
+      expect(rect.bottom, lessThanOrEqualTo(280 - 132));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('903 malformed stored position keeps live cue inside viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(740, 330);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final player = _MediaPlayer(['ترجمة حالية']);
+    final controls = ValueNotifier(false);
+    addTearDown(controls.dispose);
+    addTearDown(player.cues.close);
+    final storage = _MemorySettings();
+    await storage.setPlayerSetting('player_sub_pos', 300.0);
+    await tester.pumpWidget(
+      _captionShell(
+        storage,
+        PlayerSubtitleOverlay(
+          controller: _VideoController(player),
+          controlsVisible: controls,
+        ),
+        padding: const EdgeInsets.only(bottom: 34),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rect = tester.getRect(find.text('ترجمة حالية'));
+    expect(rect.bottom, closeTo(296, 0.1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final horizontal in [true, false]) {
     testWidgets(
       horizontal
@@ -409,3 +518,30 @@ void main() {
     );
   }
 }
+
+Widget _captionShell(
+  _MemorySettings storage,
+  Widget overlay, {
+  EdgeInsets padding = EdgeInsets.zero,
+}) => ProviderScope(
+  overrides: [
+    playerControllerProvider.overrideWith(_AppPlayer.new),
+    settingsRepositoryProvider.overrideWithValue(SettingsRepository(storage)),
+  ],
+  child: MaterialApp(
+    locale: const Locale('ar'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    theme: ThemeData(platform: TargetPlatform.iOS),
+    home: Scaffold(
+      body: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(viewPadding: padding),
+          child: PlayerLtr(
+            child: Stack(fit: StackFit.expand, children: [overlay]),
+          ),
+        ),
+      ),
+    ),
+  ),
+);

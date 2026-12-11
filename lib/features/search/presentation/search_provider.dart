@@ -103,6 +103,8 @@ class SearchAggregateState {
   final List<Actor> characters;
   final bool isLoading;
   final bool isLoadingMore;
+  final bool loadMoreFailed;
+  final bool visibleReloadFailed;
   final bool hasMore;
   final int nextOffset;
   final String? errorMessage;
@@ -112,6 +114,8 @@ class SearchAggregateState {
     this.characters = const [],
     this.isLoading = false,
     this.isLoadingMore = false,
+    this.loadMoreFailed = false,
+    this.visibleReloadFailed = false,
     this.hasMore = false,
     this.nextOffset = 0,
     this.errorMessage,
@@ -122,6 +126,8 @@ class SearchAggregateState {
     List<Actor>? characters,
     bool? isLoading,
     bool? isLoadingMore,
+    bool? loadMoreFailed,
+    bool? visibleReloadFailed,
     bool? hasMore,
     int? nextOffset,
     String? errorMessage,
@@ -132,6 +138,8 @@ class SearchAggregateState {
       characters: characters ?? this.characters,
       isLoading: isLoading ?? this.isLoading,
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      loadMoreFailed: loadMoreFailed ?? this.loadMoreFailed,
+      visibleReloadFailed: visibleReloadFailed ?? this.visibleReloadFailed,
       hasMore: hasMore ?? this.hasMore,
       nextOffset: nextOffset ?? this.nextOffset,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -241,8 +249,8 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     ref.read(searchDomainProvider.notifier).set(SearchDomain.anime);
   }
 
-  /// A failed reply can leave cards visible with no UI error. Only reuse
-  /// results from the current catalog that stayed healthy since page zero.
+  /// Failed reloads can leave the old cards visible. Only reuse results
+  /// from the current catalog that stayed healthy since page zero.
   bool get canKeepCommittedResultsOnFilterApply {
     final settled = _settledCommittedProvider?.target;
     return settled != null &&
@@ -526,6 +534,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   Future<void> _scheduleReload({
     bool clearExisting = false,
     bool initial = false,
+    bool keepReloadNotice = false,
   }) {
     const cleared = SearchAggregateState(isLoading: true);
     final scheduled = _scheduledReload;
@@ -560,6 +569,8 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
           : state.copyWith(
               isLoading: true,
               isLoadingMore: false,
+              loadMoreFailed: false,
+              visibleReloadFailed: keepReloadNotice,
               hasMore: false,
               nextOffset: 0,
               clearError: true,
@@ -644,8 +655,8 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     } catch (e) {
       if (_isCurrent(generation, requestDomain)) {
         debugPrint('[SEARCH PAGE] initial load failed: $e');
-        // Keep the last rendered cards on transient network failures. Show the
-        // recoverable empty state only when there is nothing left to display.
+        // Keep the last rendered cards on transient network failures, but
+        // don't present them as results for the failed sort/filter request.
         final hasCards =
             state.characters.isNotEmpty ||
             state.results.any((entry) => entry.results.isNotEmpty);
@@ -653,6 +664,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
           isLoading: false,
           isLoadingMore: false,
           hasMore: false,
+          visibleReloadFailed: hasCards,
           errorMessage: hasCards ? null : 'Unable to load search results.',
           clearError: hasCards,
         );
@@ -660,18 +672,27 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
   }
 
-  Future<void> loadMore() async {
-    if (state.isLoading || state.isLoadingMore || !state.hasMore) return;
+  Future<void> loadMore({bool retry = false}) async {
+    if (state.isLoading ||
+        state.isLoadingMore ||
+        !state.hasMore ||
+        (state.loadMoreFailed && !retry)) {
+      return;
+    }
     final provider = _provider();
     if (provider == null) return;
     final generation = _generation;
     final requestDomain = _domain;
-    state = state.copyWith(isLoadingMore: true);
+    final cursor = state.nextOffset;
+    state = state.copyWith(isLoadingMore: true, loadMoreFailed: false);
 
     try {
       if (requestDomain == SearchDomain.characters) {
-        final page = await _loadCharacterPage(provider, state.nextOffset);
+        final page = await _loadCharacterPage(provider, cursor);
         if (!_isCurrent(generation, requestDomain)) return;
+        if (page.hasMore && page.page + 1 <= cursor) {
+          throw StateError('The character page cursor did not advance.');
+        }
         final merged = _characterIndex.append(
           state.characters,
           page.items,
@@ -688,12 +709,11 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
         return;
       }
 
-      final page = await _loadCommittedPage(
-        provider,
-        state.nextOffset,
-        requestDomain,
-      );
+      final page = await _loadCommittedPage(provider, cursor, requestDomain);
       if (!_isCurrent(generation, requestDomain)) return;
+      if (page.hasMore && page.nextOffset <= cursor) {
+        throw StateError('The search page cursor did not advance.');
+      }
       final current = state.results.isEmpty
           ? const <MultimediaItem>[]
           : state.results.first.results;
@@ -725,9 +745,16 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
       if (_isCurrent(generation, requestDomain)) {
         debugPrint('[SEARCH PAGE] load more failed: $e');
         _settledCommittedProvider = null;
-        state = state.copyWith(isLoadingMore: false);
+        state = state.copyWith(isLoadingMore: false, loadMoreFailed: true);
       }
     }
+  }
+
+  Future<void> retryVisibleResults() async {
+    if (!state.visibleReloadFailed || state.isLoading) return;
+    // Retry just this query. The previous request failed, but the catalog
+    // still has useful results; do not force-close shared healthy requests.
+    await _scheduleReload(keepReloadNotice: true);
   }
 
   Future<void> retry() {

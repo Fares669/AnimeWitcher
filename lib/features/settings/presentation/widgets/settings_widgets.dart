@@ -385,3 +385,42 @@ class _ValuePill extends StatelessWidget {
     );
   }
 }
+
+/// A labeled toggle that still accepts a tap anywhere on the setting tile.
+/// The switch supplies the state to assistive technology; the row supplies
+/// its name and the single keyboard/remote activation target.
+class SettingsToggleTile extends StatelessWidget {
+  const SettingsToggleTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.isLast = false,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool isLast;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final change = onChanged;
+    return MergeSemantics(
+      child: SettingsTile(
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        isLast: isLast,
+        onTap: change == null ? null : () => change(!value),
+        trailing: ExcludeFocus(
+          child: Switch(value: value, onChanged: change),
+        ),
+      ),
+    );
+  }
+}

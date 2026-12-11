@@ -10,6 +10,14 @@ class _JourneyDownloads extends _StubDownloadsNotifier {
     return super.build();
   }
 
+  void startRefresh() => state = const AsyncLoading();
+  void retainError() => state = AsyncError<List<DownloadItem>>(
+    StateError('private://media/offline'),
+    StackTrace.current,
+    // Mimic the Riverpod refresh transition without polling a real service.
+    // ignore: invalid_use_of_internal_member
+  ).copyWithPrevious(state);
+
   void failQueue() => state = AsyncError(
     StateError('private://media/offline'),
     StackTrace.current,
@@ -22,6 +30,7 @@ Future<void> _openDownloadJourney(
   _JourneyDownloads n, {
   Size size = const Size(390, 844),
   double scale = 1.0,
+  bool chapters = false,
   Map<String, DownloadProgressData> metrics = const {},
 }) async {
   t.view.physicalSize = size;
@@ -34,6 +43,8 @@ Future<void> _openDownloadJourney(
     ProviderScope(
       overrides: [
         downloadsProvider.overrideWith(() => n),
+        if (chapters)
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
         downloadProgressProvider.overrideWith((_) => metrics),
         episodeSortAscendingProvider.overrideWith(
           () => _StubEpisodeSortAscendingNotifier(true, null),
@@ -129,6 +140,369 @@ void downloadsInteractionCases() {
       status: TaskStatus.running,
       logicalId: id,
     );
+    Future<void> openArchive(WidgetTester t, {bool settle = true}) async {
+      await t.tap(find.text('المكتملة'));
+      if (settle) {
+        await t.pumpAndSettle();
+      } else {
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 350));
+      }
+    }
+
+    testWidgets('UI535 archive read failure is not a genuinely empty archive', (
+      t,
+    ) async {
+      final n = _JourneyDownloads([]);
+      await _openDownloadJourney(t, n, size: const Size(360, 780), scale: 1.55);
+      await openArchive(t);
+      n.failQueue();
+      await t.pumpAndSettle();
+      await _journeyShot(t, 'ui535-archive-read-failure');
+      expect(find.text('تعذر عرض التنزيلات المكتملة'), findsOneWidget);
+      expect(find.text('لا توجد تنزيلات مكتملة'), findsNothing);
+      expect(find.textContaining('private://media'), findsNothing);
+    });
+
+    testWidgets(
+      'UI536 archive can retry the failed read without controlling saved jobs',
+      (t) async {
+        final n = _JourneyDownloads([]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        n.failQueue();
+        await t.pumpAndSettle();
+        final retry = find.text('إعادة المحاولة').hitTestable();
+        expect(retry, findsOneWidget);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(n.builds, 2);
+        expect(n.retriedIds, isEmpty);
+        expect(n.resumedIds, isEmpty);
+        expect(n.removeCalls, 0);
+        expect(find.text('لا توجد تنزيلات مكتملة'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI537 pending archive read does not momentarily claim zero files',
+      (t) async {
+        final n = _JourneyDownloads([]);
+        await _openDownloadJourney(t, n);
+        n.startRefresh();
+        await t.pump();
+        await openArchive(t, settle: false);
+        expect(
+          find.byKey(const ValueKey('downloads-archive-loading')),
+          findsOneWidget,
+        );
+        expect(find.text('لا توجد تنزيلات مكتملة'), findsNothing);
+        n.publish([]);
+        await t.pumpAndSettle();
+        expect(find.text('لا توجد تنزيلات مكتملة'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI538 cached archive remains expanded and usable after a failed refresh',
+      (t) async {
+        final n = _JourneyDownloads([_item(taskId: 'offline-9', timestamp: 1)]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch'));
+        await t.pumpAndSettle();
+        await _awaitArtworkLookups(t);
+        n.retainError();
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('offline-9')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.text('تعذر عرض التنزيلات المكتملة'), findsNothing);
+        await t.tap(find.byTooltip('حذف الحلقة'));
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI539 double invocation of an archived episode action presents one dialog',
+      (t) async {
+        final n = _JourneyDownloads([_item(taskId: 'offline-9', timestamp: 1)]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch'));
+        await t.pumpAndSettle();
+        await _awaitArtworkLookups(t);
+        final card = t.widget<CompletedDownloadEpisodeCard>(
+          find.byKey(const ValueKey('offline-9')),
+        );
+        card.onDelete();
+        card.onDelete();
+        await t.pumpAndSettle();
+        await t.tap(find.text('إلغاء').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI540 an archive group action cannot stack over an in-flight child confirmation',
+      (t) async {
+        final n = _JourneyDownloads([_item(taskId: 'offline-9', timestamp: 1)]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch'));
+        await t.pumpAndSettle();
+        await _awaitArtworkLookups(t);
+        final card = t.widget<CompletedDownloadEpisodeCard>(
+          find.byKey(const ValueKey('offline-9')),
+        );
+        final groupDelete = t.widget<IconButton>(
+          find.byWidgetPredicate(
+            (w) => w is IconButton && w.tooltip == 'حذف تنزيلات Black Torch',
+          ),
+        );
+        card.onDelete();
+        groupDelete.onPressed!();
+        await t.pumpAndSettle();
+        await t.tap(find.text('إلغاء').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets('UI541 pending manga shows page progress, not video sockets', (
+      t,
+    ) async {
+      final downloaded = _mangaDownload();
+      final runningChapter = DownloadItem(
+        task: downloaded.task,
+        status: TaskStatus.running,
+        progress: .5,
+        timestamp: 1,
+        item: downloaded.item,
+        mediaKind: DownloadMediaKind.mangaChapter,
+        chapter: downloaded.chapter,
+        completedPages: 12,
+        totalPages: 24,
+      );
+      final n = _JourneyDownloads([runningChapter]);
+      await _openDownloadJourney(t, n);
+      expect(find.textContaining('12/24'), findsOneWidget);
+      expect(find.textContaining('0×'), findsNothing);
+      expect(find.text('50%'), findsOneWidget);
+      expect(find.byIcon(Icons.menu_book_outlined), findsOneWidget);
+    });
+
+    testWidgets(
+      'UI542 nonfinite progress is not displayed as finished transfer work',
+      (t) async {
+        final n = _JourneyDownloads([running()]);
+        await _openDownloadJourney(
+          t,
+          n,
+          metrics: {
+            'queue-one': DownloadProgressData(
+              progress: double.nan,
+              status: TaskStatus.running,
+              taskId: 'queue-one',
+              totalSize: 987670000,
+            ),
+          },
+        );
+        expect(find.textContaining('0%'), findsOneWidget);
+        expect(find.textContaining('100%'), findsNothing);
+        expect(find.textContaining('987.7 MB'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI543 the active tab restores the transfer being viewed after browsing the archive',
+      (t) async {
+        final n = _JourneyDownloads([
+          for (var i = 0; i < 16; i++) running('control-$i'),
+        ]);
+        await _openDownloadJourney(t, n, size: const Size(390, 540));
+        // Find the actual vertical queue, not the horizontal two-tab pager.
+        final queue = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .hitTestable()
+            .first;
+        final position = t.state<ScrollableState>(queue).position;
+        position.jumpTo(820);
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('control-0')).hitTestable(),
+          findsNothing,
+        );
+        await openArchive(t);
+        final l10n = AppLocalizations.of(t.element(find.byType(DownloadsTab)))!;
+        await t.tap(find.text(l10n.downloads).hitTestable());
+        await t.pumpAndSettle();
+        expect(
+          t.state<ScrollableState>(queue).position.pixels,
+          closeTo(820, 1),
+        );
+        expect(
+          find.byKey(const ValueKey('control-0')).hitTestable(),
+          findsNothing,
+        );
+      },
+    );
+
+    DownloadItem savedChapter(String key, String name, double? number) {
+      final item = _mangaDownload().item;
+      final url = '${item.url}/$key';
+      return DownloadItem(
+        task: _task(taskId: key, filename: key, metaData: url),
+        status: TaskStatus.complete,
+        progress: 1,
+        timestamp: 1,
+        item: item,
+        logicalId: 'chapter-sort-$key',
+        mediaKind: DownloadMediaKind.mangaChapter,
+        chapter: MangaChapter(
+          id: key,
+          mangaId: 'm1',
+          url: url,
+          name: name,
+          number: number,
+        ),
+      );
+    }
+
+    testWidgets(
+      'UI575 a bonus chapter does not scramble ascending downloaded chapters',
+      (t) async {
+        final n = _JourneyDownloads([
+          savedChapter('extra', 'M Bonus', null),
+          savedChapter('two', 'Z numbered', 2),
+          savedChapter('twelve', 'A numbered', 12),
+        ]);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openArchive(t);
+        await t.tap(find.text('كتاب الظلال'));
+        await t.pumpAndSettle();
+        final two = t.getTopLeft(find.byKey(const ValueKey('two'))).dy;
+        final twelve = t.getTopLeft(find.byKey(const ValueKey('twelve'))).dy;
+        final extra = t.getTopLeft(find.byKey(const ValueKey('extra'))).dy;
+        expect(two, lessThan(twelve));
+        expect(twelve, lessThan(extra));
+      },
+    );
+
+    testWidgets(
+      'UI576 descending archive order does not promote a nonfinite chapter number',
+      (t) async {
+        final n = _JourneyDownloads([
+          savedChapter('extra', 'M Bonus', double.nan),
+          savedChapter('two', 'Z numbered', 2),
+          savedChapter('twelve', 'A numbered', 12),
+        ]);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openArchive(t);
+        await t.tap(find.text('كتاب الظلال'));
+        await t.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          t.element(find.byType(DownloadsTab)),
+        );
+        container
+            .read(episodeSortAscendingProvider.notifier)
+            .setAscending(false);
+        await t.pumpAndSettle();
+        final two = t.getTopLeft(find.byKey(const ValueKey('two'))).dy;
+        final twelve = t.getTopLeft(find.byKey(const ValueKey('twelve'))).dy;
+        final extra = t.getTopLeft(find.byKey(const ValueKey('extra'))).dy;
+        expect(twelve, lessThan(two));
+        expect(two, lessThan(extra));
+      },
+    );
+
+    testWidgets(
+      'UI577 a partial bulk delete does not report an invented count of one failed row',
+      (t) async {
+        final rows = [
+          running('delete-1'),
+          running('delete-2'),
+          running('delete-3'),
+        ];
+        final notifier = _StubDownloadsNotifier(
+          rows,
+          removeResult: false,
+          remainingIdsAfterRemove: {'delete-1', 'delete-2'},
+        );
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        await t.pumpWidget(
+          _downloadsApp(
+            [],
+            notifier: notifier,
+            notificationService: notifications,
+            progressData: const {},
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('downloads-delete-all')));
+        await t.pumpAndSettle();
+        final l10n = AppLocalizations.of(t.element(find.byType(DownloadsTab)))!;
+        await t.tap(find.widgetWithText(FilledButton, l10n.delete));
+        await t.pump();
+        expect(notifier.removedBatches.single, [
+          'delete-1',
+          'delete-2',
+          'delete-3',
+        ]);
+        expect(find.byKey(const ValueKey('delete-1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('delete-2')), findsOneWidget);
+        expect(find.byKey(const ValueKey('delete-3')), findsNothing);
+        expect(
+          notifications.toasts.single.message,
+          'لم يكتمل حذف التنزيلات. حاول مجددًا.',
+        );
+        notifications.clearToasts();
+      },
+    );
+
+    testWidgets(
+      'UI578 failing multiple pauses yields one actionable summary, not one toast per row',
+      (t) async {
+        final rows = [running('pause-1'), running('pause-2')];
+        final notifier = _StubDownloadsNotifier(
+          rows,
+          pauseAction: () async {
+            throw StateError('transport://private-wire-code');
+          },
+        );
+        final notifications = NotificationService();
+        addTearDown(notifications.dispose);
+        await t.pumpWidget(
+          _downloadsApp(
+            [],
+            notifier: notifier,
+            notificationService: notifications,
+            progressData: const {},
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('downloads-pause-resume-all')));
+        await t.pump();
+        expect(notifier.pausedIds, ['pause-1', 'pause-2']);
+        expect(notifications.toasts.single.message, contains('تعذّر إيقاف 2'));
+        expect(
+          notifications.toasts.single.message,
+          isNot(contains('private-wire-code')),
+        );
+        notifications.clearToasts();
+      },
+    );
+
     testWidgets(
       'UI135 a queue load error explains the local problem without leaking the raw exception',
       (t) async {

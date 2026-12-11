@@ -187,6 +187,9 @@ void main() {
       );
       const stock = bool.fromEnvironment('SETTINGS_LOG_STOCK');
       final beforeSettings = directory.count;
+      // An intentional copy-status message can change layout once. Unrelated
+      // provider updates must not move any row of the settled log dialog.
+      final settledTop = tester.getTopLeft(find.text('download_v2.jsonl'));
       for (var i = 0; i < 12; i++) {
         await notifier.setDownloadConcurrency(i.isEven ? 3 : 1);
         await tester.pumpAndSettle();
@@ -197,7 +200,7 @@ void main() {
         find.byType(AlertDialog),
       );
       expect(identical(originalDialog, postSettingsDialog), !stock);
-      expect(tester.getTopLeft(find.text('download_v2.jsonl')), initialTop);
+      expect(tester.getTopLeft(find.text('download_v2.jsonl')), settledTop);
 
       final toggle = find.byType(SwitchListTile);
       expect(tester.widget<SwitchListTile>(toggle).value, false);

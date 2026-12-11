@@ -68,17 +68,31 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
       _invertHorizontal ? _horizontalLeft : _horizontalRight;
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
-    behavior: HitTestBehavior.translucent,
-    onTap: onClose,
-    child: switch (navigationLayout) {
-      1 => _lShaped(),
-      2 => _kindle(),
-      3 => _edge(),
-      4 => _rightAndLeft(),
-      5 => SizedBox.expand(child: _zone(_menuColor, 'القائمة')),
-      _ => _default(),
-    },
+  Widget build(BuildContext context) => BlockSemantics(
+    child: Semantics(
+      container: true,
+      button: true,
+      label: 'إغلاق دليل مناطق اللمس',
+      hint: navigationLayout == 5
+          ? 'اللمس يُظهر أدوات القارئ'
+          : 'دليل لمناطق الانتقال وأدوات القارئ',
+      onTap: onClose,
+      onDismiss: onClose,
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onClose,
+          child: switch (navigationLayout) {
+            1 => _lShaped(),
+            2 => _kindle(),
+            3 => _edge(),
+            4 => _rightAndLeft(),
+            5 => SizedBox.expand(child: _zone(_menuColor, 'القائمة')),
+            _ => _default(),
+          },
+        ),
+      ),
+    ),
   );
 
   // Order cells by physical tap coordinates; labels keep the interface locale.

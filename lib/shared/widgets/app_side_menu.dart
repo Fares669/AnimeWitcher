@@ -309,6 +309,8 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
 
   /// Whether the pull under way moves the menu; decided as it starts.
   bool _dragging = false;
+  bool _dragStartedClosed = true;
+  final _menuFocus = FocusScopeNode(debugLabel: 'AnimeWitcher side menu');
 
   /// Shut all the way. Read from where the menu is rather than from the
   /// animation's status, which an animation run down to nothing reports as
@@ -320,25 +322,46 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
     // Open or shut decides what the back button does; nothing else here
     // needs a rebuild as the menu moves.
     if (closed != _closed) setState(() => _closed = closed);
+    if (_menu.value == 1 && !_menuFocus.hasFocus) {
+      // The drawer can take Escape/Tab immediately without reviving the
+      // keyboard focus of a search field behind it.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _menu.value == 1 && !_menuFocus.hasFocus) {
+          _menuFocus.requestFocus();
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _menu.dispose();
+    _menuFocus.dispose();
     super.dispose();
   }
 
   void _open() {
     // A search field's keyboard would otherwise stay up over the menu.
     FocusManager.instance.primaryFocus?.unfocus();
-    _menu.animateTo(1, curve: Curves.easeOutCubic);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _menu.value = 1;
+    } else {
+      _menu.animateTo(1, curve: Curves.easeOutCubic);
+    }
   }
 
-  void _close() => _menu.animateBack(0, curve: Curves.easeOutCubic);
+  void _close() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _menu.value = 0;
+    } else {
+      _menu.animateBack(0, curve: Curves.easeOutCubic);
+    }
+  }
 
   void _onDragStart(DragStartDetails details) {
     _dragging = !_closed || widget.canOpen();
     if (!_dragging) return;
+    _dragStartedClosed = _closed;
     _menu.stop();
     if (_closed) FocusManager.instance.primaryFocus?.unfocus();
   }
@@ -360,6 +383,22 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
     } else {
       _menu.value >= 0.5 ? _open() : _close();
     }
+  }
+
+  void _onDragCancel() {
+    if (!_dragging) return;
+    _dragging = false;
+    _dragStartedClosed ? _close() : _open();
+  }
+
+  KeyEventResult _onMenuKey(FocusNode _, KeyEvent event) {
+    if (_closed ||
+        event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
+    _close();
+    return KeyEventResult.handled;
   }
 
   void _pick(TaskbarDestination destination) {
@@ -406,6 +445,7 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
             onHorizontalDragStart: _onDragStart,
             onHorizontalDragUpdate: (details) => _onDragUpdate(details, width),
             onHorizontalDragEnd: _onDragEnd,
+            onHorizontalDragCancel: _onDragCancel,
             child: child,
           );
 
@@ -457,9 +497,16 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                       width: width,
                       child: Offstage(
                         offstage: t == 0,
-                        child: Transform.translate(
-                          offset: Offset(-(1 - t) * width * 0.3, 0),
-                          child: menuPanel,
+                        child: ExcludeFocus(
+                          excluding: t == 0,
+                          child: Transform.translate(
+                            offset: Offset(-(1 - t) * width * 0.3, 0),
+                            child: FocusScope(
+                              node: _menuFocus,
+                              onKeyEvent: _onMenuKey,
+                              child: menuPanel,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -486,7 +533,13 @@ class _AppSideMenuShellState extends State<AppSideMenuShell>
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                page!,
+                                ExcludeFocus(
+                                  excluding: t > 0,
+                                  child: ExcludeSemantics(
+                                    excluding: t > 0,
+                                    child: page!,
+                                  ),
+                                ),
                                 // The page peeking out is for closing the
                                 // menu, not for using.
                                 if (t > 0)

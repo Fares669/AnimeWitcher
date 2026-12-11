@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/history_repository.dart'
     show WatchHistorySnapshot;
@@ -54,7 +55,10 @@ class RecentWatchedBody extends ConsumerStatefulWidget {
 
 class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   bool _initialSyncRunning = false;
-  int _refreshGeneration = 0;
+  bool _refreshFailed = false;
+  bool _manualRefreshRequested = false;
+  Future<void>? _pendingRefresh;
+  final _pendingRemovals = <String>{};
   List<HistoryItem>? _sortedSource;
   LibrarySort? _sortedOrder;
   List<HistoryItem> _sortedHistory = const [];
@@ -78,21 +82,65 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     });
   }
 
-  Future<void> _refreshFromServer() async {
+  Future<void> _refreshFromServer({bool manual = false}) {
+    if (!mounted || !widget.isActive) return Future<void>.value();
+    // An explicit gesture may join a silent entry refresh. Don't lose the
+    // requested feedback just because both can use the same server read.
+    _manualRefreshRequested = _manualRefreshRequested || manual;
+    return _pendingRefresh ??= _runRefresh();
+  }
+
+  Future<void> _runRefresh() async {
+    // Defer provider work so even a synchronous failure cannot leave a
+    // completed operation cached as if it were still in flight.
+    await Future<void>.value();
     if (!mounted) return;
-    final generation = ++_refreshGeneration;
+    if (_sortedHistory.isEmpty && !_initialSyncRunning) {
+      setState(() => _initialSyncRunning = true);
+    }
     try {
       await ref.read(watchHistoryProvider.notifier).refreshFromServer();
+      _refreshFailed = false;
     } catch (_) {
-      // Keep the last local snapshot available when the network/server is
-      // temporarily unavailable. Pull-to-refresh can retry at any time.
+      _refreshFailed = true;
+      if (mounted &&
+          widget.isActive &&
+          _manualRefreshRequested &&
+          _sortedHistory.isNotEmpty) {
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              'تعذّر تحديث آخر المشاهدات. السجل المحفوظ لا يزال متاحًا.',
+            );
+      }
     } finally {
-      if (mounted && generation == _refreshGeneration && _initialSyncRunning) {
+      _pendingRefresh = null;
+      _manualRefreshRequested = false;
+      if (mounted && _initialSyncRunning) {
         _initialSyncRunning = false;
         // Only an empty catalogue renders the entry-sync placeholder. The
         // history listener already rebuilds this view for changed rows.
         if (_sortedHistory.isEmpty) setState(() {});
       }
+    }
+  }
+
+  Future<void> _remove(MultimediaItem item) async {
+    if (!_pendingRemovals.add(item.url)) return;
+    unawaited(HapticFeedback.mediumImpact());
+    try {
+      await ref.read(watchHistoryProvider.notifier).removeForItem(item);
+      if (!mounted || !widget.isActive) return;
+      ref
+          .read(notificationServiceProvider)
+          .showSuccess('تم حذف ${item.title} من آخر المشاهدات');
+    } catch (_) {
+      if (!mounted || !widget.isActive) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError('تعذّر الحذف من آخر المشاهدات. حاول مجددًا.');
+    } finally {
+      _pendingRemovals.remove(item.url);
     }
   }
 
@@ -125,8 +173,10 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       topInset: widget.topPadding,
       isLoading: history.isEmpty && _initialSyncRunning,
       itemsHaveRepaintBoundaries: true,
-      emptyWidget: const _EmptyRecentWatched(),
-      onRefresh: _refreshFromServer,
+      emptyWidget: _EmptyRecentWatched(
+        retry: _refreshFailed ? () => _refreshFromServer(manual: true) : null,
+      ),
+      onRefresh: () => _refreshFromServer(manual: true),
       itemCount: history.length,
       itemBuilder: (context, index) {
         final historyItem = history[index];
@@ -136,19 +186,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
           item: item,
           heroTag: heroTagWithId('recent', item, index, dashed: true),
           onTap: () => item.openDetails(context),
-          onLongPress: () {
-            HapticFeedback.mediumImpact();
-            unawaited(
-              ref.read(watchHistoryProvider.notifier).removeForItem(item).then((
-                _,
-              ) {
-                if (!context.mounted) return;
-                ref
-                    .read(notificationServiceProvider)
-                    .showSuccess('تم حذف ${item.title} من آخر المشاهدات');
-              }),
-            );
-          },
+          onLongPress: () => unawaited(_remove(item)),
         );
       },
     );
@@ -156,24 +194,46 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
 }
 
 class _EmptyRecentWatched extends StatelessWidget {
-  const _EmptyRecentWatched();
+  const _EmptyRecentWatched({this.retry});
+
+  final Future<void> Function()? retry;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
+        primary: false,
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.history_rounded, size: 52, color: colors.primary),
-            const SizedBox(height: 14),
-            Text(
-              'لا توجد مشاهدات حتى الآن',
-              style: Theme.of(context).textTheme.titleMedium,
-              textAlign: TextAlign.center,
+            Icon(
+              retry == null
+                  ? Icons.history_rounded
+                  : Icons.sync_problem_rounded,
+              size: 52,
+              color: colors.primary,
             ),
+            const SizedBox(height: 14),
+            Semantics(
+              liveRegion: retry != null,
+              child: Text(
+                retry == null
+                    ? 'لا توجد مشاهدات حتى الآن'
+                    : 'تعذّر تحميل آخر المشاهدات',
+                style: Theme.of(context).textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+            ),
+            if (retry != null) ...[
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                onPressed: retry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('إعادة المحاولة'),
+              ),
+            ],
           ],
         ),
       ),

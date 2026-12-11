@@ -114,6 +114,23 @@ class _HomeCatalogueLayout {
       ? latestAddedIndex
       : rails.length - 1;
 
+  ({List<MultimediaItem>? heroMovies, bool hasAnime}) availableContent(
+    Map<String, List<MultimediaItem>> data,
+  ) {
+    final trending = data['Trending'];
+    if (trending != null && trending.isNotEmpty) {
+      return (heroMovies: trending, hasAnime: true);
+    }
+    for (final (title, _) in rails) {
+      final items = data[title];
+      if (items == null || items.isEmpty) continue;
+      // The native provider intentionally retains an empty Trending key
+      // when a configured carousel fails. Only an absent key can fall back.
+      return (heroMovies: trending == null ? items : null, hasAnime: true);
+    }
+    return (heroMovies: null, hasAnime: false);
+  }
+
   bool matches(Map<String, List<MultimediaItem>> data) {
     if (data.length != keys.length) return false;
     var index = 0;
@@ -209,7 +226,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     return _refreshFuture =
         Future.wait<void>([
               ref.read(continueWatchingProvider.notifier).refreshFromServer(),
-              ref.read(homeDataProvider.notifier).fetch(keepCurrent: true),
+              ref.read(homeDataProvider.notifier).refreshVisible(),
             ])
             .then<void>((_) {})
             .catchError((Object _) {
@@ -222,6 +239,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       english: 'Unable to refresh. Try again.',
                       arabic: 'تعذر تحديث الصفحة. حاول مرة أخرى.',
                     ),
+                  ),
+                  action: SnackBarAction(
+                    label: AppLocalizations.of(context)!.retry,
+                    onPressed: () {
+                      if (mounted) unawaited(_refresh());
+                    },
                   ),
                 ),
               );
@@ -286,7 +309,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           initialItems: items,
           loadPage: (offset, limit) =>
               provider.getNewsPage(offset: offset, limit: limit),
-          onOpen: (item) => _openNewsArticle(item),
           onAnimeTap: (item) {
             openLinkedNewsAnime(routeContext, provider, item);
           },
@@ -378,11 +400,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     List<Widget> secondaryEpisodeRails,
     _HomeCatalogueLayout layout, {
     required bool hasNews,
+    required bool hasManga,
+    required List<Widget> rankingRails,
   }) {
     final entries = layout.rails;
     final latestEpisodesIndex = layout.latestEpisodesIndex;
     final newsAfterIndex = layout.newsAfterIndex;
-    final mangaHasOwnTab = ref.watch(mangaHasOwnTabProvider);
 
     Widget buildNewsSection() {
       return Consumer(
@@ -417,31 +440,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       (beforeRail[before] ??= []).addAll(rows);
     }
 
-    if (latestEpisodesIndex < 0) {
-      insert(0, secondaryEpisodeRails);
-    } else {
-      final afterEpisodes = latestEpisodesIndex + 1;
-      insert(afterEpisodes, secondaryEpisodeRails);
-      if (latestManga.isNotEmpty && !mangaHasOwnTab) {
-        insert(afterEpisodes, [
-          LatestMangaChaptersSection(
-            title: AppLocalizations.of(context)!.latestChapters,
-            items: latestManga,
-            onTap: (latest) {
-              MangaDetailsRoute(
-                $extra: MangaDetailsRouteExtra(item: latest.manga),
-              ).push<void>(context);
-            },
-          ),
-        ]);
-      }
+    // A provider can publish new manga without labeling any anime shelf
+    // "Latest Episodes". In that case the extra rails belong at the start.
+    final afterEpisodes = latestEpisodesIndex + 1;
+    insert(afterEpisodes, secondaryEpisodeRails);
+    if (hasManga) {
+      insert(afterEpisodes, [
+        LatestMangaChaptersSection(
+          title: AppLocalizations.of(context)!.latestChapters,
+          items: latestManga,
+          onTap: (latest) {
+            MangaDetailsRoute(
+              $extra: MangaDetailsRouteExtra(item: latest.manga),
+            ).push<void>(context);
+          },
+        ),
+      ]);
     }
     if (hasNews) {
       insert(entries.isEmpty ? 0 : newsAfterIndex + 1, [buildNewsSection()]);
     }
     // Keep observing all three ranking seeds from Home rather than starting
     // subscriptions from an individual lazy child.
-    insert(entries.isEmpty ? 0 : 1, _malRankingRails(context));
+    insert(entries.isEmpty ? 0 : 1, rankingRails);
 
     final groups = beforeRail.entries.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
@@ -658,15 +679,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (layout == null || !layout.matches(data)) {
       _catalogueLayout = layout = _HomeCatalogueLayout(data.keys);
     }
-    final heroMovies =
-        data['Trending'] ??
-        (layout.rails.isEmpty ? null : data[layout.rails.first.$1]);
+    final (:heroMovies, :hasAnime) = layout.availableContent(data);
+    final hasManga =
+        latestManga.isNotEmpty && !ref.watch(mangaHasOwnTabProvider);
+    final hasNews = showNewsOnHome && homeNews.isNotEmpty;
+    final rankingRails = _malRankingRails(context);
+    final isEmpty =
+        !hasAnime &&
+        !hasContinueWatching &&
+        !hasManga &&
+        !hasNews &&
+        secondaryEpisodeRails.isEmpty &&
+        rankingRails.isEmpty;
     return _withGradientEdgeHint(
       MouseDragRefreshIndicator(
         indicatorKey: _refreshIndicatorKey,
         onRefresh: _refresh,
         child: CustomScrollView(
           controller: _scrollController,
+          physics: isEmpty ? const AlwaysScrollableScrollPhysics() : null,
           slivers: [
             if (heroMovies != null)
               SliverToBoxAdapter(
@@ -705,11 +736,58 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 activeProvider,
                 secondaryEpisodeRails,
                 layout,
-                hasNews: showNewsOnHome && homeNews.isNotEmpty,
+                hasNews: hasNews,
+                hasManga: hasManga,
+                rankingRails: rankingRails,
               ),
             ),
+            if (isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _buildEmptyCatalogue(context),
+              ),
 
             const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyCatalogue(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.movie_filter_outlined,
+              size: 40,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 16),
+            Semantics(
+              header: true,
+              child: Text(
+                'لا توجد أعمال معروضة الآن',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleLarge,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'حدّث الصفحة لعرض أحدث الأعمال.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: _refresh,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('تحديث'),
+            ),
           ],
         ),
       ),

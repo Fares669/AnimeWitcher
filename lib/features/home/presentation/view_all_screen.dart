@@ -351,6 +351,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     );
     return CatalogPage(
       title: widget.title,
+      adaptiveHeader: true,
       onBack: () => Navigator.of(context).maybePop(),
       background: DecoratedBox(
         decoration: BoxDecoration(
@@ -366,71 +367,116 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         ),
         child: const SizedBox.expand(),
       ),
-      builder: (context, topInset) => CatalogBody(
-        topInset: topInset,
-        isLoading: isLoading,
-        emptyMessage: !_providerHasMore ? widget.emptyMessage : null,
-        errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
-        errorWidget: hasProviderLoadError && items.isEmpty
-            ? MouseDragRefreshIndicator(
-                onRefresh: _retryProviderPage,
-                child: ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
+      builder: (context, topInset) {
+        final colors = Theme.of(context).colorScheme;
+        // At accessibility text sizes the retry can't fit in one poster
+        // cell. Keep a single full-width recovery panel outside the grid.
+        final useWideRetry = MediaQuery.textScalerOf(context).scale(14) > 22;
+        final body = CatalogBody(
+          topInset: topInset,
+          isLoading: isLoading,
+          emptyMessage: !_providerHasMore
+              ? widget.emptyMessage ??
+                    appText(
+                      context,
+                      english: 'No titles in this collection.',
+                      arabic: 'لا توجد عناوين في هذه المجموعة.',
+                    )
+              : null,
+          errorMessage: hasProviderLoadError && items.isEmpty ? '' : null,
+          errorWidget: hasProviderLoadError && items.isEmpty
+              ? MouseDragRefreshIndicator(
+                  onRefresh: _retryProviderPage,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
+                      _ProviderPageLoadError(
+                        isEmptyCatalog: true,
+                        onRetry: _retryProviderPage,
+                      ),
+                    ],
+                  ),
+                )
+              : null,
+          scrollController: _scrollController,
+          footer: isLoading
+              ? CatalogFooter.loading
+              : hasProviderLoadError && !useWideRetry
+              ? CatalogFooter.retry
+              : CatalogFooter.none,
+          footerBuilder: hasProviderLoadError && !isLoading && !useWideRetry
+              ? (context, _) => _ProviderPageLoadError(
+                  compact: true,
+                  onRetry: _retryProviderPage,
+                )
+              : null,
+          isPortrait: _isPortrait,
+          maxCrossAxisExtent: maxExtent,
+          childAspectRatio: childAspectRatio,
+          horizontalPadding: gridHorizontalPadding,
+          crossAxisSpacing: gridCrossAxisSpacing,
+          mainAxisSpacing: gridMainAxisSpacing,
+          handsetPortraitColumns: _isPortrait
+              ? MultimediaCardLayout.handsetPortraitGridColumns
+              : null,
+          bottomPadding: 16,
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final item = items[index];
+            final uniqueTag = heroTagWithId(
+              'view_all_${widget.category.name}',
+              item,
+              index,
+            );
+            return MultimediaCard.fromItem(
+              key: ValueKey(_itemKey(item)),
+              item: item,
+              heroTag: uniqueTag,
+              isPortrait: _isPortrait,
+              onTap: () {
+                if (widget.onTap != null) {
+                  widget.onTap!(item);
+                } else {
+                  item.openDetails(context);
+                }
+              },
+            );
+          },
+        );
+        return SafeArea(
+          // CatalogPage already gives the grid its header offset.
+          top: false,
+          bottom: false,
+          child: useWideRetry
+              ? Column(
                   children: [
-                    SizedBox(height: MediaQuery.sizeOf(context).height * 0.2),
-                    _ProviderPageLoadError(
-                      isEmptyCatalog: true,
-                      onRetry: _retryProviderPage,
-                    ),
+                    Expanded(child: body),
+                    if (hasProviderLoadError && items.isNotEmpty)
+                      Material(
+                        color: colors.surfaceContainerHigh,
+                        child: SafeArea(
+                          top: false,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight:
+                                  MediaQuery.sizeOf(context).height * 0.47,
+                            ),
+                            child: SingleChildScrollView(
+                              primary: false,
+                              child: _ProviderPageLoadError(
+                                compact: true,
+                                onRetry: _retryProviderPage,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
-                ),
-              )
-            : null,
-        scrollController: _scrollController,
-        footer: isLoading
-            ? CatalogFooter.loading
-            : hasProviderLoadError
-            ? CatalogFooter.retry
-            : CatalogFooter.none,
-        footerBuilder: hasProviderLoadError && !isLoading
-            ? (context, _) => _ProviderPageLoadError(
-                compact: true,
-                onRetry: _retryProviderPage,
-              )
-            : null,
-        isPortrait: _isPortrait,
-        maxCrossAxisExtent: maxExtent,
-        childAspectRatio: childAspectRatio,
-        horizontalPadding: gridHorizontalPadding,
-        crossAxisSpacing: gridCrossAxisSpacing,
-        mainAxisSpacing: gridMainAxisSpacing,
-        handsetPortraitColumns: _isPortrait
-            ? MultimediaCardLayout.handsetPortraitGridColumns
-            : null,
-        bottomPadding: 16,
-        itemCount: items.length,
-        itemBuilder: (context, index) {
-          final item = items[index];
-          final uniqueTag = heroTagWithId(
-            'view_all_${widget.category.name}',
-            item,
-            index,
-          );
-          return MultimediaCard.fromItem(
-            key: ValueKey(_itemKey(item)),
-            item: item,
-            heroTag: uniqueTag,
-            isPortrait: _isPortrait,
-            onTap: () {
-              if (widget.onTap != null) {
-                widget.onTap!(item);
-              } else {
-                item.openDetails(context);
-              }
-            },
-          );
-        },
-      ),
+                )
+              : body,
+        );
+      },
     );
   }
 }

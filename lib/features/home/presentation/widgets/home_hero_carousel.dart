@@ -87,6 +87,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   // focus to drop into the next row when slides unmount.
   final FocusNode _carouselFocusNode = FocusNode(debugLabel: 'carousel_anchor');
   bool _isFocusHighlighted = false;
+  bool _carouselHasFocus = false;
+  bool _pointerHovering = false;
+  double _dragDistance = 0;
   // True while the carousel occupies any visible viewport. Drives autoPlay
   // so the 5s slide loop pauses when the user scrolls past it — eliminates
   // off-screen frame work and the resulting battery / raster drain.
@@ -166,6 +169,12 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         MediaQuery.accessibleNavigationOf(context);
     if (_reducedMotion != disabled) {
       _reducedMotion = disabled;
+      if (disabled && _isTransitioning) {
+        _transitionController.stop();
+        _isTransitioning = false;
+        _slideArtworkKeys.remove(_previousSlide);
+        _previousSlide = null;
+      }
       _syncAutoplay();
     }
   }
@@ -209,6 +218,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   void _syncAutoplay() {
     if (_isVisibleOnScreen &&
+        !_carouselHasFocus &&
+        !_pointerHovering &&
         widget.movies.length > 1 &&
         _reducedMotion == false) {
       if (!_fillController.isAnimating) {
@@ -321,109 +332,134 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             _syncAutoplay();
           }
         },
-        child: FocusableActionDetector(
-          focusNode: _carouselFocusNode,
-          // Only auto-focus on TV where D-pad is the primary input. On desktop
-          // we skip autofocus so the focus ring doesn't appear on app launch
-          // (Flutter defaults to 'traditional' highlight mode until a mouse
-          // event arrives, which would show the ring immediately).
-          autofocus: false,
-          mouseCursor: SystemMouseCursors.click,
-          // Arrow keys are wired as explicit Shortcuts/Actions at this level so
-          // they fire when _carouselFocusNode has focus. Using a nested
-          // Focus(onKeyEvent:) for arrows is unreliable here — that child Focus
-          // is a descendant of _carouselFocusNode, and key events only propagate
-          // UP from the focused node, so the child's handler never runs. Worse,
-          // unhandled arrow keys fall through to Flutter's default ScrollAction
-          // which then scrolls the outer vertical CustomScrollView — exactly the
-          // "Right pages carousel AND scrolls page vertically" bug we saw.
-          shortcuts: const <ShortcutActivator, Intent>{
-            SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-            SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-            SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-            SingleActivator(LogicalKeyboardKey.arrowUp): _CarouselUpIntent(),
-            SingleActivator(LogicalKeyboardKey.arrowLeft):
-                _CarouselPrevIntent(),
-            SingleActivator(LogicalKeyboardKey.arrowRight):
-                _CarouselNextIntent(),
+        child: MouseRegion(
+          onEnter: (_) {
+            _pointerHovering = true;
+            _syncAutoplay();
           },
-          actions: <Type, Action<Intent>>{
-            ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) {
-                _activateCurrent();
-                return null;
-              },
-            ),
-            _CarouselUpIntent: CallbackAction<_CarouselUpIntent>(
-              onInvoke: (_) {
-                widget.onNavigateUp?.call();
-                return null;
-              },
-            ),
-            _CarouselPrevIntent: CallbackAction<_CarouselPrevIntent>(
-              onInvoke: (_) {
-                _goToPreviousSlide();
-                return null;
-              },
-            ),
-            _CarouselNextIntent: CallbackAction<_CarouselNextIntent>(
-              onInvoke: (_) {
-                _goToNextSlide();
-                return null;
-              },
-            ),
+          onExit: (_) {
+            _pointerHovering = false;
+            _syncAutoplay();
           },
-          onShowFocusHighlight: (show) =>
-              setState(() => _isFocusHighlighted = show),
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragEnd: (details) {
-              if (details.primaryVelocity == null) return;
-              if (details.primaryVelocity! < -300) {
-                _goToNextSlide();
-              } else if (details.primaryVelocity! > 300) {
-                _goToPreviousSlide();
-              }
+          child: FocusableActionDetector(
+            focusNode: _carouselFocusNode,
+            onFocusChange: (focused) {
+              _carouselHasFocus = focused;
+              _syncAutoplay();
             },
-            child: isDesktop
-                ? RepaintBoundary(
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      decoration: BoxDecoration(
-                        border: _isFocusHighlighted
-                            ? Border.all(
-                                color: Theme.of(context).colorScheme.primary,
-                                width: 2.5,
-                              )
-                            : null,
-                      ),
-                      child: _buildFramedHero(
-                        heroHeight,
-                        isDesktop: isDesktop || isTv,
-                      ),
-                    ),
-                  )
-                : Padding(
-                    padding: EdgeInsets.zero,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      decoration: BoxDecoration(
-                        border: _isFocusHighlighted
-                            ? Border.all(
-                                color: Theme.of(context).colorScheme.primary,
-                                width: 2.5,
-                              )
-                            : null,
-                      ),
-                      child: SizedBox(
-                        height: heroHeight,
-                        child: _buildCarouselStack(
+            // Only auto-focus on TV where D-pad is the primary input. On desktop
+            // we skip autofocus so the focus ring doesn't appear on app launch
+            // (Flutter defaults to 'traditional' highlight mode until a mouse
+            // event arrives, which would show the ring immediately).
+            autofocus: false,
+            mouseCursor: SystemMouseCursors.click,
+            // Arrow keys are wired as explicit Shortcuts/Actions at this level so
+            // they fire when _carouselFocusNode has focus. Using a nested
+            // Focus(onKeyEvent:) for arrows is unreliable here — that child Focus
+            // is a descendant of _carouselFocusNode, and key events only propagate
+            // UP from the focused node, so the child's handler never runs. Worse,
+            // unhandled arrow keys fall through to Flutter's default ScrollAction
+            // which then scrolls the outer vertical CustomScrollView — exactly the
+            // "Right pages carousel AND scrolls page vertically" bug we saw.
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.arrowUp): _CarouselUpIntent(),
+              SingleActivator(LogicalKeyboardKey.arrowLeft):
+                  _CarouselPrevIntent(),
+              SingleActivator(LogicalKeyboardKey.arrowRight):
+                  _CarouselNextIntent(),
+            },
+            actions: <Type, Action<Intent>>{
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) {
+                  _activateCurrent();
+                  return null;
+                },
+              ),
+              _CarouselUpIntent: CallbackAction<_CarouselUpIntent>(
+                onInvoke: (_) {
+                  widget.onNavigateUp?.call();
+                  return null;
+                },
+              ),
+              _CarouselPrevIntent: CallbackAction<_CarouselPrevIntent>(
+                onInvoke: (_) {
+                  _goToPreviousSlide();
+                  return null;
+                },
+              ),
+              _CarouselNextIntent: CallbackAction<_CarouselNextIntent>(
+                onInvoke: (_) {
+                  _goToNextSlide();
+                  return null;
+                },
+              ),
+            },
+            onShowFocusHighlight: (show) =>
+                setState(() => _isFocusHighlighted = show),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: (_) => _dragDistance = 0,
+              onHorizontalDragUpdate: (details) =>
+                  _dragDistance += details.primaryDelta ?? 0,
+              onHorizontalDragEnd: (details) {
+                final velocity = details.primaryVelocity ?? 0;
+                // Deliberate slow gestures and quick short flicks both page.
+                final direction = _dragDistance.abs() >= 56
+                    ? _dragDistance
+                    : velocity.abs() > 300
+                    ? velocity
+                    : 0;
+                _dragDistance = 0;
+                if (direction < 0) {
+                  _goToNextSlide();
+                } else if (direction > 0) {
+                  _goToPreviousSlide();
+                }
+              },
+              onHorizontalDragCancel: () => _dragDistance = 0,
+              child: isDesktop
+                  ? RepaintBoundary(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        decoration: BoxDecoration(
+                          border: _isFocusHighlighted
+                              ? Border.all(
+                                  color: Theme.of(context).colorScheme.primary,
+                                  width: 2.5,
+                                )
+                              : null,
+                        ),
+                        child: _buildFramedHero(
                           heroHeight,
                           isDesktop: isDesktop || isTv,
                         ),
                       ),
+                    )
+                  : Padding(
+                      padding: EdgeInsets.zero,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        decoration: BoxDecoration(
+                          border: _isFocusHighlighted
+                              ? Border.all(
+                                  color: Theme.of(context).colorScheme.primary,
+                                  width: 2.5,
+                                )
+                              : null,
+                        ),
+                        child: SizedBox(
+                          height: heroHeight,
+                          child: _buildCarouselStack(
+                            heroHeight,
+                            isDesktop: isDesktop || isTv,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+            ),
           ),
         ),
       ),
@@ -484,10 +520,18 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         if (_isTransitioning && _previousSlide != null)
           AnimatedBuilder(
             animation: _transitionAnimation,
-            child: _buildSlideForIndex(
-              height,
-              _previousSlide!,
-              isDesktop: isDesktop,
+            // The outgoing layer is decorative. It must not open the old
+            // title or leave an invisible duplicate in keyboard/VoiceOver.
+            child: ExcludeFocus(
+              child: IgnorePointer(
+                child: ExcludeSemantics(
+                  child: _buildSlideForIndex(
+                    height,
+                    _previousSlide!,
+                    isDesktop: isDesktop,
+                  ),
+                ),
+              ),
             ),
             builder: (context, slide) {
               final t = _transitionAnimation.value;

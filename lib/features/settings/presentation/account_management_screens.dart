@@ -14,6 +14,7 @@ import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/layout_constants.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/app_page_header.dart';
+import '../../../shared/widgets/glass_dialog.dart';
 import 'account_cropped_cover_preview.dart';
 import 'account_image_crop_screen.dart';
 import 'account_image_input.dart';
@@ -42,6 +43,62 @@ class _AnimeWitcherProfileEditScreenState
   final _retiredLocalAvatars = <Object, Timer>{};
   Uint8List? _coverBytes;
   bool _saving = false;
+  bool _dirty = false;
+  bool _askingToDiscard = false;
+  String? _saveFailure;
+
+  String _westernDigits(String text) => String.fromCharCodes(
+    text.codeUnits.map(
+      (c) => c >= 0x0660 && c <= 0x0669
+          ? c - 0x0660 + 0x30
+          : c >= 0x06f0 && c <= 0x06f9
+          ? c - 0x06f0 + 0x30
+          : c,
+    ),
+  );
+
+  void _editDraft(String _) {
+    final profile = widget.profile;
+    final dirty =
+        _nameController.text.trim() != (profile.userName ?? '').trim() ||
+        _bioController.text.trim() != (profile.bio ?? '').trim() ||
+        _countryController.text.trim() != (profile.country ?? '').trim() ||
+        _westernDigits(_birthYearController.text.trim()) !=
+            _westernDigits((profile.birthYear ?? '').trim()) ||
+        _avatarBytes != null ||
+        _coverBytes != null;
+    if (dirty == _dirty && _saveFailure == null) return;
+    setState(() {
+      _dirty = dirty;
+      _saveFailure = null;
+    });
+  }
+
+  Future<void> _confirmDiscard(bool didPop) async {
+    if (didPop || _saving || !_dirty || _askingToDiscard) return;
+    _askingToDiscard = true;
+    final discard = await showGlassDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('تجاهل التغييرات؟'),
+        content: const Text('التعديلات على ملفك الشخصي لم تُحفظ بعد.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('متابعة التعديل'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('تجاهل'),
+          ),
+        ],
+      ),
+    );
+    _askingToDiscard = false;
+    if (discard == true && mounted && !_saving) Navigator.of(context).pop();
+  }
+
   bool _preparingImage = false;
   AccountImageReadCancellation? _readingImage;
 
@@ -76,92 +133,116 @@ class _AnimeWitcherProfileEditScreenState
   @override
   Widget build(BuildContext context) {
     final busy = _saving || _preparingImage;
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
-        title: appText(
-          context,
-          english: 'Edit profile',
-          arabic: 'تعديل الملف الشخصي',
+    return PopScope<bool>(
+      canPop: !_saving && !_dirty,
+      onPopInvokedWithResult: (didPop, _) => _confirmDiscard(didPop),
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: AppPageAppBar(
+          title: appText(
+            context,
+            english: 'Edit profile',
+            arabic: 'تعديل الملف الشخصي',
+          ),
         ),
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: ListView(
-            padding: EdgeInsets.fromLTRB(
-              LayoutConstants.spacingLg,
-              appPageHeaderContentTopInset(context) + LayoutConstants.spacingMd,
-              LayoutConstants.spacingLg,
-              100,
-            ),
-            children: [
-              _buildImages(busy),
-              const SizedBox(height: LayoutConstants.spacingLg),
-              _field(
-                controller: _nameController,
-                label: appText(
-                  context,
-                  english: 'User name',
-                  arabic: 'اسم المستخدم',
-                ),
-                maxLength: 25,
-                helperText: appText(
-                  context,
-                  english: '5–25 characters',
-                  arabic: 'من 5 إلى 25 حرفًا',
-                ),
-                textInputAction: TextInputAction.next,
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                LayoutConstants.spacingLg,
+                appPageHeaderContentTopInset(context) +
+                    LayoutConstants.spacingMd,
+                LayoutConstants.spacingLg,
+                100,
               ),
-              _field(
-                controller: _bioController,
-                label: appText(context, english: 'Bio', arabic: 'النبذة'),
-                maxLength: 200,
-                maxLines: 4,
-                keyboardType: TextInputType.multiline,
-              ),
-              _field(
-                controller: _countryController,
-                label: appText(context, english: 'Country', arabic: 'الدولة'),
-                maxLength: 30,
-                textInputAction: TextInputAction.next,
-              ),
-              _field(
-                controller: _birthYearController,
-                label: appText(
-                  context,
-                  english: 'Birth year',
-                  arabic: 'سنة الميلاد',
-                ),
-                keyboardType: TextInputType.number,
-                helperText: appText(
-                  context,
-                  english: 'Optional · 1970–2020',
-                  arabic: 'اختياري · 1970–2020',
-                ),
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) {
-                  if (!busy) _save();
-                },
-              ),
-              const SizedBox(height: LayoutConstants.spacingMd),
-              FilledButton.icon(
-                onPressed: busy ? null : _save,
-                icon: busy
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.save_rounded),
-                label: Text(
-                  appText(
+              children: [
+                _buildImages(busy),
+                const SizedBox(height: LayoutConstants.spacingLg),
+                _field(
+                  controller: _nameController,
+                  readOnly: busy,
+                  label: appText(
                     context,
-                    english: 'Save changes',
-                    arabic: 'حفظ التغييرات',
+                    english: 'User name',
+                    arabic: 'اسم المستخدم',
+                  ),
+                  maxLength: 25,
+                  helperText: appText(
+                    context,
+                    english: '5–25 characters',
+                    arabic: 'من 5 إلى 25 حرفًا',
+                  ),
+                  textInputAction: TextInputAction.next,
+                ),
+                _field(
+                  controller: _bioController,
+                  readOnly: busy,
+                  label: appText(context, english: 'Bio', arabic: 'النبذة'),
+                  maxLength: 200,
+                  maxLines: 4,
+                  keyboardType: TextInputType.multiline,
+                ),
+                _field(
+                  controller: _countryController,
+                  readOnly: busy,
+                  label: appText(context, english: 'Country', arabic: 'الدولة'),
+                  maxLength: 30,
+                  textInputAction: TextInputAction.next,
+                ),
+                _field(
+                  controller: _birthYearController,
+                  readOnly: busy,
+                  label: appText(
+                    context,
+                    english: 'Birth year',
+                    arabic: 'سنة الميلاد',
+                  ),
+                  keyboardType: TextInputType.number,
+                  helperText: appText(
+                    context,
+                    english: 'Optional · 1970–2020',
+                    arabic: 'اختياري · 1970–2020',
+                  ),
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) {
+                    if (!busy) _save();
+                  },
+                ),
+                if (_saveFailure case final message?)
+                  Padding(
+                    padding: const EdgeInsets.only(
+                      bottom: LayoutConstants.spacingMd,
+                    ),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        message,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: LayoutConstants.spacingMd),
+                FilledButton.icon(
+                  onPressed: busy || !_dirty ? null : _save,
+                  icon: busy
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_rounded),
+                  label: Text(
+                    appText(
+                      context,
+                      english: 'Save changes',
+                      arabic: 'حفظ التغييرات',
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -369,12 +450,12 @@ class _AnimeWitcherProfileEditScreenState
         keyboardType: keyboardType,
         textInputAction: textInputAction,
         readOnly: readOnly,
+        onChanged: _editDraft,
         onSubmitted: onSubmitted,
         decoration: InputDecoration(
           labelText: label,
           helperText: helperText,
           border: const OutlineInputBorder(),
-          prefixIcon: readOnly ? const Icon(Icons.lock_outline_rounded) : null,
         ),
       ),
     );
@@ -404,6 +485,8 @@ class _AnimeWitcherProfileEditScreenState
       if (prepared == null) return;
       if (!mounted) return;
       setState(() {
+        _dirty = true;
+        _saveFailure = null;
         if (kind == AnimeWitcherProfileImageKind.avatar) {
           _avatarBytes = prepared;
         } else {
@@ -437,25 +520,41 @@ class _AnimeWitcherProfileEditScreenState
   }
 
   Future<void> _save() async {
-    setState(() => _saving = true);
+    if (_saving || _preparingImage || !_dirty) return;
+    final name = _nameController.text.trim();
+    final year = _westernDigits(_birthYearController.text.trim());
+    if (name.length < 5 || name.length > 25) {
+      setState(
+        () => _saveFailure = 'يجب أن يتكون اسم المستخدم من 5 إلى 25 حرفًا.',
+      );
+      return;
+    }
+    final number = int.tryParse(year);
+    if (year.isNotEmpty && (number == null || number < 1970 || number > 2020)) {
+      setState(() => _saveFailure = 'يجب أن تكون سنة الميلاد بين 1970 و2020.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _saveFailure = null;
+    });
     try {
       await ref
           .read(animeWitcherAccountControllerProvider.notifier)
           .updateProfile(
-            userName: _nameController.text,
+            userName: name,
             bio: _bioController.text,
             country: _countryController.text,
-            birthYear: _birthYearController.text,
+            birthYear: year,
             avatarBytes: _avatarBytes,
             coverBytes: _coverBytes,
           );
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
-        showAnimeWitcherAccountMessage(
-          context,
-          localizedAnimeWitcherAccountError(context, error),
-          isError: true,
+        setState(
+          () =>
+              _saveFailure = localizedAnimeWitcherAccountError(context, error),
         );
       }
     } finally {
@@ -479,6 +578,12 @@ class _AnimeWitcherChangeEmailScreenState
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _submitting = false;
+  String? _failure;
+
+  void _reportFailure(String message) => setState(() => _failure = message);
+  void _clearFailure(String _) {
+    if (_failure != null) setState(() => _failure = null);
+  }
 
   @override
   void dispose() {
@@ -490,6 +595,7 @@ class _AnimeWitcherChangeEmailScreenState
   @override
   Widget build(BuildContext context) {
     return _AccountFormScaffold(
+      isSubmitting: _submitting,
       title: appText(
         context,
         english: 'Change email',
@@ -508,6 +614,11 @@ class _AnimeWitcherChangeEmailScreenState
         TextField(
           controller: _emailController,
           autofocus: true,
+          readOnly: _submitting,
+          onChanged: _clearFailure,
+          textDirection: TextDirection.ltr,
+          autocorrect: false,
+          enableSuggestions: false,
           keyboardType: TextInputType.emailAddress,
           textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.newUsername],
@@ -524,6 +635,8 @@ class _AnimeWitcherChangeEmailScreenState
         const SizedBox(height: LayoutConstants.spacingMd),
         TextField(
           controller: _passwordController,
+          readOnly: _submitting,
+          onChanged: _clearFailure,
           obscureText: true,
           textInputAction: TextInputAction.done,
           autofillHints: const [AutofillHints.password],
@@ -541,6 +654,7 @@ class _AnimeWitcherChangeEmailScreenState
           ),
         ),
         const SizedBox(height: LayoutConstants.spacingLg),
+        if (_failure case final message?) _AccountFormFailure(message),
         FilledButton.icon(
           onPressed: _submitting ? null : _submit,
           icon: _submitting
@@ -562,22 +676,38 @@ class _AnimeWitcherChangeEmailScreenState
   }
 
   Future<void> _submit() async {
-    setState(() => _submitting = true);
+    if (_submitting) return;
+    final email = _emailController.text.trim();
+    String? inputError;
+    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+      inputError = 'أدخل بريدًا إلكترونيًا صحيحًا.';
+    } else if (email.toLowerCase() ==
+        widget.profile.email?.trim().toLowerCase()) {
+      inputError = 'هذا هو بريدك الإلكتروني الحالي.';
+    } else if (_passwordController.text.isEmpty) {
+      inputError = 'أدخل كلمة المرور الحالية.';
+    }
+    if (inputError != null) {
+      _reportFailure(inputError);
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _submitting = true;
+      _failure = null;
+    });
     try {
       await ref
           .read(animeWitcherAccountControllerProvider.notifier)
           .requestEmailChange(
-            newEmail: _emailController.text,
+            newEmail: email,
             currentPassword: _passwordController.text,
           );
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
-        showAnimeWitcherAccountMessage(
-          context,
-          localizedAnimeWitcherAccountError(context, error),
-          isError: true,
-        );
+        _reportFailure(localizedAnimeWitcherAccountError(context, error));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -601,6 +731,12 @@ class _AnimeWitcherChangePasswordScreenState
   final _newController = TextEditingController();
   final _confirmController = TextEditingController();
   bool _submitting = false;
+  String? _failure;
+
+  void _reportFailure(String message) => setState(() => _failure = message);
+  void _clearFailure(String _) {
+    if (_failure != null) setState(() => _failure = null);
+  }
 
   @override
   void dispose() {
@@ -613,6 +749,7 @@ class _AnimeWitcherChangePasswordScreenState
   @override
   Widget build(BuildContext context) {
     return _AccountFormScaffold(
+      isSubmitting: _submitting,
       title: appText(
         context,
         english: 'Change password',
@@ -640,6 +777,7 @@ class _AnimeWitcherChangePasswordScreenState
         const SizedBox(height: LayoutConstants.spacingMd),
         _passwordField(
           controller: _newController,
+          isNew: true,
           label: appText(
             context,
             english: 'New password',
@@ -650,6 +788,7 @@ class _AnimeWitcherChangePasswordScreenState
         const SizedBox(height: LayoutConstants.spacingMd),
         _passwordField(
           controller: _confirmController,
+          isNew: true,
           label: appText(
             context,
             english: 'Confirm new password',
@@ -671,6 +810,7 @@ class _AnimeWitcherChangePasswordScreenState
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: LayoutConstants.spacingLg),
+        if (_failure case final message?) _AccountFormFailure(message),
         FilledButton.icon(
           onPressed: _submitting ? null : _submit,
           icon: _submitting
@@ -695,13 +835,18 @@ class _AnimeWitcherChangePasswordScreenState
     required TextEditingController controller,
     required String label,
     required TextInputAction action,
+    bool isNew = false,
     ValueChanged<String>? onSubmitted,
   }) {
     return TextField(
       controller: controller,
+      readOnly: _submitting,
+      onChanged: _clearFailure,
       obscureText: true,
       textInputAction: action,
-      autofillHints: const [AutofillHints.password],
+      autofillHints: [
+        isNew ? AutofillHints.newPassword : AutofillHints.password,
+      ],
       onSubmitted: onSubmitted,
       decoration: InputDecoration(
         labelText: label,
@@ -712,32 +857,25 @@ class _AnimeWitcherChangePasswordScreenState
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
+    if (_currentController.text.isEmpty) {
+      _reportFailure('أدخل كلمة المرور الحالية.');
+      return;
+    }
     if (_newController.text.length < 6) {
-      showAnimeWitcherAccountMessage(
-        context,
-        appText(
-          context,
-          english: 'The password must contain at least six characters.',
-          arabic: 'يجب أن تحتوي كلمة المرور على 6 أحرف على الأقل.',
-        ),
-        isError: true,
-      );
+      _reportFailure('يجب أن تحتوي كلمة المرور على 6 أحرف على الأقل.');
       return;
     }
     if (_newController.text != _confirmController.text) {
-      showAnimeWitcherAccountMessage(
-        context,
-        appText(
-          context,
-          english: 'The two passwords do not match.',
-          arabic: 'كلمتا المرور غير متطابقتين.',
-        ),
-        isError: true,
-      );
+      _reportFailure('كلمتا المرور غير متطابقتين.');
       return;
     }
 
-    setState(() => _submitting = true);
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _submitting = true;
+      _failure = null;
+    });
     try {
       await ref
           .read(animeWitcherAccountControllerProvider.notifier)
@@ -748,11 +886,7 @@ class _AnimeWitcherChangePasswordScreenState
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (mounted) {
-        showAnimeWitcherAccountMessage(
-          context,
-          localizedAnimeWitcherAccountError(context, error),
-          isError: true,
-        );
+        _reportFailure(localizedAnimeWitcherAccountError(context, error));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -760,28 +894,59 @@ class _AnimeWitcherChangePasswordScreenState
   }
 }
 
-class _AccountFormScaffold extends StatelessWidget {
-  const _AccountFormScaffold({required this.title, required this.children});
+class _AccountFormFailure extends StatelessWidget {
+  const _AccountFormFailure(this.message);
 
-  final String title;
-  final List<Widget> children;
+  final String message;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(title: title),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: ListView(
-            padding: EdgeInsets.fromLTRB(
-              LayoutConstants.spacingLg,
-              appPageHeaderContentTopInset(context) + LayoutConstants.spacingLg,
-              LayoutConstants.spacingLg,
-              100,
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          message,
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: colors.error),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccountFormScaffold extends StatelessWidget {
+  const _AccountFormScaffold({
+    required this.title,
+    required this.children,
+    required this.isSubmitting,
+  });
+
+  final String title;
+  final List<Widget> children;
+  final bool isSubmitting;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !isSubmitting,
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: AppPageAppBar.adaptive(context, title: title),
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                LayoutConstants.spacingLg,
+                appPageAdaptiveHeaderContentTopInset(context) +
+                    LayoutConstants.spacingLg,
+                LayoutConstants.spacingLg,
+                100,
+              ),
+              children: children,
             ),
-            children: children,
           ),
         ),
       ),

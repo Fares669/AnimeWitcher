@@ -22,11 +22,20 @@ double newsListLandscapeMainAxisExtent({
   return available.clamp(188.0, 420.0);
 }
 
-Future<void> openNewsUrl(NewsItem item) async {
+/// Only web links can be news articles. Incomplete links offer no action.
+Uri? newsArticleUri(NewsItem item) {
   final rawUrl = item.newsUrl?.trim();
-  if (rawUrl == null || rawUrl.isEmpty) return;
-
+  if (rawUrl == null || rawUrl.isEmpty) return null;
   final uri = Uri.tryParse(rawUrl);
-  if (uri == null || !uri.hasScheme) return;
+  return uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty
+      ? uri
+      : null;
+}
+
+Future<void> openNewsUrl(NewsItem item) async {
+  final uri = newsArticleUri(item);
+  if (uri == null) return;
   await launchUrl(uri, mode: LaunchMode.externalApplication);
 }

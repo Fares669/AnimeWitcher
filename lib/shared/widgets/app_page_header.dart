@@ -373,6 +373,38 @@ class _RenderProgressiveHeaderBlur extends RenderProxyBox {
 double appPageHeaderContentTopInset(BuildContext context) =>
     MediaQuery.paddingOf(context).top + kToolbarHeight;
 
+/// Use with [AppPageAppBar.adaptive] in a scaffold that extends its body
+/// behind the toolbar. Both use the same height at accessibility text sizes.
+double appPageAdaptiveHeaderContentTopInset(BuildContext context) =>
+    MediaQuery.paddingOf(context).top + _adaptiveToolbarHeight(context);
+
+TextStyle _pageTitleStyle(ThemeData theme) =>
+    (theme.appBarTheme.titleTextStyle ??
+            theme.textTheme.titleLarge ??
+            const TextStyle())
+        .copyWith(
+          color:
+              theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface,
+          fontWeight: FontWeight.bold,
+        );
+
+double _adaptiveToolbarHeight(BuildContext context) {
+  final style = _pageTitleStyle(Theme.of(context));
+  final scaler = MediaQuery.textScalerOf(context);
+  // Keep the normal toolbar geometry and avoid text layout in the usual case.
+  if (scaler.scale(style.fontSize ?? 22) <= 32) return kToolbarHeight;
+
+  final line = TextPainter(
+    text: TextSpan(text: 'عنوان الصفحة', style: style),
+    textDirection: TextDirection.rtl,
+    textScaler: scaler,
+    maxLines: 1,
+  )..layout();
+  final height = (line.height + 12).ceilToDouble();
+  line.dispose();
+  return height.clamp(kToolbarHeight, double.infinity);
+}
+
 /// Standard conventional page chrome.
 ///
 /// The title is physically centred in the viewport rather than centred in the
@@ -385,7 +417,20 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.onBack,
     this.actions = const <Widget>[],
     this.titleKey,
+    this.titleActionClearance,
+    this.toolbarHeight = kToolbarHeight,
   });
+
+  AppPageAppBar.adaptive(
+    BuildContext context, {
+    super.key,
+    required this.title,
+    this.canPop = true,
+    this.onBack,
+    this.actions = const <Widget>[],
+    this.titleKey,
+    this.titleActionClearance,
+  }) : toolbarHeight = _adaptiveToolbarHeight(context);
 
   final String title;
   final bool canPop;
@@ -393,25 +438,25 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
   final List<Widget> actions;
   final Key? titleKey;
 
+  /// A route with a known, narrower action can reserve only what it needs.
+  /// Unknown/variable toolbar actions retain the standard broad clearance.
+  final double? titleActionClearance;
+  final double toolbarHeight;
+
   @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+  Size get preferredSize => Size.fromHeight(toolbarHeight);
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final titleColor =
-        theme.appBarTheme.foregroundColor ?? theme.colorScheme.onSurface;
-    final appBarTitleStyle =
-        (theme.appBarTheme.titleTextStyle ??
-                theme.textTheme.titleLarge ??
-                const TextStyle())
-            .copyWith(color: titleColor, fontWeight: FontWeight.bold);
+    final appBarTitleStyle = _pageTitleStyle(theme);
+    final titleColor = appBarTitleStyle.color!;
     final pop = onBack ?? () => Navigator.of(context).maybePop();
     final leadingInset = windowControlsLeadingInset;
     final titleClearance =
         windowControlsSymmetricInset +
         (actions.isNotEmpty
-            ? 120.0
+            ? (titleActionClearance ?? 120.0)
             : canPop
             ? 56.0
             : 16.0);
@@ -425,6 +470,7 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
         fit: StackFit.passthrough,
         children: [
           AppBar(
+            toolbarHeight: toolbarHeight,
             automaticallyImplyLeading: false,
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,

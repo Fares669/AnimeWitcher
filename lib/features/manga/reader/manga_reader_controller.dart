@@ -69,7 +69,9 @@ class MangaReaderController extends ChangeNotifier {
   Future<void>? _closing;
   bool _autoReadDuplicateChapters = false;
   int _streamAdoptionGeneration = 0;
-  String? _lastLoadChapterId;
+  (String, String, String)? _lastLoadChapter;
+  int _loadGeneration = 0;
+  int? _reloadPageIndex;
 
   static MangaReaderMode preferredModeFor(MultimediaItem item) {
     final type = (item.catalogType ?? '').trim().toLowerCase();
@@ -121,58 +123,80 @@ class MangaReaderController extends ChangeNotifier {
     return syncId.isNotEmpty ? syncId : manga.url;
   }
 
-  Future<void> load() async {
+  /// Reload a visible chapter without losing a recently scrubbed page whose
+  /// debounced progress save has not fired. Repeated taps during a load are
+  /// absorbed; an explicit chapter change still supersedes the request.
+  Future<void> reload() async {
+    if (_disposed || _loading) return;
+    if (_pages.isNotEmpty) _reloadPageIndex = _pageIndex;
+    await _load(resumePageIndex: _reloadPageIndex);
+  }
+
+  Future<void> load() {
+    _reloadPageIndex = null;
+    return _load();
+  }
+
+  Future<void> _load({int? resumePageIndex}) async {
     if (_disposed) return;
     _progressTimer?.cancel();
-    final chapterId = _chapter.id;
-    final forceSourceReload = _lastLoadChapterId == chapterId;
-    _lastLoadChapterId = chapterId;
+    final generation = ++_loadGeneration;
+    _streamAdoptionGeneration++;
+    bool stale() => _disposed || generation != _loadGeneration;
+    final chapter = _chapter;
+    final mangaId = _mangaIdFor(chapter);
+    final target = (mangaId, chapter.id, chapter.url);
+    final forceSourceReload = _lastLoadChapter == target;
+    _lastLoadChapter = target;
     _loading = true;
     _error = null;
     _pages = const <MangaPage>[];
     notifyListeners();
 
     try {
-      final localPages = await _loadLocalPages(_chapter);
-      if (_disposed) return;
+      final localPages = await _loadLocalPages(chapter);
+      if (stale()) return;
       if (forceSourceReload && localPages.isEmpty) {
-        _preloadedChapterPages.remove(chapterId);
-        await _trackCacheOperation(_pageCache.remove(_mangaId, _chapter));
-        if (_disposed) return;
+        _preloadedChapterPages.remove(chapter.id);
+        await _trackCacheOperation(_pageCache.remove(mangaId, chapter));
+        if (stale()) return;
       }
       final preloaded = localPages.isEmpty && !forceSourceReload
-          ? _preloadedChapterPages.remove(chapterId)
+          ? _preloadedChapterPages.remove(chapter.id)
           : null;
       final cached =
           localPages.isEmpty && !forceSourceReload && preloaded == null
-          ? await _trackCacheOperation(_pageCache.get(_mangaId, _chapter))
+          ? await _trackCacheOperation(_pageCache.get(mangaId, chapter))
           : null;
-      if (_disposed) return;
+      if (stale()) return;
       final remote =
           localPages.isEmpty &&
               (forceSourceReload || (preloaded == null && cached == null))
           ? await (forceSourceReload
-                ? provider.getMangaChapterPages(manga.url, _chapter)
-                : _fetchRemotePages(_chapter))
+                ? provider.getMangaChapterPages(manga.url, chapter)
+                : _fetchRemotePages(chapter))
           : null;
-      if (_disposed) return;
+      if (stale()) return;
       final pages = localPages.isNotEmpty
           ? localPages
           : preloaded ?? cached ?? remote ?? const <MangaPage>[];
       if (remote != null && remote.isNotEmpty) {
-        await _trackCacheOperation(_pageCache.put(_mangaId, _chapter, remote));
-        if (_disposed) return;
+        await _trackCacheOperation(_pageCache.put(mangaId, chapter, remote));
+        if (stale()) return;
       }
       _pages = pages;
-      final saved = progressRepository.get(_mangaId, _chapter.id);
+      final saved = progressRepository.get(mangaId, chapter.id);
       final maxPage = pages.isEmpty ? 0 : pages.length - 1;
-      _pageIndex = (saved?.pageIndex ?? 0).clamp(0, maxPage).toInt();
+      _pageIndex = (resumePageIndex ?? saved?.pageIndex ?? 0)
+          .clamp(0, maxPage)
+          .toInt();
       _loading = false;
       _error = null;
       notifyListeners();
+      if (resumePageIndex != null && pages.isNotEmpty) _scheduleProgressSave();
       unawaited(_preloadAdjacentChapters());
     } catch (error) {
-      if (_disposed) return;
+      if (stale()) return;
       _loading = false;
       _error = error;
       notifyListeners();

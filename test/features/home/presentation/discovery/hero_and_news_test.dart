@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
@@ -7,6 +9,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 // Keep the app's Material compatibility types in these route tests.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -107,6 +110,158 @@ class _Scroll extends ScrollController {
 }
 
 void main() {
+  testWidgets('235 hovering over a desktop hero pauses slide rotation', (
+    t,
+  ) async {
+    final h = _Hero([1, 2]);
+    await h.start(t, desktop: true);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(
+      location: t.getCenter(find.byType(HomeHeroCarousel)),
+    );
+    await t.pump();
+    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(milliseconds: 450));
+    final stillFirst = find.text('عنوان 1').evaluate().isNotEmpty;
+    debugPrint('DISC235 hovered6sStillFirst=$stillFirst');
+    expect(stillFirst, isTrue);
+    await mouse.removePointer();
+    await t.pump();
+    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(milliseconds: 450));
+    expect(find.text('عنوان 2'), findsWidgets);
+    await h.finish(t);
+  });
+
+  testWidgets(
+    '236 focused hero never advances unexpectedly during keyboard browsing',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t, desktop: true);
+      final control = t
+          .widgetList<FocusableActionDetector>(
+            find.descendant(
+              of: find.byType(HomeHeroCarousel),
+              matching: find.byType(FocusableActionDetector),
+            ),
+          )
+          .firstWhere((f) => f.focusNode?.debugLabel == 'carousel_anchor');
+      control.focusNode!.requestFocus();
+      await t.pump();
+      await t.pump(const Duration(seconds: 6));
+      await t.pump(const Duration(milliseconds: 450));
+      final stillFirst = find.text('عنوان 1').evaluate().isNotEmpty;
+      debugPrint('DISC236 focused6sStillFirst=$stillFirst');
+      expect(stillFirst, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 450));
+      expect(find.text('عنوان 2'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+
+  testWidgets(
+    '237 a crossfade exposes only the incoming title to accessibility',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t);
+      h.control.nextPage();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 170));
+      expect(find.text('عنوان 1'), findsWidgets);
+      final outgoing = find.bySemanticsLabel(RegExp('عنوان 1'));
+      final incoming = find.bySemanticsLabel(RegExp('عنوان 2'));
+      debugPrint(
+        'DISC237 outgoing=${outgoing.evaluate().length} incoming=${incoming.evaluate().length}',
+      );
+      expect(outgoing, findsNothing);
+      expect(incoming, findsWidgets);
+      await h.finish(t);
+    },
+  );
+
+  testWidgets('238 enabling reduced motion ends an already active crossfade', (
+    t,
+  ) async {
+    final h = _Hero([1, 2]);
+    await h.start(t);
+    h.control.nextPage();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 80));
+    expect(find.text('عنوان 1'), findsWidgets);
+    h.state.value = (ids: [1, 2], reduced: true, scroll: null);
+    await t.pump();
+    debugPrint(
+      'DISC238 oldTitleAfterReducedMotion=${find.text('عنوان 1').evaluate().length}',
+    );
+    expect(find.text('عنوان 1'), findsNothing);
+    expect(find.text('عنوان 2'), findsWidgets);
+    await h.finish(t);
+  });
+
+  testWidgets('239 a deliberate slow mobile swipe still moves the hero', (
+    t,
+  ) async {
+    final h = _Hero([1, 2, 3], reduced: true);
+    await h.start(t);
+    await t.timedDragFrom(
+      t.getCenter(find.byType(HomeHeroCarousel)),
+      const Offset(-160, 0),
+      const Duration(milliseconds: 950),
+    );
+    await t.pump();
+    final onSecond = find.text('عنوان 2').evaluate().isNotEmpty;
+    debugPrint('DISC239 slow160pxSwipeAdvanced=$onSecond');
+    expect(onSecond, isTrue);
+    await h.finish(t);
+  });
+
+  testWidgets(
+    '240 a slow swipe in the opposite direction reaches the previous hero',
+    (t) async {
+      final h = _Hero([1, 2, 3], reduced: true);
+      await h.start(t);
+      await t.timedDragFrom(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+        const Offset(160, 0),
+        const Duration(milliseconds: 950),
+      );
+      await t.pump();
+      expect(find.text('عنوان 3'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+
+  testWidgets('241 an incidental short slow drag does not change the hero', (
+    t,
+  ) async {
+    final h = _Hero([1, 2], reduced: true);
+    await h.start(t);
+    await t.timedDragFrom(
+      t.getCenter(find.byType(HomeHeroCarousel)),
+      const Offset(-31, 0),
+      const Duration(milliseconds: 260),
+    );
+    await t.pump();
+    expect(find.text('عنوان 1'), findsWidgets);
+    expect(find.text('عنوان 2'), findsNothing);
+    await h.finish(t);
+  });
+
+  testWidgets('242 regular visible idle hero still progresses automatically', (
+    t,
+  ) async {
+    final h = _Hero([1, 2]);
+    await h.start(t);
+    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(milliseconds: 450));
+    await t.pump();
+    expect(find.text('عنوان 2'), findsWidgets);
+    expect(find.text('عنوان 1'), findsNothing);
+    await h.finish(t);
+  });
+
   testWidgets(
     '110 a shorter Home refresh while crossfading still renders and opens a surviving card',
     (t) async {

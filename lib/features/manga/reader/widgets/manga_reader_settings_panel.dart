@@ -26,6 +26,8 @@ class MangaReaderSettingsPanel extends StatefulWidget {
     this.orientation,
     this.onOrientation,
     this.showVolumeKeys = false,
+    this.autoScroll,
+    this.onAutoScrollChanged,
     this.touchDevice = true,
   });
 
@@ -57,6 +59,10 @@ class MangaReaderSettingsPanel extends StatefulWidget {
 
   /// Offered where there are volume keys to read with.
   final bool showVolumeKeys;
+
+  /// Auto-scroll is saved per manga, independently of the session pause.
+  final ({bool enabled, double speed})? autoScroll;
+  final void Function(bool enabled, double speed)? onAutoScrollChanged;
 
   /// A phone or tablet. A computer has no system bars to hide, no screen to
   /// keep awake while reading, and a right click for the page's actions, so
@@ -385,6 +391,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     final settings = widget.settings;
     final mode = widget.mode;
     final strip = mode.isContinuous;
+    final auto = widget.autoScroll;
+    final setAuto = widget.onAutoScrollChanged;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -433,12 +441,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           _subheading(_t('Tap zones', 'مناطق اللمس')),
           _chips<int>(
             options: <(int, String)>[
-              (0, _t('Default', 'الافتراضي')),
-              (1, _t('L shaped', 'حرف L')),
-              (2, _t('Kindle-ish', 'مثل كيندل')),
-              (3, _t('Edge', 'الحواف')),
-              (4, _t('Right and Left', 'يمين ويسار')),
-              (5, _t('Disabled', 'معطل')),
+              for (var option = 0; option <= 5; option++)
+                (option, mangaReaderNavigationLayoutName(option)),
             ],
             isSelected: (value) => settings.navigationLayout == value,
             keyPrefix: 'tap-zones',
@@ -449,10 +453,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           _subheading(_t('Invert tap zones', 'عكس مناطق اللمس')),
           _chips<int>(
             options: <(int, String)>[
-              (0, _t('None', 'بدون')),
-              (1, _t('Horizontal', 'أفقي')),
-              (2, _t('Vertical', 'عمودي')),
-              (3, _t('Both', 'كلاهما')),
+              for (var option = 0; option <= 3; option++)
+                (option, mangaReaderTapInversionName(option)),
             ],
             isSelected: (value) => settings.tappingInversion == value,
             keyPrefix: 'invert-taps',
@@ -461,7 +463,27 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
                 _update((s) => s.copyWith(tappingInversion: value)),
           ),
         ],
-        if (strip) ..._stripOptions(settings) else ..._pagerOptions(settings),
+        if (strip) ...<Widget>[
+          if (auto != null && setAuto != null) ...<Widget>[
+            _check(
+              keyName: 'auto-scroll',
+              label: 'التمرير التلقائي',
+              value: auto.enabled,
+              onChanged: (value) => setAuto(value, auto.speed),
+            ),
+            if (auto.enabled)
+              _slider(
+                keyName: 'auto-scroll-speed',
+                label: 'سرعة التمرير التلقائي',
+                value: auto.speed,
+                min: 2,
+                max: 30,
+                onChanged: (speed) => setAuto(true, speed),
+              ),
+          ],
+          ..._stripOptions(settings),
+        ] else
+          ..._pagerOptions(settings),
       ],
     );
   }

@@ -1,19 +1,15 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+
 import 'hotstar_player_style.dart';
 
 /// Where the prompt should sit vertically.
-enum PromptVerticalAlignment {
-  /// Above the bottom chrome (default for resume / skip).
-  bottom,
+enum PromptVerticalAlignment { bottom, center }
 
-  /// Vertically centered on the right side (for post-play overlays).
-  center,
-}
-
-/// Shared anchor for player prompts (resume / next-episode / skip) that should
-/// sit just above the bottom chrome, right-aligned. Derives its inset from the
-/// single [HotstarPlayerStyle.bottomChromeHeight] token so it stays in sync
-/// with the bottom bar instead of repeating its magic numbers.
+/// Anchors transient controls above the playback bar, but constrains them on
+/// both sides of the actual player surface. Reporting padding is not enough on
+/// a short landscape viewport: the card must be able to shrink and scroll.
 class PlayerPromptPlacement extends StatelessWidget {
   const PlayerPromptPlacement({
     super.key,
@@ -26,44 +22,31 @@ class PlayerPromptPlacement extends StatelessWidget {
   final bool isTv;
   final PromptVerticalAlignment alignment;
 
-  static const double _gapAboveChrome = 12;
-
-  /// On compact screens (phones) the bottom chrome is much shorter than the
-  /// desktop/TV estimate of 132px — use a smaller gap so the card doesn't
-  /// overflow the top of the screen.
-  static double _bottomOffset(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final isCompact = size.shortestSide < 600;
-    final chromeHeight = isCompact
-        ? 60.0
-        : HotstarPlayerStyle.bottomChromeHeight;
-    final padding = MediaQuery.viewPaddingOf(context);
-    return chromeHeight + _gapAboveChrome + padding.bottom;
-  }
-
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.viewPaddingOf(context);
+    final compact = MediaQuery.sizeOf(context).shortestSide < 600;
     final edge = isTv
         ? HotstarPlayerStyle.tvEdgeInset
         : HotstarPlayerStyle.edgeInset;
-    final double rightPadding = isTv
-        ? edge
-        : (padding.right > edge ? padding.right : edge);
-
-    if (alignment == PromptVerticalAlignment.center) {
-      return Positioned(
-        right: rightPadding,
-        top: 0,
-        bottom: 0,
-        child: Center(child: child),
-      );
-    }
+    final center = alignment == PromptVerticalAlignment.center;
+    final bottom = center
+        ? padding.bottom
+        : padding.bottom +
+              12 +
+              (compact ? 60 : HotstarPlayerStyle.bottomChromeHeight);
 
     return Positioned(
-      right: rightPadding,
-      bottom: _bottomOffset(context),
-      child: child,
+      left: math.max(edge, padding.left),
+      right: math.max(edge, padding.right),
+      top: padding.top,
+      bottom: bottom,
+      // Align passes loose, bounded space and only participates in hit
+      // testing where the prompt is actually painted.
+      child: Align(
+        alignment: center ? Alignment.centerRight : Alignment.bottomRight,
+        child: child,
+      ),
     );
   }
 }

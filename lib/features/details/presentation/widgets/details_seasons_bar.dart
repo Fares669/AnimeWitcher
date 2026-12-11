@@ -10,6 +10,7 @@ import 'package:animewitcher/core/services/anilist_franchise_service.dart';
 import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/catalog_label.dart';
+import 'package:animewitcher/core/utils/digit_normalization.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 
 /// Relations that are part of the same story: the seasons before and after,
@@ -54,13 +55,25 @@ bool _isSeries(MultimediaItem item) {
 }
 
 final RegExp _seasonInTitle = RegExp(
-  r'(\d+)\s*(?:st|nd|rd|th)\s+season|season\s*(\d+)',
+  r'\b(\d+)\s*(?:st|nd|rd|th)\s+season\b|\bseason\s*(\d+)\b',
   caseSensitive: false,
 );
 final RegExp _partInTitle = RegExp(
-  r'(?:part|cour)\s*(\d+)|(\d+)\s*(?:st|nd|rd|th)\s+(?:part|cour)',
+  r'\b(?:part|cour)\s*(\d+)\b|\b(\d+)\s*(?:st|nd|rd|th)\s+(?:part|cour)\b',
   caseSensitive: false,
 );
+
+final _arabicSeasonInTitle = RegExp(
+  r'(?:^|[\s:،(–—-])(?:الموسم|موسم)\s*(\d+)\b',
+);
+final _arabicPartInTitle = RegExp(r'(?:^|[\s:،(–—-])(?:الجزء|جزء)\s*(\d+)\b');
+final _fullWidthDigits = RegExp(r'[０-９]');
+
+String _normalizeSeasonTitle(String title) =>
+    normalizeLocalizedDigits(title).replaceAllMapped(
+      _fullWidthDigits,
+      (match) => String.fromCharCode(match[0]!.codeUnitAt(0) - 0xff10 + 0x30),
+    );
 
 int? _firstNumber(RegExpMatch? match) {
   if (match == null) return null;
@@ -82,6 +95,7 @@ List<String> seasonsBarLabels(
   String? rootTitle,
   Map<String, int> aniZipSeasonNumbers = const <String, int>{},
 }) {
+  if (items.isEmpty) return const [];
   final root =
       rootTitle ?? items.firstWhere(_isSeries, orElse: () => items.first).title;
   int? lastSeason;
@@ -92,12 +106,17 @@ List<String> seasonsBarLabels(
       labels.add(_extraLabel(item, root));
       continue;
     }
-    final title = item.title;
-    var part = _firstNumber(_partInTitle.firstMatch(title));
+    final title = _normalizeSeasonTitle(item.title);
+    var part = _firstNumber(
+      _partInTitle.firstMatch(title) ?? _arabicPartInTitle.firstMatch(title),
+    );
     final aniZipSeason = aniZipSeasonNumbers[item.url];
     final season =
         aniZipSeason ??
-        _firstNumber(_seasonInTitle.firstMatch(title)) ??
+        _firstNumber(
+          _seasonInTitle.firstMatch(title) ??
+              _arabicSeasonInTitle.firstMatch(title),
+        ) ??
         (part != null ? (lastSeason ?? 1) : (lastSeason ?? 0) + 1);
 
     final seen = seenPerSeason[season] ?? 0;

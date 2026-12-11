@@ -132,61 +132,101 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.72,
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
-              child: Text(
-                sourcePickerHeader(widget.episodeLabel),
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-            ),
-            Flexible(
-              child: widget.sourcesFuture == null
-                  ? _buildSourcesBody(context, widget.sources)
-                  : FutureBuilder<List<StreamResult>>(
-                      future: widget.sourcesFuture,
-                      builder: (context, snapshot) {
-                        if (snapshot.connectionState != ConnectionState.done) {
-                          return const Padding(
-                            padding: EdgeInsets.fromLTRB(20, 28, 20, 32),
-                            child: Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  AppLoadingIndicator(),
-                                  SizedBox(height: 16),
-                                  _SourcePickerLoadingLabel(),
-                                ],
-                              ),
+        child: widget.sourcesFuture == null
+            ? _buildSourcesBody(context, widget.sources)
+            : FutureBuilder<List<StreamResult>>(
+                future: widget.sourcesFuture,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return _sheetList(
+                      context,
+                      headers: const [
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(20, 28, 20, 32),
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                AppLoadingIndicator(),
+                                SizedBox(height: 16),
+                                _SourcePickerLoadingLabel(),
+                              ],
                             ),
-                          );
-                        }
-
-                        if (snapshot.hasError) {
-                          return _SourcePickerMessage(
-                            snapshot.error.toString(),
-                          );
-                        }
-
-                        return _buildSourcesBody(
-                          context,
-                          snapshot.data ?? const <StreamResult>[],
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+                  if (snapshot.hasError) {
+                    return _sheetList(
+                      context,
+                      headers: [
+                        _SourcePickerMessage(
+                          widget.forDownload
+                              ? 'تعذر تحميل مصادر التنزيل'
+                              : 'تعذر تحميل مصادر التشغيل',
+                        ),
+                      ],
+                    );
+                  }
+                  return _buildSourcesBody(
+                    context,
+                    snapshot.data ?? const <StreamResult>[],
+                  );
+                },
+              ),
       ),
+    );
+  }
+
+  /// A single viewport keeps the title, wrapped tabs and source rows
+  /// reachable in landscape and at large accessibility text sizes.
+  Widget _sheetList(
+    BuildContext context, {
+    required List<Widget> headers,
+    int rowCount = 0,
+    IndexedWidgetBuilder? rowBuilder,
+  }) {
+    return CustomScrollView(
+      primary: false,
+      shrinkWrap: true,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+            child: Text(
+              sourcePickerHeader(widget.episodeLabel),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+        for (final header in headers) SliverToBoxAdapter(child: header),
+        if (rowBuilder != null)
+          SliverPadding(
+            padding: const EdgeInsets.only(bottom: 12),
+            sliver: SliverList.builder(
+              itemBuilder: rowBuilder,
+              itemCount: rowCount,
+            ),
+          ),
+      ],
     );
   }
 
   Widget _buildSourcesBody(BuildContext context, List<StreamResult> sources) {
     if (sources.isEmpty) {
-      return const _SourcePickerMessage('لم يتم العثور على مصادر تشغيل.');
+      return _sheetList(
+        context,
+        headers: [
+          _SourcePickerMessage(
+            widget.forDownload
+                ? 'لم يتم العثور على مصادر تنزيل.'
+                : 'لم يتم العثور على مصادر تشغيل.',
+          ),
+        ],
+      );
     }
     _prepareAudio(sources);
     // Keep an old sliver builder bound to its own parsed snapshot.
@@ -225,8 +265,9 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
     final rows = _reuseSourceRows
         ? _rowsFor(selectedSources)
         : _buildSourcePickerRows(selectedSources);
-    return Column(
-      children: [
+    return _sheetList(
+      context,
+      headers: [
         if (languages.length > 1 ||
             languages.first != StreamSourceLanguage.unknown)
           Padding(
@@ -277,37 +318,28 @@ class _SourcePickerSheetState extends State<_SourcePickerSheet> {
               ),
             ),
           ),
-        Flexible(
-          child: ListView.builder(
-            shrinkWrap: true,
-            padding: const EdgeInsets.only(bottom: 12),
-            itemCount: rows.length,
-            itemBuilder: (context, index) {
-              final row = rows[index];
-              if (row.heading != null) {
-                return _SourceQualityHeader(label: row.heading!);
-              }
-              final source = row.source!;
-              return ListTile(
-                contentPadding: const EdgeInsetsDirectional.only(
-                  start: 36,
-                  end: 20,
-                ),
-                leading: Icon(
-                  widget.forDownload
-                      ? Icons.file_download_outlined
-                      : Icons.play_circle_outline,
-                ),
-                title: Text(
-                  sourceAudio[source]!.serverName,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                onTap: () => Navigator.of(context).pop(source),
-              );
-            },
-          ),
-        ),
       ],
+      rowCount: rows.length,
+      rowBuilder: (context, index) {
+        final row = rows[index];
+        if (row.heading != null) {
+          return _SourceQualityHeader(label: row.heading!);
+        }
+        final source = row.source!;
+        return ListTile(
+          contentPadding: const EdgeInsetsDirectional.only(start: 36, end: 20),
+          leading: Icon(
+            widget.forDownload
+                ? Icons.file_download_outlined
+                : Icons.play_circle_outline,
+          ),
+          title: Text(
+            sourceAudio[source]!.serverName,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          onTap: () => Navigator.of(context).pop(source),
+        );
+      },
     );
   }
 }
@@ -441,12 +473,20 @@ class _SourcePickerMessage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 32),
-      child: Center(
-        child: Text(
-          message,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodyLarge,
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 12),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(AppLocalizations.of(context)?.close ?? 'إغلاق'),
+          ),
+        ],
       ),
     );
   }

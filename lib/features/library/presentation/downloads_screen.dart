@@ -38,33 +38,36 @@ class DownloadsScreen extends ConsumerWidget {
     if (isWidescreen) {
       return Scaffold(
         backgroundColor: Colors.transparent,
-        body: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Container(
-                height: LayoutConstants.dashboardHeaderHeight,
-                // Clear of the window's caption buttons, which are painted
-                // over the same corner the title sits in.
-                padding: EdgeInsets.only(
-                  left: LayoutConstants.dashboardContentPadding,
-                  right:
-                      LayoutConstants.dashboardContentPadding +
-                      windowControlsTrailingInset,
-                ),
-                alignment: titleAlignment,
-                child: Directionality(
-                  textDirection: titleDirection,
-                  child: Text(
-                    title,
-                    style: Theme.of(context).textTheme.titleLarge
-                        ?.copyWith(fontWeight: FontWeight.bold),
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Container(
+                  height: LayoutConstants.dashboardHeaderHeight,
+                  // Clear of the window's caption buttons, which are painted
+                  // over the same corner the title sits in.
+                  padding: EdgeInsets.only(
+                    left: LayoutConstants.dashboardContentPadding,
+                    right:
+                        LayoutConstants.dashboardContentPadding +
+                        windowControlsTrailingInset,
+                  ),
+                  alignment: titleAlignment,
+                  child: Directionality(
+                    textDirection: titleDirection,
+                    child: Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleLarge
+                          ?.copyWith(fontWeight: FontWeight.bold),
+                    ),
                   ),
                 ),
               ),
-            ),
-            const Expanded(child: DownloadsTab()),
-          ],
+              const Expanded(child: DownloadsTab()),
+            ],
+          ),
         ),
       );
     }

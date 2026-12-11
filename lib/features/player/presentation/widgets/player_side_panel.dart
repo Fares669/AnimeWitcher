@@ -197,71 +197,85 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
   @override
   Widget build(BuildContext context) {
     final PlayerSidePanel(:isVisible, :onDismiss, :child) = widget;
-    final size = MediaQuery.sizeOf(context);
-    final isCompact = size.shortestSide < 600;
-    final basePanelWidth = isCompact
-        ? (size.width * 0.8).clamp(260.0, 380.0)
-        : 350.0;
-    // The episodes drawer needs more horizontal room than the source/track
-    // drawers so its card layout can match the Episodes page. Keep the shared
-    // shell unchanged for every other panel and widen episodes by exactly 25%.
-    final widthScale = child is PlayerEpisodesPanel ? 1.25 : 1.0;
-    final panelWidth = (basePanelWidth * widthScale)
-        .clamp(0.0, size.width * 0.95)
-        .toDouble();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final screen = MediaQuery.sizeOf(context);
+        final size = Size(
+          constraints.hasBoundedWidth ? constraints.maxWidth : screen.width,
+          constraints.hasBoundedHeight ? constraints.maxHeight : screen.height,
+        );
+        final isCompact = size.shortestSide < 600;
+        final basePanelWidth = isCompact
+            ? (size.width * 0.8).clamp(260.0, 380.0)
+            : 350.0;
+        // The episodes drawer needs more horizontal room than the source/track
+        // drawers so its card layout can match the Episodes page. Keep the shared
+        // shell unchanged for every other panel and widen episodes by exactly 25%.
+        final widthScale = child is PlayerEpisodesPanel ? 1.25 : 1.0;
+        final panelWidth = (basePanelWidth * widthScale)
+            .clamp(0.0, size.width * 0.95)
+            .toDouble();
 
-    return IgnorePointer(
-      ignoring: !isVisible,
-      child: ExcludeFocus(
-        excluding: !isVisible,
-        child: ExcludeSemantics(
-          excluding: !isVisible,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: Semantics(
-                  button: true,
-                  label: isVisible
-                      ? MaterialLocalizations.of(context)
-                            .modalBarrierDismissLabel
-                      : null,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onDismiss,
-                    child: AnimatedContainer(
-                      duration: HotstarPlayerStyle.controlFadeDuration,
-                      color: Colors.black.withValues(
-                        alpha: isVisible ? 0.45 : 0.0,
+        return IgnorePointer(
+          ignoring: !isVisible,
+          child: ExcludeFocus(
+            excluding: !isVisible,
+            child: ExcludeSemantics(
+              excluding: !isVisible,
+              child: Row(
+                textDirection: TextDirection.ltr,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      label: isVisible
+                          ? MaterialLocalizations.of(context)
+                                .modalBarrierDismissLabel
+                          : null,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: onDismiss,
+                        child: AnimatedContainer(
+                          duration: reduceMotion
+                              ? Duration.zero
+                              : HotstarPlayerStyle.controlFadeDuration,
+                          color: Colors.black.withValues(
+                            alpha: isVisible ? 0.45 : 0.0,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-              ClipRect(
-                child: AnimatedContainer(
-                  duration: HotstarPlayerStyle.panelMotionDuration,
-                  curve: Curves.fastOutSlowIn,
-                  width: isVisible ? panelWidth : 0,
-                  child: OverflowBox(
-                    alignment: Alignment.centerRight,
-                    minWidth: panelWidth,
-                    maxWidth: panelWidth,
-                    child: _hasOpened
-                        ? _PanelSurface(
-                            child: FocusTraversalGroup(
-                              policy: WidgetOrderTraversalPolicy(),
-                              child: child,
-                            ),
-                          )
-                        : null,
+                  ClipRect(
+                    child: AnimatedContainer(
+                      duration: reduceMotion
+                          ? Duration.zero
+                          : HotstarPlayerStyle.panelMotionDuration,
+                      curve: Curves.fastOutSlowIn,
+                      width: isVisible ? panelWidth : 0,
+                      child: OverflowBox(
+                        alignment: Alignment.centerRight,
+                        minWidth: panelWidth,
+                        maxWidth: panelWidth,
+                        child: _hasOpened
+                            ? _PanelSurface(
+                                child: FocusTraversalGroup(
+                                  policy: WidgetOrderTraversalPolicy(),
+                                  child: child,
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -417,6 +431,9 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
 
 class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   final FocusNode _anchorNode = FocusNode(debugLabel: 'episodes_panel_anchor');
+  int? _jumpCenter;
+  String? _jumpEpisode;
+  int _jumpRevision = 0;
 
   ({
     List<Episode> catalogue,
@@ -515,11 +532,22 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
         Scrollable.ensureVisible(
           ctx,
           alignment: 0.5,
-          duration: const Duration(milliseconds: 220),
+          duration: MediaQuery.disableAnimationsOf(ctx)
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
       }
     });
+  }
+
+  void _jumpToCurrent(int index, String? url) {
+    setState(() {
+      _jumpCenter = index;
+      _jumpEpisode = url;
+      _jumpRevision++;
+    });
+    _focusAnchor();
   }
 
   @override
@@ -627,6 +655,13 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
                       ),
                     ),
                   ),
+                  if (anchorIndex > 20)
+                    IconButton(
+                      onPressed: () => _jumpToCurrent(anchorIndex, currentUrl),
+                      tooltip: 'انتقل إلى الحلقة الحالية',
+                      icon: const Icon(Icons.my_location_rounded),
+                      color: HotstarPlayerStyle.secondaryText,
+                    ),
                   IconButton(
                     onPressed: widget.onClose,
                     tooltip: MaterialLocalizations.of(context)
@@ -649,7 +684,14 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
           Expanded(
             child: rows.isEmpty
                 ? _EmptyHint(text: l10n.noEpisodesFound)
-                : _OptionList(itemCount: rows.length, itemBuilder: buildRow),
+                : _OptionList(
+                    key: ValueKey(_jumpRevision),
+                    itemCount: rows.length,
+                    itemBuilder: buildRow,
+                    centerIndex: _jumpEpisode == currentUrl
+                        ? _jumpCenter
+                        : null,
+                  ),
           ),
         ],
       ),
@@ -1263,19 +1305,50 @@ class _ThumbPlaceholder extends StatelessWidget {
 class _OptionList extends StatelessWidget {
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
+  final int? centerIndex;
 
-  const _OptionList({required this.itemCount, required this.itemBuilder});
+  const _OptionList({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.centerIndex,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final center = centerIndex;
+    const cache = ScrollCacheExtent.pixels(1200);
+    const padding = EdgeInsets.symmetric(vertical: 12);
+    final list = center == null || center <= 0 || center >= itemCount
+        ? ListView.builder(
+            padding: padding,
+            scrollCacheExtent: cache,
+            itemCount: itemCount,
+            itemBuilder: itemBuilder,
+          )
+        : CustomScrollView(
+            center: const ValueKey('current-episode-center'),
+            scrollCacheExtent: cache,
+            slivers: [
+              SliverList.builder(
+                itemCount: center,
+                itemBuilder: (context, index) =>
+                    itemBuilder(context, center - 1 - index),
+              ),
+              SliverPadding(
+                key: const ValueKey('current-episode-center'),
+                padding: padding,
+                sliver: SliverList.builder(
+                  itemCount: itemCount - center,
+                  itemBuilder: (context, index) =>
+                      itemBuilder(context, center + index),
+                ),
+              ),
+            ],
+          );
     return FocusTraversalGroup(
       policy: WidgetOrderTraversalPolicy(),
-      child: ListView.builder(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
-        itemCount: itemCount,
-        itemBuilder: itemBuilder,
-      ),
+      child: list,
     );
   }
 }

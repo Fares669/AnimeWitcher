@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show Bidi;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:video_view/video_view.dart' as vv;
@@ -43,7 +44,7 @@ class SkipSegmentOverlay extends ConsumerStatefulWidget {
 }
 
 class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
-  bool _isSkipping = false;
+  String? _lastSkipKey;
   Timer? _skipDebounceTimer;
 
   late final FocusNode _focusNode;
@@ -66,36 +67,66 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   static String _segmentKey(SkipSegment s) =>
       '${s.type.name}:${s.startTime.round()}';
   StreamSubscription<Duration>? _mkPositionSub;
+  vv.VideoController? _nativeClock;
+  bool _listenerUpdateQueued = false;
+
+  bool get _useNative => ref.read(playerControllerProvider).useExoPlayer;
 
   @override
   void initState() {
     super.initState();
     _focusNode = widget.focusNode ?? FocusNode();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _setupListeners();
-    });
+    ref.listenManual(
+      playerControllerProvider.select((state) => state.useExoPlayer),
+      (_, _) => _queueListenerUpdate(),
+    );
+    _queueListenerUpdate();
   }
 
-  void _setupListeners() {
-    final useExoPlayer = ref.read(playerControllerProvider).useExoPlayer;
-    if (useExoPlayer && widget.videoViewController != null) {
-      widget.videoViewController!.position.addListener(_onVvPositionChanged);
+  void _queueListenerUpdate() {
+    if (_listenerUpdateQueued) return;
+    _listenerUpdateQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _listenerUpdateQueued = false;
+      _rebindPosition();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _unbindPosition() {
+    _nativeClock?.position.removeListener(_onVvPositionChanged);
+    _nativeClock = null;
+    unawaited(_mkPositionSub?.cancel());
+    _mkPositionSub = null;
+  }
+
+  void _rebindPosition() {
+    _unbindPosition();
+    final videoView = _useNative ? widget.videoViewController : null;
+    if (videoView != null) {
+      _nativeClock = videoView;
+      videoView.position.addListener(_onVvPositionChanged);
     } else {
-      _mkPositionSub = widget.player.stream.position.listen((pos) {
-        _checkPosition(pos.inMilliseconds / 1000.0);
+      _mkPositionSub = widget.player.stream.position.listen((position) {
+        if (!_listenerUpdateQueued) {
+          _checkPosition(position.inMilliseconds / 1000.0);
+        }
       });
     }
+    _windowStart = double.infinity;
+    _windowEnd = double.negativeInfinity;
+    _checkPosition(_currentPositionSec);
   }
 
   @override
   void didUpdateWidget(SkipSegmentOverlay old) {
     super.didUpdateWidget(old);
-    if (old.videoViewController != widget.videoViewController) {
-      old.videoViewController?.position.removeListener(_onVvPositionChanged);
-      _mkPositionSub?.cancel();
-      _setupListeners();
+    if (old.videoViewController != widget.videoViewController ||
+        old.player != widget.player) {
+      _queueListenerUpdate();
     }
-    if (old.skipSegments != widget.skipSegments) {
+    if (old.skipSegments != widget.skipSegments && !_listenerUpdateQueued) {
       _windowStart = double.infinity;
       _windowEnd = double.negativeInfinity;
       _checkPosition(_currentPositionSec);
@@ -111,29 +142,22 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     if (widget.focusNode == null) {
       _focusNode.dispose();
     }
-    widget.videoViewController?.position.removeListener(_onVvPositionChanged);
-    _mkPositionSub?.cancel();
+    _unbindPosition();
     super.dispose();
   }
 
   double get _currentPositionSec {
-    final useExoPlayer = ref.read(playerControllerProvider).useExoPlayer;
-    if (useExoPlayer && widget.videoViewController != null) {
-      return (widget.videoViewController!.position.value) / 1000.0;
-    }
+    final native = _nativeClock;
+    if (native != null) return native.position.value / 1000.0;
     return widget.player.state.position.inMilliseconds / 1000.0;
   }
 
   void _onVvPositionChanged() {
-    final posSec = (widget.videoViewController?.position.value ?? 0) / 1000.0;
-    _checkPosition(posSec);
+    if (!_listenerUpdateQueued) _checkPosition(_currentPositionSec);
   }
 
   void _checkPosition(double positionSec) {
-    if (_isSkipping ||
-        (positionSec >= _windowStart && positionSec < _windowEnd)) {
-      return;
-    }
+    if (positionSec >= _windowStart && positionSec < _windowEnd) return;
 
     var lower = double.negativeInfinity;
     var upper = double.infinity;
@@ -190,18 +214,21 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   }
 
   void _handleSkip(SkipSegment segment) {
-    ref
-        .read(playerControllerProvider.notifier)
-        .seekTo(Duration(milliseconds: (segment.endTime * 1000).toInt()));
+    final key = _segmentKey(segment);
+    if (!identical(_activeSegment, segment) || _lastSkipKey == key) return;
 
-    if (segment.type == SkipType.outro) {
-      ref.read(playerControllerProvider.notifier).forceNextEpisodeOverlay();
-    }
+    _lastSkipKey = key;
+    final controller = ref.read(playerControllerProvider.notifier);
+    unawaited(
+      controller.seekTo(
+        Duration(milliseconds: (segment.endTime * 1000).toInt()),
+      ),
+    );
+    if (segment.type == SkipType.outro) controller.forceNextEpisodeOverlay();
 
-    setState(() => _isSkipping = true);
     _skipDebounceTimer?.cancel();
     _skipDebounceTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _isSkipping = false);
+      _lastSkipKey = null;
     });
   }
 
@@ -227,7 +254,23 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     return PlayerPromptPlacement(
       isTv: widget.isTv,
       child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 300),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 300),
+        layoutBuilder: (current, previous) => Stack(
+          alignment: Alignment.centerRight,
+          children: [
+            // When a new action appears, release the previous widget before
+            // attaching the same borrowed focus node. Only a disappearing
+            // pill needs a visual tail, and it must not react to input.
+            if (activeSegment == null)
+              for (final fading in previous)
+                IgnorePointer(
+                  child: ExcludeSemantics(child: ExcludeFocus(child: fading)),
+                ),
+            if (current != null) current,
+          ],
+        ),
         switchInCurve: Curves.easeOut,
         switchOutCurve: Curves.easeIn,
         transitionBuilder: (child, animation) {
@@ -243,17 +286,22 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
           );
         },
         child: activeSegment != null
-            ? SkipPill(
-                key: ValueKey('skip_${activeSegment.type.name}'),
-                label: _labelForType(
-                  activeSegment.type,
-                  AppLocalizations.of(context)!,
+            ? KeyedSubtree(
+                // Switch transitions only between action-present and empty.
+                // Replacing an active section first unmounts its button.
+                key: const ValueKey('skip_present'),
+                child: SkipPill(
+                  key: ValueKey('skip_${activeSegment.type.name}'),
+                  label: _labelForType(
+                    activeSegment.type,
+                    AppLocalizations.of(context)!,
+                  ),
+                  focusNode: _focusNode,
+                  isTv: widget.isTv,
+                  isCompact: isCompact,
+                  controlsVisible: widget.controlsVisible,
+                  onPressed: () => _handleSkip(activeSegment),
                 ),
-                focusNode: _focusNode,
-                isTv: widget.isTv,
-                isCompact: isCompact,
-                controlsVisible: widget.controlsVisible,
-                onPressed: () => _handleSkip(activeSegment),
               )
             : const SizedBox.shrink(key: ValueKey('skip_empty')),
       ),
@@ -284,7 +332,7 @@ class SkipPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(isCompact ? 8 : 10);
-    final buttonHeight = isCompact ? 46.0 : 52.0;
+    final buttonHeight = isCompact ? 48.0 : 52.0;
 
     return FocusTraversalGroup(
       child: Focus(
@@ -332,11 +380,12 @@ class SkipPill extends StatelessWidget {
                       onTap: onPressed,
                       focusColor: Theme.of(context).colorScheme.primary
                           .withValues(alpha: 0.24),
-                      child: SizedBox(
-                        height: buttonHeight,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: buttonHeight),
                         child: Padding(
                           padding: EdgeInsets.symmetric(
                             horizontal: isCompact ? 14 : 18,
+                            vertical: 8,
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -347,14 +396,17 @@ class SkipPill extends StatelessWidget {
                                 size: 20,
                               ),
                               SizedBox(width: isCompact ? 6 : 8),
-                              Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: isCompact ? 13 : 15,
-                                  fontWeight: FontWeight.w800,
+                              Flexible(
+                                child: Text(
+                                  label,
+                                  textDirection: Bidi.startsWithRtl(label)
+                                      ? TextDirection.rtl
+                                      : TextDirection.ltr,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: isCompact ? 13 : 15,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ],

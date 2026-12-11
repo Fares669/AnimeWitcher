@@ -8,6 +8,7 @@ import 'package:animewitcher/core/utils/layout_constants.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/shared/widgets/confirm_dialog.dart';
 import 'package:animewitcher/shared/widgets/desktop_scroll_wrapper.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -33,6 +34,42 @@ class ContinueWatchingSection extends ConsumerStatefulWidget {
 class _ContinueWatchingSectionState
     extends ConsumerState<ContinueWatchingSection> {
   final ScrollController _scrollController = ScrollController();
+  bool _clearing = false;
+
+  Future<void> _clearContinueWatching() async {
+    if (_clearing) return;
+    final l10n = AppLocalizations.of(context)!;
+    final route = ModalRoute.of(context);
+    final source = ref.read(activeProviderProvider)?.packageName;
+    setState(() => _clearing = true);
+    try {
+      final confirmed = await showConfirmDialog(
+        context,
+        title: 'مسح قائمة مواصلة المشاهدة',
+        subject: l10n.continueWatching,
+        message: 'ستُزال عناصر هذه القائمة فقط. آخر المشاهدات تبقى محفوظة.',
+        confirmLabel: l10n.clearAll,
+        cancelLabel: l10n.cancel,
+      );
+      if (!confirmed || !mounted) return;
+      final notifier = ref.read(continueWatchingProvider.notifier);
+      final notifications = ref.read(notificationServiceProvider);
+      try {
+        await notifier.clearAllFor(source);
+        if (route?.isCurrent ?? mounted) {
+          notifications.showSuccess('تم مسح قائمة مواصلة المشاهدة');
+        }
+      } catch (_) {
+        if (route?.isCurrent ?? mounted) {
+          notifications.showError(
+            'تعذّر مسح قائمة مواصلة المشاهدة. حاول مجددًا.',
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -63,42 +100,7 @@ class _ContinueWatchingSectionState
                 foregroundColor: Theme.of(context).colorScheme.error,
                 minimumSize: const Size(48, 48),
               ),
-              onPressed: () {
-                final l10n = AppLocalizations.of(context)!;
-                final providerId = ref
-                    .read(activeProviderProvider)
-                    ?.packageName;
-                showDialog<void>(
-                  context: context,
-                  builder: (context) => AlertDialog(
-                    title: Text(l10n.clearAllHistory),
-                    content: Text(l10n.confirmClearHistory),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: Text(l10n.cancel),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          ref
-                              .read(continueWatchingProvider.notifier)
-                              .clearAllFor(providerId);
-                          Navigator.pop(context);
-                          ref
-                              .read(notificationServiceProvider)
-                              .showSuccess(l10n.watchHistoryCleared);
-                        },
-                        child: Text(
-                          l10n.clearAll,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
+              onPressed: _clearing ? null : _clearContinueWatching,
               icon: const Icon(Icons.delete_outline, size: 16),
               label: Text(AppLocalizations.of(context)!.clearAll),
             ),

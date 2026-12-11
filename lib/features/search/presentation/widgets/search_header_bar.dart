@@ -90,7 +90,7 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
     );
     Widget buildField(BuildContext context, String text, Widget? child) {
       Widget? suffix;
-      if (searching) {
+      if (text.isEmpty && searching) {
         suffix = Padding(
           padding: const EdgeInsets.all(12),
           child: AppLoadingIndicator(
@@ -99,10 +99,9 @@ class _SearchHeaderBarState extends ConsumerState<SearchHeaderBar> {
           ),
         );
       } else if (text.isNotEmpty) {
-        suffix = IconButton(
+        suffix = SearchFieldClearButton(
           focusNode: widget.clearButtonFocusNode,
-          tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
-          icon: const Icon(Icons.close_rounded, size: 18),
+          searching: searching,
           onPressed: () {
             widget.textController.clear();
             ref.read(searchSuggestionControllerProvider.notifier).clear();

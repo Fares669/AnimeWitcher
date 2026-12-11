@@ -256,18 +256,15 @@ void main() {
         expect(find.byType(AppLoadingIndicator).hitTestable(), findsOneWidget);
 
         await _switchTab(tester, 'المكتملة');
-        expect(find.byType(AppLoadingIndicator).hitTestable(), findsNothing);
-        expect(
-          find
-              .text(
-                AppLocalizations.of(tester.element(find.byType(DownloadsTab)))!
-                    .noCompletedDownloadsYet,
-              )
-              .hitTestable(),
-          findsOneWidget,
-        );
+        final archiveLoading = find
+            .byKey(const ValueKey('downloads-archive-loading'))
+            .hitTestable();
+        expect(archiveLoading, findsOneWidget);
+        expect(find.text('لا توجد تنزيلات مكتملة').hitTestable(), findsNothing);
+        expect(find.byType(FilterStyleTabBar).hitTestable(), findsOneWidget);
 
         await _switchTab(tester, 'التنزيلات');
+        expect(archiveLoading, findsNothing);
         expect(find.byType(AppLoadingIndicator).hitTestable(), findsOneWidget);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -294,8 +291,18 @@ void main() {
       );
       await _switchTab(tester, 'المكتملة');
       expect(find.text('تعذر عرض قائمة التنزيلات').hitTestable(), findsNothing);
-      expect(find.text('لا توجد تنزيلات مكتملة').hitTestable(), findsOneWidget);
+      expect(find.text('لا توجد تنزيلات مكتملة').hitTestable(), findsNothing);
+      expect(
+        find.text('تعذر عرض التنزيلات المكتملة').hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('إعادة المحاولة').hitTestable(), findsOneWidget);
       expect(find.byType(AppLoadingIndicator).hitTestable(), findsNothing);
+      await _switchTab(tester, 'التنزيلات');
+      expect(
+        find.text('تعذر عرض قائمة التنزيلات').hitTestable(),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
