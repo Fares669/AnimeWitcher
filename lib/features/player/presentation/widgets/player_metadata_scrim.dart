@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show Bidi;
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
@@ -11,7 +13,7 @@ import 'hotstar_player_style.dart';
 
 /// Netflix-style left-anchored metadata scrim overlay.
 ///
-/// Sits over the paused video as a fixed-width panel with a horizontal gradient
+/// Sits over the paused video as a responsive panel with a horizontal gradient
 /// (opaque black on the left → transparent on the right). It is a sibling of the
 /// player controls — never inside the center-controls region.
 ///
@@ -131,6 +133,18 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   static final _isDesktop =
       Platform.isMacOS || Platform.isWindows || Platform.isLinux;
   int _heldPointers = 0;
+  bool _reduceMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    if (reduce && !_reduceMotion) {
+      _fadeController.value = _isVisible ? 1 : 0;
+      _slideController.value = _isVisible ? 0 : 1;
+    }
+    _reduceMotion = reduce;
+  }
 
   bool _canShow(PlayerMetadataScrim input) {
     final item = input.item;
@@ -146,7 +160,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
         (item.year ?? 0) > 0 ||
         (item.score?.isFinite == true && item.score! > 0) ||
         (item.tags?.take(6).any((tag) => tag.trim().isNotEmpty) ?? false) ||
-        input.episode != null;
+        _episodeText(input.episode, input.isSeries).isNotEmpty;
   }
 
   // A slow scrub is not inactivity. Keep the deadline suspended until the
@@ -188,7 +202,8 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     // While playing, a settled hidden panel cannot paint this slide or
     // enter partway through it. Keep the final geometry without a ticker.
     // A visible fade or an eligible pause still follows the original path.
-    if (!widget.isPaused && !_isVisible && !_fadeController.isAnimating) {
+    if (_reduceMotion ||
+        (!widget.isPaused && !_isVisible && !_fadeController.isAnimating)) {
       _slideController.value = target;
       return;
     }
@@ -229,8 +244,9 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   }
 
   void _showIfStillEligible() {
-    if (!mounted || _isVisible || !_canShow(widget) || _heldPointers > 0)
+    if (!mounted || _isVisible || !_canShow(widget) || _heldPointers > 0) {
       return;
+    }
     _showScrim();
   }
 
@@ -243,11 +259,13 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     if (!mounted || _isVisible) return;
     setState(() => _isVisible = true);
 
-    // Fade in with DecelerateInterpolator.
-    _fadeController.animateTo(1.0, curve: Curves.decelerate);
-
-    // Slide in.
-    _slideController.animateTo(0.0, curve: Curves.easeOut);
+    if (_reduceMotion) {
+      _fadeController.value = 1;
+      _slideController.value = 0;
+    } else {
+      _fadeController.animateTo(1.0, curve: Curves.decelerate);
+      _slideController.animateTo(0.0, curve: Curves.easeOut);
+    }
 
     // Hide the player chrome so the info panel has a clean backdrop.
     widget.onHidePlayerUI?.call();
@@ -255,8 +273,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
 
   void _hideScrim({bool immediate = false}) {
     if (!mounted) return;
-    if (immediate) {
-      // Immediate hides only run inside didUpdateWidget, before rebuild.
+    if (immediate || _reduceMotion) {
       _isVisible = false;
       if (_fadeController.isAnimating || _fadeController.value != 0) {
         _fadeController.value = 0;
@@ -282,29 +299,32 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
       return const SizedBox.shrink();
     }
     final screenWidth = MediaQuery.sizeOf(context).width;
-    // Fixed width: ~40% of screen on desktop, ~45% on TV, clamped.
-    final panelWidth = (screenWidth * (widget.isTv ? 0.45 : 0.40)).clamp(
-      320.0,
-      600.0,
+    // Fixed width: 44% on desktop, 50% on TV including the feathered edge.
+    final panelWidth = (screenWidth * (widget.isTv ? 0.50 : 0.44)).clamp(
+      352.0,
+      660.0,
     );
 
-    return Positioned(
-      left: 0,
-      top: 0,
-      bottom: 0,
-      width: panelWidth,
-      child: AnimatedBuilder(
-        animation: _panelMotion,
-        builder: (context, child) {
-          return Opacity(
-            opacity: _fadeController.value,
-            child: Transform.translate(
-              offset: Offset(0, _slideController.value * 20),
-              child: child,
-            ),
-          );
-        },
-        child: _contentFor(item),
+    return Positioned.fill(
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: panelWidth,
+          height: double.infinity,
+          child: AnimatedBuilder(
+            animation: _panelMotion,
+            builder: (context, child) {
+              return Opacity(
+                opacity: _fadeController.value,
+                child: Transform.translate(
+                  offset: Offset(0, _slideController.value * 20),
+                  child: child,
+                ),
+              );
+            },
+            child: _contentFor(item),
+          ),
+        ),
       ),
     );
   }
@@ -360,172 +380,226 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     bool isTv,
     List<String> tags,
   ) {
+    final title = item.title.trim();
+    final logo = item.logoUrl?.trim() ?? '';
+    final metadata = _metadata(item, episode, isSeries, tags);
+    final plot = item.description?.trim() ?? '';
+    final heading = title.isNotEmpty || logo.isNotEmpty;
+
     return IgnorePointer(
       child: DecoratedBox(
-        decoration: BoxDecoration(
+        // Keep the fade to transparent beyond the text column. Even the
+        // final word of a line may be over a fully white paused video.
+        decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.centerLeft,
             end: Alignment.centerRight,
             colors: [
-              Colors.black.withValues(alpha: 0.85),
-              Colors.black.withValues(alpha: 0.65),
-              Colors.black.withValues(alpha: 0.30),
+              Color(0xe0000000),
+              Color(0xc2000000),
+              Color(0xb3000000),
+              Color(0x93000000),
+              Color(0x1f000000),
               Colors.transparent,
             ],
-            stops: const [0.0, 0.45, 0.75, 1.0],
+            stops: [0.0, 0.56, 0.8, 0.85, 0.95, 1.0],
           ),
         ),
         child: SafeArea(
-          right: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              isTv
-                  ? HotstarPlayerStyle.tvEdgeInset
-                  : HotstarPlayerStyle.edgeInset + 8,
-              isTv ? 80 : 60,
-              40,
-              isTv ? 80 : 60,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // --- Logo / Title (mutually exclusive) ---
-                _buildLogoOrTitle(item.title, item.logoUrl, isTv),
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              final scaler = MediaQuery.textScalerOf(context);
+              final h = bounds.maxHeight;
+              final compact = h < 340;
+              final gap = compact ? 8.0 : 16.0;
+              final inset = math.min(h * .06, compact ? 12.0 : 40.0);
+              final start = math.min(
+                bounds.maxWidth * .12,
+                isTv
+                    ? HotstarPlayerStyle.tvEdgeInset
+                    : HotstarPlayerStyle.edgeInset + 8,
+              );
+              final end = math.max(bounds.maxWidth * .20, 16.0);
+              final headingSize = isTv ? 32.0 : 28.0;
+              final metaSize = isTv ? 16.0 : 14.0;
+              final plotSize = isTv ? 15.0 : 13.0;
 
-                const SizedBox(height: 20),
+              // Reserve one readable title and metadata row before spending
+              // the remaining height on wrapping and lower-priority synopsis.
+              final titleLine =
+                  (scaler.scale(headingSize) * 1.15).ceilToDouble() + 1;
+              final metaLine =
+                  (scaler.scale(metaSize) * 1.4).ceilToDouble() + 1;
+              final plotLine =
+                  (scaler.scale(plotSize) * 1.55).ceilToDouble() + 1;
+              final available = math.max(0.0, h - inset * 2);
+              final showMeta =
+                  metadata.isNotEmpty &&
+                  (!heading || available >= titleLine + gap + metaLine);
+              final room = math.max(
+                0.0,
+                available - (showMeta ? metaLine + gap : 0),
+              );
+              final lines = room >= titleLine * 2 ? 2 : 1;
+              final headingLimit = !heading
+                  ? 0.0
+                  : math.min(
+                      room,
+                      logo.isNotEmpty
+                          ? (isTv ? 120.0 : 100.0)
+                          : titleLine * lines,
+                    );
+              final metaRoom = available - headingLimit - (heading ? gap : 0.0);
+              final metaLines = metaRoom >= metaLine * 2 ? 2 : 1;
 
-                // --- Meta line ---
-                _buildMetaLine(item, episode, isSeries, isTv, tags),
-
-                const SizedBox(height: 16),
-
-                // --- Description ---
-                _buildDescription(item.description, isTv),
-              ],
-            ),
+              return Padding(
+                padding: EdgeInsets.fromLTRB(start, inset, end, inset),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (heading)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: headingLimit),
+                        child: _heading(
+                          title,
+                          logo,
+                          headingSize,
+                          lines,
+                          headingLimit,
+                        ),
+                      ),
+                    if (showMeta) ...[
+                      if (heading) SizedBox(height: gap),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: math.max(0.0, metaRoom),
+                        ),
+                        child: Text(
+                          metadata,
+                          textDirection: _direction(metadata),
+                          style: TextStyle(
+                            color: const Color(0xe0ffffff),
+                            fontSize: metaSize,
+                            fontWeight: FontWeight.w500,
+                            height: 1.4,
+                          ),
+                          maxLines: metaLines,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                    if (plot.isNotEmpty)
+                      Flexible(
+                        child: LayoutBuilder(
+                          builder: (context, space) {
+                            final top = heading || showMeta ? gap : 0.0;
+                            final count = ((space.maxHeight - top) / plotLine)
+                                .floor()
+                                .clamp(0, 5);
+                            if (count == 0) return const SizedBox.shrink();
+                            return Padding(
+                              padding: EdgeInsets.only(top: top),
+                              child: Text(
+                                plot,
+                                textDirection: _direction(plot),
+                                style: TextStyle(
+                                  color: const Color(0xc9ffffff),
+                                  fontSize: plotSize,
+                                  fontWeight: FontWeight.w400,
+                                  height: 1.55,
+                                ),
+                                maxLines: count,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),
     );
   }
 
-  /// Logo (if available) with text-title fallback. If the logo URL is blank
-  /// or fails to load, the title text is shown instead.
-  /// Sizing matches the details desktop hero pattern (height: 200) but scaled
-  /// proportionally for the narrower scrim panel.
-  Widget _buildLogoOrTitle(String title, String? logoUrl, bool isTv) {
-    if (logoUrl == null || logoUrl.isEmpty) return _titleText(title, isTv);
+  TextDirection _direction(String text) =>
+      Bidi.startsWithRtl(text) ? TextDirection.rtl : TextDirection.ltr;
 
-    final double logoHeight = isTv ? 120 : 100;
-
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxHeight: logoHeight,
-        maxWidth: double.infinity,
-      ),
-      child: ArtworkDecode(
-        paintedWidth: 400,
-        builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-          imageUrl: logoUrl,
-          height: logoHeight,
-          alignment: Alignment.centerLeft,
-          fit: BoxFit.contain,
-          memCacheWidth: decodeWidth,
-          placeholder: (_, _) => _titleText(title, isTv),
-          errorWidget: (_, _, _) => _titleText(title, isTv),
-        ),
-      ),
-    );
-  }
-
-  Widget _titleText(String title, bool isTv) {
-    return Text(
+  Widget _heading(
+    String title,
+    String logo,
+    double size,
+    int lines,
+    double height,
+  ) {
+    Widget fallback() => Text(
       title,
-      textDirection: TextDirection.ltr,
-      textAlign: TextAlign.start,
+      textDirection: _direction(title),
       style: TextStyle(
         color: HotstarPlayerStyle.primaryText,
-        fontSize: isTv ? 32 : 28,
+        fontSize: size,
         fontWeight: FontWeight.w800,
         height: 1.15,
         letterSpacing: -0.3,
       ),
-      maxLines: 2,
+      maxLines: lines,
       overflow: TextOverflow.ellipsis,
+    );
+    if (logo.isEmpty) return fallback();
+    return ArtworkDecode(
+      paintedWidth: 400,
+      builder: (context, decodeWidth) => CachedNetworkImage(
+        imageUrl: logo,
+        height: height,
+        alignment: Alignment.centerLeft,
+        fit: BoxFit.contain,
+        memCacheWidth: decodeWidth,
+        placeholder: (_, _) => fallback(),
+        errorWidget: (_, _, _) => fallback(),
+      ),
     );
   }
 
-  /// Meta line: tags • year • S1:E3 • ⭐ 8.5
-  Widget _buildMetaLine(
+  String _episodeText(Episode? episode, bool series) {
+    if (episode == null) return '';
+    if (series && episode.episode > 0) {
+      final season = episode.season > 0 ? 'S${episode.season}:' : '';
+      final number =
+          rawEpisodeNumberForDisplay(episode.serverNumber)?.trim() ??
+          episode.episode.toString();
+      return '${season}E$number${episode.isFinal ? ' والأخيرة' : ''}';
+    }
+    return formatEpisodeLabel(
+      episode: episode.episode,
+      title: episode.name,
+      isFinal: episode.isFinal,
+      serverName: episode.serverName,
+    ).trim();
+  }
+
+  String _metadata(
     MultimediaItem item,
-    Episode? ep,
+    Episode? episode,
     bool isSeries,
-    bool isTv,
     List<String> tags,
   ) {
-    final parts = <String>[];
-
-    // Tags / genres (first 6).
-    if (tags.isNotEmpty) parts.add(tags.join(', '));
-
-    // Year.
-    if (item.year != null) {
-      parts.add(item.year.toString());
-    }
-
-    // Season/Episode for series. Numberless rows (specials, OVAs, مترجم /
-    // مدبلج) have no S/E pair, so show their name instead of "E0".
-    if (ep != null) {
-      if (isSeries && ep.episode > 0) {
-        parts.add('S${ep.season}:E${ep.episode}');
-      } else {
-        final label = formatEpisodeLabel(
-          episode: ep.episode,
-          title: ep.name,
-          isFinal: ep.isFinal,
-          serverName: ep.serverName,
-        );
-        if (label.isNotEmpty) parts.add(label);
-      }
-    }
-
-    // Score / Rating.
-    if (item.score != null && item.score! > 0) {
-      parts.add('⭐ ${item.score!.toStringAsFixed(1)}');
-    }
-
-    if (parts.isEmpty) return const SizedBox.shrink();
-
-    return Text(
-      parts.join('  •  '),
-      style: TextStyle(
-        color: HotstarPlayerStyle.secondaryText,
-        fontSize: isTv ? 16 : 14,
-        fontWeight: FontWeight.w500,
-        height: 1.4,
-      ),
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-    );
-  }
-
-  /// Synopsis / description, max 5 lines.
-  Widget _buildDescription(String? description, bool isTv) {
-    final plot = description?.trim();
-    if (plot == null || plot.isEmpty) return const SizedBox.shrink();
-
-    return Text(
-      plot,
-      style: TextStyle(
-        color: HotstarPlayerStyle.mutedText,
-        fontSize: isTv ? 15 : 13,
-        fontWeight: FontWeight.w400,
-        height: 1.55,
-      ),
-      maxLines: 5,
-      overflow: TextOverflow.ellipsis,
-    );
+    final genres = [
+      for (final tag in tags)
+        if (tag.trim().isNotEmpty) tag.trim(),
+    ];
+    final label = _episodeText(episode, isSeries);
+    final score = item.score;
+    return [
+      if (genres.isNotEmpty)
+        genres.join(Bidi.startsWithRtl(genres.first) ? '، ' : ', '),
+      if ((item.year ?? 0) > 0) item.year.toString(),
+      if (label.isNotEmpty) label,
+      if (score != null && score.isFinite && score > 0)
+        '⭐ ${score.toStringAsFixed(1)}',
+    ].join('  •  ');
   }
 }
