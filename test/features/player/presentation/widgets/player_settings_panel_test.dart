@@ -15,6 +15,8 @@ import 'package:animewitcher/features/player/presentation/player_gesture_handler
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart'
+    show PlayerVolumeControl;
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/details/presentation/source_picker.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
@@ -32,6 +34,7 @@ import 'package:media_kit/media_kit.dart' as mk;
 
 part 'player_quality_surface_cases.dart';
 part 'player_source_journey_cases.dart';
+part 'player_window_controls_cases.dart';
 
 void main() {
   group('quality journey', _registerQualityJourneys);
@@ -597,6 +600,7 @@ Future<void> _openPlayerQuality(
   WidgetTester tester,
   _RouteController controller, {
   bool openChoices = true,
+  bool openGear = true,
   Size? viewport,
   ThemeData? theme,
   TransitionBuilder? overlay,
@@ -645,6 +649,7 @@ Future<void> _openPlayerQuality(
     viewport == null ? const Offset(250, 350) : viewport.center(Offset.zero),
   );
   await tester.pumpAndSettle();
+  if (!openGear) return;
   await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
   await tester.pumpAndSettle();
   expect(find.byType(PlayerSettingsPanel), findsOneWidget);

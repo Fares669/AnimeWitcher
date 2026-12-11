@@ -209,14 +209,9 @@ class PlayerTopBar extends StatelessWidget {
   }
 }
 
-/// Bottom zone shell: scrubber row on top, then a single flat controls row â
-/// [leading] (playback) pinned left, a [Spacer], then [actions] (everything
-/// else) on the right. All buttons are direct siblings of one [Row].
-///
-/// The [leading] group is pinned left; the [actions] group lives in a
-/// horizontal scroll view that is right-anchored when it fits and scrolls to
-/// reveal overflow when there are more buttons than fit (otherwise the extras
-/// were simply clipped and unreachable).
+/// Bottom zone shell: the scrubber and a responsive transport. Touch keeps
+/// the leading group pinned and uses a right-anchored action strip. Desktop
+/// can move its seek trio to its own line without covering either side.
 ///
 /// On TV, Left/Right are driven explicitly by reading-order focus traversal
 /// ([FocusNode.nextFocus]/[previousFocus]) within the row's own
@@ -227,8 +222,7 @@ class PlayerTopBar extends StatelessWidget {
 /// top-bar rows. (Off TV the handler is null, so desktop keyboard arrows keep
 /// their seek/volume behaviour and touch just scrolls.) Paints its own scrim.
 ///
-/// An optional [center] group overlays the row at its true horizontal
-/// midpoint (see [_buildRow]) — used for the desktop seek trio.
+/// The optional [center] group is the desktop seek trio.
 class PlayerBottomBar extends StatelessWidget {
   final Widget progressBar;
   final List<Widget> leading;
@@ -241,12 +235,8 @@ class PlayerBottomBar extends StatelessWidget {
   /// is used only where there's no directional focus (touch).
   final bool isTouch;
 
-  /// Optional group pinned to the true horizontal center of the bar
-  /// (overlaid via [Stack], independent of how wide [leading]/[actions] are)
-  /// instead of sitting inline in the [leading] row. Used for the desktop
-  /// seek trio so it lines up under the middle of the video regardless of
-  /// the volume control's width on one side or the action icons' count on
-  /// the other.
+  /// The desktop seek trio. Keep it centered between balanced gutters
+  /// or on its own row, without intercepting clicks on other controls.
   final Widget? center;
 
   const PlayerBottomBar({
@@ -309,7 +299,8 @@ class PlayerBottomBar extends StatelessWidget {
   }
 
   Widget _buildRow() {
-    final row = FocusTraversalGroup(
+    if (center != null) return _desktopRow(center!);
+    return FocusTraversalGroup(
       child: Focus(
         canRequestFocus: false,
         skipTraversal: true,
@@ -346,15 +337,67 @@ class PlayerBottomBar extends StatelessWidget {
         ),
       ),
     );
-    if (center == null) return row;
-    // Overlaid rather than inlined so it lands at the bar's true horizontal
-    // center regardless of how wide leading/actions are on either side.
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        row,
-        Center(child: center!),
-      ],
+  }
+
+  Widget _desktopRow(Widget transport) {
+    return FocusTraversalGroup(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Keep equal gutters for the volume and utility groups when
+          // there is room for three desktop actions and their key hints.
+          // At medium widths spend the gutters first, then give transport
+          // its own row. Wrap still measures actual sizes at every scale.
+          final width = constraints.maxWidth;
+          final compact = width < 560;
+          final stacked = width < 470;
+          final gutter = width < 660 ? 0.0 : (width - 228) / 2;
+          final playback = SizedBox(
+            key: const ValueKey('transport'),
+            width: stacked ? width : null,
+            child: Align(widthFactor: 1, child: transport),
+          );
+          // Preserve usable targets without the extra text-button padding
+          // around each desktop icon on a narrow surface.
+          final buttons = TextButtonTheme.of(context);
+          return TextButtonTheme(
+            data: compact
+                ? TextButtonThemeData(
+                    style: (buttons.style ?? const ButtonStyle()).copyWith(
+                      padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+                      minimumSize: const WidgetStatePropertyAll(
+                        Size.square(48),
+                      ),
+                    ),
+                  )
+                : buttons,
+            child: Wrap(
+              alignment: stacked
+                  ? WrapAlignment.center
+                  : WrapAlignment.spaceBetween,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (stacked) playback,
+                ConstrainedBox(
+                  key: const ValueKey('volume'),
+                  constraints: BoxConstraints(minWidth: gutter),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: leading),
+                ),
+                if (!stacked) playback,
+                ConstrainedBox(
+                  key: const ValueKey('utilities'),
+                  constraints: BoxConstraints(minWidth: gutter),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: actions,
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

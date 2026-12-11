@@ -99,6 +99,8 @@ void _registerQualitySurfaces() {
     }
   });
 
+  _registerWindowControls();
+
   testWidgets('P231 Arabic quality summary is readable with 200 percent text', (
     t,
   ) async {

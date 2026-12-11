@@ -1248,21 +1248,51 @@ class PlayerKeyHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context);
+    // Readex Pro omits the arrow glyphs, and desktop fallback fonts vary.
+    // These are physical keys, not locale-relative navigation directions.
+    final arrow = switch (keyName) {
+      '←' => Icons.arrow_back_rounded,
+      '→' => Icons.arrow_forward_rounded,
+      _ => null,
+    };
+    final color = Colors.white.withValues(alpha: 0.75);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0.5),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(4),
         border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
       ),
-      child: Text(
-        keyName,
-        style: TextStyle(
-          color: Colors.white.withValues(alpha: 0.75),
-          fontSize: 9,
-          fontWeight: FontWeight.w600,
-          height: 1.3,
-        ),
-      ),
+      child: arrow == null
+          ? Text(
+              keyName,
+              style: TextStyle(
+                color: color,
+                fontSize: 9,
+                fontWeight: FontWeight.w600,
+                height: 1.3,
+              ),
+            )
+          : Semantics(
+              container: true,
+              child: Icon(
+                arrow,
+                color: color,
+                size: scale.scale(12),
+                textDirection: TextDirection.ltr,
+                semanticLabel: keyName == '←'
+                    ? appText(
+                        context,
+                        english: 'Left arrow',
+                        arabic: 'السهم الأيسر',
+                      )
+                    : appText(
+                        context,
+                        english: 'Right arrow',
+                        arabic: 'السهم الأيمن',
+                      ),
+              ),
+            ),
     );
   }
 }

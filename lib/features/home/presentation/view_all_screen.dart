@@ -100,9 +100,15 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         oldWidget.loadPage == widget.loadPage &&
         oldWidget.initialOffset == widget.initialOffset &&
         oldWidget.initialHasMore == widget.initialHasMore &&
-        listEquals(oldWidget.initialMediaList, widget.initialMediaList)) {
-      // Orientation changes must not restart paging or reset scroll position.
-      if (oldWidget.forcePortrait != widget.forcePortrait) _resetAspectRatio();
+        _refreshMatchingSeed(oldWidget.initialMediaList)) {
+      // Neither fresh metadata nor a layout update is a new page source.
+      if (oldWidget.forcePortrait != widget.forcePortrait ||
+          (!widget.forcePortrait &&
+              widget.initialMediaList.isNotEmpty &&
+              oldWidget.initialMediaList.first.posterImageUrl !=
+                  widget.initialMediaList.first.posterImageUrl)) {
+        _resetAspectRatio();
+      }
       return;
     }
     if (oldWidget.category == ViewAllCategory.providerContent) {
@@ -114,13 +120,40 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     _scheduleInitialPage();
   }
 
+  // MultimediaItem equality omits route and presentation fields such as
+  // media type, request headers and year. Keep fresh instances in the visible
+  // seed without discarding appended rows, the cursor, or a pending request.
+  bool _refreshMatchingSeed(List<MultimediaItem> previous) {
+    final next = widget.initialMediaList;
+    if (identical(previous, next)) return true;
+    if (!_isProvider) return listEquals(previous, next);
+    if (previous.length != next.length) return false;
+    bool changed = false;
+    for (int i = 0; i < next.length; i++) {
+      if (identical(previous[i], next[i])) continue;
+      if (_itemKey(previous[i]) != _itemKey(next[i])) return false;
+      changed = true;
+    }
+    if (!changed) return true;
+
+    // The original seed may include duplicate aliases. Only first occurrences
+    // occupy slots, so never write a later alias over a continuation page.
+    final seen = <String>{};
+    int slot = 0;
+    for (final item in next) {
+      if (seen.add(_itemKey(item))) _providerItems[slot++] = item;
+    }
+    return true;
+  }
+
   void _resetSource() {
     _providerItems.clear();
     _providerSeen = null;
     _providerLoading = false;
     _providerLoadError = null;
     _emptyProviderPages = 0;
-    _providerOffset = widget.initialOffset ?? 0;
+    final cursor = widget.initialOffset ?? 0;
+    _providerOffset = cursor < 0 ? 0 : cursor;
     _providerHasMore = widget.loadPage != null && widget.initialHasMore;
 
     if (_isProvider) {
@@ -159,6 +192,14 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     });
   }
 
+  // Providers can reuse relative links, including identical paths for an
+  // anime and its manga. Keep their spelling intact in a separate namespace
+  // from normalized, globally unique native watch IDs.
+  String _scopedKey(MultimediaItem item, String identity) {
+    final provider = item.provider ?? '';
+    return 'source:${item.contentType.index}:${provider.length}:$provider:$identity';
+  }
+
   String _itemKey(MultimediaItem item) {
     final url = item.url.trim();
     if (url.isNotEmpty) {
@@ -172,23 +213,27 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         return 'animewitcher:watch:${url.substring(nativeWatch.length)}';
       }
       // These catalogue adapters supply URLs on their own exact origin.
-      // Only AnimeWitcher watch links have a normalized key here; the
-      // external URL, including its original spelling, is already the key.
+      // Avoid another URI parse on these known external paths.
       if (url.startsWith('https://witanime.site/') ||
           url.startsWith('https://anime3rb.com/')) {
-        return url;
+        return _scopedKey(item, url);
       }
       final uri = Uri.tryParse(url);
       if (uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          !uri.hasPort &&
+          uri.userInfo.isEmpty &&
           (uri.host == 'animewitcher.com' ||
               uri.host == 'www.animewitcher.com') &&
           uri.pathSegments.length >= 2 &&
-          uri.pathSegments.first == 'watch') {
+          uri.pathSegments.first == 'watch' &&
+          uri.pathSegments[1].isNotEmpty) {
         return 'animewitcher:watch:${uri.pathSegments[1]}';
       }
-      return url;
+      return _scopedKey(item, url);
     }
-    return '${item.id}|${item.title}|${item.posterUrl}';
+    final fallback = '${item.id}:${item.title.length}:${item.title}:${item.posterUrl}';
+    return 'missing:${_scopedKey(item, fallback)}';
   }
 
   static bool _hasPlainWatchId(String url, int start) {
@@ -284,6 +329,20 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
             : _scrollController.position.extentAfter <= 500)) {
       _loadNextProviderPage();
     }
+  }
+
+  // Growing a window or dismissing the keyboard may remove the last
+  // scrollable pixel without sending a scroll event. Fill the empty space
+  // using the existing failure, in-flight and exhaustion guards.
+  bool _onGridMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth == 0 &&
+        notification.metrics.axis == Axis.vertical &&
+        _isProvider &&
+        _providerItems.isNotEmpty &&
+        _scrollController.hasClients) {
+      _ensureProviderFill(onlyIfNotScrollable: true);
+    }
+    return false;
   }
 
   Future<void> _retryProviderPage() {
@@ -444,37 +503,40 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
             );
           },
         );
-        return SafeArea(
-          // CatalogPage already gives the grid its header offset.
-          top: false,
-          bottom: false,
-          child: useWideRetry
-              ? Column(
-                  children: [
-                    Expanded(child: body),
-                    if (hasProviderLoadError && items.isNotEmpty)
-                      Material(
-                        color: colors.surfaceContainerHigh,
-                        child: SafeArea(
-                          top: false,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight:
-                                  MediaQuery.sizeOf(context).height * 0.47,
-                            ),
-                            child: SingleChildScrollView(
-                              primary: false,
-                              child: _ProviderPageLoadError(
-                                compact: true,
-                                onRetry: _retryProviderPage,
+        return NotificationListener<ScrollMetricsNotification>(
+          onNotification: _onGridMetrics,
+          child: SafeArea(
+            // CatalogPage already gives the grid its header offset.
+            top: false,
+            bottom: false,
+            child: useWideRetry
+                ? Column(
+                    children: [
+                      Expanded(child: body),
+                      if (hasProviderLoadError && items.isNotEmpty)
+                        Material(
+                          color: colors.surfaceContainerHigh,
+                          child: SafeArea(
+                            top: false,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight:
+                                    MediaQuery.sizeOf(context).height * 0.47,
+                              ),
+                              child: SingleChildScrollView(
+                                primary: false,
+                                child: _ProviderPageLoadError(
+                                  compact: true,
+                                  onRetry: _retryProviderPage,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                )
-              : body,
+                    ],
+                  )
+                : body,
+          ),
         );
       },
     );
