@@ -813,6 +813,15 @@ Future<int?> showAnimeRatingDialog(
             onConfirm: () => Navigator.pop(dialogContext, rating),
             onChanged: (value) => setDialogState(() => rating = value),
           );
+          // Fixed actions can occupy the entire dialog on short screens
+          // with large text. Scroll them together with the stars only then.
+          final media = MediaQuery.of(context);
+          final availableHeight =
+              media.size.height -
+              media.viewInsets.vertical -
+              media.padding.vertical;
+          final scrollActions =
+              availableHeight < 150 + media.textScaler.scale(56);
           return AlertDialog(
             scrollable: true,
             title: const Text('قيّم'),
@@ -820,10 +829,21 @@ Future<int?> showAnimeRatingDialog(
               width: 420,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: parts.inputs,
+                children: [
+                  ...parts.inputs,
+                  if (scrollActions) ...[
+                    const SizedBox(height: 16),
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: parts.buttons,
+                    ),
+                  ],
+                ],
               ),
             ),
-            actions: parts.buttons,
+            actions: scrollActions ? null : parts.buttons,
           );
         },
       );

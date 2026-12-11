@@ -132,7 +132,8 @@ Future<int?> showAnimeRatingDialog(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: colors.surfaceContainerHighest.withValues(
-                      alpha: 0.55,
+                      // Keep the score legible over both bright and dark covers.
+                      alpha: colors.brightness == Brightness.light ? 0.9 : 0.75,
                     ),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(
@@ -146,6 +147,9 @@ Future<int?> showAnimeRatingDialog(
                       rating: rating,
                       initialRating: initialRating,
                       dialogContext: dialogContext,
+                      // Read the mutable draft at activation, even before
+                      // the next frame has repainted a newly tapped star.
+                      onConfirm: () => Navigator.pop(dialogContext, rating),
                       onChanged: (value) =>
                           setDialogState(() => rating = value),
                     ),
@@ -165,6 +169,7 @@ Widget _ratingDialogBody(
   required int rating,
   required int initialRating,
   required BuildContext dialogContext,
+  required VoidCallback onConfirm,
   required ValueChanged<int> onChanged,
 }) {
   // A width to aim for, not one to insist on: a narrow window would
@@ -175,7 +180,7 @@ Widget _ratingDialogBody(
     initialRating: initialRating,
     rating: rating,
     textAlign: TextAlign.center,
-    onConfirm: () => Navigator.pop(dialogContext, rating),
+    onConfirm: onConfirm,
     onChanged: onChanged,
   );
   return ConstrainedBox(
@@ -213,35 +218,52 @@ Widget _ratingDialogBody(
   required VoidCallback onConfirm,
   required ValueChanged<int> onChanged,
   TextAlign? textAlign,
-}) => (
-  inputs: [
-    Text(
-      '$rating /10',
-      textAlign: textAlign,
-      style: Theme.of(context).textTheme.headlineSmall
-          ?.copyWith(fontWeight: FontWeight.w800),
-    ),
-    const SizedBox(height: 12),
-    ScaleRatingBar(
-      rating: rating,
-      starSize: 26,
-      onChanged: onChanged,
-      scorePicker: true,
-    ),
-  ],
-  buttons: [
-    if (initialRating > 0)
-      TextButton(
-        onPressed: () => Navigator.pop(dialogContext, 0),
-        child: const Text('مسح التقييم'),
+}) {
+  // Animation leaves a dismissed route mounted briefly. Its callbacks
+  // must never close a second screen or change a covered draft.
+  final route = ModalRoute.of(dialogContext);
+  bool active() => dialogContext.mounted && route?.isCurrent == true;
+  VoidCallback guard(VoidCallback action) => () {
+    if (active()) action();
+  };
+  return (
+    inputs: [
+      Semantics(
+        liveRegion: true,
+        excludeSemantics: true,
+        label: rating == 0 ? 'لم تحدد تقييمًا بعد' : 'التقييم: $rating من 10',
+        child: Text(
+          '$rating /10',
+          textDirection: TextDirection.ltr,
+          textAlign: textAlign,
+          style: Theme.of(context).textTheme.headlineSmall
+              ?.copyWith(fontWeight: FontWeight.w800),
+        ),
       ),
-    TextButton(
-      onPressed: () => Navigator.pop(dialogContext),
-      child: const Text('إلغاء'),
-    ),
-    FilledButton(
-      onPressed: rating <= 0 ? null : onConfirm,
-      child: const Text('تأكيد'),
-    ),
-  ],
-);
+      const SizedBox(height: 12),
+      ScaleRatingBar(
+        rating: rating,
+        starSize: 26,
+        onChanged: (value) {
+          if (active()) onChanged(value);
+        },
+        scorePicker: true,
+      ),
+    ],
+    buttons: [
+      if (initialRating > 0)
+        TextButton(
+          onPressed: guard(() => Navigator.pop(dialogContext, 0)),
+          child: const Text('مسح التقييم'),
+        ),
+      TextButton(
+        onPressed: guard(() => Navigator.pop(dialogContext)),
+        child: const Text('إلغاء'),
+      ),
+      FilledButton(
+        onPressed: rating <= 0 ? null : guard(onConfirm),
+        child: const Text('تأكيد'),
+      ),
+    ],
+  );
+}

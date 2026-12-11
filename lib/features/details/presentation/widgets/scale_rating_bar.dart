@@ -68,6 +68,11 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
   @override
   void didUpdateWidget(covariant ScaleRatingBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.enabled ||
+        widget.onChanged == null ||
+        (_hoverIndex ?? 0) > widget.itemCount) {
+      _hoverIndex = null;
+    }
     if (!_reduceMotion &&
         oldWidget.rating != widget.rating &&
         widget.rating > 0 &&
@@ -84,7 +89,7 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
   }
 
   void _select(int value) {
-    if (!widget.enabled || widget.onChanged == null) return;
+    if (!mounted || !widget.enabled || widget.onChanged == null) return;
     if (!_reduceMotion) {
       setState(() => _pulseIndex = value);
       _bounce.forward(from: 0);
@@ -94,7 +99,10 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
 
   @override
   Widget build(BuildContext context) {
-    const gold = AppTheme.animeWitcherAccent;
+    final palette = widget.scorePicker ? Theme.of(context).colorScheme : null;
+    final gold = palette?.brightness == Brightness.light
+        ? palette!.onPrimaryFixedVariant
+        : AppTheme.animeWitcherAccent;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: _buildChoices(gold),
@@ -118,7 +126,7 @@ class _ScaleRatingBarState extends State<ScaleRatingBar>
           padding: widget.padding,
           onPressed: () => _select(index),
           onHover: (hovering) {
-            if (!widget.enabled || widget.onChanged == null) return;
+            if (!mounted || !widget.enabled || widget.onChanged == null) return;
             setState(() => _hoverIndex = hovering ? index : null);
           },
         ),
@@ -186,6 +194,8 @@ class _StarButton extends StatelessWidget {
       size: size,
       color: filled
           ? (previewing ? color.withValues(alpha: 0.75) : color)
+          : numbered
+          ? Theme.of(context).colorScheme.onSurfaceVariant
           : color.withValues(alpha: 0.38),
     );
     final bounce = animation;
@@ -212,9 +222,14 @@ class _StarButton extends StatelessWidget {
                 children: [
                   star,
                   ExcludeSemantics(
-                    child: Text(
-                      '$index',
-                      style: Theme.of(context).textTheme.labelMedium,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '$index',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
                     ),
                   ),
                 ],
