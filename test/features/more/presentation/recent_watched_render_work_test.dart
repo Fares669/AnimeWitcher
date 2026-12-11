@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/more/presentation/recent_watched_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -22,11 +24,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+
+part 'recent_watched_ownership_cases.dart';
 
 const _screenshot = ValueKey('recent-watched-render-work');
 const _emptyLabel = 'لا توجد مشاهدات حتى الآن';
 const _font = 'C21RecentReadex';
+
+// Blank legacy manga posters are a known miss, not a remote lookup.
+class _NoArtwork extends Fake implements ArtworkFallbackService {
+  @override
+  ({String? cover, String? banner}) cachedManga(int? malId, String title) =>
+      (cover: null, banner: null);
+}
 
 class _OfflineHistory extends WatchHistory {
   _OfflineHistory(this.initial, {this.removeAction});
@@ -106,6 +118,8 @@ Future<void> _open(
   required Size size,
   required _Notifications notifications,
   required List<MultimediaItem> visited,
+  ValueNotifier<bool>? active,
+  bool light = false,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -117,7 +131,16 @@ Future<void> _open(
           body: Center(
             child: TextButton(
               onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(builder: (_) => const RecentWatchedScreen()),
+                MaterialPageRoute(
+                  builder: (_) => active == null
+                      ? const RecentWatchedScreen()
+                      : ValueListenableBuilder<bool>(
+                          valueListenable: active,
+                          builder: (_, visible, child) =>
+                              TickerMode(enabled: visible, child: child!),
+                          child: const RecentWatchedScreen(),
+                        ),
+                ),
               ),
               child: const Text('افتح قائمة المشاهدات'),
             ),
@@ -125,11 +148,19 @@ Future<void> _open(
         ),
       ),
       GoRoute(
+        path: '/manga-details',
+        builder: (_, state) {
+          final item = (state.extra! as MangaDetailsRouteExtra).item;
+          return Scaffold(body: Text('مانجا: ${item.title}'));
+        },
+      ),
+      GoRoute(
         path: '/details',
         builder: (context, state) {
           final item = (state.extra! as DetailsRouteExtra).item;
-          if (visited.isEmpty || !identical(visited.last, item))
+          if (visited.isEmpty || !identical(visited.last, item)) {
             visited.add(item);
+          }
           return Scaffold(
             body: Center(
               child: TextButton(
@@ -147,6 +178,7 @@ Future<void> _open(
     ProviderScope(
       overrides: [
         watchHistoryProvider.overrideWith(() => offline),
+        artworkFallbackServiceProvider.overrideWith((_) => _NoArtwork()),
         notificationServiceProvider.overrideWithValue(notifications),
         storageServiceProvider.overrideWithValue(MemoryStorageService()),
         activeProviderProvider.overrideWithValue(null),
@@ -154,7 +186,9 @@ Future<void> _open(
       child: RepaintBoundary(
         key: _screenshot,
         child: MaterialApp.router(
-          theme: ThemeData(fontFamily: _font),
+          theme: light
+              ? AppTheme.createLightTheme(null)
+              : ThemeData(fontFamily: _font),
           locale: const Locale('ar'),
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -168,7 +202,7 @@ Future<void> _open(
   // Use bounded pumps: the empty initial pull has a running shimmer.
   await tester.pump(const Duration(milliseconds: 350));
   expect(find.byType(RecentWatchedScreen), findsOneWidget);
-  expect(offline.requests, hasLength(1));
+  if (active?.value != false) expect(offline.requests, hasLength(1));
   expect(
     Directionality.of(tester.element(find.byType(RecentWatchedBody))),
     TextDirection.rtl,
@@ -216,6 +250,7 @@ int _outerPaintBoundaries(WidgetTester tester, Key key) {
 }
 
 void main() {
+  _recentOwnershipCases();
   setUpAll(() async {
     final loader = FontLoader(_font)
       ..addFont(

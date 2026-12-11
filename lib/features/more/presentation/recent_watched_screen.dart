@@ -12,9 +12,10 @@ import '../../../core/storage/history_repository.dart'
     show WatchHistorySnapshot;
 import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
-import '../../../core/router/app_router.dart';
 import '../../library/presentation/history_provider.dart';
 import '../../library/presentation/library_lists.dart';
+import '../../library/presentation/widgets/bookmarks_tab.dart'
+    show openLibraryItem;
 
 class RecentWatchedScreen extends StatelessWidget {
   const RecentWatchedScreen({super.key});
@@ -54,6 +55,7 @@ class RecentWatchedBody extends ConsumerStatefulWidget {
 }
 
 class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
+  bool _entryRequested = false;
   bool _initialSyncRunning = false;
   bool _refreshFailed = false;
   bool _manualRefreshRequested = false;
@@ -63,27 +65,33 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   LibrarySort? _sortedOrder;
   List<HistoryItem> _sortedHistory = const [];
 
+  bool get _foreground =>
+      mounted && widget.isActive && libraryControlsActive(context);
+
   @override
-  void initState() {
-    super.initState();
-    if (widget.isActive) _refreshOnEntry();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refreshOnEntry();
   }
 
   @override
   void didUpdateWidget(covariant RecentWatchedBody oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.isActive) _entryRequested = false;
     if (widget.isActive && !oldWidget.isActive) _refreshOnEntry();
   }
 
   void _refreshOnEntry() {
+    // A neighbouring tab or hidden shell may be built before first display.
+    // Returning from Details must not trigger another sync for that entry.
+    if (_entryRequested || !_foreground) return;
+    _entryRequested = true;
     _initialSyncRunning = true;
-    Future<void>.microtask(() async {
-      if (mounted && widget.isActive) await _refreshFromServer();
-    });
+    unawaited(_refreshFromServer());
   }
 
   Future<void> _refreshFromServer({bool manual = false}) {
-    if (!mounted || !widget.isActive) return Future<void>.value();
+    if (!_foreground) return Future<void>.value();
     // An explicit gesture may join a silent entry refresh. Don't lose the
     // requested feedback just because both can use the same server read.
     _manualRefreshRequested = _manualRefreshRequested || manual;
@@ -94,7 +102,13 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     // Defer provider work so even a synchronous failure cannot leave a
     // completed operation cached as if it were still in flight.
     await Future<void>.value();
-    if (!mounted) return;
+    if (!_foreground) {
+      if (_initialSyncRunning) _entryRequested = false;
+      _initialSyncRunning = false;
+      _pendingRefresh = null;
+      _manualRefreshRequested = false;
+      return;
+    }
     if (_sortedHistory.isEmpty && !_initialSyncRunning) {
       setState(() => _initialSyncRunning = true);
     }
@@ -103,10 +117,7 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       _refreshFailed = false;
     } catch (_) {
       _refreshFailed = true;
-      if (mounted &&
-          widget.isActive &&
-          _manualRefreshRequested &&
-          _sortedHistory.isNotEmpty) {
+      if (_foreground && _manualRefreshRequested && _sortedHistory.isNotEmpty) {
         ref
             .read(notificationServiceProvider)
             .showError(
@@ -130,12 +141,12 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
     unawaited(HapticFeedback.mediumImpact());
     try {
       await ref.read(watchHistoryProvider.notifier).removeForItem(item);
-      if (!mounted || !widget.isActive) return;
+      if (!_foreground) return;
       ref
           .read(notificationServiceProvider)
           .showSuccess('تم حذف ${item.title} من آخر المشاهدات');
     } catch (_) {
-      if (!mounted || !widget.isActive) return;
+      if (!_foreground) return;
       ref
           .read(notificationServiceProvider)
           .showError('تعذّر الحذف من آخر المشاهدات. حاول مجددًا.');
@@ -168,12 +179,19 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       _sortedOrder = widget.sort;
     }
     final history = _sortedHistory;
+    // A snapshot may change between a pointer-down and a committed gesture.
+    // In particular, an item with the same URL may now belong to a new row.
+    bool ownsRow() =>
+        _foreground &&
+        identical(history, _sortedHistory) &&
+        identical(source, ref.read(watchHistoryProvider));
 
     return CatalogBody(
       topInset: widget.topPadding,
       isLoading: history.isEmpty && _initialSyncRunning,
       itemsHaveRepaintBoundaries: true,
       emptyWidget: _EmptyRecentWatched(
+        active: widget.isActive,
         retry: _refreshFailed ? () => _refreshFromServer(manual: true) : null,
       ),
       onRefresh: () => _refreshFromServer(manual: true),
@@ -185,8 +203,12 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
           key: ValueKey('recent-${item.url}'),
           item: item,
           heroTag: heroTagWithId('recent', item, index, dashed: true),
-          onTap: () => item.openDetails(context),
-          onLongPress: () => unawaited(_remove(item)),
+          onTap: () {
+            if (ownsRow() && context.mounted) openLibraryItem(context, item);
+          },
+          onLongPress: () {
+            if (ownsRow() && context.mounted) unawaited(_remove(item));
+          },
         );
       },
     );
@@ -194,7 +216,9 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
 }
 
 class _EmptyRecentWatched extends StatelessWidget {
-  const _EmptyRecentWatched({this.retry});
+  const _EmptyRecentWatched({required this.active, this.retry});
+
+  final bool active;
 
   final Future<void> Function()? retry;
 
@@ -213,11 +237,11 @@ class _EmptyRecentWatched extends StatelessWidget {
                   ? Icons.history_rounded
                   : Icons.sync_problem_rounded,
               size: 52,
-              color: colors.primary,
+              color: libraryForegroundAccent(colors),
             ),
             const SizedBox(height: 14),
             Semantics(
-              liveRegion: retry != null,
+              liveRegion: active && libraryControlsActive(context),
               child: Text(
                 retry == null
                     ? 'لا توجد مشاهدات حتى الآن'

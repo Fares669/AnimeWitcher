@@ -11,10 +11,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+part 'next_episode_readability_cases.dart';
+
 const _caption = 'الحلقة ١٥٨: Arc Spade';
 const _story = 'الحلقة ١٥٩ - نهاية معركة مملكة سبيد';
 
 void main() {
+  group('up next surface', _registerNextReadability);
+
   testWidgets('869 compact next prompt respects the left safe inset', (
     tester,
   ) async {

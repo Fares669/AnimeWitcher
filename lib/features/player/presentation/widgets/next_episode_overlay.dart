@@ -245,12 +245,45 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   TextDirection _paragraphDirection(String text) =>
       Bidi.startsWithRtl(text) ? TextDirection.rtl : TextDirection.ltr;
 
-  String _formatRuntime(int? seconds) {
-    if (seconds == null || seconds < 60) return '';
+  Widget _durationLabel(int seconds, TextStyle style) => Semantics(
+    container: true,
+    excludeSemantics: true,
+    textDirection: TextDirection.rtl,
+    label: _spokenRuntime(seconds),
+    child: Text(
+      _formatRuntime(seconds),
+      textDirection: TextDirection.ltr,
+      style: style,
+    ),
+  );
+
+  String _formatRuntime(int seconds) {
     final h = seconds ~/ 3600;
     final m = (seconds % 3600) ~/ 60;
-    if (h > 0) return '${h}h ${m}m';
+    if (h > 0) return m == 0 ? '${h}h' : '${h}h ${m}m';
     return '${m}m';
+  }
+
+  String _spokenRuntime(int seconds) {
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    final parts = [
+      if (hours > 0)
+        switch (hours) {
+          1 => 'ساعة واحدة',
+          2 => 'ساعتان',
+          <= 10 => '$hours ساعات',
+          _ => '$hours ساعة',
+        },
+      if (minutes > 0)
+        switch (minutes) {
+          1 => 'دقيقة واحدة',
+          2 => 'دقيقتان',
+          <= 10 => '$minutes دقائق',
+          _ => '$minutes دقيقة',
+        },
+    ];
+    return 'المدة: ${parts.join(" و")}';
   }
 
   @override
@@ -288,7 +321,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                     Positioned.fill(
                       child: BackdropFilter(
                         filter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-                        child: const ColoredBox(color: Color(0x73000000)),
+                        child: const ColoredBox(color: Color(0xbf000000)),
                       ),
                     ),
                     Column(
@@ -511,9 +544,9 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                     color: Colors.black.withValues(alpha: 0.65),
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: Text(
-                    _formatRuntime(runtime),
-                    style: const TextStyle(
+                  child: _durationLabel(
+                    runtime,
+                    const TextStyle(
                       color: Colors.white,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -528,17 +561,22 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   }
 
   Widget _buildInfo(bool isCompact, {required bool showRuntime}) {
-    final hasRating =
-        widget.nextEpisodeRating != null && widget.nextEpisodeRating! > 0;
-    final episodeNumber = widget.nextEpisodeNumber ?? 0;
-    final episodeTitle = realEpisodeTitle(widget.nextEpisodeTitle);
-    final hasServerName = episodeTitle.isNotEmpty;
-    final episodeNumberLabel = formatEpisodePrimaryLabel(
-      episode: episodeNumber,
+    final score = widget.nextEpisodeRating;
+    final hasRating = score != null && score > 0 && score <= 10;
+    final labels = resolveEpisodeLabel(
+      episode: widget.nextEpisodeNumber ?? 0,
+      title: widget.nextEpisodeTitle.trim(),
       isFinal: widget.nextEpisodeIsFinal,
-      serverName: widget.nextEpisodeServerName,
+      serverName: widget.nextEpisodeServerName?.trim(),
     );
+    final episodeTitle = labels.secondary.trim();
+    final primary = labels.primary.trim();
+    final episodeNumberLabel = primary.isEmpty && episodeTitle.isEmpty
+        ? 'الحلقة التالية'
+        : primary;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
+    final hasTitle = episodeTitle.isNotEmpty && episodeTitle != primary;
+    final description = widget.nextEpisodeDescription?.trim() ?? '';
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -561,7 +599,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                color: Colors.white60,
+                color: Colors.white70,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
@@ -580,7 +618,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                 fontWeight: FontWeight.w600,
               ),
             ),
-          if (hasServerName) ...[
+          if (hasTitle) ...[
             if (hasPrimaryLabel) const SizedBox(height: 2),
             Text(
               episodeTitle,
@@ -596,9 +634,9 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
           ],
           if (showRuntime && (widget.nextEpisodeRuntime ?? 0) >= 60) ...[
             const SizedBox(height: 4),
-            Text(
-              _formatRuntime(widget.nextEpisodeRuntime),
-              style: const TextStyle(
+            _durationLabel(
+              widget.nextEpisodeRuntime!,
+              const TextStyle(
                 color: HotstarPlayerStyle.secondaryText,
                 fontSize: 11,
               ),
@@ -612,15 +650,12 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
             const SizedBox(height: 4),
             _buildRating(isCompact),
           ],
-          if (widget.nextEpisodeDescription != null &&
-              widget.nextEpisodeDescription!.isNotEmpty)
+          if (description.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                widget.nextEpisodeDescription!,
-                textDirection: _paragraphDirection(
-                  widget.nextEpisodeDescription!,
-                ),
+                description,
+                textDirection: _paragraphDirection(description),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -703,46 +738,62 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
     final halfStar = rating % 2 >= 1;
     final numeric = rating.toStringAsFixed(1);
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ...List.generate(5, (i) {
-          IconData icon;
-          final color = i < fullStars
-              ? const Color(0xFFFFC107)
-              : i == fullStars && halfStar
-              ? const Color(0xFFFFC107)
-              : Colors.white.withValues(alpha: 0.35);
-          if (i < fullStars) {
-            icon = Icons.star_rounded;
-          } else if (i == fullStars && halfStar) {
-            icon = Icons.star_half_rounded;
-          } else {
-            icon = Icons.star_outline_rounded;
-          }
-          return Padding(
-            padding: EdgeInsets.only(right: isCompact ? 1 : 1.5),
-            child: Icon(icon, size: isCompact ? 13 : 14, color: color),
-          );
-        }),
-        const SizedBox(width: 4),
-        Text(
-          numeric,
-          style: TextStyle(
-            color: HotstarPlayerStyle.secondaryText,
-            fontSize: isCompact ? 10 : 11,
-            fontWeight: FontWeight.w700,
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: 'التقييم $numeric من 10',
+      textDirection: TextDirection.rtl,
+      child: Wrap(
+        spacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var index = 0; index < 5; index++)
+                Padding(
+                  padding: EdgeInsets.only(right: isCompact ? 1 : 1.5),
+                  child: Icon(
+                    index < fullStars
+                        ? Icons.star_rounded
+                        : index == fullStars && halfStar
+                        ? Icons.star_half_rounded
+                        : Icons.star_outline_rounded,
+                    size: isCompact ? 13 : 14,
+                    color: index < fullStars || (index == fullStars && halfStar)
+                        ? const Color(0xffffc107)
+                        : Colors.white54,
+                  ),
+                ),
+            ],
           ),
-        ),
-        Text(
-          '/10',
-          style: TextStyle(
-            color: HotstarPlayerStyle.mutedText,
-            fontSize: isCompact ? 9 : 10,
-            fontWeight: FontWeight.w500,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              textDirection: TextDirection.ltr,
+              children: [
+                Text(
+                  numeric,
+                  style: TextStyle(
+                    color: HotstarPlayerStyle.secondaryText,
+                    fontSize: isCompact ? 10 : 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  '/10',
+                  style: TextStyle(
+                    color: HotstarPlayerStyle.secondaryText,
+                    fontSize: isCompact ? 9 : 10,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
