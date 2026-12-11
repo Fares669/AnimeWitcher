@@ -36,94 +36,101 @@ class Anime4kPlayerSheet {
               compact: isCompact,
               radius: isCompact ? 14 : 16,
               size: Size(maxWidth, size.height * 0.8),
-              body: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'ANIME4K',
-                            style: TextStyle(
-                              color: HotstarPlayerStyle.secondaryText,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            anime4kModeHint(context, mode),
-                            style: const TextStyle(
-                              color: HotstarPlayerStyle.secondaryText,
-                              fontSize: 12,
-                              height: 1.35,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Flexible(
-                      child: SingleChildScrollView(
+              body: Directionality(
+                textDirection: TextDirection.rtl,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
                         child: Column(
-                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            for (final value in Anime4kMode.values)
-                              _ModeRow(
-                                label: value == Anime4kMode.off
-                                    ? appText(
-                                        context,
-                                        english: 'Off',
-                                        arabic: 'إيقاف',
-                                      )
-                                    : '${appText(context, english: 'Mode', arabic: 'النمط')} ${value.label}',
-                                selected: mode == value,
-                                onTap: () {
-                                  setState(() => mode = value);
-                                  onModeSelected(value);
-                                  Navigator.pop<void>(ctx);
-                                },
+                            const Text(
+                              'ANIME4K',
+                              style: TextStyle(
+                                color: HotstarPlayerStyle.secondaryText,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.2,
                               ),
-                            if (lineStrength != null &&
-                                onLineStrengthSelected != null) ...[
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18,
-                                  12,
-                                  18,
-                                  4,
-                                ),
-                                child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: Text(
-                                    adaptiveLineTitle(context),
-                                    style: const TextStyle(
-                                      color: HotstarPlayerStyle.secondaryText,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              mode == Anime4kMode.off &&
+                                      lineStrength != null &&
+                                      lineStrength != AdaptiveLines.off
+                                  ? 'Anime4K متوقف. تدكين الخطوط مفعّل بشكل مستقل.'
+                                  : anime4kModeHint(context, mode),
+                              style: const TextStyle(
+                                color: HotstarPlayerStyle.secondaryText,
+                                fontSize: 12,
+                                height: 1.35,
                               ),
-                              for (final level in AdaptiveLines.values)
-                                _ModeRow(
-                                  label: level.label(context),
-                                  selected: level == lineStrength,
-                                  onTap: () {
-                                    onLineStrengthSelected(level);
-                                    Navigator.pop<void>(ctx);
-                                  },
-                                ),
-                            ],
+                            ),
                           ],
                         ),
                       ),
-                    ),
-                  ],
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final value in Anime4kMode.values)
+                                _ModeRow(
+                                  label: value == Anime4kMode.off
+                                      ? appText(
+                                          context,
+                                          english: 'Off',
+                                          arabic: 'إيقاف',
+                                        )
+                                      : '${appText(context, english: 'Mode', arabic: 'النمط')} ${value.label}',
+                                  selected: mode == value,
+                                  onTap: () {
+                                    setState(() => mode = value);
+                                    onModeSelected(value);
+                                    Navigator.pop<void>(ctx);
+                                  },
+                                ),
+                              if (lineStrength != null &&
+                                  onLineStrengthSelected != null) ...[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    18,
+                                    12,
+                                    18,
+                                    4,
+                                  ),
+                                  child: Align(
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: Text(
+                                      adaptiveLineTitle(context),
+                                      style: const TextStyle(
+                                        color: HotstarPlayerStyle.secondaryText,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                for (final level in AdaptiveLines.values)
+                                  _ModeRow(
+                                    label: level.label(context),
+                                    selected: level == lineStrength,
+                                    onTap: () {
+                                      onLineStrengthSelected(level);
+                                      Navigator.pop<void>(ctx);
+                                    },
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -156,28 +163,54 @@ class _ModeRow extends StatelessWidget {
             ? Colors.white.withValues(alpha: 0.08)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: selected
-                    ? Colors.white.withValues(alpha: 0.18)
-                    : Colors.transparent,
+        child: Semantics(
+          selected: selected,
+          button: true,
+          inMutuallyExclusiveGroup: true,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: selected
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.transparent,
+                ),
               ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: HotstarPlayerStyle.primaryText,
-                fontFamily: font?.fontFamily,
-                fontFamilyFallback: font?.fontFamilyFallback,
-                fontSize: 14,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+              child: Row(
+                textDirection: TextDirection.rtl,
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.start,
+                      textDirection: TextDirection.rtl,
+                      style: TextStyle(
+                        color: HotstarPlayerStyle.primaryText,
+                        fontFamily: font?.fontFamily,
+                        fontFamilyFallback: font?.fontFamilyFallback,
+                        fontSize: 14,
+                        fontWeight: selected
+                            ? FontWeight.w800
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (selected)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: 18,
+                        color: HotstarPlayerStyle.primaryText,
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -198,7 +231,7 @@ String anime4kModeHint(BuildContext context, Anime4kMode mode) {
     Anime4kMode.a => appText(
       context,
       english: 'Restore + upscale. The best all-rounder for most anime.',
-      arabic: 'ترميم وتكبير. الأنسب لأغلب الأنميات.',
+      arabic: 'ترميم للصورة، مع التكبير عند الحاجة. مناسب لأغلب الأنميات.',
     ),
     Anime4kMode.b => appText(
       context,
@@ -212,13 +245,15 @@ String anime4kModeHint(BuildContext context, Anime4kMode mode) {
     ),
     Anime4kMode.aa => appText(
       context,
-      english: 'Mode A run twice. Slower, for badly degraded sources.',
-      arabic: 'النمط A مرتين. أبطأ، للمصادر السيئة جدًا.',
+      english: 'Mode A may add a restore after upscaling, depending on model size and display resolution.',
+      arabic:
+          'ترميم A. قد تُضاف تمريرة بعد التكبير، حسب حجم النموذج ودقة العرض.',
     ),
     Anime4kMode.bb => appText(
       context,
-      english: 'Mode B run twice.',
-      arabic: 'النمط B مرتين.',
+      english: 'A second soft restore may follow upscaling, depending on model size and display resolution.',
+      arabic:
+          'ترميم أخف. قد تُضاف تمريرة بعد التكبير، حسب حجم النموذج ودقة العرض.',
     ),
     Anime4kMode.ca => appText(
       context,

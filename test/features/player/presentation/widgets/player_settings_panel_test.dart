@@ -1,8 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -13,6 +18,7 @@ import 'package:animewitcher/features/details/presentation/source_picker.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 // Match the compatibility Material API used by PlayerSettingsPanel.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -25,6 +31,7 @@ import 'package:media_kit/media_kit.dart' as mk;
 void main() {
   _addSourceProjectionTest();
   _addPlayerRouteTest();
+  _addNativeQualityTests();
   testWidgets('player picker shows only available language and sub/dub modes', (
     tester,
   ) async {
@@ -813,4 +820,157 @@ void _addPlayerRouteTest() {
     expect(tester.takeException(), isNull);
     expect(count, (1, 1));
   });
+}
+
+// The gear and prefetch cache are real. Only episode/session binding and the
+// HTTP transport are fixtures; no catalogue, source URL or video is fetched.
+class _TestSettings extends Fake implements SettingsRepository {
+  @override
+  Map<String, dynamic> getAnimeWitcherSearchSettings() => {};
+}
+
+class _NativeRouteController extends _RouteController {
+  _NativeRouteController(this.native);
+  final AnimeWitcherNativeProvider native;
+  @override
+  Future<List<StreamResult>> episodeSources() =>
+      ref.read(streamSourcePrefetchProvider).sources(native, 'series|ep1');
+}
+
+class _ServersTransport implements HttpClientAdapter {
+  _ServersTransport(this.first, {this.summary = false});
+  final String first;
+  final bool summary;
+  int constants = 0, summaries = 0, queries = 0;
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    Future<void>? cancelFuture,
+  ) async {
+    ResponseBody json(Object data, [int status = 200]) =>
+        ResponseBody.fromString(
+          jsonEncode(data),
+          status,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+    final path = options.uri.path;
+    if (path.endsWith('/Settings/constants')) {
+      constants++;
+      return json({
+        'fields': {
+          'load_servers_type': {'stringValue': summary ? 'summary' : 'query'},
+        },
+      });
+    }
+    if (path.endsWith('/servers2/all_servers')) {
+      summaries++;
+      return json({}, 404);
+    }
+    if (options.method == 'POST' &&
+        path.endsWith('/anime_list/series/episodes/ep1:runQuery')) {
+      queries++;
+      if (queries == 1) {
+        if (first == '503') return json({}, 503);
+        if (first == 'timeout') {
+          throw DioException(
+            requestOptions: options,
+            type: DioExceptionType.connectionTimeout,
+          );
+        }
+        if (first == 'error row') {
+          return json([
+            {
+              'error': {'message': 'catalogue temporarily unavailable'},
+            },
+          ]);
+        }
+        if (first == 'empty') {
+          return json([
+            {'readTime': '2026-01-01T00:00:00Z'},
+          ]);
+        }
+      }
+      return json([
+        {
+          'document': {
+            'fields': {
+              'name': {'stringValue': 'MF (عربي مترجم)'},
+              'link': {'stringValue': 'https://fixture.invalid/mf.mp4'},
+              'quality': {'stringValue': '720'},
+              'visible': {'booleanValue': true},
+            },
+          },
+        },
+      ]);
+    }
+    throw StateError('Unexpected fixture request: ${options.method} $path');
+  }
+}
+
+void _addNativeQualityTests() {
+  _NativeRouteController controller(_ServersTransport transport) {
+    final dio = Dio()..httpClientAdapter = transport;
+    addTearDown(() => dio.close(force: true));
+    return _NativeRouteController(
+      AnimeWitcherNativeProvider(dio, _TestSettings()),
+    );
+  }
+
+  for (final failure in ['503', 'timeout', 'error row']) {
+    testWidgets('native quality lookup $failure can recover through Retry', (
+      tester,
+    ) async {
+      final transport = _ServersTransport(failure);
+      final route = controller(transport);
+      await _openPlayerQuality(tester, route);
+      await tester.pumpAndSettle();
+      expect(transport.queries, 1);
+      expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsNothing);
+      final retry = find.text('إعادة المحاولة');
+      expect(retry, findsOneWidget);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(transport.queries, 2);
+      expect(transport.constants, 1);
+      expect(find.text('720p'), findsOneWidget);
+      await tester.tap(find.text('MF'));
+      await tester.pumpAndSettle();
+      expect(route.switched.single.quality, '720');
+      expect(transport.queries, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  testWidgets('native successful empty is kept in the source cache', (
+    tester,
+  ) async {
+    final transport = _ServersTransport('empty');
+    final route = controller(transport);
+    await _openPlayerQuality(tester, route);
+    await tester.pumpAndSettle();
+    expect(find.text('لا توجد مصادر أخرى لهذه الحلقة'), findsOneWidget);
+    expect(find.text('إعادة المحاولة'), findsNothing);
+    expect(await route.episodeSources(), isEmpty);
+    expect(transport.queries, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets(
+    'missing native summary still uses the successful collection fallback',
+    (tester) async {
+      final transport = _ServersTransport('rows', summary: true);
+      final route = controller(transport);
+      await _openPlayerQuality(tester, route);
+      await tester.pumpAndSettle();
+      expect(find.text('MF'), findsOneWidget);
+      expect((transport.summaries, transport.queries), (1, 1));
+      expect((await route.episodeSources()).single.quality, '720');
+      expect((transport.summaries, transport.queries), (1, 1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

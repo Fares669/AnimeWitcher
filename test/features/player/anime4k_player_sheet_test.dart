@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_player_sheet.dart';
@@ -9,6 +11,7 @@ Future<List<Anime4kMode>> _open(
   WidgetTester tester, {
   Anime4kMode mode = Anime4kMode.a,
   ValueChanged<AdaptiveLines>? onLines,
+  AdaptiveLines lines = AdaptiveLines.off,
 }) async {
   final chosen = <Anime4kMode>[];
   await tester.pumpWidget(
@@ -22,7 +25,7 @@ Future<List<Anime4kMode>> _open(
             context: context,
             currentMode: mode,
             onModeSelected: chosen.add,
-            lineStrength: onLines == null ? null : AdaptiveLines.off,
+            lineStrength: onLines == null ? null : lines,
             onLineStrengthSelected: onLines,
           ),
           child: const Text('open'),
@@ -126,4 +129,51 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets(
+    'selected mode is announced and visually marked without relying on color',
+    (tester) async {
+      await _open(tester);
+      final active = find.text('النمط A');
+      expect(
+        tester.getSemantics(active).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(find.text('النمط B')).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      expect(
+        tester
+            .getSize(
+              find.ancestor(of: active, matching: find.byType(InkWell)).first,
+            )
+            .height,
+        greaterThanOrEqualTo(48),
+      );
+    },
+  );
+  testWidgets(
+    'off does not describe the original picture when independent line darkening is active',
+    (tester) async {
+      await _open(
+        tester,
+        mode: Anime4kMode.off,
+        lines: AdaptiveLines.light,
+        onLines: (_) {},
+      );
+      expect(find.textContaining('كما هي من المصدر'), findsNothing);
+      expect(find.textContaining('تدكين الخطوط مفعّل'), findsOneWidget);
+    },
+  );
+  for (final mode in [Anime4kMode.aa, Anime4kMode.bb]) {
+    testWidgets(
+      'an advanced mode describes the conditional extra restore for ${mode.label}',
+      (tester) async {
+        await _open(tester, mode: mode);
+        expect(find.textContaining('بعد التكبير'), findsOneWidget);
+        expect(find.textContaining('حجم النموذج ودقة العرض'), findsOneWidget);
+      },
+    );
+  }
 }

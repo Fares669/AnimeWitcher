@@ -250,9 +250,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 16,
                       children: [
-                        for (final tab in tabs) ...[
+                        for (final tab in tabs)
                           _TabLabel(
                             label: switch (tab) {
                               _Tab.picture => appText(
@@ -270,8 +271,6 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                             accent: accent,
                             onTap: () => setState(() => _tab = tab),
                           ),
-                          const SizedBox(width: 16),
-                        ],
                       ],
                     ),
                     Divider(
@@ -350,6 +349,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                           ],
                           selected: widget.speed,
                           label: playerSettingsSpeedLabel,
+                          exposeSelection: true,
                           accent: accent,
                           onSelected: widget.onSpeed,
                         ),
@@ -385,33 +385,39 @@ extension on _PlayerSettingsPanelState {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => _back(),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              textDirection: TextDirection.ltr,
-              children: [
-                const Icon(
-                  Icons.chevron_left_rounded,
-                  color: Colors.white70,
-                  size: 20,
+        Semantics(
+          label: 'رجوع إلى إعدادات المشغّل',
+          button: true,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: _back,
+            child: ExcludeSemantics(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(
                   textDirection: TextDirection.ltr,
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    title,
-                    textAlign: TextAlign.right,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                  children: [
+                    const Icon(
+                      Icons.chevron_left_rounded,
+                      color: Colors.white70,
+                      size: 20,
+                      textDirection: TextDirection.ltr,
                     ),
-                  ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        title,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -592,43 +598,52 @@ extension on _PlayerSettingsPanelState {
                     ),
                   ),
                 ),
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () {
-                  list[index].onTap();
-                  _back();
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      if (list[index].sectionLabel != null) ...[
-                        Icon(
-                          Icons.play_circle_outline_rounded,
-                          color: list[index].selected ? accent : Colors.white70,
-                          size: 24,
-                        ),
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(
-                        child: Text(
-                          list[index].label,
-                          style: TextStyle(
-                            color: list[index].selected ? accent : Colors.white,
-                            fontSize: 13,
-                            fontWeight: list[index].selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
+              Semantics(
+                button: true,
+                selected: list[index].selected,
+                inMutuallyExclusiveGroup: true,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    list[index].onTap();
+                    _back();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        if (list[index].sectionLabel != null) ...[
+                          Icon(
+                            Icons.play_circle_outline_rounded,
+                            color: list[index].selected
+                                ? accent
+                                : Colors.white70,
+                            size: 24,
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: Text(
+                            list[index].label,
+                            style: TextStyle(
+                              color: list[index].selected
+                                  ? accent
+                                  : Colors.white,
+                              fontSize: 13,
+                              fontWeight: list[index].selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
                           ),
                         ),
-                      ),
-                      if (list[index].selected &&
-                          list[index].sectionLabel == null)
-                        Icon(Icons.check_rounded, color: accent, size: 18),
-                    ],
+                        if (list[index].selected &&
+                            list[index].sectionLabel == null)
+                          Icon(Icons.check_rounded, color: accent, size: 18),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -696,6 +711,8 @@ class _ValueRow extends StatelessWidget {
               Directionality.of(context) == TextDirection.rtl
                   ? Icons.chevron_left_rounded
                   : Icons.chevron_right_rounded,
+              // Direction was resolved above; do not mirror the icon again.
+              textDirection: TextDirection.ltr,
               color: Colors.white.withValues(alpha: 0.65),
               size: 18,
             ),
@@ -721,25 +738,35 @@ class _TabLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.only(bottom: 4),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: selected ? accent : Colors.transparent,
-              width: 2,
+    return Semantics(
+      selected: selected,
+      button: true,
+      inMutuallyExclusiveGroup: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+          padding: const EdgeInsets.only(bottom: 4),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: selected ? accent : Colors.transparent,
+                width: 2,
+              ),
             ),
           ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? accent : Colors.white70,
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? accent : Colors.white70,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ),
         ),
       ),

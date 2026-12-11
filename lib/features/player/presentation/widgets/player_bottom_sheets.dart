@@ -1,10 +1,9 @@
-
-import 'package:flutter/material.dart';
-import '../../../../shared/widgets/custom_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:flutter/material.dart';
+
+import '../../../../shared/widgets/custom_widgets.dart';
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
-
 
 class PlayerBottomSheets {
   static void showSpeedSelection({
@@ -32,6 +31,7 @@ class PlayerBottomSheets {
           builder: (context, setState) {
             void setSpeed(double value) {
               final next = value.clamp(0.25, sliderMax).toDouble();
+              if ((next - selectedSpeed).abs() < 0.00001) return;
               setState(() => selectedSpeed = next);
               onSpeedSelected(next);
             }
@@ -48,14 +48,11 @@ class PlayerBottomSheets {
             final availableHeight = (size.height - verticalInsets)
                 .clamp(120.0, isCompact ? 340.0 : 420.0)
                 .toDouble();
-            final compactHeight = (size.height * (isCompact ? 0.58 : 0.68))
-                .clamp(120.0, availableHeight)
-                .toDouble();
 
             return HotstarPlayerStyle.dialogFrame(
               compact: isCompact,
               radius: isCompact ? 14 : 20,
-              size: Size(maxWidth, compactHeight),
+              size: Size(maxWidth, availableHeight),
               body: Theme(
                 data: Theme.of(context).copyWith(
                   brightness: Brightness.dark,
@@ -105,93 +102,110 @@ class PlayerBottomSheets {
                           ),
                           IconButton(
                             onPressed: () => Navigator.pop(ctx),
+                            tooltip: MaterialLocalizations.of(context)
+                                .closeButtonTooltip,
                             icon: const Icon(Icons.close),
                             color: HotstarPlayerStyle.secondaryText,
                             autofocus: true,
                           ),
                         ],
                       ),
-                      SizedBox(height: isCompact ? 10 : 20),
-                      Text(
-                        _formatSpeed(selectedSpeed),
-                        style: TextStyle(
-                          color: HotstarPlayerStyle.primaryText,
-                          fontSize: isCompact ? 23 : 28,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      SizedBox(height: isCompact ? 14 : 24),
-                      Row(
-                        children: [
-                          _speedStepButton(
-                            icon: Icons.remove,
-                            onPressed: () => setSpeed(selectedSpeed - 0.1),
-                            compact: isCompact,
-                          ),
-                          SizedBox(width: isCompact ? 10 : 18),
-                          Expanded(
-                            child: SliderTheme(
-                              data: SliderThemeData(
-                                trackHeight: isCompact ? 10 : 18,
-                                activeTrackColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary,
-                                inactiveTrackColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withValues(alpha: 0.20),
-                                thumbColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary,
-                                overlayColor: Theme.of(context)
-                                    .colorScheme
-                                    .primary
-                                    .withValues(alpha: 0.12),
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 4,
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(height: isCompact ? 10 : 20),
+                              Text(
+                                _formatSpeed(selectedSpeed),
+                                style: TextStyle(
+                                  color: HotstarPlayerStyle.primaryText,
+                                  fontSize: isCompact ? 23 : 28,
+                                  fontWeight: FontWeight.w500,
                                 ),
-                                trackShape: const RoundedRectSliderTrackShape(),
                               ),
-                              child: CustomSlider(
-                                value: selectedSpeed,
-                                min: 0.25,
-                                max: sliderMax,
-                                step: 0.05,
-                                divisions: sliderDivisions > 0
-                                    ? sliderDivisions
-                                    : null,
-                                // Pure visual indicator on TV — the −/+
-                                // buttons adjust it. Keeping it out of focus
-                                // traversal means D-pad Up/Down isn't trapped
-                                // and moves between the buttons and presets.
-                                focusable: false,
-                                onChanged: setSpeed,
+                              SizedBox(height: isCompact ? 14 : 24),
+                              Row(
+                                children: [
+                                  _speedStepButton(
+                                    icon: Icons.remove,
+                                    onPressed: selectedSpeed <= 0.25 + 0.00001
+                                        ? null
+                                        : () => setSpeed(selectedSpeed - 0.1),
+                                    compact: isCompact,
+                                  ),
+                                  SizedBox(width: isCompact ? 10 : 18),
+                                  Expanded(
+                                    child: SliderTheme(
+                                      data: SliderThemeData(
+                                        trackHeight: isCompact ? 10 : 18,
+                                        activeTrackColor: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                        inactiveTrackColor: Theme.of(context)
+                                            .colorScheme
+                                            .primary
+                                            .withValues(alpha: 0.20),
+                                        thumbColor: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                        overlayColor: Theme.of(context)
+                                            .colorScheme
+                                            .primary
+                                            .withValues(alpha: 0.12),
+                                        thumbShape: const RoundSliderThumbShape(
+                                          enabledThumbRadius: 4,
+                                        ),
+                                        trackShape:
+                                            const RoundedRectSliderTrackShape(),
+                                      ),
+                                      child: CustomSlider(
+                                        value: selectedSpeed,
+                                        min: 0.25,
+                                        max: sliderMax,
+                                        step: 0.05,
+                                        divisions: sliderDivisions > 0
+                                            ? sliderDivisions
+                                            : null,
+                                        // Pure visual indicator on TV — the −/+
+                                        // buttons adjust it. Keeping it out of focus
+                                        // traversal means D-pad Up/Down isn't trapped
+                                        // and moves between the buttons and presets.
+                                        focusable: false,
+                                        onChanged: setSpeed,
+                                      ),
+                                    ),
+                                  ),
+                                  SizedBox(width: isCompact ? 10 : 18),
+                                  _speedStepButton(
+                                    icon: Icons.add,
+                                    onPressed:
+                                        selectedSpeed >= sliderMax - 0.00001
+                                        ? null
+                                        : () => setSpeed(selectedSpeed + 0.1),
+                                    compact: isCompact,
+                                  ),
+                                ],
                               ),
-                            ),
+                              SizedBox(height: isCompact ? 14 : 24),
+                              Wrap(
+                                alignment: WrapAlignment.center,
+                                spacing: isCompact ? 7 : 10,
+                                runSpacing: isCompact ? 7 : 10,
+                                children: speeds.map((speed) {
+                                  final isSelected =
+                                      (selectedSpeed - speed).abs() < 0.01;
+                                  return _SpeedPresetChip(
+                                    speed: speed,
+                                    isSelected: isSelected,
+                                    isCompact: isCompact,
+                                    onTap: () => setSpeed(speed),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
                           ),
-                          SizedBox(width: isCompact ? 10 : 18),
-                          _speedStepButton(
-                            icon: Icons.add,
-                            onPressed: () => setSpeed(selectedSpeed + 0.1),
-                            compact: isCompact,
-                          ),
-                        ],
-                      ),
-                      SizedBox(height: isCompact ? 14 : 24),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: isCompact ? 7 : 10,
-                        runSpacing: isCompact ? 7 : 10,
-                        children: speeds.map((speed) {
-                          final isSelected =
-                              (selectedSpeed - speed).abs() < 0.01;
-                          return _SpeedPresetChip(
-                            speed: speed,
-                            isSelected: isSelected,
-                            isCompact: isCompact,
-                            onTap: () => setSpeed(speed),
-                          );
-                        }).toList(),
+                        ),
                       ),
                     ],
                   ),
@@ -215,7 +229,6 @@ class PlayerBottomSheets {
   }) {
     return _SpeedStepButton(icon: icon, onPressed: onPressed, compact: compact);
   }
-
 }
 
 class _SpeedPresetChip extends StatefulWidget {
@@ -242,10 +255,13 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
   @override
   Widget build(BuildContext context) {
     final showHighlight = _isHovered || _isFocused;
-    return FocusableActionDetector(
-      onShowFocusHighlight: (v) => setState(() => _isFocused = v),
-      onShowHoverHighlight: (v) => setState(() => _isHovered = v),
+    return Semantics(
+      button: true,
+      selected: widget.isSelected,
+      inMutuallyExclusiveGroup: true,
       child: InkWell(
+        onFocusChange: (v) => setState(() => _isFocused = v),
+        onHover: (v) => setState(() => _isHovered = v),
         onTap: widget.onTap,
         borderRadius: BorderRadius.circular(6),
         child: AnimatedScale(
@@ -254,12 +270,18 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
           curve: Curves.easeOut,
           child: AnimatedContainer(
             duration: HotstarPlayerStyle.fastMotionDuration,
-            width: widget.isCompact ? 76 : 104,
-            padding: EdgeInsets.symmetric(vertical: widget.isCompact ? 10 : 14),
-            alignment: Alignment.center,
+            constraints: BoxConstraints(
+              minWidth: widget.isCompact ? 76 : 104,
+              minHeight: 48,
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: widget.isCompact ? 10 : 14,
+            ),
             decoration: BoxDecoration(
               color: widget.isSelected
-                  ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.22)
+                  ? Theme.of(context).colorScheme.primary
+                        .withValues(alpha: 0.22)
                   : (showHighlight
                         ? Colors.white.withValues(alpha: 0.12)
                         : Colors.white.withValues(alpha: 0.06)),
@@ -273,25 +295,28 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
               boxShadow: _isFocused
                   ? [
                       BoxShadow(
-                        color: Theme.of(context).colorScheme.primary.withValues(
-                          alpha: 0.25,
-                        ),
+                        color: Theme.of(context).colorScheme.primary
+                            .withValues(alpha: 0.25),
                         blurRadius: 8,
                         spreadRadius: 1,
                       ),
                     ]
                   : null,
             ),
-            child: Text(
-              PlayerBottomSheets._formatSpeed(widget.speed),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              style: TextStyle(
-                color: widget.isSelected
-                    ? HotstarPlayerStyle.primaryText
-                    : HotstarPlayerStyle.secondaryText,
-                fontSize: widget.isCompact ? 13 : 15,
-                fontWeight: FontWeight.w800,
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                PlayerBottomSheets._formatSpeed(widget.speed),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                style: TextStyle(
+                  color: widget.isSelected
+                      ? HotstarPlayerStyle.primaryText
+                      : HotstarPlayerStyle.secondaryText,
+                  fontSize: widget.isCompact ? 13 : 15,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),
@@ -321,13 +346,18 @@ class _SpeedStepButtonState extends State<_SpeedStepButton> {
 
   @override
   Widget build(BuildContext context) {
-    return FocusableActionDetector(
-      onShowFocusHighlight: (v) => setState(() => _isFocused = v),
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (v) => setState(() => _isFocused = v),
       child: AnimatedScale(
         scale: _isFocused ? 1.08 : 1.0,
         duration: const Duration(milliseconds: 150),
         curve: Curves.easeOut,
         child: IconButton(
+          tooltip: widget.icon == Icons.add
+              ? 'زيادة سرعة التشغيل'
+              : 'تقليل سرعة التشغيل',
           onPressed: widget.onPressed,
           icon: Icon(widget.icon, size: widget.compact ? 20 : 24),
           color: HotstarPlayerStyle.primaryText,

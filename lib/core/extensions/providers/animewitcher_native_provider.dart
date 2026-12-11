@@ -6082,7 +6082,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     String episodeId,
   ) async {
     final parent = 'anime_list/$animeId/episodes/$episodeId';
-    final raw = await _firestoreRestRunQuery(
+    // This is the final lookup, not an optional summary: an outage must
+    // release the prefetch entry so the viewer's Retry can fetch again.
+    final raw = await _firestoreRestRunQueryOrThrow(
       <String, dynamic>{
         'from': const <Map<String, dynamic>>[
           <String, dynamic>{'collectionId': 'servers'},

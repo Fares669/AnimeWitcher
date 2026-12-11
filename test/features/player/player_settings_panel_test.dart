@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_settings_panel.dart';
 import 'package:flutter/material.dart';
@@ -152,4 +154,113 @@ void main() {
     await tester.pumpAndSettle();
     expect(chosen, '720p · MF');
   });
+  testWidgets(
+    'picture and speed tabs expose which one is active and offer a full tap target',
+    (tester) async {
+      await pump(tester);
+      final tab = find.text('الصورة');
+      expect(
+        tester.getSemantics(tab).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      final speedTab = find.text('السرعة');
+      final target = find
+          .ancestor(of: speedTab, matching: find.byType(InkWell))
+          .first;
+      expect(tester.getSize(target).height, greaterThanOrEqualTo(48));
+      await tester.tap(speedTab);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(tab).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      expect(
+        tester.getSemantics(speedTab).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'screen reader distinguishes the current and available playback speeds',
+    (tester) async {
+      await pump(tester);
+      await tester.tap(find.text('السرعة'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(find.text('1x')).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(find.text('2x')).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+    },
+  );
+
+  testWidgets(
+    'quality and size rows expose the current option and accessible return action',
+    (tester) async {
+      await pump(
+        tester,
+        anime4k: false,
+        resize: true,
+        speed: false,
+        quality: [
+          PlayerPanelChoice(
+            label: 'PD',
+            sectionLabel: '1080p',
+            selected: true,
+            onTap: () {},
+          ),
+          PlayerPanelChoice(
+            label: 'MF',
+            sectionLabel: '720p',
+            selected: false,
+            onTap: () {},
+          ),
+        ],
+      );
+      await tester.tap(find.text('الجودة'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(find.text('PD')).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(find.text('MF')).flagsCollection.isSelected,
+        Tristate.isFalse,
+      );
+      final back = find.bySemanticsLabel('رجوع إلى إعدادات المشغّل');
+      expect(back, findsOneWidget);
+      expect(tester.getSize(back).height, greaterThanOrEqualTo(48));
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('الحجم'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(find.text('Fit')).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'Arabic size disclosure points left rather than being mirrored twice',
+    (tester) async {
+      await pump(tester, anime4k: false, resize: true, speed: false);
+      final glyph = find.byIcon(Icons.chevron_left_rounded);
+      final ink = find
+          .ancestor(of: find.text('الحجم'), matching: find.byType(InkWell))
+          .first;
+      expect(tester.getCenter(glyph).dx, lessThan(tester.getCenter(ink).dx));
+      final icon = tester.widget<Icon>(glyph);
+      final direction =
+          icon.textDirection ?? Directionality.of(tester.element(glyph));
+      expect(
+        icon.icon!.matchTextDirection && direction == TextDirection.rtl,
+        isFalse,
+      );
+    },
+  );
 }
