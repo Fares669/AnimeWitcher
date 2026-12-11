@@ -51,6 +51,7 @@ Future<_Reports> _page(
   WidgetTester t, {
   double scale = 1,
   bool doubleTap = false,
+  String title = 'القمر',
 }) async {
   t.view.physicalSize = const Size(354, 852);
   t.view.devicePixelRatio = 1;
@@ -60,7 +61,7 @@ Future<_Reports> _page(
   addTearDown(account.notifications.clearToasts);
   final target = AnimeWitcherTitleReportTarget.fromItem(
     MultimediaItem(
-      title: 'القمر',
+      title: title,
       url: 'https://animewitcher.com/watch/fiction',
       posterUrl: '',
       contentType: MultimediaContentType.anime,
@@ -96,7 +97,7 @@ Future<_Reports> _page(
                 context,
                 ref,
                 target: target,
-                title: 'القمر',
+                title: title,
               ),
             ),
           ),
@@ -233,6 +234,65 @@ void main() {
         isTrue,
       );
       expect(account.sent, isEmpty);
+    },
+  );
+  testWidgets(
+    'Report reading: Wide account instructions do not compete with the character count',
+    (t) async {
+      final account = await _page(t, scale: 2);
+      account.response = () async =>
+          throw const AnimeWitcherAccountException('session-changed', '');
+      await _submitText(t, _draft);
+      final instruction = find.text(_stale);
+      await t.ensureVisible(instruction);
+      await t.pumpAndSettle();
+      final rect = t.getRect(instruction);
+      final counter = t.getRect(find.text('${_draft.characters.length}/2000'));
+      expect(
+        rect.width,
+        greaterThan(t.getSize(find.byType(TextField)).width * .7),
+      );
+      expect(rect.bottom, lessThanOrEqualTo(counter.top));
+      expect(instruction.hitTestable(), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'Report reading: A Latin title keeps its punctuation inside the Arabic form',
+    (t) async {
+      const title = '2025: Luna (Part 2)!';
+      await _page(t, title: title);
+      final text = t.renderObject<RenderParagraph>(
+        find.descendant(of: find.text(title), matching: find.byType(RichText)),
+      );
+      expect(text.textDirection, TextDirection.ltr);
+      expect(
+        Directionality.of(t.element(find.text(_submit))),
+        TextDirection.rtl,
+      );
+    },
+  );
+  testWidgets(
+    'Report reading: Mixed language drafts track direction without disturbing edits',
+    (t) async {
+      final account = await _page(t);
+      final field = find.byType(TextField);
+      TextDirection direction() => t
+          .state<EditableTextState>(find.byType(EditableText))
+          .renderEditable
+          .textDirection;
+      await t.enterText(field, '12: Episode 7 (نسخة ثانية).');
+      await t.pumpAndSettle();
+      expect(direction(), TextDirection.ltr);
+      final controller = t.widget<TextField>(field).controller!;
+      expect(controller.selection.baseOffset, controller.text.length);
+      await t.enterText(field, '12: الحلقة 7!');
+      await t.pumpAndSettle();
+      expect(direction(), TextDirection.rtl);
+      await t.enterText(field, '');
+      await t.pumpAndSettle();
+      expect(direction(), TextDirection.rtl);
+      await _submitText(t, 'Episode 7!');
+      expect(account.sent, ['Episode 7!']);
     },
   );
 }

@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
@@ -16,7 +19,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+part 'player_drawer_catalogue_cases.dart';
+part 'player_drawer_surface_cases.dart';
+
 void main() {
+  group('drawer continuity', _registerDrawerContinuity);
+  group('drawer surface', _registerDrawerSurface);
   testWidgets('1018 missing active episode gives drawer Close keyboard focus', (
     t,
   ) async {
@@ -226,6 +234,7 @@ class _Controller extends PlayerController {
 
 class _Files extends DownloadedFiles {
   final requests = <Episode, Completer<File?>>{};
+  int probes = 0;
   @override
   Future<void> checkFile(MultimediaItem item, {Episode? episode}) async {}
   @override
@@ -233,7 +242,10 @@ class _Files extends DownloadedFiles {
     MultimediaItem item, {
     Episode? episode,
     String? logicalId,
-  }) => (requests[episode!] = Completer<File?>()).future;
+  }) {
+    probes++;
+    return (requests[episode!] = Completer<File?>()).future;
+  }
 }
 
 class _Details extends DetailsController {
@@ -257,10 +269,12 @@ class _History extends Fake implements HistoryRepository {
 }
 
 class _Watched extends Fake implements EpisodeWatchRepository {
+  _Watched(this.enabled);
+  final bool enabled;
   @override
-  bool isWatched(String mainUrl, Episode episode) => false;
+  bool isWatched(String mainUrl, Episode episode) => enabled;
   @override
-  bool isWatchedFor(MultimediaItem item, Episode episode) => false;
+  bool isWatchedFor(MultimediaItem item, Episode episode) => enabled;
 }
 
 class _Notifications extends NotificationService {
@@ -327,9 +341,15 @@ class _Fixture {
     return f;
   }
 
-  Future<void> mount() async {
+  final paint = GlobalKey();
+
+  Future<void> mount({
+    Size size = const Size(760, 420),
+    ThemeData? theme,
+    bool watched = false,
+  }) async {
     t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(760, 420);
+    t.view.physicalSize = size;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
     addTearDown(item.dispose);
@@ -343,7 +363,7 @@ class _Fixture {
         downloadsProvider.overrideWith(_Downloads.new),
         downloadedFilesProvider.overrideWith(() => files),
         historyRepositoryProvider.overrideWithValue(_History()),
-        episodeWatchRepositoryProvider.overrideWithValue(_Watched()),
+        episodeWatchRepositoryProvider.overrideWithValue(_Watched(watched)),
         notificationServiceProvider.overrideWithValue(notifications),
       ],
     );
@@ -352,6 +372,7 @@ class _Fixture {
       UncontrolledProviderScope(
         container: container,
         child: MaterialApp(
+          theme: theme,
           locale: const Locale('ar'),
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -369,41 +390,52 @@ class _Fixture {
                           ),
                         );
                         return Scaffold(
-                          body: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: TextButton(
-                                  autofocus: true,
-                                  focusNode: transportFocus,
-                                  onPressed: () => transportTaps++,
-                                  child: const Text('Play / pause fixture'),
-                                ),
-                              ),
-                              Align(
-                                alignment: Alignment.topLeft,
-                                child: TextButton(
-                                  key: _show,
-                                  onPressed: controller.openEpisodeList,
-                                  child: const Text('Open episode list'),
-                                ),
-                              ),
-                              ValueListenableBuilder(
-                                valueListenable: item,
-                                builder: (_, item, _) => PlayerSidePanel(
-                                  isVisible: show,
-                                  isTv: isTv,
-                                  onDismiss: controller.closeEpisodeList,
-                                  child: PlayerEpisodesPanel(
-                                    item: item.show,
-                                    isVisible: show,
-                                    isTv: isTv,
-                                    onClose: controller.closeEpisodeList,
+                          body: RepaintBoundary(
+                            key: paint,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                if (theme != null)
+                                  ColoredBox(
+                                    color: theme.scaffoldBackgroundColor,
+                                  ),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton(
+                                    autofocus: true,
+                                    focusNode: transportFocus,
+                                    onPressed: () => transportTaps++,
+                                    child: theme != null && show
+                                        ? const SizedBox.shrink()
+                                        : const Text('Play / pause fixture'),
                                   ),
                                 ),
-                              ),
-                            ],
+                                Align(
+                                  alignment: Alignment.topLeft,
+                                  child: TextButton(
+                                    key: _show,
+                                    onPressed: controller.openEpisodeList,
+                                    child: theme != null && show
+                                        ? const SizedBox.shrink()
+                                        : const Text('Open episode list'),
+                                  ),
+                                ),
+                                ValueListenableBuilder(
+                                  valueListenable: item,
+                                  builder: (_, item, _) => PlayerSidePanel(
+                                    isVisible: show,
+                                    isTv: isTv,
+                                    onDismiss: controller.closeEpisodeList,
+                                    child: PlayerEpisodesPanel(
+                                      item: item.show,
+                                      isVisible: show,
+                                      isTv: isTv,
+                                      onClose: controller.closeEpisodeList,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       },

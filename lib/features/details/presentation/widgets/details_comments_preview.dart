@@ -117,8 +117,9 @@ class _DetailsCommentsPreviewState
     _initialCheckScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initialCheckScheduled = false;
-      if (!mounted || !_active || _startedLoading || !_isSectionOnScreen())
+      if (!mounted || !_active || _startedLoading || !_isSectionOnScreen()) {
         return;
+      }
       _startedLoading = true;
       unawaited(_load());
     });
@@ -232,8 +233,9 @@ class _DetailsCommentsPreviewState
 
   Future<void> _loadMore() async {
     final target = _target;
-    if (target == null || !_active || _loading || _loadingMore || !_hasMore)
+    if (target == null || !_active || _loading || _loadingMore || !_hasMore) {
       return;
+    }
     final generation = _requestGeneration;
     final cursor = _cursor;
     setState(() {

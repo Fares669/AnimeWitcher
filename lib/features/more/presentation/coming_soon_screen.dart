@@ -16,6 +16,7 @@ import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_page.dart';
 import 'more_catalog_card.dart';
+import 'more_catalog_feedback.dart';
 
 class ComingSoonScreen extends ConsumerStatefulWidget {
   const ComingSoonScreen({super.key});
@@ -29,6 +30,9 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
   OffsetPager<MultimediaItem> _pager = OffsetPager<MultimediaItem>(
     keyOf: multimediaItemPageKey,
   );
+  // Kept only for a same-source, same-filter refresh. Retiring a pager
+  // detaches the old request; its list can remain visible without cloning it.
+  List<MultimediaItem>? _lastGoodItems;
   bool? _hidesEcchiAtLoad;
   CancelToken? _activeBrowse;
 
@@ -42,7 +46,12 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
   }
 
   void _onScroll() {
-    if (_pager.shouldLoadMore(_controller)) _loadNext();
+    if (!_pager.shouldLoadMore(_controller)) return;
+    final position = _controller.position;
+    if (position.pixels > position.minScrollExtent &&
+        position.maxScrollExtent > position.minScrollExtent) {
+      unawaited(_loadNext());
+    }
   }
 
   AnimeWitcherProvider? _readCatalogProvider() {
@@ -94,7 +103,11 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
     setState(() {});
     await future;
     if (identical(_activeBrowse, token)) _activeBrowse = null;
-    if (isCurrent()) setState(() {});
+    if (isCurrent()) {
+      setState(() {
+        if (pager.error == null) _lastGoodItems = null;
+      });
+    }
   }
 
   void _cancelBrowse() {
@@ -103,13 +116,21 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
     token?.cancel('Upcoming browse retired');
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool discard = false}) async {
+    if (!mounted || (!discard && _pager.loading && _pager.offset == 0)) {
+      return;
+    }
     _cancelBrowse();
     _hidesEcchiAtLoad = null;
     final retired = _pager;
     setState(() {
       _pager = OffsetPager<MultimediaItem>(keyOf: multimediaItemPageKey);
-      retired.reset();
+      if (discard) {
+        _lastGoodItems = null;
+      } else if (retired.items.isNotEmpty) {
+        _lastGoodItems = retired.items;
+      }
+      if (!identical(retired.items, _lastGoodItems)) retired.reset();
     });
     await _loadNext();
   }
@@ -134,82 +155,112 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
           provider is AnimeWitcherNativeProvider &&
           provider.hidesEcchiInDiscovery;
       if (hidesEcchi == _hidesEcchiAtLoad) return;
-      unawaited(_refresh());
+      unawaited(_refresh(discard: true));
     });
     ref.listen(activeProviderProvider, (previous, next) {
-      if (previous?.packageName != next?.packageName &&
+      if (!identical(previous, next) &&
           (previous?.supportsUpcoming == true ||
               next?.supportsUpcoming == true)) {
-        unawaited(_refresh());
+        unawaited(_refresh(discard: true));
       }
     });
 
     final embedded = MorePaneScope.of(context);
+    final items = _lastGoodItems ?? _pager.items;
+    final hasError = _pager.error != null;
+    final retry = _pager.offset == 0 ? _refresh : _loadNext;
     return CatalogPage(
       title: 'القادم قريبًا',
       canPop: !embedded && Navigator.of(context).canPop(),
       onBack: () => Navigator.of(context).pop(),
-      builder: (context, topInset) => CatalogBody(
-        topInset: topInset,
-        isLoading: _pager.loading,
-        errorMessage: _pager.items.isEmpty && _pager.error != null
-            ? 'تعذر تحميل الأعمال القادمة'
-            : null,
-        onRetry: _pager.offset == 0 ? _refresh : _loadNext,
-        emptyMessage: 'لا توجد أعمال قادمة حاليًا',
-        emptyWidget:
-            _pager.items.isEmpty &&
-                !_pager.loading &&
-                _pager.error == null &&
-                _pager.hasMore
-            ? Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: TextButton.icon(
-                  onPressed: _loadNext,
-                  icon: const Icon(Icons.expand_more_rounded),
-                  label: const Text(
-                    'تحميل المزيد',
-                    textAlign: TextAlign.center,
+      builder: (context, topInset) {
+        final body = CatalogBody(
+          topInset: topInset,
+          isLoading: _pager.loading,
+          errorMessage: hasError ? 'تعذر تحميل الأعمال القادمة' : null,
+          errorWidget: hasError && items.isEmpty
+              ? CatalogFirstPageError(
+                  message: 'تعذر تحميل الأعمال القادمة',
+                  onRetry: retry,
+                )
+              : null,
+          onRetry: retry,
+          emptyMessage: 'لا توجد أعمال قادمة حاليًا',
+          emptyWidget:
+              _pager.items.isEmpty &&
+                  !_pager.loading &&
+                  _pager.error == null &&
+                  _pager.hasMore
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: TextButton.icon(
+                    onPressed: _loadNext,
+                    icon: const Icon(Icons.expand_more_rounded),
+                    label: const Text(
+                      'تحميل المزيد',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
+              : null,
+          onRefresh: _refresh,
+          scrollController: _controller,
+          footer: _lastGoodItems != null
+              ? CatalogFooter.none
+              : _pager.loading
+              ? CatalogFooter.loading
+              : !_pager.hasMore
+              ? CatalogFooter.none
+              : _pager.error != null
+              ? CatalogFooter.retry
+              : CatalogFooter.continuation,
+          footerBuilder: (context, _) => _pager.loading
+              ? const AnimePosterShimmer()
+              : Center(
+                  child: IconButton(
+                    tooltip: _pager.error != null
+                        ? 'إعادة المحاولة'
+                        : 'تحميل المزيد',
+                    onPressed: _loadNext,
+                    icon: Icon(
+                      _pager.error != null
+                          ? Icons.refresh_rounded
+                          : Icons.expand_more_rounded,
+                    ),
                   ),
                 ),
-              )
-            : null,
-        onRefresh: _refresh,
-        scrollController: _controller,
-        footer: _pager.loading
-            ? CatalogFooter.loading
-            : !_pager.hasMore
-            ? CatalogFooter.none
-            : _pager.error != null
-            ? CatalogFooter.retry
-            : CatalogFooter.continuation,
-        footerBuilder: (context, _) => _pager.loading
-            ? const AnimePosterShimmer()
-            : Center(
-                child: IconButton(
-                  tooltip: _pager.error != null
-                      ? 'إعادة المحاولة'
-                      : 'تحميل المزيد',
-                  onPressed: _loadNext,
-                  icon: Icon(
-                    _pager.error != null
-                        ? Icons.refresh_rounded
-                        : Icons.expand_more_rounded,
-                  ),
-                ),
-              ),
-        itemCount: _pager.items.length,
-        itemsHaveRepaintBoundaries: true,
-        itemBuilder: (context, index) {
-          final item = _pager.items[index];
-          return MoreCatalogCard(
-            key: ValueKey(multimediaItemPageKey(item)),
-            scope: 'coming',
-            item: item,
-            index: index,
+          itemCount: items.length,
+          itemsHaveRepaintBoundaries: true,
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return MoreCatalogCard(
+              key: ValueKey(multimediaItemPageKey(item)),
+              scope: 'coming',
+              item: item,
+              index: index,
+            );
+          },
+        );
+        if (items.isEmpty && _pager.loading) {
+          return Semantics(
+            container: true,
+            liveRegion: true,
+            excludeSemantics: true,
+            label: 'جارٍ تحميل الأعمال القادمة',
+            child: body,
           );
-        },
-      ),
+        }
+        return Column(
+          children: [
+            Expanded(child: body),
+            if (_lastGoodItems != null && hasError)
+              CatalogRecoveryNotice(
+                message: 'تعذر تحديث الأعمال القادمة، يتم عرض النتائج السابقة',
+                onRetry: _refresh,
+              ),
+          ],
+        );
+      },
     );
   }
 }

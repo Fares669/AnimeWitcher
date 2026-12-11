@@ -19,6 +19,7 @@ import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import 'more_catalog_card.dart';
+import 'more_catalog_feedback.dart';
 import 'more_catalog_grid_layout.dart';
 
 class BroadcastScheduleScreen extends ConsumerStatefulWidget {
@@ -169,6 +170,7 @@ class _BroadcastScheduleScreenState
   }) async {
     final state = _dayStates[day]!;
     final previous = state.value;
+    if (refresh && previous.loading && previous.nextOffset == 0) return;
     if (!refresh &&
         (previous.loading ||
             !previous.hasMore ||
@@ -240,14 +242,9 @@ class _BroadcastScheduleScreenState
         hasMore: page.hasMore,
         loaded: true,
       );
-    } on DioException catch (error) {
-      if (CancelToken.isCancel(error) ||
-          !mounted ||
-          !identical(_requestTokens[day], token)) {
-        return;
-      }
-      recordFailure(error);
     } catch (error) {
+      // Only a superseded request should disappear silently. If the current
+      // provider cancels independently, leave a working retry, not a spinner.
       if (!mounted || !identical(_requestTokens[day], token)) return;
       recordFailure(error);
     } finally {
@@ -276,7 +273,7 @@ class _BroadcastScheduleScreenState
       if (previous != next) _onAccountRevision();
     });
     ref.listen(activeProviderProvider, (previous, next) {
-      if (previous?.packageName != next?.packageName &&
+      if (!identical(previous, next) &&
           (next?.supportsBroadcastSchedule == true ||
               previous?.supportsBroadcastSchedule == true)) {
         _resetSchedule();
@@ -328,52 +325,48 @@ class _ScheduleDayBody extends StatelessWidget {
     if ((state.loading || !state.loaded) &&
         state.items.isEmpty &&
         state.error == null) {
-      return const AnimeCatalogShimmer();
+      return Semantics(
+        container: true,
+        liveRegion: true,
+        excludeSemantics: true,
+        label: 'جارٍ تحميل جدول البث ليوم $day',
+        child: const AnimeCatalogShimmer(),
+      );
     }
     if (state.error != null && state.items.isEmpty) {
-      return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off_rounded, size: 42),
-              const SizedBox(height: 12),
-              Text('تعذر تحميل جدول البث', textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: state.retryRefresh ? onRefresh : onRetryAppend,
-                icon: const Icon(Icons.refresh_rounded),
-                label: Text('إعادة المحاولة'),
-              ),
-            ],
-          ),
-        ),
+      return CatalogFirstPageError(
+        message: 'تعذر تحميل جدول البث',
+        onRetry: state.retryRefresh ? onRefresh : onRetryAppend,
       );
     }
     if (state.items.isEmpty) {
       return MouseDragRefreshIndicator(
         onRefresh: onRefresh,
-        child: ListView(
+        child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(24, 120, 24, 110),
-          children: [
-            if (state.hasMore)
-              Center(
-                child: TextButton.icon(
-                  onPressed: onLoadMore,
-                  icon: const Icon(Icons.expand_more_rounded),
-                  label: const Text(
-                    'تحميل المزيد',
-                    textAlign: TextAlign.center,
-                  ),
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: SafeArea(
+                top: false,
+                minimum: const EdgeInsets.symmetric(horizontal: 24),
+                child: Center(
+                  child: state.hasMore
+                      ? TextButton.icon(
+                          onPressed: onLoadMore,
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: const Text(
+                            'تحميل المزيد',
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      : const Text(
+                          'لا يوجد بث مجدول لهذا اليوم',
+                          textAlign: TextAlign.center,
+                        ),
                 ),
-              )
-            else
-              const Text(
-                'لا يوجد بث مجدول لهذا اليوم',
-                textAlign: TextAlign.center,
               ),
+            ),
           ],
         ),
       );
@@ -393,29 +386,11 @@ class _ScheduleDayBody extends StatelessWidget {
           ),
         ),
         if (state.error != null)
-          Semantics(
-            liveRegion: true,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                children: [
-                  Text(
-                    state.retryRefresh
-                        ? 'تعذر تحديث الجدول، يتم عرض النتائج السابقة'
-                        : 'تعذر تحميل المزيد من الجدول',
-                    textAlign: TextAlign.center,
-                  ),
-                  IconButton(
-                    tooltip: 'إعادة المحاولة',
-                    onPressed: state.retryRefresh ? onRefresh : onRetryAppend,
-                    icon: const Icon(Icons.refresh_rounded),
-                  ),
-                ],
-              ),
-            ),
+          CatalogRecoveryNotice(
+            message: state.retryRefresh
+                ? 'تعذر تحديث الجدول، يتم عرض النتائج السابقة'
+                : 'تعذر تحميل المزيد من الجدول',
+            onRetry: state.retryRefresh ? onRefresh : onRetryAppend,
           ),
       ],
     );
@@ -442,7 +417,13 @@ class _ScheduleGrid extends StatelessWidget {
     final grid = moreCatalogGridLayout(context);
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (notification.depth == 0 &&
+        if (notification is ScrollUpdateNotification &&
+            notification.depth == 0 &&
+            notification.metrics.pixels >
+                notification.metrics.minScrollExtent &&
+            notification.metrics.maxScrollExtent >
+                notification.metrics.minScrollExtent &&
+            (notification.scrollDelta ?? 0) > 0 &&
             hasMore &&
             !isLoadingMore &&
             notification.metrics.extentAfter < 360) {

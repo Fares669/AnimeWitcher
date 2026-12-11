@@ -5,6 +5,7 @@ import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/animewitcher_account_models.dart';
 import '../../../../core/account/animewitcher_title_report.dart';
 import '../../../../core/services/notification_service.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../shared/widgets/glass_dialog.dart';
 import '../../../settings/presentation/account_screen.dart';
 
@@ -61,6 +62,7 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
   bool _sending = false;
   bool _expired = false;
   String? _error;
+  TextDirection _draftDirection = TextDirection.rtl;
 
   @override
   void dispose() {
@@ -132,11 +134,19 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(widget.title, style: Theme.of(context).textTheme.titleSmall),
+              Text(
+                widget.title,
+                textDirection: catalogTextDirection(
+                  widget.title,
+                  fallback: TextDirection.rtl,
+                ),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
               const SizedBox(height: 12),
               TextField(
                 controller: _controller,
                 focusNode: _description,
+                textDirection: _draftDirection,
                 readOnly: _expired,
                 enabled: !_sending,
                 minLines: 2,
@@ -145,15 +155,38 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
                 decoration: InputDecoration(
                   labelText: 'وصف المشكلة',
                   hintText: 'ما الذي لم يعمل كما توقعت؟',
+                  // A long recovery message and a four-digit limit compete
+                  // for the same narrow line in the default decoration.
+                  counterText: _error == null ? null : '',
                   error: _error == null
                       ? null
                       : Semantics(liveRegion: true, child: Text(_error!)),
                   border: const OutlineInputBorder(),
                 ),
-                onChanged: (_) {
-                  if (_error != null) setState(() => _error = null);
+                onChanged: (text) {
+                  final direction = catalogTextDirection(
+                    text,
+                    fallback: TextDirection.rtl,
+                  );
+                  if (_error == null && direction == _draftDirection) return;
+                  setState(() {
+                    _error = null;
+                    _draftDirection = direction;
+                  });
                 },
               ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 12, top: 4),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Text(
+                      '${_controller.text.characters.length}/$animeWitcherReportProblemLimit',
+                      textDirection: TextDirection.ltr,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ),
             ],
           ),
           actions: [

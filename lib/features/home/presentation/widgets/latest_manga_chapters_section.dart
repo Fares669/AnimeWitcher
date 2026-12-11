@@ -15,8 +15,9 @@ String mangaChapterReleaseTime(DateTime? publishedAt) {
   final now = DateTime.now();
   final elapsed = now.difference(publishedAt);
   if (elapsed.inMinutes < 1) return 'منذ لحظات';
-  if (elapsed.inDays < 30)
+  if (elapsed.inDays < 30) {
     return formatArabicRelativeTime(publishedAt, now: now);
+  }
 
   final months = elapsed.inDays ~/ 30;
   if (months < 12) {

@@ -107,7 +107,7 @@ void main() {
           _shelf([_chapter('1')], all: () => opened.add(_recent)),
           NewsSection(
             title: _stories,
-            items: [NewsItem(id: 'post1', title: 'الصيف', imageUrl: '')],
+            items: const [NewsItem(id: 'post1', title: 'الصيف', imageUrl: '')],
             onViewAll: () => opened.add(_stories),
           ),
           _shows([_item('3')], (_) {}),
