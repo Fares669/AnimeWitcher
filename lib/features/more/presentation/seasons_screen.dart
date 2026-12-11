@@ -12,6 +12,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
+import '../../../core/utils/catalog_text_direction.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../core/utils/request_generation.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
@@ -20,6 +21,7 @@ import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../../shared/widgets/shimmer_placeholder.dart';
 import 'more_catalog_card.dart';
+import 'more_catalog_feedback.dart';
 
 class SeasonsScreen extends ConsumerStatefulWidget {
   const SeasonsScreen({super.key});
@@ -35,6 +37,7 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
   final _bootstrapGeneration = RequestGeneration();
   int get _reloadGeneration => _bootstrapGeneration.current;
   bool _hidesEcchiAtLoad = false;
+  bool _loadingConfig = false;
 
   @override
   void initState() {
@@ -58,35 +61,45 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
   Future<_SeasonsBootstrap> _loadBootstrap() async {
     final generationScope = _bootstrapGeneration;
     final generation = generationScope.begin();
-    final provider = _readCatalogProvider();
-    _hidesEcchiAtLoad =
-        provider is AnimeWitcherNativeProvider &&
-        provider.hidesEcchiInDiscovery;
-    if (provider == null) {
-      throw StateError('Season catalog provider is unavailable');
+    _loadingConfig = true;
+    try {
+      final provider = _readCatalogProvider();
+      _hidesEcchiAtLoad =
+          provider is AnimeWitcherNativeProvider &&
+          provider.hidesEcchiInDiscovery;
+      if (provider == null) {
+        throw StateError('Season catalog provider is unavailable');
+      }
+      final config = await provider.getSeasonConfig();
+      return _SeasonsBootstrap(
+        provider: provider,
+        config: config,
+        generationScope: generationScope,
+        generation: generation,
+      );
+    } finally {
+      if (generationScope.isCurrent(generation)) _loadingConfig = false;
     }
-    final config = await provider.getSeasonConfig();
-    return _SeasonsBootstrap(
-      provider: provider,
-      config: config,
-      generationScope: generationScope,
-      generation: generation,
-    );
   }
 
-  Future<void> _refreshSeasons({bool waitForArchive = false}) async {
+  Future<void> _refreshSeasons({
+    bool waitForArchive = false,
+    bool sourceChanged = false,
+  }) async {
+    if (!mounted || (_loadingConfig && !sourceChanged)) return;
     final future = _loadBootstrap();
     setState(() {
       _bootstrapFuture = future;
     });
-    final data = await future;
-    if (!waitForArchive || !mounted || !identical(_bootstrapFuture, future)) {
-      return;
-    }
     try {
+      final data = await future;
+      if (!waitForArchive || !mounted || !identical(_bootstrapFuture, future)) {
+        return;
+      }
       await data.allSeasons;
     } catch (_) {
-      // The archive pane presents its own retry state.
+      // The respective FutureBuilder owns recovery. The refresh gesture must
+      // complete normally even if configuration fails before Archive loads.
     }
   }
 
@@ -101,13 +114,13 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
           provider is AnimeWitcherNativeProvider &&
           provider.hidesEcchiInDiscovery;
       if (hidesEcchi == _hidesEcchiAtLoad) return;
-      _refreshSeasons().ignore();
+      _refreshSeasons(sourceChanged: true).ignore();
     });
     ref.listen(activeProviderProvider, (previous, next) {
-      if (previous?.packageName != next?.packageName &&
+      if (!identical(previous, next) &&
           (previous?.supportsSeasons == true ||
               next?.supportsSeasons == true)) {
-        _refreshSeasons().ignore();
+        _refreshSeasons(sourceChanged: true).ignore();
       }
     });
 
@@ -143,11 +156,9 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
               );
             }
             if (snapshot.hasError || !snapshot.hasData) {
-              return _LoadError(
+              return CatalogFirstPageError(
                 message: 'تعذر تحميل بيانات المواسم',
-                onRetry: () {
-                  setState(() => _bootstrapFuture = _loadBootstrap());
-                },
+                onRetry: _refreshSeasons,
               );
             }
 
@@ -181,6 +192,18 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
   }
 
   Widget _tabBody(_SeasonsBootstrap data, int index) {
+    final label = switch (index) {
+      0 => data.config.past,
+      1 => data.config.current,
+      2 => data.config.next,
+      _ => null,
+    };
+    if (label != null && label.trim().isEmpty) {
+      return CatalogFirstPageError(
+        message: 'تعذر تحميل بيانات الموسم',
+        onRetry: _refreshSeasons,
+      );
+    }
     switch (index) {
       case 0:
         return _SeasonGrid(
@@ -212,15 +235,12 @@ class _SeasonsScreenState extends ConsumerState<SeasonsScreen>
               return const _SeasonsLoadingBody(showSeasonTitle: false);
             }
             if (snapshot.hasError || !snapshot.hasData) {
-              return _LoadError(
+              return CatalogFirstPageError(
                 message: 'تعذر تحميل بيانات المواسم',
                 onRetry: () => _refreshSeasons(waitForArchive: true).ignore(),
               );
             }
-            return _OtherSeasonsList(
-              provider: data.provider,
-              years: snapshot.requireData,
-            );
+            return _OtherSeasonsList(years: snapshot.requireData);
           },
         );
     }
@@ -241,6 +261,10 @@ class SeasonListTitle extends StatelessWidget {
         alignment: Alignment.center,
         child: Text(
           title,
+          textDirection: catalogTextDirection(
+            title,
+            fallback: Directionality.of(context),
+          ),
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleLarge
               ?.copyWith(fontWeight: FontWeight.w800),
@@ -313,8 +337,10 @@ class _SeasonsBootstrap {
   // Retain cheap paging/scroll data, not entire trees of offscreen cards.
   final _catalogs = <int, _SeasonCatalog>{};
 
-  _SeasonCatalog catalog(int tab, String season) =>
-      _catalogs.putIfAbsent(tab, () => _SeasonCatalog(provider, season));
+  _SeasonCatalog catalog(int tab, String season) => _catalogs.putIfAbsent(
+    tab,
+    () => _SeasonCatalog(provider, season, generationScope, generation),
+  );
 
   _SeasonsBootstrap({
     required this.provider,
@@ -435,15 +461,22 @@ List<_SeasonArchiveYear> _groupArchiveYears(List<String> allSeasons) {
 }
 
 class _OtherSeasonsList extends StatelessWidget {
-  final AnimeWitcherProvider provider;
   final List<_SeasonArchiveYear> years;
 
-  const _OtherSeasonsList({required this.provider, required this.years});
+  const _OtherSeasonsList({required this.years});
 
   @override
   Widget build(BuildContext context) {
     if (years.isEmpty) {
-      return Center(child: Text('لا توجد مواسم أخرى'));
+      return const CustomScrollView(
+        physics: AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text('لا توجد مواسم أخرى')),
+          ),
+        ],
+      );
     }
 
     // Archive buttons differ in label and availability, not styling. One
@@ -457,63 +490,75 @@ class _OtherSeasonsList extends StatelessWidget {
       shape: const StadiumBorder(),
     );
 
-    return ListView.separated(
-      key: const PageStorageKey<String>('other-seasons'),
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.only(bottom: 110),
-      itemCount: years.length,
-      separatorBuilder: (_, _) => Divider(
-        height: 1,
-        color: Theme.of(context).dividerColor.withValues(alpha: 0.55),
-      ),
-      itemBuilder: (context, index) {
-        final group = years[index];
-        final year = group.year;
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Align(
-                alignment: Alignment.center,
-                child: Text(
-                  '$year',
-                  key: ValueKey('other-season-year-$year'),
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w800),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
+    final font = Theme.of(context).textTheme.labelLarge?.fontSize ?? 14;
+    final targetWidth = MediaQuery.textScalerOf(context).scale(font) * 3.6 + 12;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Preserve the familiar four columns when they fit. In an enlarged
+        // Arabic layout give whole words their own room instead of squeezing
+        // every button down to the default text size.
+        final available = constraints.maxWidth - 32;
+        final columns = available >= targetWidth * 4 + 24
+            ? 4
+            : available >= targetWidth * 2 + 8
+            ? 2
+            : 1;
+        return ListView.separated(
+          key: const PageStorageKey<String>('other-seasons'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 110),
+          itemCount: years.length,
+          separatorBuilder: (_, _) => Divider(
+            height: 1,
+            color: Theme.of(context).dividerColor.withValues(alpha: 0.55),
+          ),
+          itemBuilder: (context, index) {
+            final group = years[index];
+            final year = group.year;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (var i = 0; i < _archiveSeasonNames.length; i++) ...[
-                    Expanded(
-                      child: _SeasonYearButton(
-                        label: _archiveSeasonNames[i],
-                        enabled: group.seasonAt(i) != null,
-                        style: buttonStyle,
-                        onTap: () {
-                          final fullSeason = group.seasonAt(i);
-                          if (fullSeason == null) return;
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => _SeasonResultsScreen(
-                                provider: provider,
-                                season: fullSeason,
-                              ),
-                            ),
-                          );
-                        },
+                  Center(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        '$year',
+                        key: ValueKey('other-season-year-$year'),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.w800),
                       ),
                     ),
-                    if (i != _archiveSeasonNames.length - 1)
-                      const SizedBox(width: 8),
+                  ),
+                  const SizedBox(height: 14),
+                  for (
+                    var start = 0;
+                    start < _archiveSeasonNames.length;
+                    start += columns
+                  ) ...[
+                    if (start > 0) const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        for (var i = start; i < start + columns; i++) ...[
+                          if (i > start) const SizedBox(width: 8),
+                          Expanded(
+                            child: _SeasonYearButton(
+                              label: _archiveSeasonNames[i],
+                              year: year,
+                              season: group.seasonAt(i),
+                              style: buttonStyle,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ],
                 ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -522,67 +567,152 @@ class _OtherSeasonsList extends StatelessWidget {
 
 class _SeasonYearButton extends StatelessWidget {
   final String label;
-  final bool enabled;
+  final int year;
+  final String? season;
   final ButtonStyle style;
-  final VoidCallback onTap;
 
   const _SeasonYearButton({
     required this.label,
-    required this.enabled,
+    required this.year,
+    required this.season,
     required this.style,
-    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final fullSeason = season;
     return FilledButton(
-      onPressed: enabled ? onTap : null,
+      onPressed: fullSeason == null
+          ? null
+          : () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => _SeasonResultsScreen(season: fullSeason),
+                ),
+              );
+            },
       style: style,
-      child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(label, maxLines: 1, semanticsLabel: '$label عام $year'),
+      ),
     );
   }
 }
 
-class _SeasonResultsScreen extends StatefulWidget {
-  final AnimeWitcherProvider provider;
+class _SeasonResultsScreen extends ConsumerWidget {
+  const _SeasonResultsScreen({required this.season});
+
   final String season;
 
-  const _SeasonResultsScreen({required this.provider, required this.season});
-
   @override
-  State<_SeasonResultsScreen> createState() => _SeasonResultsScreenState();
-}
-
-class _SeasonResultsScreenState extends State<_SeasonResultsScreen> {
-  late final _SeasonCatalog _catalog = _SeasonCatalog(
-    widget.provider,
-    widget.season,
-  );
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final active = ref.watch(activeProviderProvider);
+    final source = active?.supportsSeasons == true
+        ? active
+        : ref.nativeProvider;
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
-        title: widget.season,
+        title: season,
         canPop: !MorePaneScope.of(context) && Navigator.of(context).canPop(),
         onBack: () => Navigator.of(context).pop(),
       ),
-      body: _SeasonGrid(
-        catalog: _catalog,
-        topPadding: headerTop,
-        emptyLabel: 'لا توجد أعمال في هذا الموسم',
-      ),
+      body: source == null
+          ? const Center(child: Text('تعذر تحميل بيانات المواسم'))
+          : _ArchiveResults(
+              key: ObjectKey(source),
+              provider: source,
+              season: season,
+              headerTop: headerTop,
+            ),
     );
   }
 }
 
+class _ArchiveResults extends StatefulWidget {
+  const _ArchiveResults({
+    super.key,
+    required this.provider,
+    required this.season,
+    required this.headerTop,
+  });
+  final AnimeWitcherProvider provider;
+  final String season;
+  final double headerTop;
+  @override
+  State<_ArchiveResults> createState() => _ArchiveResultsState();
+}
+
+class _ArchiveResultsState extends State<_ArchiveResults> {
+  final _requests = RequestGeneration();
+  late _SeasonCatalog _catalog = _newCatalog();
+  bool _refreshFailed = false;
+  bool _refreshing = false;
+
+  _SeasonCatalog _newCatalog() => _SeasonCatalog(
+    widget.provider,
+    widget.season,
+    _requests,
+    _requests.begin(),
+  );
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    final replacement = _newCatalog();
+    setState(() {
+      _refreshing = true;
+      _refreshFailed = false;
+    });
+    await replacement.loadNext();
+    if (!mounted || !replacement.isCurrent) return;
+    setState(() {
+      _refreshing = false;
+      // Do not discard successful pages on a transient offline refresh.
+      _refreshFailed =
+          replacement.pager.error != null && _catalog.pager.items.isNotEmpty;
+      if (!_refreshFailed) _catalog = replacement;
+    });
+  }
+
+  @override
+  void dispose() {
+    _requests.begin();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      Expanded(
+        child: MouseDragRefreshIndicator(
+          onRefresh: _refresh,
+          child: _SeasonGrid(
+            key: ObjectKey(_catalog),
+            catalog: _catalog,
+            topPadding: widget.headerTop,
+            emptyLabel: 'لا توجد أعمال في هذا الموسم',
+          ),
+        ),
+      ),
+      if (_refreshFailed)
+        CatalogRecoveryNotice(
+          message: 'تعذر تحديث الموسم، يتم عرض النتائج السابقة',
+          onRetry: _refresh,
+        ),
+    ],
+  );
+}
+
 class _SeasonCatalog {
-  _SeasonCatalog(this.provider, this.season);
+  _SeasonCatalog(this.provider, this.season, this._scope, this._generation);
 
   final AnimeWitcherProvider provider;
   final String season;
+  final RequestGeneration _scope;
+  final int _generation;
+  bool get isCurrent => _scope.isCurrent(_generation);
   final pager = OffsetPager<MultimediaItem>(keyOf: multimediaItemPageKey);
   double scrollOffset = 0;
   bool requested = false;
@@ -591,17 +721,30 @@ class _SeasonCatalog {
   Future<void> loadNext() {
     requested = true;
     return pending ??= pager
-        .loadNext(
-          (offset) => provider
-              .getSeasonPage(season, offset: offset, limit: 30)
-              .then(
-                (page) => (
-                  items: page.items,
-                  nextOffset: page.nextOffset,
-                  hasMore: page.hasMore,
-                ),
-              ),
-        )
+        .loadNext((offset) async {
+          final page = await provider.getSeasonPage(
+            season,
+            offset: offset,
+            limit: 30,
+          );
+          if (!isCurrent) {
+            // A tab may be evicted while its data still belongs to this route.
+            // Only a new catalogue generation or a closed route retires the page.
+            return (
+              items: const <MultimediaItem>[],
+              nextOffset: offset,
+              hasMore: false,
+            );
+          }
+          if (page.hasMore && page.nextOffset <= offset) {
+            throw StateError('Season cursor did not advance');
+          }
+          return (
+            items: page.items,
+            nextOffset: page.nextOffset,
+            hasMore: page.hasMore,
+          );
+        })
         .whenComplete(() {
           pending = null;
         });
@@ -648,14 +791,21 @@ class _SeasonGridState extends State<_SeasonGrid> {
   }
 
   void _onScroll() {
-    if (_controller.hasClients) {
-      widget.catalog.scrollOffset = _controller.position.pixels;
+    if (!_controller.hasClients) return;
+    final position = _controller.position;
+    widget.catalog.scrollOffset = position.pixels.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (position.pixels > position.minScrollExtent &&
+        position.maxScrollExtent > position.minScrollExtent &&
+        _pager.shouldLoadMore(_controller)) {
+      _loadNext();
     }
-    if (_pager.shouldLoadMore(_controller)) _loadNext();
   }
 
   Future<void> _loadNext() async {
-    if (_pager.loading || !_pager.hasMore || _season.trim().isEmpty) return;
+    if (!widget.catalog.isCurrent || _pager.loading || !_pager.hasMore) return;
     final future = widget.catalog.loadNext();
     setState(() {});
     await _redrawWhenLoaded(future);
@@ -677,29 +827,49 @@ class _SeasonGridState extends State<_SeasonGrid> {
   @override
   Widget build(BuildContext context) {
     final isDesktop = context.isDesktop;
-    final initialLoading = _pager.items.isEmpty && _pager.loading;
-    final extra = _pager.loading
+    final loading = _pager.loading && widget.catalog.isCurrent;
+    final initialLoading = _pager.items.isEmpty && loading;
+    final extra = loading
         ? AnimeCatalogShimmer.loadMoreCount
-        : (_pager.error != null && _pager.hasMore ? 1 : 0);
+        : (widget.catalog.isCurrent && _pager.hasMore ? 1 : 0);
     return CatalogDirection(
       child: CustomScrollView(
         controller: _controller,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
+          if (widget.topPadding > 0)
+            SliverToBoxAdapter(child: SizedBox(height: widget.topPadding)),
           if (widget.showSeasonTitle && _season.trim().isNotEmpty)
             SliverToBoxAdapter(child: SeasonListTitle(title: _season)),
           if (_pager.items.isEmpty && !initialLoading)
             SliverFillRemaining(
               hasScrollBody: false,
               child: _pager.error != null
-                  ? _LoadError(message: widget.emptyLabel, onRetry: _loadNext)
-                  : Center(child: Text(widget.emptyLabel)),
+                  ? CatalogFirstPageError(
+                      message: 'تعذر تحميل أعمال الموسم',
+                      onRetry: _loadNext,
+                    )
+                  : Center(
+                      child: _pager.hasMore
+                          ? TextButton.icon(
+                              icon: const Icon(Icons.expand_more_rounded),
+                              onPressed: _loadNext,
+                              label: const Text(
+                                'تحميل المزيد',
+                                textAlign: TextAlign.center,
+                              ),
+                            )
+                          : Text(
+                              widget.emptyLabel,
+                              textAlign: TextAlign.center,
+                            ),
+                    ),
             )
           else
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
                 MultimediaCardLayout.catalogGridHorizontalPadding(context),
-                (initialLoading ? 0 : widget.topPadding) + 16,
+                16,
                 MultimediaCardLayout.catalogGridHorizontalPadding(context),
                 110,
               ),
@@ -724,18 +894,37 @@ class _SeasonGridState extends State<_SeasonGrid> {
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
-                    if (initialLoading) {
-                      return const RepaintBoundary(child: AnimePosterShimmer());
+                    if (initialLoading ||
+                        (index >= _pager.items.length && loading)) {
+                      const poster = RepaintBoundary(
+                        child: AnimePosterShimmer(),
+                      );
+                      if (index != _pager.items.length) return poster;
+                      return Semantics(
+                        liveRegion: true,
+                        container: true,
+                        excludeSemantics: true,
+                        label: initialLoading
+                            ? 'جارٍ تحميل أعمال $_season'
+                            : 'جارٍ تحميل المزيد من أعمال $_season',
+                        child: poster,
+                      );
                     }
                     if (index >= _pager.items.length) {
-                      if (_pager.error != null) {
-                        return IconButton(
-                          tooltip: 'إعادة المحاولة',
+                      final retry = _pager.error != null;
+                      final label = retry ? 'إعادة المحاولة' : 'تحميل المزيد';
+                      return Center(
+                        child: IconButton(
+                          tooltip: label,
                           onPressed: _loadNext,
-                          icon: const Icon(Icons.refresh_rounded),
-                        );
-                      }
-                      return const RepaintBoundary(child: AnimePosterShimmer());
+                          icon: Icon(
+                            retry
+                                ? Icons.refresh_rounded
+                                : Icons.expand_more_rounded,
+                            semanticLabel: '$label، $_season',
+                          ),
+                        ),
+                      );
                     }
                     final item = _pager.items[index];
                     return MoreCatalogCard(
@@ -754,36 +943,6 @@ class _SeasonGridState extends State<_SeasonGrid> {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _LoadError extends StatelessWidget {
-  final String message;
-  final VoidCallback onRetry;
-
-  const _LoadError({required this.message, required this.onRetry});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off_rounded, size: 42),
-            const SizedBox(height: 12),
-            Text(message, textAlign: TextAlign.center),
-            const SizedBox(height: 12),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('إعادة المحاولة'),
-            ),
-          ],
-        ),
       ),
     );
   }
