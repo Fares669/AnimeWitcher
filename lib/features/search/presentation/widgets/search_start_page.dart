@@ -1,23 +1,110 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../search_text_direction.dart';
 
 /// Recent searches embedded above the catalogue in its scroll view.
-class SearchStartPage extends StatelessWidget {
+class SearchStartPage extends StatefulWidget {
   const SearchStartPage({
     super.key,
     required this.recents,
     required this.onRecent,
     required this.onRemoveRecent,
     required this.onClearRecents,
+    this.onRequestSearchFocus,
   });
 
   final List<String> recents;
   final ValueChanged<String> onRecent;
   final ValueChanged<String> onRemoveRecent;
   final VoidCallback onClearRecents;
+  final VoidCallback? onRequestSearchFocus;
+
+  @override
+  State<SearchStartPage> createState() => SearchStartPageState();
+}
+
+class SearchStartPageState extends State<SearchStartPage> {
+  final _focus = <String, FocusNode>{};
+
+  FocusNode _nodeFor(String query) => _focus.putIfAbsent(query, FocusNode.new);
+
+  /// Allows Down Arrow from the empty input to enter visible search history.
+  bool focusFirstChip() {
+    final recents = widget.recents;
+    if (widget.recents.isEmpty) return false;
+    final node = _focus[recents.first];
+    if (node == null || node.context == null || !node.canRequestFocus) {
+      return false;
+    }
+    node.requestFocus();
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchStartPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.recents, widget.recents)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final removed = _focus.keys
+          .where((query) => !widget.recents.contains(query))
+          .toList();
+      for (final query in removed) {
+        _focus.remove(query)?.dispose();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final node in _focus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _removeRecent(String query) {
+    if (_focus[query]?.hasPrimaryFocus == true) {
+      final current = widget.recents;
+      final index = current.indexOf(query);
+      if (current.length == 1) {
+        widget.onRequestSearchFocus?.call();
+      } else if (index >= 0) {
+        final next = index == current.length - 1 ? index - 1 : index + 1;
+        _nodeFor(current[next]).requestFocus();
+      }
+    }
+    widget.onRemoveRecent(query);
+  }
+
+  void _useRecent(String query) {
+    final restoreFocus = _focus[query]?.hasPrimaryFocus == true;
+    widget.onRecent(query);
+    if (restoreFocus) widget.onRequestSearchFocus?.call();
+  }
+
+  KeyEventResult _handleKey(String recent, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        _focus[recent]?.hasPrimaryFocus != true ||
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+        widget.onRequestSearchFocus != null) {
+      widget.onRequestSearchFocus?.call();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.delete) {
+      _removeRecent(recent);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   Widget _recentsHeading(BuildContext context, double side) {
     final theme = Theme.of(context);
@@ -38,7 +125,7 @@ class SearchStartPage extends StatelessWidget {
             ),
           ),
           TextButton.icon(
-            onPressed: onClearRecents,
+            onPressed: widget.onClearRecents,
             style: TextButton.styleFrom(
               foregroundColor: theme.colorScheme.error,
             ),
@@ -63,33 +150,40 @@ class SearchStartPage extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            for (final recent in recents)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(end: 8),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: slot.maxWidth - 8 > 0 ? slot.maxWidth - 8 : 0,
-                  ),
-                  child: InputChip(
-                    key: ValueKey<String>('search-recent-$recent'),
-                    label: Text(
-                      recent,
-                      textDirection: searchTextDirection(
-                        recent,
-                        fallback: Directionality.of(context),
-                      ),
-                      maxLines: 1,
-                      softWrap: false,
-                      overflow: TextOverflow.ellipsis,
+            for (final recent in widget.recents)
+              Focus(
+                key: ValueKey<String>('focus-recent-$recent'),
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (_, event) => _handleKey(recent, event),
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 8),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: slot.maxWidth - 8 > 0 ? slot.maxWidth - 8 : 0,
                     ),
-                    deleteButtonTooltipMessage:
-                        'إزالة «$recent» من عمليات البحث الأخيرة',
-                    onPressed: () => onRecent(recent),
-                    onDeleted: () => onRemoveRecent(recent),
-                    deleteIcon: const Icon(Icons.close_rounded, size: 16),
-                    side: BorderSide.none,
-                    backgroundColor: background,
-                    shape: shape,
+                    child: InputChip(
+                      key: ValueKey<String>('search-recent-$recent'),
+                      focusNode: _nodeFor(recent),
+                      label: Text(
+                        recent,
+                        textDirection: searchTextDirection(
+                          recent,
+                          fallback: Directionality.of(context),
+                        ),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      deleteButtonTooltipMessage:
+                          'إزالة «$recent» من عمليات البحث الأخيرة',
+                      onPressed: () => _useRecent(recent),
+                      onDeleted: () => _removeRecent(recent),
+                      deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                      side: BorderSide.none,
+                      backgroundColor: background,
+                      shape: shape,
+                    ),
                   ),
                 ),
               ),
@@ -101,7 +195,7 @@ class SearchStartPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (recents.isEmpty) return const SizedBox.shrink();
+    if (widget.recents.isEmpty) return const SizedBox.shrink();
     final side = MultimediaCardLayout.catalogGridHorizontalPadding(context) + 4;
     return Column(
       key: const ValueKey<String>('search-recent-searches'),

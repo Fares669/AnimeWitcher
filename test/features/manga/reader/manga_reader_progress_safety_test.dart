@@ -125,6 +125,24 @@ Future<MangaReaderController> _reader(
 }
 
 void main() {
+  test('reader C795: replacing a chapter URL cannot consume a speculative list for its old URL', () async {
+    final source = _Source();
+    final controller = await _reader(_Progress(), source);
+    await Future<void>.delayed(Duration.zero);
+    expect(source.requests, [_a.id, _b.id]);
+    const moved = MangaChapter(
+      id: 'b',
+      mangaId: _book,
+      url: 'fixture:b-new-address',
+      name: 'B',
+      number: 2,
+    );
+    await controller.openChapter(moved);
+    expect(controller.currentChapter, moved);
+    expect(controller.pages.first.imageUrl, 'fixture:b-new-address:page:0');
+    expect(source.requests.where((id) => id == _b.id), hasLength(2));
+  });
+
   test('reader C776: failed refresh and explicit Retry restore the minimum useful saved position', () async {
     final progress = _Progress();
     final source = _Source();

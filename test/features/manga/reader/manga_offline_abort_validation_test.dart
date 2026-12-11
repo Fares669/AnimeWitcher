@@ -309,6 +309,144 @@ class _FallbackSource extends Fake implements AnimeWitcherProvider {
 }
 
 void main() {
+  test('reader C779: stale registry on refresh cannot mask the exact valid explicit download', () async {
+    final root = await _temp();
+    final explicit = await _folder(root, 'actual');
+    final stale = await _folder(root, 'unrelated');
+    const chapter = MangaChapter(
+      id: 'actual',
+      mangaId: _mangaId,
+      url: 'fixture:actual',
+      name: 'actual',
+    );
+    final source = _FallbackSource();
+    final controller = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'Offline',
+        url: 'fixture:book',
+        posterUrl: '',
+      ),
+      chapter: chapter,
+      chapters: const [],
+      localChapterDirectory: explicit.path,
+      localChapterDirectoryFor: (_) async => stale.path,
+    );
+    addTearDown(controller.close);
+    await controller.load();
+    _hasExactPages(controller, explicit);
+    await controller.reload();
+    expect(
+      source.calls,
+      0,
+      reason: 'wrong registry identity cannot displace valid local art',
+    );
+    _hasExactPages(controller, explicit);
+  });
+
+  test('reader C780: registry read failure cannot conceal an exact route download on refresh', () async {
+    final root = await _temp();
+    final folder = await _folder(root, 'registry-error');
+    const chapter = MangaChapter(
+      id: 'registry-error',
+      mangaId: _mangaId,
+      url: 'fixture:registry-error',
+      name: 'actual',
+    );
+    final source = _OfflineOnly();
+    var reads = 0;
+    final controller = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'Offline',
+        url: 'fixture:book',
+        posterUrl: '',
+      ),
+      chapter: chapter,
+      chapters: const [],
+      localChapterDirectory: folder.path,
+      localChapterDirectoryFor: (_) async {
+        reads++;
+        throw StateError('fixture catalogue hydration failure');
+      },
+    );
+    addTearDown(controller.close);
+    await controller.load();
+    await controller.reload();
+    _hasExactPages(controller, folder);
+    expect(reads, 1);
+    expect(source.calls, 0);
+  });
+
+  test('reader C781: the explicit folder from one chapter must not be used by a nearby chapter', () async {
+    final root = await _temp();
+    final folder = await _folder(root, 'direct-only');
+    const current = MangaChapter(
+      id: 'direct-only',
+      mangaId: _mangaId,
+      url: 'fixture:direct',
+      name: 'first',
+    );
+    const next = MangaChapter(
+      id: 'next',
+      mangaId: _mangaId,
+      url: 'fixture:next',
+      name: 'second',
+    );
+    final source = _FallbackSource();
+    final controller = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'Offline',
+        url: 'fixture:book',
+        posterUrl: '',
+      ),
+      chapter: current,
+      chapters: const [],
+      localChapterDirectory: folder.path,
+      localChapterDirectoryFor: (_) async => folder.path,
+    );
+    addTearDown(controller.close);
+    await controller.load();
+    _hasExactPages(controller, folder);
+    await controller.openChapter(next);
+    expect(controller.currentChapter, next);
+    expect(controller.pages.single.imageUrl, 'fixture:remote-explicit-retry');
+    expect(source.calls, 1);
+  });
+
+  test('reader C782: a missing explicit path does not prevent matching local registry recovery on first open', () async {
+    final root = await _temp();
+    final folder = await _folder(root, 'recover');
+    const chapter = MangaChapter(
+      id: 'recover',
+      mangaId: _mangaId,
+      url: 'fixture:recover',
+      name: 'verified',
+    );
+    final source = _OfflineOnly();
+    final controller = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'Offline',
+        url: 'fixture:book',
+        posterUrl: '',
+      ),
+      chapter: chapter,
+      chapters: const [],
+      localChapterDirectory: p.join(root.path, 'no-such-folder'),
+      localChapterDirectoryFor: (_) async => folder.path,
+    );
+    addTearDown(controller.close);
+    await controller.load();
+    _hasExactPages(controller, folder);
+    expect(source.calls, 0);
+  });
+
   test(
     'offline C767: refresh follows a newly relocated verified download',
     () async {

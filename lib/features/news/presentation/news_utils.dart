@@ -34,12 +34,6 @@ Uri? newsArticleUri(NewsItem item) {
       : null;
 }
 
-Future<void> openNewsUrl(NewsItem item) async {
-  final uri = newsArticleUri(item);
-  if (uri == null) return;
-  await _launchArticle(uri);
-}
-
 Future<bool> _launchArticle(Uri uri) =>
     launchUrl(uri, mode: LaunchMode.externalApplication);
 

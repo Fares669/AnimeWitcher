@@ -1209,6 +1209,8 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
   Widget? _posterWidget;
   (String?, Color)? _posterInputs;
   final _ownDeleteGuard = _ArchiveDeleteGuard();
+  final _expansionStorage = PageStorageBucket();
+  final _deleteButtonFocus = FocusNode(debugLabel: 'Archive group action');
   _ArchiveDeleteGuard get _deleteGuard => widget.deleteGuard ?? _ownDeleteGuard;
   List<DownloadItem> get items => widget.items;
 
@@ -1237,6 +1239,12 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         _posterKey(oldWidget.items) != _posterKey(items)) {
       _startPosterLookup();
     }
+  }
+
+  @override
+  void dispose() {
+    _deleteButtonFocus.dispose();
+    super.dispose();
   }
 
   void _startPosterLookup() {
@@ -1363,7 +1371,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     );
     final isManga = firstItem.mediaKind == DownloadMediaKind.mangaChapter;
 
-    return Card(
+    final card = Card(
       margin: EdgeInsets.zero,
       color: anySelected
           ? theme.colorScheme.primary.withValues(alpha: 0.24)
@@ -1380,7 +1388,6 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       ),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
-        key: PageStorageKey<Key?>(widget.key),
         initiallyExpanded: widget.outerExpanded,
         onExpansionChanged: widget.onOuterExpansion,
         shape: const Border(),
@@ -1443,6 +1450,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
               ),
               const SizedBox(width: LayoutConstants.spacingSm),
               IconButton(
+                focusNode: _deleteButtonFocus,
                 tooltip: selecting
                     ? allSelected
                           ? appText(
@@ -1498,6 +1506,9 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
               ],
       ),
     );
+    // The archive list owns expansion by group identity. Prevent Flutter's
+    // implicit PageStorage entry from reviving a group that was removed.
+    return PageStorage(bucket: _expansionStorage, child: card);
   }
 
   Widget _buildDownloadRows(List<DownloadItem> orderedItems) => Column(
@@ -1521,6 +1532,8 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
   Future<void> _confirmDeleteAll(BuildContext context, WidgetRef ref) async {
     final guard = _deleteGuard;
     if (guard.busy) return;
+    final hadActionFocus = _deleteButtonFocus.hasPrimaryFocus;
+    var restoreOnCancel = false;
     setState(() => guard.busy = true);
     final l10n = AppLocalizations.of(context)!;
     final selected = List<DownloadItem>.of(items);
@@ -1541,7 +1554,10 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         confirmLabel: l10n.deleteAll,
         cancelLabel: l10n.cancel,
       );
-      if (!confirmed || !context.mounted) return;
+      if (!confirmed || !context.mounted) {
+        restoreOnCancel = !confirmed && hadActionFocus;
+        return;
+      }
       final removed = await ref
           .read(downloadsProvider.notifier)
           .removeDownloads(selected);
@@ -1554,7 +1570,17 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       }
     } finally {
       guard.busy = false;
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {});
+        if (restoreOnCancel) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_canShowDownloadFeedback(context, origin) &&
+                _deleteButtonFocus.canRequestFocus) {
+              _deleteButtonFocus.requestFocus();
+            }
+          });
+        }
+      }
     }
   }
 }
@@ -1632,8 +1658,14 @@ class _ArchiveDownloadRow extends ConsumerWidget {
     }
     if (deleteGuard.busy) return;
     deleteGuard.busy = true;
+    final origin = ModalRoute.of(context);
     try {
-      await confirmAndRemoveDownload(context, ref, item);
+      await confirmAndRemoveDownload(
+        context,
+        ref,
+        item,
+        canShowFailure: () => _canShowDownloadFeedback(context, origin),
+      );
     } finally {
       deleteGuard.busy = false;
     }

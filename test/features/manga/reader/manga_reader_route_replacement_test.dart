@@ -134,6 +134,50 @@ Future<GoRouter> _pumpRoute(WidgetTester t, MangaReadingRepository repo) async {
 
 void main() {
   testWidgets(
+    'reader C790: same open reader adopts a refreshed chapter catalogue without unmounting current art',
+    (t) async {
+      final root = Directory.systemTemp.createTempSync(
+        'aw-reader-route-chapters-',
+      );
+      addTearDown(() => root.deleteSync(recursive: true));
+      final entry = (await t.runAsync(() => _makeBook(root, 'first')))!;
+      final repo = MangaReadingRepository(_Storage());
+      final router = await _pumpRoute(t, repo);
+      final pager = find.byType(MangaPagedReader);
+      router.go('/manga-reader', extra: entry);
+      await _until(t, () => pager.evaluate().isNotEmpty);
+      await t.pump(const Duration(milliseconds: 430));
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pump(const Duration(milliseconds: 45));
+      final view = find.byType(PageView);
+      final tree = t.state(view);
+      const newChapter = MangaChapter(
+        id: 'new-after-refresh',
+        mangaId: 'first',
+        url: 'fixture:chapter2',
+        name: 'الفصل المتاح الآن',
+        number: 2,
+      );
+      router.go(
+        '/manga-reader',
+        extra: MangaReaderRouteExtra(
+          manga: entry.manga,
+          chapter: entry.chapter,
+          chapters: [entry.chapter, newChapter],
+          localChapterDirectory: entry.localChapterDirectory,
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 350));
+      expect(t.state(view), same(tree));
+      expect(t.widget<PageView>(view).controller!.page, 1);
+      await t.tap(find.byTooltip('الفصول'));
+      await t.pump(const Duration(milliseconds: 360));
+      expect(find.text(newChapter.name), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'route C778: refreshing metadata for the exact entry keeps its active pager',
     (t) async {
       final root = Directory.systemTemp.createTempSync(

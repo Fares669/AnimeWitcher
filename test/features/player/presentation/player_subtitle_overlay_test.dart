@@ -70,6 +70,79 @@ class _VideoController extends Fake implements VideoController {
 }
 
 void main() {
+
+  for (final (caseId, condition) in [
+    (974, 'opacity clips to its valid endpoints'),
+    (975, 'nonfinite opacity falls back without hiding the cue'),
+    (976, 'invalid size returns to a readable caption'),
+    (977, 'valid style updates keep the selected color and same cue'),
+    (978, 'caption lettering never intercepts transport gestures'),
+  ]) {
+    testWidgets('$caseId subtitle $condition', (tester) async {
+      final player = _MediaPlayer(['ترجمة حالية']);
+      final visible = ValueNotifier(false);
+      addTearDown(visible.dispose);
+      addTearDown(player.cues.close);
+      const ink = 0xffd0c040;
+      const background = 0xff003344;
+      int taps = 0;
+      final overlay = PlayerSubtitleOverlay(
+        controller: _VideoController(player),
+        controlsVisible: visible,
+      );
+      await tester.pumpWidget(_captionShell(
+        _MemorySettings(),
+        overlay,
+        onBehindTap: () => taps++,
+      ));
+      await tester.pumpAndSettle();
+      final subtitle = find.byType(SubtitleView);
+      final label = find.text('ترجمة حالية');
+      final state = tester.state<SubtitleViewState>(subtitle);
+      final container = ProviderScope.containerOf(tester.element(subtitle));
+      final settings = container.read(playerSettingsProvider.notifier);
+      TextStyle style() => tester.widget<SubtitleView>(subtitle).configuration.style;
+      switch (caseId) {
+        case 974:
+          await settings.setSubtitleSettings(22, ink, background, 2.4);
+          await tester.pump();
+          expect(style().backgroundColor?.a, 1);
+          await settings.setSubtitleSettings(22, ink, background, -0.5);
+          await tester.pump();
+          expect(style().backgroundColor?.a, 0);
+        case 975:
+          await settings.setSubtitleSettings(27, ink, background, double.nan);
+          await tester.pump();
+          expect(style().backgroundColor?.a, 0.5);
+          expect(style().fontSize, 27);
+        case 976:
+          await settings.setSubtitleSettings(-4, ink, background, 0.7);
+          await tester.pump();
+          expect(style().fontSize, 22);
+          await settings.setSubtitleSettings(double.infinity, ink, background, 0.7);
+          await tester.pump();
+          expect(style().fontSize, 22);
+        case 977:
+          await settings.setSubtitleSettings(30, ink, background, 0.24);
+          await tester.pump();
+          expect(style().fontSize, 30);
+          expect(style().color, const Color(ink));
+          expect(
+            style().backgroundColor,
+            const Color(background).withValues(alpha: 0.24),
+          );
+        case 978:
+          await tester.tapAt(tester.getCenter(label));
+          expect(taps, 1);
+      }
+      expect(tester.state(subtitle), same(state));
+      expect(label, findsOneWidget);
+      expect(player.cues.hasListener, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('901 subtitle source replacement detaches the old cue stream', (
     tester,
   ) async {
@@ -523,6 +596,7 @@ Widget _captionShell(
   _MemorySettings storage,
   Widget overlay, {
   EdgeInsets padding = EdgeInsets.zero,
+  VoidCallback? onBehindTap,
 }) => ProviderScope(
   overrides: [
     playerControllerProvider.overrideWith(_AppPlayer.new),
@@ -538,7 +612,17 @@ Widget _captionShell(
         builder: (context) => MediaQuery(
           data: MediaQuery.of(context).copyWith(viewPadding: padding),
           child: PlayerLtr(
-            child: Stack(fit: StackFit.expand, children: [overlay]),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (onBehindTap != null)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onBehindTap,
+                  ),
+                overlay,
+              ],
+            ),
           ),
         ),
       ),

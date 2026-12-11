@@ -440,6 +440,84 @@ void main() {
     );
   });
 
+  testWidgets('UI658 a pending Library search does not hydrate a hidden page', (
+    t,
+  ) async {
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    final distant = _TitleReadCounter();
+    await _pump(
+      t,
+      size: const Size(390, 844),
+      kind: 'anime',
+      routeVisibility: visible,
+      extraLists: {
+        'favorite': [distant],
+      },
+    );
+    final input = find.byKey(const ValueKey('library-search'));
+    await t.enterText(input, 'galaxy catalogue');
+    await t.pump();
+    visible.value = false;
+    await t.pump();
+    distant.reads = 0;
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pump();
+    expect(
+      distant.reads,
+      0,
+      reason: 'normalized titles should not be read while hidden',
+    );
+    visible.value = true;
+    await t.pumpAndSettle();
+    expect(find.text(distant.title).hitTestable(), findsWidgets);
+  });
+
+  testWidgets('UI659 native Search submits before the debounce expires', (
+    t,
+  ) async {
+    await _pump(t, size: const Size(390, 820));
+    final field = find.byKey(const ValueKey('library-search'));
+    await t.enterText(field, 'berserk');
+    await t.pump(const Duration(milliseconds: 45));
+    final search = find.byKey(const ValueKey('library-grid-manga-search'));
+    expect(search, findsNothing);
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump();
+    expect(search.hitTestable(), findsOneWidget);
+    expect(find.text('Berserk').hitTestable(), findsWidgets);
+    expect(t.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets(
+    'UI660 changing sort while typing applies the final preference to the first result',
+    (t) async {
+      final older = _item('Orbit before', year: 1991);
+      final newer = _item('Orbit after', year: 2020);
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraLists: {
+          'favorite': [older, newer],
+        },
+      );
+      final field = find.byKey(const ValueKey('library-search'));
+      await t.enterText(field, 'orbit');
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('library-filter')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 220));
+      await t.tap(find.widgetWithText(ChoiceChip, 'السنة').hitTestable());
+      await t.pumpAndSettle();
+      await t.tapAt(const Offset(194, 16));
+      await t.pumpAndSettle();
+      final grid = find.byKey(const ValueKey('library-grid-anime-search'));
+      expect(t.widget<LibraryItemsGrid>(grid).items, [newer, older]);
+      expect(t.widget<TextField>(field).controller!.text, 'orbit');
+    },
+  );
+
   testWidgets('UI595 first activation loads a prebuilt hidden Library once', (
     t,
   ) async {

@@ -56,12 +56,12 @@ class MangaPagedReader extends StatefulWidget {
 class _MangaPagedReaderState extends State<MangaPagedReader> {
   late final PageController _controller;
   final Set<int> _widePages = <int>{};
-  int _lastActualPage = 0;
   late int _currentSpreadIndex;
   bool _onTrailingPage = false;
   bool _trailingAdvanceRequested = false;
   final _preloader = MangaPagedPreloader();
   bool _preloadScheduled = false;
+  bool _splitReanchorScheduled = false;
 
   int _splitWidePageCount = -1;
   MangaPagedSplitLayout? _cachedSplitLayout;
@@ -119,7 +119,6 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   @override
   void initState() {
     super.initState();
-    _lastActualPage = _safeInitialPage;
     _currentSpreadIndex = _spreadForPage(_safeInitialPage);
     _controller = PageController(initialPage: _currentSpreadIndex);
     widget.splitNavigator?._reader = this;
@@ -208,10 +207,26 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
         _widePages.contains(pageIndex)) {
       return;
     }
+    // Pin the currently viewed half or trailing card before any newly
+    // decoded wide pages shift the row map. More than one late result may
+    // arrive in the same frame; remap that anchor just once.
+    final previous = _splitLayout!;
+    final row = _controller.hasClients
+        ? _controller.page?.round() ?? _currentSpreadIndex
+        : _currentSpreadIndex;
+    final trailing = row >= previous.length;
+    final anchor = trailing ? null : previous.at(row);
     setState(() => _widePages.add(pageIndex));
+    if (_splitReanchorScheduled) return;
+    _splitReanchorScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _splitReanchorScheduled = false;
       if (!mounted || !_controller.hasClients) return;
-      final target = _spreadForPage(_lastActualPage);
+      final layout = _splitLayout;
+      if (layout == null) return;
+      final target = trailing
+          ? layout.length
+          : layout.spreadForPage(anchor!.page) + (anchor.part == 2 ? 1 : 0);
       if ((_controller.page ?? target).round() != target) {
         _controller.jumpToPage(target);
       }
@@ -345,7 +360,6 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
             _onTrailingPage = false;
             _trailingAdvanceRequested = false;
           });
-          _lastActualPage = actual;
           _schedulePreload();
           widget.onPageChanged(actual);
         },

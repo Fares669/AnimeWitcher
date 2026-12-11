@@ -83,6 +83,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final FocusNode _clearButtonFocusNode = FocusNode();
   final FocusNode _firstSuggestionFocusNode = FocusNode();
   final FocusNode _firstResultFocusNode = FocusNode();
+  final _recentHistory = GlobalKey<SearchStartPageState>();
   final ScrollController _resultsScrollController = ScrollController();
   ProviderSubscription<int>? _clearRequestSub;
   ProviderSubscription<int>? _focusRequestSub;
@@ -214,6 +215,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       if (draft.length >= 2 && draft != ref.read(searchQueryProvider).trim()) {
         return false;
       }
+    }
+    if (_controller.text.trim().isEmpty &&
+        (_recentHistory.currentState?.focusFirstChip() ?? false)) {
+      return true;
     }
     final result = _firstResultFocusNode;
     if (result.context == null || !result.canRequestFocus) return false;
@@ -1672,11 +1677,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return Directionality(
       textDirection: Directionality.of(context),
       child: SearchStartPage(
+        key: _recentHistory,
         recents: bodyRef.watch(recentSearchesProvider),
         onRecent: _submitSearch,
         onRemoveRecent: (value) =>
             ref.read(recentSearchesProvider.notifier).remove(value),
         onClearRecents: _confirmClearRecents,
+        onRequestSearchFocus: _requestSearchFocus,
       ),
     );
   }

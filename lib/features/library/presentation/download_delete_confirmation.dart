@@ -13,8 +13,9 @@ import 'downloads_provider.dart';
 Future<void> confirmAndRemoveDownload(
   BuildContext context,
   WidgetRef ref,
-  DownloadItem item,
-) async {
+  DownloadItem item, {
+  bool Function()? canShowFailure,
+}) async {
   final l10n = AppLocalizations.of(context)!;
   final episode = item.episode;
   final unit =
@@ -43,7 +44,9 @@ Future<void> confirmAndRemoveDownload(
     try {
       await ref.read(downloadsProvider.notifier).removeDownload(item);
     } catch (error) {
-      showDownloadActionError(notifications, error);
+      if (canShowFailure?.call() ?? true) {
+        showDownloadActionError(notifications, error);
+      }
     }
   }
 }

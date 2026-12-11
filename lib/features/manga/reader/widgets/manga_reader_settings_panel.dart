@@ -111,6 +111,21 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
   late MangaReaderPanelTab _tab = widget.initialTab;
   // Retain offsets between tabs, but not when the panel is closed and reopened.
   final _tabStorage = PageStorageBucket();
+  final _focus = FocusScopeNode(debugLabel: 'Manga reader settings');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(covariant MangaReaderSettingsPanel oldWidget) {
@@ -128,36 +143,40 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.sizeOf(context).height * 0.75;
-    return Material(
-      key: const ValueKey<String>('manga-reader-settings-panel'),
-      color: _colors.surfaceContainerHigh,
-      elevation: 8,
-      shadowColor: Colors.black,
-      borderRadius: BorderRadius.circular(28),
-      clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            _tabs(context),
-            Divider(height: 1, color: _colors.outlineVariant),
-            Flexible(
-              child: PageStorage(
-                bucket: _tabStorage,
-                child: SingleChildScrollView(
-                  key: PageStorageKey<MangaReaderPanelTab>(_tab),
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                  child: switch (_tab) {
-                    MangaReaderPanelTab.mode => _modeTab(),
-                    MangaReaderPanelTab.general => _generalTab(),
-                    MangaReaderPanelTab.filter => _filterTab(),
-                  },
+    return FocusScope(
+      node: _focus,
+      includeSemantics: false,
+      child: Material(
+        key: const ValueKey<String>('manga-reader-settings-panel'),
+        color: _colors.surfaceContainerHigh,
+        elevation: 8,
+        shadowColor: Colors.black,
+        borderRadius: BorderRadius.circular(28),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 640, maxHeight: maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _tabs(context),
+              Divider(height: 1, color: _colors.outlineVariant),
+              Flexible(
+                child: PageStorage(
+                  bucket: _tabStorage,
+                  child: SingleChildScrollView(
+                    key: PageStorageKey<MangaReaderPanelTab>(_tab),
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                    child: switch (_tab) {
+                      MangaReaderPanelTab.mode => _modeTab(),
+                      MangaReaderPanelTab.general => _generalTab(),
+                      MangaReaderPanelTab.filter => _filterTab(),
+                    },
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

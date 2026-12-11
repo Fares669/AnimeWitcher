@@ -562,6 +562,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   @override
+  void didUpdateWidget(covariant MangaReaderScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.chapters, widget.chapters)) {
+      _controller.updateChapterCatalogue(widget.chapters);
+      _streamNextResolved = false;
+      _streamNextProjection = null;
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     // Flutter disables tickers for retained Overlay entries behind fully
@@ -591,16 +601,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (visible != _autoScrollAppVisible) {
       _autoScrollAppVisible = visible;
       _syncAutoScroll(settings);
+      // Desktop may be hidden without ever entering Paused. Flush only
+      // when entering the hidden state, not for each following notification.
+      if (!visible) unawaited(_controller.flushProgress());
     }
-    if (state == AppLifecycleState.resumed) {
+    if (!visible || state == AppLifecycleState.resumed) {
       _syncDeviceState(settings);
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      unawaited(_controller.flushProgress());
-      if (settings.keepScreenOn) {
-        unawaited(WakelockPlus.disable().catchError((_) {}));
-        _keepAwakeApplied = false;
-      }
     }
   }
 
@@ -633,11 +639,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   }
 
   void _syncDeviceState(MangaReaderSettings settings) {
-    if (_keepAwakeApplied != settings.keepScreenOn) {
-      _keepAwakeApplied = settings.keepScreenOn;
+    final keepAwake = settings.keepScreenOn && _autoScrollAppVisible;
+    if (_keepAwakeApplied != keepAwake) {
+      _keepAwakeApplied = keepAwake;
       unawaited(
-        (settings.keepScreenOn ? WakelockPlus.enable() : WakelockPlus.disable())
-            .catchError((_) {}),
+        (keepAwake ? WakelockPlus.enable() : WakelockPlus.disable()).catchError(
+          (_) {},
+        ),
       );
     }
     // The phone's own bars follow the reader's bars: with full screen on

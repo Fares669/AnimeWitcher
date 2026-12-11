@@ -74,12 +74,10 @@ class MangaReaderKeyboardHandler {
         return true;
       case LogicalKeyboardKey.keyN:
       case LogicalKeyboardKey.pageDown:
-      case LogicalKeyboardKey.shiftRight:
         onNextChapter?.call();
         return true;
       case LogicalKeyboardKey.keyP:
       case LogicalKeyboardKey.pageUp:
-      case LogicalKeyboardKey.shiftLeft:
         onPreviousChapter?.call();
         return true;
       default:
@@ -106,7 +104,8 @@ class MangaReaderKeyboardHandler {
         final keyboard = HardwareKeyboard.instance;
         if (keyboard.isControlPressed ||
             keyboard.isAltPressed ||
-            keyboard.isMetaPressed) {
+            keyboard.isMetaPressed ||
+            keyboard.isShiftPressed) {
           return KeyEventResult.ignored;
         }
         if (!readingShortcutsEnabled &&

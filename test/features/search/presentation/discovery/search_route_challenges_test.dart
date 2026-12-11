@@ -1508,4 +1508,160 @@ void main() {
       expect(footer, findsNothing);
     },
   );
+  group('late Search history keyboard', () {
+    const newest = 'عنوان البحث المحفوظ الجديد';
+    const older = 'عنوان البحث المحفوظ القديم';
+    const _keyboardSize = Size(1280, 900);
+    Finder chip(String title) => find.byKey(ValueKey('search-recent-$title'));
+
+    bool chipHasFocus(WidgetTester t, String title) {
+      final anchor = t.element(chip(title));
+      final focused = FocusManager.instance.primaryFocus?.context;
+      if (focused == anchor) return true;
+      if (focused == null) return false;
+      var found = false;
+      focused.visitAncestorElements((ancestor) {
+        found = ancestor == anchor;
+        return !found;
+      });
+      return found;
+    }
+
+    Future<void> focusFirstRecentByTab(WidgetTester t) async {
+      await t.tap(find.byType(TextField));
+      await t.pump();
+      for (
+        int attempts = 0;
+        attempts < 12 && !chipHasFocus(t, newest);
+        attempts++
+      ) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pumpAndSettle();
+      }
+      expect(chipHasFocus(t, newest), true);
+    }
+
+    testWidgets(
+      '322 Arrow Down from an empty search enters visible recent history before catalogue cards',
+      (t) async {
+        final route = _Route();
+        await route.start(
+          t,
+          size: _keyboardSize,
+          platform: TargetPlatform.linux,
+          recents: [newest, older],
+        );
+        await t.tap(find.byType(TextField));
+        await t.pump();
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await t.pumpAndSettle();
+        expect(chipHasFocus(t, newest), true);
+        expect(route.catalog.searchPageQueries, ['']);
+      },
+    );
+
+    testWidgets(
+      '323 Arrow Up from the first focused history chip returns to the Search input',
+      (t) async {
+        final route = _Route();
+        await route.start(
+          t,
+          size: _keyboardSize,
+          platform: TargetPlatform.linux,
+          recents: [newest, older],
+        );
+        await focusFirstRecentByTab(t);
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await t.pumpAndSettle();
+        expect(route.edit(t).focusNode.hasPrimaryFocus, true);
+        expect(route.catalog.searchPageQueries, ['']);
+      },
+    );
+
+    testWidgets(
+      '324 Delete removes only the focused history chip and leaves its neighbor focused',
+      (t) async {
+        final route = _Route();
+        await route.start(
+          t,
+          size: _keyboardSize,
+          platform: TargetPlatform.linux,
+          recents: [newest, older],
+        );
+        await focusFirstRecentByTab(t);
+        await t.sendKeyEvent(LogicalKeyboardKey.delete);
+        await t.pumpAndSettle();
+        expect(chip(newest), findsNothing);
+        expect(chipHasFocus(t, older), true);
+        expect(route.container.read(recentSearchesProvider), [older]);
+        expect(route.catalog.searchPageQueries, ['']);
+      },
+    );
+
+    testWidgets(
+      '325 Pointer removal of the final currently focused chip makes the query editable from the keyboard again',
+      (t) async {
+        final route = _Route();
+        await route.start(
+          t,
+          size: _keyboardSize,
+          platform: TargetPlatform.linux,
+          recents: [newest],
+        );
+        await focusFirstRecentByTab(t);
+        await t.tap(
+          find
+              .byTooltip('إزالة «$newest» من عمليات البحث الأخيرة')
+              .hitTestable(),
+        );
+        await t.pumpAndSettle();
+        expect(chip(newest), findsNothing);
+        expect(route.edit(t).focusNode.hasPrimaryFocus, true);
+        expect(route.edit(t).controller.text, isEmpty);
+        expect(route.catalog.searchPageQueries, ['']);
+      },
+    );
+
+    testWidgets(
+      '326 Typing Enter on a history chip submits that search once and restores query focus after the chip disappears',
+      (t) async {
+        final route = _Route();
+        await route.start(
+          t,
+          size: _keyboardSize,
+          platform: TargetPlatform.linux,
+          recents: [newest, older],
+        );
+        await focusFirstRecentByTab(t);
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(route.edit(t).controller.text, newest);
+        expect(route.catalog.searchPageQueries, ['', newest]);
+        expect(chip(newest), findsNothing);
+        expect(route.edit(t).focusNode.hasPrimaryFocus, true);
+      },
+    );
+
+    testWidgets(
+      '327 Pointer removing a history chip never submits it or removes its sibling',
+      (t) async {
+        final route = _Route();
+        await route.start(
+          t,
+          size: _keyboardSize,
+          platform: TargetPlatform.linux,
+          recents: [newest, older],
+        );
+        await t.tap(
+          find
+              .byTooltip('إزالة «$newest» من عمليات البحث الأخيرة')
+              .hitTestable(),
+        );
+        await t.pumpAndSettle();
+        expect(chip(newest), findsNothing);
+        expect(chip(older), findsOneWidget);
+        expect(route.catalog.searchPageQueries, ['']);
+      },
+    );
+  });
 }

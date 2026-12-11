@@ -12,7 +12,9 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
+import '../../../../core/network/poster_cache.dart';
 import '../../../../core/utils/artwork_quality.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
@@ -717,14 +719,15 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required Color scaffoldColor,
     required ThemeData theme,
   }) {
-    // Prefer the anime banner explicitly for hero cards. Fall back to the
-    // poster only when a provider does not expose a banner.
+    // Prefer the wide banner and use the known catalogue poster only if
+    // there is no banner or its image fails.
     final banner = movie.bannerUrl?.trim();
+    final poster = movie.posterImageUrl.trim();
     // Asked for at the size it was uploaded at. The catalog's URLs carry a
     // rendition directive — often 576px wide — which is invisible on a card
     // and plain on a banner drawn the width of the window.
     final imageUrl = banner == null || banner.isEmpty
-        ? movie.posterImageUrl
+        ? poster
         : storyblokAtStoredWidth(banner, maxWidth: storyblokBannerWidth);
     final title = movie.title;
 
@@ -746,21 +749,38 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       key: artworkKey,
       paintedWidth: size.width,
       sizeHighQualityToDisplay: true,
-      builder: (BuildContext context, int? decodeWidth) => FallbackPosterImage(
-        imageUrl: imageUrl,
-        // This frame is a banner; a poster looked up for it would
-        // be the wrong shape.
-        preferBanner: true,
-        malId: movie.artworkLookupMalId,
-        title: movie.artworkLookupTitle,
-        fit: BoxFit.cover,
-        memCacheWidth: decodeWidth,
-        filterQuality: FilterQuality.medium,
-        placeholder: (context) =>
-            Container(color: theme.colorScheme.surfaceContainerHighest),
-        errorWidget: (context) =>
-            ThumbnailErrorPlaceholder(label: title, isBackdrop: true),
-      ),
+      builder: (BuildContext context, int? decodeWidth) {
+        Widget blank() =>
+            Container(color: theme.colorScheme.surfaceContainerHighest);
+        Widget missing() =>
+            ThumbnailErrorPlaceholder(label: title, isBackdrop: true);
+        return FallbackPosterImage(
+          imageUrl: imageUrl,
+          // A banner lookup still has priority when this preference is on.
+          preferBanner: true,
+          malId: movie.artworkLookupMalId,
+          title: movie.artworkLookupTitle,
+          fit: BoxFit.cover,
+          memCacheWidth: decodeWidth,
+          filterQuality: FilterQuality.medium,
+          placeholder: (_) => blank(),
+          errorWidget: (_) =>
+              poster.isEmpty || poster == imageUrl || poster == banner
+              ? missing()
+              : CachedNetworkImage(
+                  key: ValueKey<String>('hero-fallback-$poster'),
+                  imageUrl: poster,
+                  cacheManager: posterCacheManager,
+                  fit: BoxFit.cover,
+                  memCacheWidth: decodeWidth,
+                  filterQuality: FilterQuality.medium,
+                  fadeInDuration: const Duration(milliseconds: 120),
+                  fadeOutDuration: Duration.zero,
+                  placeholder: (_, _) => blank(),
+                  errorWidget: (_, _, _) => missing(),
+                ),
+        );
+      },
     );
     final gradient = Container(
       decoration: BoxDecoration(
@@ -885,7 +905,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required ThemeData theme,
     required BuildContext context,
   }) {
-    final logoUrl = movie.logoUrl;
+    final logoUrl = movie.logoUrl?.trim();
     final title = movie.title;
     final genres = movie.tags?.join(' • ') ?? '';
     final size = MediaQuery.sizeOf(context);
@@ -898,7 +918,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.center,
       children: [
-        if (logoUrl != null)
+        if (logoUrl != null && logoUrl.isNotEmpty)
           Padding(
             padding: EdgeInsets.only(
               bottom: compactLandscape
@@ -914,6 +934,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           )
         else
           _buildTitleFallback(
+            context,
             title,
             isDesktop: isDesktop,
             compactLandscape: compactLandscape,
@@ -1051,7 +1072,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }) {
     final logoHeight = compactLandscape ? 88.0 : 140.0;
     final logoWidth = compactLandscape ? 220.0 : 300.0;
-    if (logoUrl.toLowerCase().endsWith('.svg')) {
+    final path = Uri.tryParse(logoUrl)?.path.toLowerCase();
+    if (path?.endsWith('.svg') == true) {
       return SvgPicture.network(
         logoUrl,
         height: logoHeight,
@@ -1060,6 +1082,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         placeholderBuilder: (context) =>
             SizedBox(height: logoHeight, width: logoWidth),
         errorBuilder: (context, error, stackTrace) => _buildTitleFallback(
+          context,
           title,
           isDesktop: isDesktop,
           compactLandscape: compactLandscape,
@@ -1078,6 +1101,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         placeholder: (context, url) =>
             SizedBox(height: logoHeight, width: logoWidth),
         errorWidget: (context, url, error) => _buildTitleFallback(
+          context,
           title,
           isDesktop: isDesktop,
           compactLandscape: compactLandscape,
@@ -1087,6 +1111,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   Widget _buildTitleFallback(
+    BuildContext context,
     String title, {
     bool isDesktop = false,
     bool compactLandscape = false,
@@ -1095,7 +1120,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       padding: const EdgeInsets.only(bottom: LayoutConstants.spacingXs),
       child: Text(
         title,
-        textDirection: TextDirection.ltr,
+        textDirection: catalogTextDirection(
+          title,
+          fallback: Directionality.of(context),
+        ),
         textAlign: isDesktop ? TextAlign.left : TextAlign.center,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,

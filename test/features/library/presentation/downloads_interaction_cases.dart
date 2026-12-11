@@ -757,6 +757,225 @@ void downloadsInteractionCases() {
     );
 
     testWidgets(
+      'UI651 a cached virtual archive stays readable while refresh is in flight',
+      (t) async {
+        final rows = _longMangaArchive(70);
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final chapter = find.byKey(const ValueKey('virtual-chapter-1'));
+        expect(chapter.hitTestable(), findsOneWidget);
+        n.startRefresh();
+        await t.pump();
+        expect(chapter.hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('downloads-archive-loading')),
+          findsNothing,
+        );
+        n.publish(rows);
+        await t.pumpAndSettle();
+        expect(chapter.hitTestable(), findsOneWidget);
+        expect(
+          find.byType(CompletedDownloadChapterCard).evaluate().length,
+          lessThan(22),
+        );
+      },
+    );
+
+    testWidgets(
+      'UI652 an authoritatively cleared archive starts a later save collapsed',
+      (t) async {
+        final rows = _longMangaArchive(3);
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final chapter = find.byKey(const ValueKey('virtual-chapter-1'));
+        expect(chapter.hitTestable(), findsOneWidget);
+        n.publish([]);
+        await t.pumpAndSettle();
+        expect(find.text('كتاب الظلال'), findsNothing);
+        n.publish(rows);
+        await t.pumpAndSettle();
+        expect(find.text('كتاب الظلال').hitTestable(), findsOneWidget);
+        expect(
+          chapter,
+          findsNothing,
+          reason: 'an empty committed archive is not a transient refresh',
+        );
+        await t.tap(find.text('كتاب الظلال'));
+        await t.pumpAndSettle();
+        expect(chapter.hitTestable(), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI653 removing one selected archive row preserves its still-existing peer selection',
+      (t) async {
+        final rows = _longMangaArchive(3);
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final first = find.byKey(const ValueKey('virtual-chapter-1'));
+        final second = find.byKey(const ValueKey('virtual-chapter-2'));
+        await t.longPress(first.hitTestable());
+        await t.pumpAndSettle();
+        await t.ensureVisible(second);
+        await t.tap(second.hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(
+          find.descendant(of: dock, matching: find.text('2 محدد')),
+          findsOneWidget,
+        );
+        n.publish(rows.skip(1).toList());
+        await t.pumpAndSettle();
+        expect(first, findsNothing);
+        expect(
+          find.descendant(of: dock, matching: find.text('1 محدد')),
+          findsOneWidget,
+        );
+        expect(t.widget<CompletedDownloadChapterCard>(second).selected, isTrue);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI654 canceling an archive confirmation restores the keyboard owner',
+      (t) async {
+        final n = _JourneyDownloads([
+          _item(taskId: 'cancel-dialog-keyboard', timestamp: 1),
+        ]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        final control = find.byWidgetPredicate(
+          (w) => w is IconButton && w.tooltip == 'حذف تنزيلات Black Torch',
+        );
+        await focusChapterByTab(t, control);
+        final origin = FocusManager.instance.primaryFocus;
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await t.tap(find.text('إلغاء').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(FocusManager.instance.primaryFocus, same(origin));
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI655 a late failure of one archived file does not reach the next route',
+      (t) async {
+        final saved = _item(taskId: 'file-feedback-late', timestamp: 1);
+        final hold = Completer<void>();
+        final n = _JourneyDownloads([saved], removeAction: () => hold.future);
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        await _openDownloadJourney(t, n, notifications: notifications);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('حذف الحلقة').hitTestable());
+        await t.pumpAndSettle();
+        final route = find.byType(DownloadsScreen);
+        final labels = AppLocalizations.of(t.element(route))!;
+        await t.tap(
+          find.widgetWithText(FilledButton, labels.delete).hitTestable(),
+        );
+        await t.pumpAndSettle();
+        expect(n.removeCalls, 1);
+        Navigator.of(t.element(route)).pop();
+        await t.pumpAndSettle();
+        hold.completeError(StateError('archived file remains open'));
+        await t.pumpAndSettle();
+        expect(notifications.toasts, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI656 returning from a cached archive refresh preserves its deep reading position',
+      (t) async {
+        final rows = _longMangaArchive(78);
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final target = find.byKey(const ValueKey('virtual-chapter-40'));
+        Finder scroller() => find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .hitTestable()
+            .first;
+        await t.scrollUntilVisible(target, 300, scrollable: scroller());
+        await Scrollable.ensureVisible(t.element(target), alignment: .35);
+        await t.pumpAndSettle();
+        final previous = t.state<ScrollableState>(scroller()).position.pixels;
+        expect(previous, greaterThan(900));
+        n.startRefresh();
+        await t.pump();
+        n.publish(rows);
+        await t.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        expect(
+          t.state<ScrollableState>(scroller()).position.pixels,
+          closeTo(previous, 64),
+        );
+      },
+    );
+
+    testWidgets(
+      'UI657 a cached archive error does not reopen a manually collapsed group',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(70));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        await t.tap(find.text('كتاب الظلال').hitTestable());
+        await t.pumpAndSettle();
+        n.failQueue();
+        await t.pumpAndSettle();
+        expect(find.text('تعذر عرض التنزيلات المكتملة'), findsNothing);
+        expect(find.text('إعادة المحاولة').hitTestable(), findsNothing);
+        expect(find.text('كتاب الظلال').hitTestable(), findsOneWidget);
+        expect(find.byType(CompletedDownloadChapterCard), findsNothing);
+        expect(n.retriedIds, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'UI665 a single archive removal still explains a failure while that route is visible',
+      (t) async {
+        final saved = _item(taskId: 'foreground-remove-feedback', timestamp: 1);
+        final n = _JourneyDownloads([
+          saved,
+        ], removeAction: () async => throw StateError('File still in use'));
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        await _openDownloadJourney(t, n, notifications: notifications);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch').hitTestable());
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('حذف الحلقة').hitTestable());
+        await t.pumpAndSettle();
+        final route = find.byType(DownloadsScreen);
+        final labels = AppLocalizations.of(t.element(route))!;
+        await t.tap(
+          find.widgetWithText(FilledButton, labels.delete).hitTestable(),
+        );
+        await t.pumpAndSettle();
+        expect(n.removeCalls, 1);
+        expect(notifications.toasts.single.message, 'File still in use');
+        expect(find.byTooltip('حذف الحلقة').hitTestable(), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'UI614 expanding a long archive mounts only the nearby chapter cards',
       (t) async {
         final n = _JourneyDownloads(_longMangaArchive(180));

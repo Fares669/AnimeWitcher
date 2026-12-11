@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -57,11 +59,13 @@ class DetailsAnimeNewsSection extends StatefulWidget {
 
 class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
   static const _previewLimit = 10;
+  final _articleOpener = NewsArticleOpener();
 
   ScrollPosition? _position;
   ProviderNewsPage? _preview;
   NewsSection? _visibleRail;
   Object? _request;
+  int? _failedLookahead;
   bool _checkScheduled = false;
 
   @override
@@ -80,6 +84,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     if (oldWidget.animeId != widget.animeId) {
       final needsListener = _request != null;
       _request = null;
+      _failedLookahead = null;
       _preview = null;
       _visibleRail = null;
       if (needsListener) _position?.addListener(_scheduleVisibilityCheck);
@@ -116,20 +121,29 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           previous.docRef == current.docRef &&
           previous.publishedAt == current.publishedAt);
 
-  Future<void> _loadPreview() async {
+  Future<void> _loadPreview({int offset = 0}) async {
     final token = _request = Object();
     // Visibility matters only until the first request for this anime.
     _position?.removeListener(_scheduleVisibilityCheck);
     final load = widget.loadPage;
-    final articles = <String, NewsItem>{};
-    var offset = 0;
+    final articles = <String, NewsItem>{
+      if (offset > 0)
+        for (final article in _preview?.items ?? const <NewsItem>[])
+          article.id: article,
+    };
 
     while (true) {
       ProviderNewsPage page;
       try {
         page = await load(offset);
       } catch (_) {
-        // Keep already visible news if only the lookahead failed.
+        if (!mounted || !identical(_request, token)) return;
+        // A missing preview rail stays quiet, but failure to finish a
+        // visible rail must not pretend that its continuation is exhausted.
+        if (articles.isNotEmpty) {
+          setState(() => _failedLookahead = offset);
+          return;
+        }
         page = ProviderNewsPage(
           items: const [],
           nextOffset: offset,
@@ -168,6 +182,17 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     }
   }
 
+  void _retryLookahead() {
+    final offset = _failedLookahead;
+    if (offset == null) return;
+    setState(() => _failedLookahead = null);
+    unawaited(_loadPreview(offset: offset));
+  }
+
+  void _openArticle(NewsItem item) {
+    unawaited(_articleOpener.open(context, item));
+  }
+
   void _openList(ProviderNewsPage preview) {
     final load = widget.loadPage;
     final title = widget.animeTitle.trim();
@@ -181,7 +206,6 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           initialHasMore: preview.hasMore,
           refreshReplacesPagination: true,
           loadPage: (offset, _) => load(offset),
-          onOpen: openNewsUrl,
         ),
       ),
     );
@@ -200,14 +224,34 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     final hasOverflow = preview.items.length > _previewLimit;
     // Heading metadata can replace the parent widget without changing any
     // rail input. The View All callback still reads the latest route title.
-    return _visibleRail ??= NewsSection(
+    final rail = _visibleRail ??= NewsSection(
       title: 'أخبار الأنمي',
       showTitleAccent: false,
       items: hasOverflow
           ? preview.items.take(_previewLimit).toList(growable: false)
           : preview.items,
-      onOpen: openNewsUrl,
+      onOpen: _openArticle,
+      canOpen: (item) => newsArticleUri(item) != null,
       onViewAll: hasOverflow ? () => _openList(preview) : null,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        rail,
+        if (_failedLookahead != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: _retryLookahead,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text(
+                'إعادة محاولة تحميل بقية الأخبار',
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

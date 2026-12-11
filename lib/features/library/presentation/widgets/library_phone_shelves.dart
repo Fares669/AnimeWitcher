@@ -100,7 +100,22 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   ModalRoute<void>? _filterRoute;
 
   Timer? _typing;
+  String? _deferredQuery;
   static const Duration _typingPause = Duration(milliseconds: 500);
+
+  void _cancelPendingSearch() {
+    _typing?.cancel();
+    _deferredQuery = null;
+  }
+
+  void _applySearch(String query) {
+    if (!mounted) return;
+    if (!TickerMode.valuesOf(context).enabled) {
+      _deferredQuery = query;
+      return;
+    }
+    setState(() => _updateQuery(query));
+  }
 
   final Map<(LibraryMediaKind, LibraryCategory), List<MultimediaItem>> _lists =
       <(LibraryMediaKind, LibraryCategory), List<MultimediaItem>>{};
@@ -125,7 +140,13 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled || _startedHistorySync) return;
+    if (!TickerMode.valuesOf(context).enabled) return;
+    final deferred = _deferredQuery;
+    if (deferred != null) {
+      _deferredQuery = null;
+      _updateQuery(deferred);
+    }
+    if (_startedHistorySync) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
       _syncHistoryIfNeeded();
@@ -500,7 +521,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   void _selectSection(LibraryPhoneSection section) {
     if (_section == section) return;
     final kind = _sectionKind(section);
-    _typing?.cancel();
+    _cancelPendingSearch();
     _canClear.value = false;
     setState(() {
       _section = section;
@@ -742,7 +763,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                             'ابحث في مكتبتك',
                           ),
                           onChanged: (value) {
-                            _typing?.cancel();
+                            _cancelPendingSearch();
                             _canClear.value = value.isNotEmpty;
                             if (value.isEmpty) {
                               if (_query.isNotEmpty) {
@@ -750,13 +771,14 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                               }
                               return;
                             }
-                            _typing = Timer(_typingPause, () {
-                              if (mounted) setState(() => _updateQuery(value));
-                            });
+                            _typing = Timer(
+                              _typingPause,
+                              () => _applySearch(value),
+                            );
                           },
                           onSubmitted: (value) {
-                            _typing?.cancel();
-                            setState(() => _updateQuery(value));
+                            _cancelPendingSearch();
+                            _applySearch(value);
                           },
                           suffixIcon: canClear
                               ? IconButton(
@@ -817,7 +839,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   void _clearSearch() {
     _search.clear();
     _canClear.value = false;
-    _typing?.cancel();
+    _cancelPendingSearch();
     if (_query.isNotEmpty) setState(() => _updateQuery(''));
   }
 

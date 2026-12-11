@@ -528,6 +528,128 @@ void main() {
   });
 
   testWidgets(
+    'UI661 deleting a deep saved title removes the open search result immediately',
+    (t) async {
+      final rows = shelf(70);
+      rows['watching-row-0']!['title'] = 'Only deep identity to remove';
+      await putSearchRows(t, rows);
+      await mountPhone(t);
+      await doSearch(t, 'Only deep identity');
+      expect(searchRows(t).single.url, 'https://example.test/watching/0');
+      await t.runAsync(() => box.delete('watching-row-0'));
+      container.read(libraryProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-search-empty')),
+        findsOneWidget,
+      );
+      expect(partialNote, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI662 renaming a deep title invalidates the search even with the same count and URL',
+    (t) async {
+      final rows = shelf(65);
+      rows['watching-row-0']!['title'] = 'Quiet offscreen leaf';
+      await putSearchRows(t, rows);
+      await mountPhone(t);
+      await doSearch(t, 'Quiet offscreen');
+      expect(searchRows(t).single.url, 'https://example.test/watching/0');
+      await putSearchRows(t, {
+        'watching-row-0': {
+          ...rows['watching-row-0']!,
+          'title': 'Quiet offscreen leaf revised',
+        },
+      });
+      container.read(libraryProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      final updated = searchRows(t).single;
+      expect(updated.url, 'https://example.test/watching/0');
+      expect(updated.title, 'Quiet offscreen leaf revised');
+      await doSearch(t, 'Quiet offscreen revised');
+      expect(searchRows(t).single.title, updated.title);
+    },
+  );
+
+  testWidgets(
+    'UI663 moving a saved title into a hidden shelf removes it from live local results',
+    (t) async {
+      final rows = shelf(75);
+      rows['watching-row-0']!['title'] = 'Rare movable saved title';
+      await putSearchRows(t, rows);
+      await mountPhone(t, hidden: 'recent,completed');
+      await doSearch(t, 'Rare movable');
+      expect(searchRows(t).single.url, 'https://example.test/watching/0');
+      await putSearchRows(t, {
+        'watching-row-0': {
+          ...rows['watching-row-0']!,
+          'libraryCategory': 'completed',
+        },
+      });
+      container.read(libraryProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('library-search-empty')),
+        findsOneWidget,
+      );
+      expect(partialNote, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI664 removing the canonical search winner makes a surviving alias discoverable',
+    (t) async {
+      final alternate = {
+        ..._row(
+          'https://animewitcher.com/watch/archival/episode-9',
+          category: 'completed',
+          updatedAt: 999,
+        ),
+        'title': 'Restored alternate name',
+        'posterUrl': '',
+      };
+      final first = {
+        ..._row(
+          'https://animewitcher.com/watch/archival',
+          category: 'watching',
+          favorite: true,
+          updatedAt: -2,
+        ),
+        'title': 'Canonical earlier title',
+        'posterUrl': '',
+      };
+      await putSearchRows(t, {
+        ...shelf(75),
+        'primary-leaf': first,
+        'alternate-leaf': alternate,
+      });
+      await mountPhone(t);
+      await doSearch(t, 'Restored alternate');
+      expect(
+        find.byKey(const ValueKey('library-search-empty')),
+        findsOneWidget,
+      );
+      await t.runAsync(() => box.delete('primary-leaf'));
+      container.read(libraryProvider.notifier).refresh();
+      await t.pumpAndSettle();
+      expect(
+        searchRows(t).single.url,
+        'https://animewitcher.com/watch/archival',
+      );
+      expect(searchRows(t).single.title, 'Restored alternate name');
+    },
+  );
+
+  testWidgets(
     'UI619 full offline search finds a saved title beyond the first poster page',
     (t) async {
       final rows = shelf(90);

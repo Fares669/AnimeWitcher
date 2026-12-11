@@ -93,10 +93,12 @@ final class _Storage extends StorageService {
 
 final class _MemoryProgress extends StorageService {
   final values = <String, String>{};
+  int writes = 0;
   @override
   String? getString(String key) => values[key];
   @override
   Future<void> setString(String key, String? value) async {
+    writes++;
     if (value == null) {
       values.remove(key);
     } else {
@@ -1270,6 +1272,146 @@ void main() {
         expect(ratio, greaterThanOrEqualTo(4.5));
         await tester.pumpWidget(const SizedBox.shrink());
       }
+    },
+  );
+
+  testWidgets(
+    'reader C783: desktop Hidden alone persists the exact reading position',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final storage = _MemoryProgress();
+      final container = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        progressStorage: storage,
+      );
+      final repo = container.read(mangaReadingRepositoryProvider);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 45));
+      expect(repo.get('gesture-manga', 'gesture-chapter'), isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(repo.get('gesture-manga', 'gesture-chapter')?.pageIndex, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C784: repeated app lifecycle stages do not replay the same progress write',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final storage = _MemoryProgress();
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        progressStorage: storage,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 45));
+      expect(storage.writes, 0);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 1100));
+      expect(
+        storage.writes,
+        1,
+        reason: 'immediate persisted snapshot should cancel the pending copy',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C786: use Tab inside the settings panel and Escape returns to the same artwork',
+    (tester) async {
+      await _pumpReader(tester, MangaReaderMode.pagedRtl);
+      final panel = find.byType(MangaReaderSettingsPanel);
+      await tester.tap(
+        find.byKey(const ValueKey('manga-reader-settings-button')),
+      );
+      await _settleTap(tester);
+      final panelElement = tester.element(panel);
+      final focus = FocusManager.instance.primaryFocus!.context!;
+      final activeWithinPanel =
+          focus == panelElement ||
+          focus.findAncestorWidgetOfExactType<MangaReaderSettingsPanel>() !=
+              null ||
+          focus.findAncestorWidgetOfExactType<MangaReaderScreen>() != null &&
+              focus.widget.key ==
+                  const ValueKey<String>('manga-reader-settings-focus');
+      expect(activeWithinPanel, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus!.context!
+            .findAncestorWidgetOfExactType<MangaReaderSettingsPanel>(),
+        isNotNull,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settleTap(tester);
+      expect(panel, findsNothing);
+      expect(_page(tester), 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C787: desktop application modifiers never turn the underlying RTL page',
+    (tester) async {
+      await _pumpReader(tester, MangaReaderMode.pagedRtl);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C788: closing the startup touch guide with a tap never turns the page underneath',
+    (tester) async {
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        navigationLayout: 3,
+        showNavigationOverlayOnStart: true,
+      );
+      final overlay = find.byType(MangaReaderNavigationOverlay);
+      final area = tester.getRect(overlay);
+      final physicalLeft = Offset(area.left + 18, area.center.dy);
+      await tester.tapAt(physicalLeft);
+      await _settleTap(tester);
+      expect(overlay, findsNothing);
+      expect(_page(tester), 0);
+      await tester.tapAt(physicalLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 

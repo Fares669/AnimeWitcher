@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show Bidi;
 
 import 'package:animewitcher/core/utils/localized_text.dart';
@@ -215,6 +216,12 @@ class _LanguageSources {
 class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   late _Tab _tab = _tabs.first;
   _Sub _sub = _Sub.none;
+  final _scope = FocusScopeNode(debugLabel: 'player_settings_scope');
+  final _sizeFocus = FocusNode(debugLabel: 'player_settings_size');
+  final _qualityFocus = FocusNode(debugLabel: 'player_settings_quality');
+  final _subBackFocus = FocusNode(debugLabel: 'player_settings_submenu_back');
+  final _retryFocus = FocusNode(debugLabel: 'player_settings_source_retry');
+  FocusNode? _returnFocus;
 
   /// The source projection, shared for this opening unless the user retries.
   Future<_QualitySources>? _qualityFuture;
@@ -264,17 +271,61 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         () => widget.loadQualityChoices?.call() ?? const <PlayerPanelChoice>[],
       ).then(_QualitySources.fromChoices);
 
-  void _retryQuality() => setState(() => _qualityFuture = null);
+  void _scheduleFocus(FocusNode node, _Sub expected) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _sub == expected && node.context != null) {
+        node.requestFocus();
+      }
+    });
+  }
 
-  void _back() => setState(() {
+  void _retryQuality() {
+    final wasFocused = _retryFocus.hasFocus;
+    setState(() => _qualityFuture = null);
+    if (wasFocused) _scheduleFocus(_subBackFocus, _Sub.quality);
+  }
+
+  void _returnToMain() {
+    final origin = _returnFocus;
+    _returnFocus = null;
     _sub = _Sub.none;
     _qualityRows = null;
-  });
+    if (origin != null) _scheduleFocus(origin, _Sub.none);
+  }
 
-  void _openQuality() => setState(() {
-    _sub = _Sub.quality;
-    _visibleQualitySelection = widget.qualitySelection;
-  });
+  void _back() => setState(_returnToMain);
+
+  void _openSub(_Sub target, FocusNode trigger) {
+    final keyboardOwnsTrigger = trigger.hasFocus;
+    setState(() {
+      _returnFocus = keyboardOwnsTrigger ? trigger : null;
+      _sub = target;
+      if (target == _Sub.quality) {
+        _visibleQualitySelection = widget.qualitySelection;
+      }
+    });
+    if (keyboardOwnsTrigger) _scheduleFocus(_subBackFocus, target);
+  }
+
+  KeyEventResult _handlePanelKey(FocusNode _, KeyEvent event) {
+    if (_sub != _Sub.none &&
+        event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      _back();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  void dispose() {
+    _retryFocus.dispose();
+    _subBackFocus.dispose();
+    _sizeFocus.dispose();
+    _qualityFocus.dispose();
+    _scope.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(PlayerSettingsPanel oldWidget) {
@@ -285,11 +336,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
       _visibleQualitySelection = null;
       _sourceLanguage = null;
       _sourceAudioType = null;
-      if (_sub == _Sub.quality) _sub = _Sub.none;
+      if (_sub == _Sub.quality) _returnToMain();
     }
     if (_sub == _Sub.quality && widget.qualityLabel == null ||
         _sub == _Sub.size && !widget.showResize) {
-      _sub = _Sub.none;
+      _returnToMain();
     }
   }
 
@@ -299,7 +350,14 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     if (tabs.isEmpty) return const SizedBox.shrink();
     if (!tabs.contains(_tab)) _tab = tabs.first;
     final accent = _visibleAccent(Theme.of(context).colorScheme.primary);
+    return FocusScope(
+      node: _scope,
+      onKeyEvent: _handlePanelKey,
+      child: _buildPanel(context, tabs, accent),
+    );
+  }
 
+  Widget _buildPanel(BuildContext context, List<_Tab> tabs, Color accent) {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Container(
@@ -396,7 +454,8 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                                   0,
                                   widget.resizeLabels.length - 1,
                                 )],
-                            onTap: () => setState(() => _sub = _Sub.size),
+                            focusNode: _sizeFocus,
+                            onTap: () => _openSub(_Sub.size, _sizeFocus),
                           ),
                         if (widget.qualityLabel != null)
                           _ValueRow(
@@ -406,7 +465,8 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                               arabic: 'الجودة',
                             ),
                             value: widget.qualityLabel!,
-                            onTap: _openQuality,
+                            focusNode: _qualityFocus,
+                            onTap: () => _openSub(_Sub.quality, _qualityFocus),
                           ),
                       ],
                       _Tab.speed => [
@@ -458,6 +518,7 @@ extension on _PlayerSettingsPanelState {
           button: true,
           child: InkWell(
             borderRadius: BorderRadius.circular(8),
+            focusNode: _subBackFocus,
             onTap: _back,
             child: ExcludeSemantics(
               child: ConstrainedBox(
@@ -534,6 +595,7 @@ extension on _PlayerSettingsPanelState {
                       ),
                     ),
                     TextButton.icon(
+                      focusNode: _retryFocus,
                       onPressed: _retryQuality,
                       style: TextButton.styleFrom(
                         foregroundColor: accent,
@@ -662,7 +724,7 @@ extension on _PlayerSettingsPanelState {
         ? item.selected
         : selection == item.selectionKey;
 
-    final body = ConstrainedBox(
+    final listBody = ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(
         key: ObjectKey(list),
@@ -751,6 +813,12 @@ extension on _PlayerSettingsPanelState {
         ),
       ),
     );
+    // The scroll advances the focused row into view; use stable row order
+    // rather than sorting stationary and already-scrolled rectangles together.
+    final body = FocusTraversalGroup(
+      policy: WidgetOrderTraversalPolicy(),
+      child: listBody,
+    );
     if (retainQualityRows) {
       _qualityRows = (
         choices: list,
@@ -769,17 +837,20 @@ class _ValueRow extends StatelessWidget {
   const _ValueRow({
     required this.label,
     required this.value,
+    required this.focusNode,
     required this.onTap,
   });
 
   final String label;
   final String value;
+  final FocusNode focusNode;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       borderRadius: BorderRadius.circular(8),
+      focusNode: focusNode,
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 48),

@@ -33,11 +33,15 @@ class PlayerSubtitleOverlay extends ConsumerWidget {
     final style = ref.watch(
       playerSettingsProvider.select((snapshot) {
         final settings = snapshot.asData?.value;
+        final size = settings?.subtitleSize ?? 22.0;
+        final opacity = settings?.subtitleBackgroundOpacity ?? 0.0;
         return (
-          size: settings?.subtitleSize ?? 22.0,
+          size: size.isFinite && size >= 0 ? size : 22.0,
           color: settings?.subtitleColor ?? 0xFFFFFFFF,
           background: settings?.subtitleBackgroundColor ?? 0x00000000,
-          opacity: settings?.subtitleBackgroundOpacity ?? 0.0,
+          opacity: opacity.isFinite
+              ? opacity.clamp(0.0, 1.0).toDouble()
+              : const PlayerSettings().subtitleBackgroundOpacity,
         );
       }),
     );
@@ -93,19 +97,22 @@ class _SubtitlePlacement extends ConsumerWidget {
       valueListenable: controlsVisible,
       child: child,
       builder: (context, visible, child) => Positioned.fill(
-        child: ClipRect(
-          child: CustomSingleChildLayout(
-            delegate: _CaptionLayout(
-              left: math.max(20.0, safe.left),
-              top: safe.top,
-              right: math.max(20.0, safe.right),
-              baseBottom: math.max(
-                safe.bottom,
-                visible ? HotstarPlayerStyle.bottomChromeHeight : 20.0,
+        // Caption pixels never own a video or transport gesture.
+        child: IgnorePointer(
+          child: ClipRect(
+            child: CustomSingleChildLayout(
+              delegate: _CaptionLayout(
+                left: math.max(20.0, safe.left),
+                top: safe.top,
+                right: math.max(20.0, safe.right),
+                baseBottom: math.max(
+                  safe.bottom,
+                  visible ? HotstarPlayerStyle.bottomChromeHeight : 20.0,
+                ),
+                position: boundedPosition,
               ),
-              position: boundedPosition,
+              child: child,
             ),
-            child: child,
           ),
         ),
       ),

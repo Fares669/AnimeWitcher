@@ -8,6 +8,7 @@ import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/artwork_quality.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/image_utils.dart';
 import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
@@ -75,6 +76,7 @@ class NewsCard extends StatelessWidget {
                 _NewsActionIcon(
                   icon: Icons.link_rounded,
                   label: 'فتح الأنمي',
+                  articleTitle: item.title,
                   onTap: onAnimeTap,
                   size: compact ? 20 : 28,
                 ),
@@ -82,6 +84,7 @@ class NewsCard extends StatelessWidget {
               _NewsActionIcon(
                 icon: Icons.chat_bubble_outline_rounded,
                 label: 'تعليقات الخبر',
+                articleTitle: item.title,
                 onTap: () {
                   final target = animeWitcherNewsCommentTarget(item);
                   pushOverTaskbar<void>(
@@ -127,19 +130,22 @@ class NewsCard extends StatelessWidget {
                   compact ? 10 : 12,
                   publishedAt == null ? (compact ? 8 : 10) : (compact ? 3 : 5),
                 ),
-                child: Directionality(
-                  textDirection: TextDirection.rtl,
-                  child: Text(
+                child: Text(
+                  item.title,
+                  textDirection: catalogTextDirection(
                     item.title,
-                    maxLines: compact ? 2 : 3,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.start,
-                    style: TextStyle(
-                      color: colors.onSurface,
-                      fontSize: compact ? 12 : 15,
-                      height: 1.25,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    fallback: TextDirection.rtl,
+                  ),
+                  maxLines: compact ? 2 : 3,
+                  overflow: TextOverflow.ellipsis,
+                  // Keep the text block aligned with the rest of the Arabic
+                  // card even when its catalogue title is in another script.
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    color: colors.onSurface,
+                    fontSize: compact ? 12 : 15,
+                    height: 1.25,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
@@ -155,6 +161,8 @@ class NewsCard extends StatelessWidget {
                     textDirection: TextDirection.rtl,
                     child: Text(
                       _newsTimeAgo(publishedAt),
+                      semanticsLabel:
+                          'تاريخ النشر: ${MaterialLocalizations.of(context).formatFullDate(publishedAt.toLocal())}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -293,23 +301,32 @@ class _NewsActionIcon extends StatelessWidget {
     required this.icon,
     required this.onTap,
     required this.label,
+    required this.articleTitle,
     required this.size,
   });
 
   final IconData icon;
   final VoidCallback? onTap;
   final String label;
+  final String articleTitle;
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: label,
-      onPressed: onTap,
-      iconSize: size,
-      // These icons sit over the dark image gradient in both app themes.
-      color: Colors.white,
-      icon: Icon(icon),
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      label: '$label: $articleTitle',
+      onTap: onTap,
+      child: IconButton(
+        tooltip: label,
+        onPressed: onTap,
+        iconSize: size,
+        // These icons sit over the dark image gradient in both app themes.
+        color: Colors.white,
+        icon: Icon(icon),
+      ),
     );
   }
 }
