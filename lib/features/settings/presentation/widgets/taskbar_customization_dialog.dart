@@ -32,65 +32,67 @@ Future<void> showTaskbarCustomizationDialog(
 
         return AlertDialog(
           surfaceTintColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 16,
+          ),
+          contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
           title: Text('تخصيص شريط المهام'),
           content: SizedBox(
             width: contentWidth,
             height: maxHeight,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+            child: ReorderableListView.builder(
+              buildDefaultDragHandles: false,
+              header: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
                   'اسحب العناصر لتغيير ترتيبها، وأخفِ ما لا تحتاجه. الإعدادات متاحة من القائمة الجانبية.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: ReorderableListView.builder(
-                    buildDefaultDragHandles: false,
-                    itemCount: order.length,
-                    onReorderItem: (oldIndex, newIndex) => setState(
-                      () => order.insert(newIndex, order.removeAt(oldIndex)),
-                    ),
-                    itemBuilder: (context, index) {
-                      final destination = order[index];
-                      final visible = !hidden.contains(destination.id);
-
-                      return Card(
-                        key: ValueKey(destination.id),
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
-                          leading: Icon(destination.icon),
-                          title: Text(destination.label(l10n)),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Switch(
-                                value: visible,
-                                onChanged: (value) {
-                                  setState(() {
-                                    if (value) {
-                                      hidden.remove(destination.id);
-                                    } else {
-                                      hidden.add(destination.id);
-                                    }
-                                  });
-                                },
-                              ),
-                              ReorderableDragStartListener(
-                                index: index,
-                                child: const Padding(
-                                  padding: EdgeInsets.all(8),
-                                  child: Icon(Icons.drag_handle_rounded),
-                                ),
-                              ),
-                            ],
+              ),
+              itemCount: order.length,
+              onReorderItem: (oldIndex, newIndex) => setState(
+                () => order.insert(newIndex, order.removeAt(oldIndex)),
+              ),
+              itemBuilder: (context, index) {
+                final destination = order[index];
+                final visible = !hidden.contains(destination.id);
+                return Card(
+                  key: ValueKey(destination.id),
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SwitchListTile(
+                          contentPadding: const EdgeInsetsDirectional.fromSTEB(
+                            10,
+                            0,
+                            4,
+                            0,
                           ),
+                          title: Text(destination.label(l10n)),
+                          value: visible,
+                          onChanged: (value) => setState(() {
+                            if (value) {
+                              hidden.remove(destination.id);
+                            } else {
+                              hidden.add(destination.id);
+                            }
+                          }),
                         ),
-                      );
-                    },
+                      ),
+                      ReorderableDragStartListener(
+                        index: index,
+                        child: const SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Icon(Icons.drag_handle_rounded),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                );
+              },
             ),
           ),
           actions: [

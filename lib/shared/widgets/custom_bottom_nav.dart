@@ -58,7 +58,8 @@ class CustomBottomNavBar extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     // Include the news and menu cells when positioning the tab highlight.
-    final count = destinations.length + (onNews == null ? 0 : 1) + (showMenu ? 1 : 0);
+    final count =
+        destinations.length + (onNews == null ? 0 : 1) + (showMenu ? 1 : 0);
     final selectedIndex = destinations.indexWhere(
       (destination) => destination.branchIndex == currentBranchIndex,
     );
@@ -67,11 +68,16 @@ class CustomBottomNavBar extends StatelessWidget {
         ? 0
         : (isRtl ? count - 1 - selectedIndex : selectedIndex);
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final highlight = AnimatedOpacity(
-      duration: const Duration(milliseconds: 180),
+      duration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
       opacity: selectedIndex < 0 ? 0 : 1,
       child: AnimatedAlign(
-        duration: const Duration(milliseconds: 260),
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
         alignment: count <= 1
             ? Alignment.center
@@ -209,36 +215,43 @@ class _NavTabCellState extends State<_NavTabCell> {
       label: widget.label,
       child: Tooltip(
         message: widget.label,
-        child: Focus(
-          onFocusChange: (focused) => setState(() => _isFocused = focused),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            decoration: _isFocused
-                ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(color: colorScheme.primary, width: 2),
-                    boxShadow: [
-                      BoxShadow(
-                        color: colorScheme.primary.withValues(alpha: 0.3),
-                        blurRadius: 8,
-                        spreadRadius: 1,
-                      ),
-                    ],
-                  )
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          // Keep the decoration and its insets mounted in both states. Adding
+          // a DecoratedBox/Padding only on focus would replace the InkWell
+          // just as Flutter moves keyboard focus to it.
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(
+              color: _isFocused ? colorScheme.primary : Colors.transparent,
+              width: 2,
+            ),
+            boxShadow: _isFocused
+                ? [
+                    BoxShadow(
+                      color: colorScheme.primary.withValues(alpha: .3),
+                      blurRadius: 8,
+                      spreadRadius: 1,
+                    ),
+                  ]
                 : null,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(26),
-              focusColor: Colors.transparent,
-              hoverColor: colorScheme.primary.withValues(alpha: 0.08),
-              onTap: widget.onTap,
-              child: Center(
-                child: Icon(
-                  widget.isSelected ? widget.selectedIcon : widget.icon,
-                  color: widget.isSelected
-                      ? colorScheme.primary
-                      : colorScheme.onSurfaceVariant,
-                  size: 24,
-                ),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(26),
+            focusColor: Colors.transparent,
+            hoverColor: colorScheme.primary.withValues(alpha: 0.08),
+            // Use the actionable InkWell as the one keyboard stop.
+            onFocusChange: (focused) => setState(() => _isFocused = focused),
+            onTap: widget.onTap,
+            child: Center(
+              child: Icon(
+                widget.isSelected ? widget.selectedIcon : widget.icon,
+                color: widget.isSelected
+                    ? (colorScheme.brightness == Brightness.light
+                          ? colorScheme.onPrimaryFixedVariant
+                          : colorScheme.primary)
+                    : colorScheme.onSurfaceVariant,
+                size: 24,
               ),
             ),
           ),

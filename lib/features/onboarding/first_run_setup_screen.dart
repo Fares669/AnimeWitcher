@@ -90,6 +90,21 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   late FillerBehaviour _filler;
   late bool _mangaTab;
   _Step _selectedStep = _Step.appearance;
+  final _optionsScroll = ScrollController();
+
+  void _goTo(_Step step) {
+    // The pinned Next button stays visible even at the bottom of a preview.
+    // Always start the new step at its title rather than mid-way through it.
+    if (_optionsScroll.hasClients) _optionsScroll.jumpTo(0);
+    setState(() => _selectedStep = step);
+  }
+
+  @override
+  void dispose() {
+    _optionsScroll.dispose();
+    super.dispose();
+  }
+
   bool _finishing = false;
 
   /// Desktops and tablets choose among three layouts; phones have one.
@@ -243,12 +258,8 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
         _Step.player => 'تحسين الصورة وتخطي المقدمة والخاتمة.',
         _Step.account => 'اختياري: سجّل الدخول لحفظ مكتبتك وسجل مشاهدتك.',
       },
-      onBack: index == 0
-          ? null
-          : () => setState(() => _selectedStep = steps[index - 1]),
-      onNext: isLast
-          ? _finish
-          : () => setState(() => _selectedStep = steps[index + 1]),
+      onBack: index == 0 ? null : () => _goTo(steps[index - 1]),
+      onNext: isLast ? _finish : () => _goTo(steps[index + 1]),
       nextLabel: isLast ? 'ابدأ المشاهدة' : 'التالي',
       children: switch (step) {
         _Step.appearance => [
@@ -414,6 +425,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           else if (profile != null)
             _OptionTile(
               selected: true,
+              isChoice: false,
               icon: Icons.account_circle_rounded,
               title: profile.userName?.trim().isNotEmpty == true
                   ? profile.userName!.trim()
@@ -509,7 +521,10 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                         child: Column(
                           children: [
                             Expanded(
-                              child: SingleChildScrollView(child: options),
+                              child: SingleChildScrollView(
+                                controller: _optionsScroll,
+                                child: options,
+                              ),
                             ),
                             Padding(
                               padding: const EdgeInsets.fromLTRB(28, 8, 28, 24),
@@ -528,6 +543,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
                   ],
                 )
               : ListView(
+                  controller: _optionsScroll,
                   padding: const EdgeInsets.only(bottom: 24),
                   children: [
                     options,
@@ -619,7 +635,10 @@ class _StepPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 4,
             children: [
               Text(
                 'AnimeWitcher',
@@ -629,20 +648,24 @@ class _StepPanel extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              const Spacer(),
-              for (var i = 1; i <= stepCount; i++)
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  margin: const EdgeInsetsDirectional.only(start: 5),
-                  width: i == stepNumber ? 22 : 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: i <= stepNumber
-                        ? accent
-                        : Colors.white.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 1; i <= stepCount; i++)
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      margin: const EdgeInsetsDirectional.only(start: 5),
+                      width: i == stepNumber ? 22 : 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: i <= stepNumber
+                            ? accent
+                            : Colors.white.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 26),
@@ -651,12 +674,15 @@ class _StepPanel extends StatelessWidget {
             style: TextStyle(color: muted, fontSize: 12),
           ),
           const SizedBox(height: 4),
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
+          Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
           const SizedBox(height: 4),
@@ -696,6 +722,7 @@ class _Heading extends StatelessWidget {
 class _OptionTile extends StatelessWidget {
   const _OptionTile({
     required this.selected,
+    this.isChoice = true,
     required this.icon,
     required this.title,
     required this.subtitle,
@@ -703,6 +730,7 @@ class _OptionTile extends StatelessWidget {
   });
 
   final bool selected;
+  final bool isChoice;
   final IconData icon;
   final String title;
   final String subtitle;
@@ -711,53 +739,57 @@ class _OptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
-    return Material(
-      color: const Color(0xFF232322),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: isChoice ? selected : null,
+      child: Material(
+        color: const Color(0xFF232322),
         borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected ? accent : Colors.transparent,
-              width: 2,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: selected ? accent : Colors.transparent,
+                width: 2,
+              ),
             ),
-          ),
-          child: Row(
-            children: [
-              Icon(icon, color: selected ? accent : Colors.white70),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    if (subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 2),
+            child: Row(
+              children: [
+                Icon(icon, color: selected ? accent : Colors.white70),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        subtitle,
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.6),
-                          fontSize: 12,
+                        title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
+                      if (subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.6),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              if (selected) Icon(Icons.check_circle_rounded, color: accent),
-            ],
+                if (selected) Icon(Icons.check_circle_rounded, color: accent),
+              ],
+            ),
           ),
         ),
       ),

@@ -78,13 +78,21 @@ class LivePreviewFrame extends StatelessWidget {
                   border: Border.all(color: edge, width: 2),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: child,
+                // This is a fixed-size illustration; its simulated playback
+                // buttons do not control playback or the surrounding settings.
+                child: ExcludeSemantics(
+                  child: ExcludeFocus(
+                    child: IgnorePointer(
+                      child: MediaQuery.withNoTextScaling(child: child),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
         ),
-        SizedBox(
-          height: 36,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 36),
           child: AnimatedOpacity(
             duration: const Duration(milliseconds: 200),
             opacity: note == null ? 0 : 1,

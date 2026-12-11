@@ -59,42 +59,42 @@ Future<void> _showStreamPriorityDialog(
         final viewport = MediaQuery.sizeOf(context);
         return AlertDialog(
           surfaceTintColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 16,
+          ),
+          contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
           title: Text(title),
           content: SizedBox(
             width: (viewport.width - 64).clamp(240.0, 480.0).toDouble(),
             height: (viewport.height - 180).clamp(180.0, 460.0).toDouble(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+            child: ReorderableListView.builder(
+              buildDefaultDragHandles: false,
+              header: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
                   'اسحب لترتيب الأولوية من الأعلى إلى الأسفل.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: ReorderableListView.builder(
-                    buildDefaultDragHandles: false,
-                    itemCount: order.length,
-                    onReorderItem: (oldIndex, newIndex) => setState(
-                      () => order.insert(newIndex, order.removeAt(oldIndex)),
-                    ),
-                    itemBuilder: (context, index) => Card(
-                      key: ValueKey<String>('stream-priority-${order[index]}'),
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        title: Text(order[index]),
-                        trailing: ReorderableDragStartListener(
-                          index: index,
-                          child: const Padding(
-                            padding: EdgeInsets.all(8),
-                            child: Icon(Icons.drag_handle_rounded),
-                          ),
-                        ),
-                      ),
+              ),
+              itemCount: order.length,
+              onReorderItem: (oldIndex, newIndex) => setState(
+                () => order.insert(newIndex, order.removeAt(oldIndex)),
+              ),
+              itemBuilder: (context, index) => Card(
+                key: ValueKey<String>('stream-priority-${order[index]}'),
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  title: Text(order[index]),
+                  trailing: ReorderableDragStartListener(
+                    index: index,
+                    child: const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Icon(Icons.drag_handle_rounded),
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
           actions: [

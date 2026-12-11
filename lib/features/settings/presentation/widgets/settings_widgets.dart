@@ -34,12 +34,15 @@ class SettingsGroup extends StatelessWidget {
                 4,
                 LayoutConstants.spacingSm,
               ),
-              child: Text(
-                title,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.75),
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.4,
+                  ),
                 ),
               ),
             ),
@@ -198,6 +201,10 @@ class _SettingsTileState extends State<SettingsTile> {
 
   @override
   Widget build(BuildContext context) {
+    // Current values normally align in trailing pills. At accessibility
+    // sizes the title and value need the same column so neither is clipped.
+    final valuePill =
+        _showsValuePill && MediaQuery.textScalerOf(context).scale(14) < 20;
     final primary = Theme.of(context).colorScheme.primary;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return Padding(
@@ -305,7 +312,7 @@ class _SettingsTileState extends State<SettingsTile> {
                         ],
                       ],
                     ),
-                    subtitle: _showsValuePill
+                    subtitle: valuePill
                         ? null
                         : widget.subtitle != null
                         ? Padding(
@@ -322,7 +329,7 @@ class _SettingsTileState extends State<SettingsTile> {
                             ),
                           )
                         : null,
-                    trailing: _showsValuePill
+                    trailing: valuePill
                         ? _ValuePill(text: widget.subtitle!)
                         : widget.trailing ??
                               (widget.onTap == null
