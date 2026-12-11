@@ -1097,6 +1097,125 @@ void main() {
   );
 
   testWidgets(
+    'UI601 offline Continue Watching never lists another TMDB namespace',
+    (t) async {
+      final series = _item.copyWith(
+        contentType: MultimediaContentType.series,
+        tmdbId: 155,
+      );
+      final movie = series.copyWith(
+        title: 'Archived movie',
+        url: 'movie://155',
+        contentType: MultimediaContentType.movie,
+      );
+      DownloadItem saved(String id, MultimediaItem media, Episode ep) =>
+          DownloadItem(
+            task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+            status: TaskStatus.complete,
+            progress: 1,
+            item: media,
+            episode: ep,
+            trackingUrl: ep.url,
+            timestamp: 1,
+          );
+      final resume = _episode(2);
+      final another = _episode(3);
+      final foreign = _episode(7).copyWith(url: 'movie://155/clip');
+      final history = HistoryItem(
+        item: series,
+        timestamp: 1,
+        position: 15,
+        duration: 100,
+        lastEpisodeUrl: resume.url,
+        episode: 2,
+        season: 1,
+      );
+      final app = _Harness(
+        rows: [
+          saved('tracked', series, resume),
+          saved('other-series-episode', series, another),
+          saved('foreign-movie', movie, foreign),
+        ],
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: ContinueWatchingCard(historyItem: history),
+        ),
+      );
+      await app.mount(t);
+      await t.tap(find.byType(ContinueWatchingCard));
+      await t.pumpAndSettle();
+      expect(app.pushes.count, 1);
+      expect(app.opened?.progressUrl, resume.url);
+      expect(app.opened?.item.episodes?.map((e) => e.url), [
+        resume.url,
+        another.url,
+      ]);
+      app.router.pop();
+      await t.pumpAndSettle();
+      await app.dispose(t);
+    },
+  );
+
+  testWidgets(
+    'UI602 simultaneous tracking key cannot substitute movie metadata for a series',
+    (t) async {
+      final original = _item.copyWith(
+        contentType: MultimediaContentType.series,
+        title: 'Downloaded series',
+        tmdbId: 314,
+      );
+      final film = original.copyWith(
+        title: 'Movie header should not replace series',
+        contentType: MultimediaContentType.movie,
+      );
+      final seriesEpisode = _episode(2).copyWith(name: 'Saved series episode');
+      DownloadItem saved(String id, MultimediaItem media, Episode ep) =>
+          DownloadItem(
+            task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+            status: TaskStatus.complete,
+            progress: 1,
+            item: media,
+            episode: ep,
+            trackingUrl: ep.url,
+            timestamp: 1,
+          );
+      final history = HistoryItem(
+        item: original,
+        timestamp: 1,
+        position: 25,
+        duration: 100,
+        lastEpisodeUrl: seriesEpisode.url,
+        episode: 2,
+        season: 1,
+      );
+      final app = _Harness(
+        rows: [
+          saved(
+            'unrelated',
+            film,
+            seriesEpisode.copyWith(name: 'Wrong tracking metadata'),
+          ),
+          saved('right-series', original, seriesEpisode),
+        ],
+        home: Align(
+          alignment: Alignment.topCenter,
+          child: ContinueWatchingCard(historyItem: history),
+        ),
+      );
+      await app.mount(t);
+      await t.tap(find.byType(ContinueWatchingCard));
+      await t.pumpAndSettle();
+      expect(app.pushes.count, 1);
+      expect(app.opened?.item.title, 'Downloaded series');
+      expect(app.opened?.episode?.name, seriesEpisode.name);
+      expect(app.opened?.progressUrl, seriesEpisode.url);
+      app.router.pop();
+      await t.pumpAndSettle();
+      await app.dispose(t);
+    },
+  );
+
+  testWidgets(
     'downloaded Continue Watching locks before tracking-url resolution',
     (tester) async {
       final file = Completer<File?>();

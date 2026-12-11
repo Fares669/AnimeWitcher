@@ -43,6 +43,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
   final List<MultimediaItem> movies;
   final ScrollController? scrollController;
   final void Function(MultimediaItem)? onTap;
+  final void Function(MultimediaItem)? onPlay;
   final VoidCallback? onNavigateUp;
 
   /// Called once after initState with the internal [HeroCarouselController]
@@ -54,6 +55,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
     required this.movies,
     this.scrollController,
     this.onTap,
+    this.onPlay,
     this.onNavigateUp,
     this.onControllerReady,
   });
@@ -815,12 +817,28 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       context: context,
     );
 
+    // Keep the art edge to edge, but never place the title or actions in
+    // a landscape display cutout. The normal design margins remain intact.
+    final safe = MediaQuery.paddingOf(context);
+
     Widget placeLayers(double scrollOffset) {
       final parallaxOffset = scrollOffset * 0.1;
       final contentOffset = -scrollOffset * 0.2;
       final opacity = parallax
           ? (1.0 - (scrollOffset / (height * 0.5))).clamp(0.0, 1.0)
           : 1.0;
+      // Painting opacity zero alone still permits both taps and descendant
+      // focus. Keep the mounted logo/text while removing the dormant actions.
+      final hidden = opacity <= 0;
+      final visibleContent = opacity >= 0.999
+          ? content
+          : Opacity(opacity: opacity, child: content);
+      final interactiveContent = parallax
+          ? ExcludeFocus(
+              excluding: hidden,
+              child: IgnorePointer(ignoring: hidden, child: visibleContent),
+            )
+          : visibleContent;
       return ClipRect(
         child: Stack(
           fit: StackFit.expand,
@@ -841,14 +859,12 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
             feather,
             Positioned(
-              left: 24,
-              right: 24,
+              left: safe.left + 24,
+              right: safe.right + 24,
               bottom: 48,
               child: Transform.translate(
                 offset: Offset(0, contentOffset),
-                child: opacity >= 0.999
-                    ? content
-                    : Opacity(opacity: opacity, child: content),
+                child: interactiveContent,
               ),
             ),
           ],
@@ -1017,14 +1033,14 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   void _startWatching(BuildContext context, MultimediaItem movie) {
-    if (widget.onTap != null) {
-      widget.onTap!(movie);
+    final play = widget.onPlay ?? widget.onTap;
+    if (play != null) {
+      play(movie);
       return;
     }
     // Straight into the episode, rather than the page about it: the button
     // says watching, so it should not stop at a description.
-    DetailsRoute($extra: DetailsRouteExtra(item: movie, autoPlay: true))
-        .push<void>(context);
+    movie.openDetails(context, autoPlay: true);
   }
 
   Widget _buildLogo(

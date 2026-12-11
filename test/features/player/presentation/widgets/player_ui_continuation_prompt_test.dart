@@ -446,6 +446,100 @@ void main() {
     await tester.pumpAndSettle();
     expect(jumped, 1);
   });
+
+  testWidgets('939 bounded iOS prompt paints its scrollbar at card edge', (
+    tester,
+  ) async {
+    await _mount(
+      tester,
+      size: const Size(760, 340),
+      scale: 2,
+      insets: const EdgeInsets.fromLTRB(48, 12, 48, 20),
+      child: _next(metadata: true, onSkip: () {}),
+    );
+    final scrollbarPaint = find.descendant(
+      of: find.byType(NextEpisodeOverlay),
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.foregroundPainter is ScrollbarPainter,
+      ),
+    );
+    expect(scrollbarPaint, findsOneWidget);
+    final painter = tester.widget<CustomPaint>(scrollbarPaint).foregroundPainter
+        as ScrollbarPainter;
+    expect(painter.padding, EdgeInsets.zero);
+    final viewport = tester.getRect(scrollbarPaint);
+    expect(viewport.left, greaterThanOrEqualTo(48));
+    expect(viewport.right, lessThanOrEqualTo(760 - 48));
+  });
+
+  testWidgets('940 Arabic prompt title uses the right content edge', (
+    tester,
+  ) async {
+    const title = 'عودة البطل';
+    await _mount(
+      tester,
+      child: NextEpisodeOverlay(
+        nextEpisodeTitle: title,
+        onPlayNext: () {},
+        onDismiss: () {},
+        isPlaying: false,
+      ),
+    );
+    final card = tester.getRect(find.byType(BackdropFilter));
+    final titleBox = tester.getRect(find.text(title));
+    expect(
+      Directionality.of(tester.element(find.text(title))),
+      TextDirection.ltr,
+    );
+    expect(card.right - titleBox.right, closeTo(12, .5));
+  });
+
+  testWidgets('942 Latin title keeps LTR glyph order inside Arabic player', (
+    tester,
+  ) async {
+    const title = 'Arc 7: Dawn';
+    await _mount(
+      tester,
+      child: NextEpisodeOverlay(
+        nextEpisodeTitle: title,
+        onPlayNext: () {},
+        onDismiss: () {},
+        isPlaying: false,
+      ),
+    );
+    final titleFinder = find.text(title);
+    expect(
+      Localizations.localeOf(tester.element(titleFinder)),
+      const Locale('ar'),
+    );
+    final paragraph = tester.renderObject<RenderParagraph>(titleFinder);
+    expect(paragraph.textDirection, TextDirection.ltr);
+    expect(paragraph.didExceedMaxLines, isFalse);
+  });
+
+  testWidgets('941 Arabic filler label precedes its action visually', (
+    tester,
+  ) async {
+    var jumped = 0;
+    await _mount(
+      tester,
+      child: NextEpisodeOverlay(
+        nextEpisodeTitle: 'حلقة ٧',
+        nextEpisodeIsFiller: true,
+        skipFillerLabel: '٨',
+        onSkipFiller: () => jumped++,
+        onPlayNext: () {},
+        onDismiss: () {},
+        isPlaying: false,
+      ),
+    );
+    final action = find.text('تخطي إلى ٨');
+    final badge = tester.getRect(find.text('فلر'));
+    expect(badge.left, greaterThan(tester.getRect(action).right));
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(jumped, 1);
+  });
 }
 
 NextEpisodeOverlay _next({

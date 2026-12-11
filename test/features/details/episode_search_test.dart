@@ -5,6 +5,27 @@ bool _matches(int number, String query, {String name = ''}) =>
     episodeMatchesQuery(number: number, name: name, query: query);
 
 void main() {
+  test(
+    'C416 title query matches Arabic and Western episode subtitle digits',
+    () {
+      expect(_matches(1, 'العودة 12', name: 'العودة ١٢'), isTrue);
+      expect(_matches(1, 'العودة ١٢', name: 'العودة 12'), isTrue);
+    },
+  );
+
+  test('C417 localized digits in a subtitle do not make a pure number a title match', () {
+    expect(_matches(1, '١٢', name: 'مملكة ١٢'), isFalse);
+    expect(_matches(12, '١٢', name: 'مملكة'), isTrue);
+  });
+
+  test(
+    'C418 title query keeps Unicode case folding after digit normalization',
+    () {
+      expect(_matches(0, 'CaFé 80', name: 'The café ۸۰'), isTrue);
+      expect(_matches(0, 'CaFé 18', name: 'The café ۸۰'), isFalse);
+    },
+  );
+
   group('finding an episode by number', () {
     test('an empty query keeps every episode', () {
       expect(_matches(1, ''), isTrue);

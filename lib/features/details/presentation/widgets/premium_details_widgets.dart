@@ -151,7 +151,7 @@ class MetadataBar extends ConsumerWidget {
                 Text('•', style: separatorStyle),
                 const SizedBox(width: 8),
               ],
-              entries[index],
+              Flexible(child: entries[index]),
             ],
           ),
       ],

@@ -158,10 +158,15 @@ class HomeData extends _$HomeData {
     } catch (_) {}
   }
 
-  /// Retry after an offline/error screen. Drops stale HTTP sockets first so
-  /// the following request is not served from a dead connection pool.
+  /// Retry after an offline/error screen. Do not reconnect the shared native
+  /// catalogue pool: healthy requests from other screens may still use it.
   Future<void> retry() async {
-    ref.read(activeProviderProvider)?.prepareForNetworkRetry();
+    final provider = ref.read(activeProviderProvider);
+    if (provider is AnimeWitcherNativeProvider) {
+      provider.prepareForHomeNetworkRetry();
+    } else {
+      provider?.prepareForNetworkRetry();
+    }
     await fetch();
   }
 

@@ -68,13 +68,14 @@ Future<void> openReaderFixture(
   int current = 741,
   bool blankName = false,
   double scale = 1,
+  String Function(int index)? chapterUrl,
 }) async {
   final chapters = List.generate(
     count,
     (i) => MangaChapter(
       id: 'c$i',
       mangaId: 'fixture',
-      url: 'fixture:$i',
+      url: chapterUrl?.call(i) ?? 'fixture:$i',
       name: blankName && i == current ? '' : chapterName(i),
       number: i.toDouble() + (blankName && i == current ? 0.5 : 0),
     ),

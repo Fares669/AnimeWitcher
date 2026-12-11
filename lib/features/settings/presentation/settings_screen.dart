@@ -796,13 +796,7 @@ class _SettingsSectionView extends ConsumerWidget {
         children: [
           if (!kIsWeb)
             _ClearCacheTile(onTap: () => showClearCacheDialog(routeContext)),
-          SettingsTile(
-            icon: Icons.delete_forever_rounded,
-            title: l10n.factoryReset,
-            subtitle: l10n.factoryResetSubtitle,
-            isLast: true,
-            onTap: () => showFactoryResetDialog(routeContext, ref),
-          ),
+          _FactoryResetTile(routeContext: routeContext),
         ],
       );
     }
@@ -861,16 +855,16 @@ class _SettingsSectionView extends ConsumerWidget {
             subtitle: 'Anime4K',
             onTap: () => showComponentLicenses(routeContext),
           ),
-          SettingsTile(
-            icon: Icons.info_outline_rounded,
-            title: l10n.version,
-            subtitle: versionAsync.when(
-              data: (v) => v,
-              loading: () => l10n.loading,
-              error: (err, stack) => l10n.unknown,
+          versionAsync.when<Widget>(
+            data: (value) => _AboutVersionTile(
+              key: ValueKey<String>(value),
+              title: l10n.version,
+              version: value,
             ),
-            trailing: const SizedBox.shrink(),
-            isLast: true,
+            loading: () =>
+                _AboutVersionTile(title: l10n.version, hint: l10n.loading),
+            error: (_, _) =>
+                _AboutVersionTile(title: l10n.version, hint: l10n.unknown),
           ),
         ],
       );
@@ -1048,6 +1042,106 @@ class _AboutExternalLinkTileState extends State<_AboutExternalLinkTile> {
                           : 'نسخ الرابط',
                     ),
                   ),
+              ],
+            ),
+          ),
+  );
+}
+
+class _FactoryResetTile extends StatefulWidget {
+  const _FactoryResetTile({required this.routeContext});
+  final BuildContext routeContext;
+
+  @override
+  State<_FactoryResetTile> createState() => _FactoryResetTileState();
+}
+
+class _FactoryResetTileState extends State<_FactoryResetTile> {
+  bool _confirming = false;
+
+  Future<void> _open() async {
+    if (_confirming) return;
+    _confirming = true;
+    try {
+      await showFactoryResetDialog(widget.routeContext);
+    } finally {
+      _confirming = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return SettingsTile(
+      icon: Icons.delete_forever_rounded,
+      title: l10n.factoryReset,
+      subtitle: l10n.factoryResetSubtitle,
+      isLast: true,
+      onTap: _open,
+    );
+  }
+}
+
+class _AboutVersionTile extends StatefulWidget {
+  const _AboutVersionTile({
+    super.key,
+    required this.title,
+    this.version,
+    this.hint,
+  });
+
+  final String title;
+  final String? version;
+  final String? hint;
+
+  @override
+  State<_AboutVersionTile> createState() => _AboutVersionTileState();
+}
+
+class _AboutVersionTileState extends State<_AboutVersionTile> {
+  var _copying = false;
+  String? _message;
+
+  Future<void> _copy() async {
+    final value = widget.version?.trim();
+    if (_copying || value == null || value.isEmpty) return;
+    _copying = true;
+    String message;
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      message = 'تم نسخ رقم الإصدار';
+    } catch (_) {
+      message = 'تعذّر النسخ. جرّب مرة ثانية.';
+    } finally {
+      _copying = false;
+    }
+    if (mounted) setState(() => _message = message);
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    icon: Icons.info_outline_rounded,
+    title: widget.title,
+    subtitle: widget.hint,
+    isLast: true,
+    trailing: widget.version?.trim().isNotEmpty == true
+        ? IconButton(
+            tooltip: 'نسخ رقم الإصدار',
+            onPressed: _copy,
+            icon: const Icon(Icons.copy_rounded),
+          )
+        : const SizedBox.shrink(),
+    below: widget.version == null && _message == null
+        ? null
+        : Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.version case final version?)
+                  Text(version, textDirection: TextDirection.ltr),
+                if (_message case final message?)
+                  Semantics(liveRegion: true, child: Text(message)),
               ],
             ),
           ),

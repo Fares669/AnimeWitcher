@@ -18,7 +18,13 @@ abstract class DesktopSidebarRowState<T extends StatefulWidget>
     required Color onSurfaceVariant,
     required TextStyle? labelStyle,
     Widget? trailing,
+    bool accessibleSizing = false,
   }) {
+    final duration = accessibleSizing && MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 130);
+    final wrapLabel =
+        accessibleSizing && MediaQuery.textScalerOf(context).scale(14) >= 20;
     final background = selected
         ? accent.withValues(alpha: 0.13)
         : _hovered
@@ -38,14 +44,18 @@ abstract class DesktopSidebarRowState<T extends StatefulWidget>
         child: Semantics(
           button: true,
           selected: selected,
-          label: label,
+          // A visible text label already joins this button's semantics.
+          label: accessibleSizing ? null : label,
           child: InkWell(
             onTap: onTap,
             onFocusChange: (value) => setState(() => _focused = value),
             borderRadius: BorderRadius.circular(12),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 130),
+              duration: duration,
               curve: Curves.easeOut,
+              constraints: accessibleSizing
+                  ? const BoxConstraints(minHeight: kMinInteractiveDimension)
+                  : null,
               decoration: BoxDecoration(
                 color: background,
                 borderRadius: BorderRadius.circular(12),
@@ -66,7 +76,7 @@ abstract class DesktopSidebarRowState<T extends StatefulWidget>
                   // from. It holds its width when absent so the names below it
                   // do not shift as the selection moves.
                   AnimatedContainer(
-                    duration: const Duration(milliseconds: 130),
+                    duration: duration,
                     curve: Curves.easeOut,
                     width: 3,
                     height: selected ? 18 : 0,
@@ -81,8 +91,10 @@ abstract class DesktopSidebarRowState<T extends StatefulWidget>
                   Expanded(
                     child: Text(
                       label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: wrapLabel ? null : 1,
+                      overflow: wrapLabel
+                          ? TextOverflow.clip
+                          : TextOverflow.ellipsis,
                       style: labelStyle?.copyWith(
                         color: foreground,
                         fontWeight: selected

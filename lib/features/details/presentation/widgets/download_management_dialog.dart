@@ -2,10 +2,14 @@ import 'dart:io';
 
 import '../../../../shared/widgets/confirm_dialog.dart';
 
+import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/shared/widgets/custom_widgets.dart';
 
 import '../../../library/presentation/downloads_provider.dart';
@@ -34,16 +38,40 @@ class DownloadManagementDialog extends HookConsumerWidget {
     File file, {
     Episode? episode,
   }) async {
-    return showDialog<void>(
+    final details = await showDialog<MultimediaItem>(
       context: context,
-      builder: (context) =>
+      builder: (_) =>
           DownloadManagementDialog(item: item, file: file, episode: episode),
     );
+    if (details == null || !context.mounted) return;
+    final providers = ProviderScope.containerOf(context, listen: false);
+    final episodeUrl = episode?.url.trim() ?? '';
+    final identity = episodeUrl.isNotEmpty ? episodeUrl : details.url;
+    // The launcher guards the originating route. Never give it the dismissed
+    // dialog's context, or turn a missing local file into a streaming launch.
+    await providers
+        .read(playbackLauncherProvider)
+        .play(
+          context,
+          identity,
+          baseItem: details,
+          detailedItem: details,
+          episode: episode,
+          resolveUrl: () async =>
+              await file.exists() ? file.absolute.path : null,
+          onMissingFile: () async {
+            if (!context.mounted) return;
+            providers
+                .read(notificationServiceProvider)
+                .showError(AppLocalizations.of(context)!.fileNotFound);
+          },
+        );
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
+    final busy = useState(false);
     // Try to get fresh details from the controller if available
     final detailsState = ref.watch(
       detailsControllerProvider(detailsControllerKey(item)),
@@ -62,12 +90,17 @@ class DownloadManagementDialog extends HookConsumerWidget {
     final matchingItems = downloads
         .where(
           (d) =>
-              d.trackingUrl.trim() == tracking ||
-              (d.episode?.url.trim() ?? '') == tracking,
+              tracking.isNotEmpty &&
+              d.status == TaskStatus.complete &&
+              d.mediaKind == DownloadMediaKind.videoEpisode &&
+              sameDownloadProvider(d.item, item) &&
+              (d.trackingUrl.trim() == tracking ||
+                  (d.episode?.url.trim() ?? '') == tracking),
         )
         .toList();
 
     return AlertDialog(
+      scrollable: true,
       surfaceTintColor: Colors.transparent,
       title: Text(title),
       content: Text(l10n.videoAlreadyDownloadedPrompt),
@@ -76,7 +109,7 @@ class DownloadManagementDialog extends HookConsumerWidget {
       actions: [
         CustomButton(
           isPrimary: false,
-          onPressed: () => Navigator.pop(context),
+          onPressed: busy.value ? null : () => Navigator.pop(context),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Text(l10n.cancel),
@@ -85,7 +118,22 @@ class DownloadManagementDialog extends HookConsumerWidget {
         CustomButton(
           isPrimary: false,
           isOutlined: true,
-          onPressed: () => _showDeleteConfirmation(context, ref, matchingItems),
+          onPressed: busy.value
+              ? null
+              : () async {
+                  if (busy.value) return;
+                  busy.value = true;
+                  try {
+                    await _showDeleteConfirmation(
+                      context,
+                      ref,
+                      matchingItems,
+                      title,
+                    );
+                  } finally {
+                    if (context.mounted) busy.value = false;
+                  }
+                },
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
@@ -97,17 +145,21 @@ class DownloadManagementDialog extends HookConsumerWidget {
                   size: 20,
                 ),
                 const SizedBox(width: 8),
-                Text(l10n.delete, style: const TextStyle(color: Colors.red)),
+                Flexible(
+                  child: Text(
+                    l10n.delete,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                ),
               ],
             ),
           ),
         ),
         CustomButton(
           isPrimary: true,
-          onPressed: () {
-            Navigator.pop(context);
-            _playLocalFile(context, ref, currentItem);
-          },
+          onPressed: busy.value
+              ? null
+              : () => Navigator.pop(context, currentItem),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
@@ -115,7 +167,7 @@ class DownloadManagementDialog extends HookConsumerWidget {
               children: [
                 const Icon(Icons.play_arrow_rounded, size: 20),
                 const SizedBox(width: 8),
-                Text(l10n.playNow),
+                Flexible(child: Text(l10n.playNow)),
               ],
             ),
           ),
@@ -128,17 +180,19 @@ class DownloadManagementDialog extends HookConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     List<DownloadItem> matchingItems,
+    String title,
   ) async {
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await showConfirmDialog(
       context,
       title: l10n.deleteDownloadPrompt,
       message: l10n.deleteDownloadConfirmation,
+      subject: title,
       confirmLabel: l10n.yesDelete,
       cancelLabel: l10n.no,
     );
 
-    if (confirmed) {
+    if (confirmed && context.mounted) {
       final deleted = matchingItems.isNotEmpty
           ? await ref
                 .read(downloadsProvider.notifier)
@@ -146,36 +200,14 @@ class DownloadManagementDialog extends HookConsumerWidget {
           : await ref
                 .read(downloadManagerV2Provider)
                 .deleteLegacyDownloadedVideo(file);
-      if (!deleted) {
-        return;
-      }
+      if (!deleted || !context.mounted) return;
 
       ref
           .read(downloadedFilesProvider.notifier)
           .removeFile(downloadedFileKey(item, episode: episode));
-      if (context.mounted) Navigator.pop(context);
+      if (context.mounted && ModalRoute.of(context)?.isCurrent != false) {
+        Navigator.pop(context);
+      }
     }
-  }
-
-  void _playLocalFile(
-    BuildContext context,
-    WidgetRef ref,
-    MultimediaItem details,
-  ) {
-    // Same identity URL as downloads tab / episode tap so the player gets
-    // episode metadata (حلقة X : title) instead of only the series title.
-    final episodeUrl = episode?.url.trim() ?? '';
-    final playbackIdentityUrl = episodeUrl.isNotEmpty
-        ? episodeUrl
-        : details.url;
-    ref
-        .read(playbackLauncherProvider)
-        .play(
-          context,
-          playbackIdentityUrl,
-          baseItem: details,
-          detailedItem: details,
-          episode: episode,
-        );
   }
 }

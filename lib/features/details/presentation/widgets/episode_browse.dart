@@ -14,19 +14,29 @@ export 'episode_ranges.dart';
 /// Which episodes the list shows.
 enum EpisodeListFilter { all, unwatched, downloaded }
 
-/// The block the list is showing, by its place among [episodeRanges]; null
-/// for every episode. Reset when a details page opens.
-final ValueNotifier<int?> episodeRangeIndex = ValueNotifier<int?>(null);
+/// Range and watched/downloaded choices belong to just one details route.
+class EpisodeBrowseState {
+  final rangeIndex = ValueNotifier<int?>(null);
+  final filter = ValueNotifier<EpisodeListFilter>(EpisodeListFilter.all);
+  late final Listenable listenable = Listenable.merge([rangeIndex, filter]);
 
-/// The filter the list is showing. Reset when a details page opens.
-final ValueNotifier<EpisodeListFilter> episodeListFilter =
-    ValueNotifier<EpisodeListFilter>(EpisodeListFilter.all);
+  void reset() {
+    rangeIndex.value = null;
+    filter.value = EpisodeListFilter.all;
+  }
 
-/// A details page starts on every episode.
-void resetEpisodeBrowse() {
-  episodeRangeIndex.value = null;
-  episodeListFilter.value = EpisodeListFilter.all;
+  void dispose() {
+    rangeIndex.dispose();
+    filter.dispose();
+  }
 }
+
+final defaultEpisodeBrowseState = EpisodeBrowseState();
+
+// Standalone embedders retain their original default behavior.
+final episodeRangeIndex = defaultEpisodeBrowseState.rangeIndex;
+final episodeListFilter = defaultEpisodeBrowseState.filter;
+void resetEpisodeBrowse() => defaultEpisodeBrowseState.reset();
 
 /// The rows of [ordered] whose URLs appear in [block], in display order.
 Iterable<Episode> episodeRowsInRange(
@@ -70,11 +80,8 @@ List<Episode> browseEpisodes({
   ];
 }
 
-/// Either notifier changing: what a list showing the episodes rebuilds on.
-final Listenable episodeBrowseListenable = Listenable.merge(<Listenable>[
-  episodeRangeIndex,
-  episodeListFilter,
-]);
+/// Either default notifier changing.
+final episodeBrowseListenable = defaultEpisodeBrowseState.listenable;
 
 /// The block menu, when the series runs past one block, and the filter
 /// chips beside it.
@@ -85,6 +92,7 @@ class EpisodeBrowseBar extends StatelessWidget {
     this.ranges,
     this.leading,
     this.trailing,
+    this.state,
   });
 
   /// Every episode of the season, before any block or filter.
@@ -92,11 +100,13 @@ class EpisodeBrowseBar extends StatelessWidget {
   final List<List<Episode>>? ranges;
   final Widget? leading;
   final Widget? trailing;
+  final EpisodeBrowseState? state;
 
   @override
   Widget build(BuildContext context) {
     String t(String en, String ar) => ar;
     final colors = Theme.of(context).colorScheme;
+    final choices = state ?? defaultEpisodeBrowseState;
     final ranges =
         this.ranges ??
         (episodeRangesApply(episodes.length)
@@ -104,13 +114,13 @@ class EpisodeBrowseBar extends StatelessWidget {
             : const <List<Episode>>[]);
 
     return ListenableBuilder(
-      listenable: episodeBrowseListenable,
+      listenable: choices.listenable,
       builder: (context, _) {
-        final current = episodeRangeIndex.value;
+        final current = choices.rangeIndex.value;
         final rangeIndex = current != null && current < ranges.length
             ? current
             : null;
-        final filter = episodeListFilter.value;
+        final filter = choices.filter.value;
         // Same pill as the manga chapter filters: stadium outline, the
         // selected one ringed and worded in the primary colour.
         Widget chip(EpisodeListFilter value, String label) => FilterChip(
@@ -118,7 +128,7 @@ class EpisodeBrowseBar extends StatelessWidget {
           label: Text(label),
           selected: filter == value,
           showCheckmark: false,
-          onSelected: (_) => episodeListFilter.value = value,
+          onSelected: (_) => choices.filter.value = value,
           labelStyle: TextStyle(
             fontSize: 13,
             color: filter == value ? colors.primary : colors.onSurface,
@@ -142,7 +152,7 @@ class EpisodeBrowseBar extends StatelessWidget {
                 tooltip: t('Episode range', 'نطاق الحلقات'),
                 initialValue: rangeIndex ?? -1,
                 onSelected: (value) =>
-                    episodeRangeIndex.value = value < 0 ? null : value,
+                    choices.rangeIndex.value = value < 0 ? null : value,
                 itemBuilder: (_) => <PopupMenuEntry<int>>[
                   PopupMenuItem<int>(
                     value: -1,

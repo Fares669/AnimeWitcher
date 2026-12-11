@@ -297,14 +297,25 @@ void main() {
               .map((toggle) => toggle.value),
           [false, true, false, true],
         );
-        expect(
-          tester
-              .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'حفظ التغييرات'),
-              )
-              .onPressed,
-          isNull,
+        final save = find.widgetWithText(FilledButton, 'حفظ التغييرات');
+        // The current footer is absent for a clean, provider-backed draft.
+        // Confirm it still becomes actionable when a real switch is changed.
+        expect(save, findsNothing);
+        final firstSwitch = find
+            .descendant(of: privacy, matching: find.byType(Switch))
+            .first;
+        await Scrollable.ensureVisible(
+          tester.element(firstSwitch),
+          alignment: 0.5,
         );
+        await tester.pumpAndSettle();
+        await tester.tap(firstSwitch);
+        await tester.pumpAndSettle();
+        expect(save, findsOneWidget);
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+        await tester.tap(firstSwitch);
+        await tester.pumpAndSettle();
+        expect(save, findsNothing);
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
         await Scrollable.ensureVisible(

@@ -93,7 +93,17 @@ class _AnimeWitcherReportDialogState extends State<AnimeWitcherReportDialog> {
       });
       return;
     }
-    if (mounted) Navigator.of(context).pop(true);
+    if (!mounted) return;
+    final route = ModalRoute.of<bool>(context);
+    if (route == null || !route.isActive) return;
+    final navigator = Navigator.of(context);
+    if (route.isCurrent) {
+      navigator.pop(true);
+    } else {
+      // A notification can cover the form while the network is in flight.
+      // Complete the submitted form, never the unrelated foreground route.
+      navigator.removeRoute(route, true);
+    }
   }
 
   @override

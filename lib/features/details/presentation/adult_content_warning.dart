@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/digit_normalization.dart';
 import 'widgets/details_ratings_row.dart';
 import 'widgets/premium_details_widgets.dart';
 
@@ -42,15 +43,23 @@ bool containsArabicEcchiGenre(Iterable<String> tags) {
 
 bool _ageIsPlus17(MultimediaItem item) {
   for (final raw in <String?>[item.syncData?['awAge'], item.contentRating]) {
-    if (raw != null && raw.trim() == kAdultContentWarningAge) return true;
+    if (raw == null) continue;
+    final age = normalizeLocalizedDigits(raw)
+        .replaceAll(_directionalMarks, '')
+        .trim();
+    if (age == kAdultContentWarningAge) return true;
   }
   return false;
 }
 
+final _directionalMarks = RegExp(
+  r'[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]',
+);
+
 String _normalizeArabicGenre(String value) {
   return value
       .trim()
-      .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+      .replaceAll(RegExp(r'[\u0640\u064B-\u065F\u0670]'), '')
       .replaceAll('إ', 'ا')
       .replaceAll('أ', 'ا')
       .replaceAll('آ', 'ا')

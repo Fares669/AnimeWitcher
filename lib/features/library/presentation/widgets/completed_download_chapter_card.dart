@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/storage/manga_reading_repository.dart';
+import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../details/presentation/widgets/episode_action_chip.dart';
 import '../../../manga/presentation/widgets/manga_chapter_row.dart';
@@ -25,14 +26,45 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    ref.watch(mangaReadingRevisionProvider);
     final chapter = item.chapter;
-    if (chapter == null) return const SizedBox.shrink();
+    final l10n = AppLocalizations.of(context);
+    if (chapter == null) {
+      // A damaged index row must not hide a saved folder or make it
+      // impossible to manage. No reader route can be built without a chapter.
+      return ListTile(
+        leading: const Icon(Icons.info_outline_rounded),
+        title: Text(
+          appText(
+            context,
+            english: 'Chapter details unavailable',
+            arabic: 'بيانات الفصل غير متوفرة',
+          ),
+        ),
+        selected: selected,
+        onTap: selecting ? onOpen : null,
+        trailing: IconButton(
+          tooltip: selecting
+              ? appText(
+                  context,
+                  english: 'Toggle selection',
+                  arabic: 'تبديل التحديد',
+                )
+              : l10n?.mangaDeleteChapter ?? 'حذف الفصل',
+          onPressed: onDelete,
+          icon: Icon(
+            selecting
+                ? (selected
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded)
+                : Icons.delete_outline_rounded,
+          ),
+        ),
+      );
+    }
 
+    ref.watch(mangaReadingRevisionProvider);
     final repository = ref.watch(mangaReadingRepositoryProvider);
     final progress = repository.get(chapter.mangaId, chapter.id);
-
-    final l10n = AppLocalizations.of(context);
 
     return MangaChapterRow(
       chapter: chapter,

@@ -492,6 +492,69 @@ void main() {
   );
 
   testWidgets(
+    'refine C733: return one book to global auto-scroll without disturbing another',
+    (t) async {
+      handset(t);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(t, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(t);
+        await fixture.pump(
+          t,
+          global: (enabled: true, speed: 20),
+          personal: (enabled: false, speed: 7),
+        );
+        await fixture
+            .settings(t)
+            .update(
+              (old) => old.withMangaAutoScroll(
+                'other-book',
+                enabled: false,
+                speed: 3,
+              ),
+            );
+        final scroll = fixture.controller(t).position;
+        await _interval(t, ticks, scroll, moving: false);
+        await t.tap(find.byKey(const ValueKey('manga-reader-settings-button')));
+        await t.pump();
+        final useGlobal = find.byKey(
+          const ValueKey('manga-reader-auto-scroll-global'),
+        );
+        expect(useGlobal, findsOneWidget);
+        await Scrollable.ensureVisible(t.element(useGlobal), alignment: .5);
+        // The real reader can keep loading visible tiles behind this sheet.
+        // Settle only this scroll frame, not unrelated artwork animations.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 220));
+        expect(useGlobal.hitTestable(), findsOneWidget);
+        await t.tap(useGlobal);
+        await t.pump();
+        final settings = ProviderScope.containerOf(t.element(_Fixture.reader()))
+            .read(mangaReaderSettingsProvider);
+        expect(settings.autoScrollForManga(_mangaId), (
+          enabled: true,
+          speed: 20.0,
+        ));
+        expect(
+          settings.personalAutoScrollEnabled.containsKey(_mangaId),
+          isFalse,
+        );
+        expect(settings.personalAutoScrollSpeed.containsKey(_mangaId), isFalse);
+        expect(settings.autoScrollForManga('other-book'), (
+          enabled: false,
+          speed: 3.0,
+        ));
+        expect(useGlobal, findsNothing);
+        await _interval(t, ticks, scroll, moving: false);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pump();
+        expect(fixture.controller(t).position, same(scroll));
+        await _interval(t, ticks, scroll, moving: true);
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+  testWidgets(
     'pref C727: an untouched book reads at its selected global speed',
     (tester) async {
       tester.view.physicalSize = const Size(390, 720);

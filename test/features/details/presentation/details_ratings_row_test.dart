@@ -98,6 +98,32 @@ class _FakeAccountService extends AnimeWitcherAccountService {
   }
 }
 
+class _ReviewOverlayAccount extends _FakeAccountService {
+  _ReviewOverlayAccount() : super(signedIn: true);
+
+  final permissions = <Completer<bool>>[];
+  int loadedLists = 0;
+
+  @override
+  Future<bool> isAnimeReviewsClosed(String animeId) {
+    reviewChecks.add(animeId);
+    final gate = Completer<bool>();
+    permissions.add(gate);
+    return gate.future;
+  }
+
+  @override
+  Future<AnimeWitcherCommentPage> loadComments(
+    AnimeWitcherCommentTarget target, {
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    FirestoreDocument? cursor,
+    int limit = 20,
+  }) {
+    loadedLists++;
+    return super.loadComments(target, sort: sort, cursor: cursor, limit: limit);
+  }
+}
+
 class _DeferredRating extends _FakeAccountService {
   _DeferredRating() : super(signedIn: true);
 
@@ -270,6 +296,187 @@ Map<String, String> _ratedSync({
 }
 
 void main() {
+  Future<void> coverRatings(WidgetTester t) async {
+    final navigator = t.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('صفحة أخرى تغطي التقييم')),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+    'C460 late review permission cannot steal focus from a covering route',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      expect(service.reviewChecks, ['test-anime']);
+      await coverRatings(t);
+      service.permissions.single.complete(false);
+      await t.pumpAndSettle();
+      expect(find.text('صفحة أخرى تغطي التقييم').hitTestable(), findsOneWidget);
+      expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+      expect(service.loadedLists, 0);
+    },
+  );
+
+  testWidgets(
+    'C461 failed permission lookup cannot open reviews over the next route',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      await coverRatings(t);
+      service.permissions.single.completeError(
+        StateError('fixture review permission failure'),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsNothing);
+      expect(find.text('صفحة أخرى تغطي التقييم').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets('C462 repeated review activation only opens one real thread', (
+    t,
+  ) async {
+    final service = _ReviewOverlayAccount();
+    await t.pumpWidget(
+      _app(
+        service: service,
+        child: DetailsRatingsRow(
+          item: _item(syncData: _ratedSync()),
+          showSummary: false,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final reviews = find.byKey(kDetailsRatingsReviewsButtonKey);
+    await t.tap(reviews);
+    await t.pump();
+    await t.tap(reviews);
+    await t.pump();
+    expect(service.permissions, hasLength(1));
+    service.permissions.single.complete(false);
+    await t.pumpAndSettle();
+    expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+    expect(service.loadedLists, 1);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(reviews.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+    'C463 returning to the rating surface allows one new review request',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final reviews = find.byKey(kDetailsRatingsReviewsButtonKey);
+      await t.tap(reviews);
+      await t.pump();
+      await coverRatings(t);
+      service.permissions.single.complete(false);
+      await t.pumpAndSettle();
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(reviews.hitTestable(), findsOneWidget);
+      await t.tap(reviews);
+      await t.pump();
+      expect(service.permissions, hasLength(2));
+      service.permissions.last.complete(false);
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+      expect(service.loadedLists, 1);
+    },
+  );
+
+  testWidgets(
+    'C464 permission failure still applies the current title local review policy',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      service.permissions.single.completeError(
+        StateError('fixture permission failure'),
+      );
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherCommentsScreen), findsOneWidget);
+      expect(service.loadedLists, 1);
+    },
+  );
+
+  testWidgets(
+    'C465 a pending closed response is never toasted on another screen',
+    (t) async {
+      final service = _ReviewOverlayAccount();
+      await t.pumpWidget(
+        _app(
+          service: service,
+          child: DetailsRatingsRow(
+            item: _item(syncData: _ratedSync()),
+            showSummary: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final context = t.element(find.byKey(kDetailsRatingsRowKey));
+      final notifications = ProviderScope.containerOf(context)
+          .read(notificationServiceProvider);
+      await t.tap(find.byKey(kDetailsRatingsReviewsButtonKey));
+      await t.pump();
+      await coverRatings(t);
+      service.permissions.single.complete(true);
+      await t.pumpAndSettle();
+      expect(
+        notifications.toasts.map((toast) => toast.message),
+        isNot(contains(kReviewsClosedToast)),
+      );
+      expect(find.text('صفحة أخرى تغطي التقييم').hitTestable(), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'C435 previous title late rating does not overwrite the next anime',
     (t) async {

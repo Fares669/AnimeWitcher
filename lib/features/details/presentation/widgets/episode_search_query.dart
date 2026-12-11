@@ -37,7 +37,8 @@ class EpisodeSearchQuery {
 
   bool matches(int number, String name) {
     if (isEmpty) return true;
-    if (!_numberPrefix) return name.toLowerCase().contains(_needle);
+    if (!_numberPrefix)
+      return normalizeDigits(name).toLowerCase().contains(_needle);
     if (number < 0) return false;
     // Keep platform string semantics for unusually large int values (which
     // can use scientific notation in web builds).

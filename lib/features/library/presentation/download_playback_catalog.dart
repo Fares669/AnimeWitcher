@@ -6,8 +6,16 @@ import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/utils/episode_order.dart';
 import 'downloads_provider.dart';
 
+bool _isMovie(MultimediaItem item) =>
+    item.contentType == MultimediaContentType.movie;
+
+String? downloadTmdbIdentity(MultimediaItem item) {
+  final id = item.tmdbId;
+  return id == null ? null : 'tmdb:${_isMovie(item) ? 'movie' : 'series'}:$id';
+}
+
 String _mediaIdentity(MultimediaItem item) =>
-    item.tmdbId?.toString() ??
+    downloadTmdbIdentity(item) ??
     ((item.imdbId?.trim().isNotEmpty ?? false)
         ? item.imdbId!.trim()
         : item.url.trim());
@@ -27,6 +35,7 @@ DownloadItem? savedDownloadForResume(
   return downloads.firstWhereOrNull(
     (row) =>
         _isCompletedVideo(row) &&
+        _isMovie(row.item) == _isMovie(item) &&
         sameDownloadProvider(row.item, item) &&
         ((media.isNotEmpty && _mediaIdentity(row.item) == media) ||
             (url.isNotEmpty && row.item.url.trim() == url)) &&
@@ -49,6 +58,7 @@ MultimediaItem savedDownloadPlaybackItem(
   for (final download in downloads) {
     final episode = download.episode;
     if (_isCompletedVideo(download) &&
+        _isMovie(download.item) == _isMovie(item) &&
         media.isNotEmpty &&
         _mediaIdentity(download.item) == media &&
         sameDownloadProvider(download.item, item) &&

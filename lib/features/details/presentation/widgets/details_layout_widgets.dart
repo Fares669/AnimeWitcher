@@ -263,11 +263,12 @@ List<Episode> _browseDetailsEpisodes(
   WidgetRef ref, {
   required MultimediaItem parentItem,
   required _EpisodePresentation presentation,
+  required EpisodeBrowseState browseState,
   EpisodeSearchQuery? search,
 }) {
-  final filter = episodeListFilter.value;
+  final filter = browseState.filter.value;
   final candidates = presentation.rowsMatchingSearch(
-    presentation.rowsInBrowseRange(episodeRangeIndex.value),
+    presentation.rowsInBrowseRange(browseState.rangeIndex.value),
     search,
   );
   if (filter == EpisodeListFilter.all) return candidates;
@@ -641,12 +642,35 @@ class SliverEpisodeCardGrid extends StatelessWidget {
   }
 }
 
+class _EpisodeSearchEmpty extends StatelessWidget {
+  const _EpisodeSearchEmpty(this.query);
+
+  final String query;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 28),
+      child: Center(
+        child: Text(
+          'لا توجد حلقة تطابق "$query"',
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class SliverDetailsEpisodeList extends HookConsumerWidget {
   final MultimediaItem parentItem;
   final String itemUrl;
   final bool isMovie;
   final Animation<double>? transition;
   final Offset transitionOffset;
+  final EpisodeBrowseState? browseState;
+  final ValueNotifier<String>? search;
 
   const SliverDetailsEpisodeList({
     super.key,
@@ -655,6 +679,8 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     required this.isMovie,
     this.transition,
     this.transitionOffset = Offset.zero,
+    this.browseState,
+    this.search,
   });
 
   Widget _withTransition(Widget child, {Key? key}) {
@@ -686,71 +712,88 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     if (isMovie || episodes.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
+    final choices = browseState ?? defaultEpisodeBrowseState;
+    final query = search ?? episodeSearchQuery;
+    final controls = _buildControls(presentation, inputs.details);
     return ListenableBuilder(
-      listenable: episodeBrowseListenable,
+      listenable: Listenable.merge([choices.listenable, query]),
       builder: (_, _) => Consumer(
         builder: (context, ref, _) => _buildSliverEpisodes(
-          context,
-          presentation: presentation,
           displayedEpisodes: _browseDetailsEpisodes(
             ref,
             parentItem: parentItem,
             presentation: presentation,
+            browseState: choices,
+            search: EpisodeSearchQuery(query.value),
           ),
-          details: inputs.details,
+          searchQuery: query.value,
+          controls: controls,
         ),
       ),
     );
   }
 
-  Widget _buildSliverEpisodes(
-    BuildContext context, {
-    required _EpisodePresentation presentation,
+  Widget _buildControls(
+    _EpisodePresentation presentation,
+    MultimediaItem? details,
+  ) {
+    return _withTransition(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+            child: EpisodeBrowseBar(
+              episodes: presentation.ordered,
+              ranges: presentation.ranges,
+              state: browseState,
+              leading: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  DetailsEpisodeFilterBar(
+                    itemUrl: itemUrl,
+                    visible: presentation.showLanguageToggle,
+                    selected: presentation.selectedDubStatus,
+                  ),
+                  EpisodeSearchButton(query: search),
+                ],
+              ),
+              trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: DetailsHeroPlayPill(
+                item: parentItem,
+                details: details,
+                itemUrl: itemUrl,
+              ),
+            ),
+          ),
+        ],
+      ),
+      key: const ValueKey<String>('details-episode-controls-reveal'),
+    );
+  }
+
+  Widget _buildSliverEpisodes({
     required List<Episode> displayedEpisodes,
-    required MultimediaItem? details,
+    required String searchQuery,
+    required Widget controls,
   }) {
     return SliverMainAxisGroup(
       slivers: [
-        SliverToBoxAdapter(
-          child: _withTransition(
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(
-                    bottom: LayoutConstants.spacingMd,
-                  ),
-                  child: EpisodeBrowseBar(
-                    episodes: presentation.ordered,
-                    ranges: presentation.ranges,
-                    leading: DetailsEpisodeFilterBar(
-                      itemUrl: itemUrl,
-                      visible: presentation.showLanguageToggle,
-                      selected: presentation.selectedDubStatus,
-                    ),
-                    trailing: DetailsEpisodeSortButton(itemUrl: itemUrl),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(
-                    bottom: LayoutConstants.spacingMd,
-                  ),
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: DetailsHeroPlayPill(
-                      item: parentItem,
-                      details: details,
-                      itemUrl: itemUrl,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            key: const ValueKey<String>('details-episode-controls-reveal'),
-          ),
-        ),
+        SliverToBoxAdapter(child: controls),
         if (displayedEpisodes.isEmpty)
-          const SliverToBoxAdapter(child: EpisodeBrowseEmpty()),
+          SliverToBoxAdapter(
+            child: searchQuery.trim().isEmpty
+                ? const EpisodeBrowseEmpty()
+                : _EpisodeSearchEmpty(searchQuery),
+          ),
         SliverEpisodeCardGrid(
           itemCount: displayedEpisodes.length,
           itemBuilder: (_, index) {
@@ -966,12 +1009,16 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
   final MultimediaItem parentItem;
   final String itemUrl;
   final bool isMovie;
+  final EpisodeBrowseState? browseState;
+  final ValueNotifier<String>? search;
 
   const DetailsDesktopEpisodeColumn({
     super.key,
     required this.parentItem,
     required this.itemUrl,
     required this.isMovie,
+    this.browseState,
+    this.search,
   });
 
   Widget _buildEpisodeRow(
@@ -1035,18 +1082,18 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     // Typing or updating the filtered rows doesn't change these inputs. The
     // controls still listen to their own browse, sort and history state.
     final controls = _episodeControls(presentation, inputs.details);
+    final choices = browseState ?? defaultEpisodeBrowseState;
+    final searchState = search ?? episodeSearchQuery;
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        episodeSearchQuery,
-        episodeBrowseListenable,
-      ]),
+      listenable: Listenable.merge([searchState, choices.listenable]),
       builder: (_, _) => Consumer(
         builder: (context, ref, _) {
-          final query = episodeSearchQuery.value;
+          final query = searchState.value;
           final displayedEpisodes = _browseDetailsEpisodes(
             ref,
             parentItem: parentItem,
             presentation: presentation,
+            browseState: choices,
             search: EpisodeSearchQuery(query),
           );
           return _buildEpisodesSection(
@@ -1064,13 +1111,16 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
     _EpisodePresentation presentation,
     MultimediaItem? details,
   ) => [
-    const Padding(
-      padding: EdgeInsets.only(bottom: LayoutConstants.spacingMd),
+    Padding(
+      padding: const EdgeInsets.only(bottom: LayoutConstants.spacingMd),
       child: Wrap(
         spacing: 10,
         runSpacing: 10,
         crossAxisAlignment: WrapCrossAlignment.center,
-        children: <Widget>[EpisodeSearchButton(), EpisodeViewModeToggle()],
+        children: <Widget>[
+          EpisodeSearchButton(query: search),
+          const EpisodeViewModeToggle(),
+        ],
       ),
     ),
     Padding(
@@ -1078,6 +1128,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
       child: EpisodeBrowseBar(
         episodes: presentation.ordered,
         ranges: presentation.ranges,
+        state: browseState,
         leading: DetailsEpisodeFilterBar(
           itemUrl: itemUrl,
           visible: presentation.showLanguageToggle,
@@ -1112,21 +1163,7 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
         if (displayedEpisodes.isEmpty && query.trim().isEmpty)
           const EpisodeBrowseEmpty()
         else if (displayedEpisodes.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: LayoutConstants.spacingLg,
-            ),
-            child: Text(
-              appText(
-                context,
-                english: 'No episode matches "$query"',
-                arabic: 'لا توجد حلقة تطابق "$query"',
-              ),
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          )
+          _EpisodeSearchEmpty(query)
         else
           ValueListenableBuilder<EpisodeViewMode>(
             valueListenable: episodeViewMode,
@@ -1217,14 +1254,10 @@ class DetailsDesktopEpisodeColumn extends HookConsumerWidget {
   }
 }
 
-
 // The lazy desktop rail has a fixed card width. Keep its one measured height
 // while the list changes; only inherited typography or fonts can change it.
 class _DesktopEpisodeRail extends StatefulWidget {
-  const _DesktopEpisodeRail({
-    required this.episodes,
-    required this.parentItem,
-  });
+  const _DesktopEpisodeRail({required this.episodes, required this.parentItem});
 
   final List<Episode> episodes;
   final MultimediaItem parentItem;

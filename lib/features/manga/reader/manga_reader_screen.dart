@@ -37,6 +37,7 @@ import 'widgets/manga_reader_image_actions_sheet.dart';
 import 'widgets/manga_reader_navigation_overlay.dart';
 import 'widgets/manga_reader_page_indicator.dart';
 import 'widgets/manga_reader_settings_panel.dart';
+import 'widgets/manga_paged_double_layout.dart';
 import 'widgets/manga_paged_reader.dart';
 import 'widgets/manga_webtoon_reader.dart';
 import 'widgets/manga_zoomable_page.dart';
@@ -714,7 +715,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         !_readerSheetOpen &&
         _autoScrollRunning &&
         autoScroll.enabled &&
-        _controller.mode.isContinuous;
+        _controller.mode.isContinuous &&
+        _continuousController.positions.length == 1 &&
+        _continuousController.position.hasContentDimensions;
     if (!shouldRun) {
       _stopAutoScrollTimer();
       return;
@@ -775,6 +778,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (previous.enabled != enabled) {
       setState(() => _autoScrollRunning = enabled);
     }
+    unawaited(ref.read(mangaReaderSettingsProvider.notifier).setSettings(next));
+    _syncAutoScroll(next);
+  }
+
+  void _useGlobalAutoScroll() {
+    final current = ref.read(mangaReaderSettingsProvider);
+    final next = current.withoutMangaAutoScroll(_readerMangaId);
+    if (identical(current, next)) return;
     unawaited(ref.read(mangaReaderSettingsProvider.notifier).setSettings(next));
     _syncAutoScroll(next);
   }
@@ -887,6 +898,35 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           forward: forward,
           rtl: _controller.mode.isRtl,
         )) {
+      return;
+    }
+    if (!_controller.mode.isContinuous &&
+        _controller.pages.isNotEmpty &&
+        _usesDoublePage(context, settings)) {
+      final layout = MangaPagedDoubleLayout(
+        pageCount: _controller.pages.length,
+        singleFirst: settings.doublePageSingleFirstPage,
+      );
+      final spread = layout.spreadForPage(_controller.pageIndex);
+      final target = spread + (forward ? 1 : -1);
+      if (target >= 0 && target < layout.length) {
+        final firstPage = layout.firstPage(target);
+        // Reaching the final spread by a deliberate turn exposes the final
+        // physical page too; retain the normal chapter-completion rule.
+        _jumpToPage(
+          forward && target == layout.length - 1
+              ? layout.pageCount - 1
+              : firstPage,
+        );
+      } else if (forward) {
+        _controller.setPageIndex(
+          layout.pageCount - 1,
+          autoReadDuplicateChapters: settings.autoReadDuplicateChapters,
+        );
+        if (_controller.canNext) _openNextChapter();
+      } else if (_controller.canPrevious) {
+        _openPreviousChapter();
+      }
       return;
     }
     if (forward &&
@@ -1227,6 +1267,10 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
               onOrientation: _canRotate ? _setOrientation : null,
               showVolumeKeys: _hasVolumeKeys,
               autoScroll: settings.autoScrollForManga(_readerMangaId),
+              onUseDefaultAutoScroll:
+                  settings.hasMangaAutoScroll(_readerMangaId)
+                  ? _useGlobalAutoScroll
+                  : null,
               onAutoScrollChanged: (enabled, speed) =>
                   _setAutoScroll(enabled: enabled, speed: speed),
               touchDevice: _canRotate,
@@ -1446,6 +1490,71 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     );
   }
 
+  Widget _readerFeedback(
+    BuildContext context, {
+    required String title,
+    bool offsetRetry = false,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final retry = FilledButton.tonalIcon(
+      onPressed: _refreshReader,
+      icon: const Icon(Icons.refresh_rounded),
+      label: Text(AppLocalizations.of(context)?.retry ?? 'إعادة المحاولة'),
+    );
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Material(
+              borderRadius: BorderRadius.circular(20),
+              color: colors.surfaceContainerHigh,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 16,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Semantics(
+                      header: true,
+                      liveRegion: true,
+                      child: Text(
+                        title,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(color: colors.onSurface),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (offsetRetry)
+                      Transform.translate(
+                        offset: const Offset(20, 0),
+                        child: retry,
+                      )
+                    else
+                      retry,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _readerLoading() => Center(
+    child: Semantics(
+      container: true,
+      liveRegion: true,
+      label: 'جارٍ تحميل صفحات الفصل',
+      child: const AppLoadingIndicator(),
+    ),
+  );
+
   Widget _readerBody(BuildContext context, MangaReaderSettings settings) {
     if (_controller.mode != MangaReaderMode.webtoon ||
         !_streamReady ||
@@ -1455,40 +1564,19 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       _webtoonBodyProjection = null;
     }
     if (_controller.isLoading) {
-      return const Center(child: AppLoadingIndicator());
+      return _readerLoading();
     }
     if (_controller.error != null) {
-      return Center(
-        child: Transform.translate(
-          offset: const Offset(20, 0),
-          child: FilledButton.tonalIcon(
-            onPressed: _refreshReader,
-            icon: const Icon(Icons.refresh_rounded),
-            label: Text(
-              AppLocalizations.of(context)?.retry ?? 'إعادة المحاولة',
-            ),
-          ),
-        ),
+      return _readerFeedback(
+        context,
+        title: 'تعذر تحميل صفحات الفصل',
+        offsetRetry: true,
       );
     }
     if (_controller.pages.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: _pill(
-            context,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                AppLocalizations.of(context)?.mangaNoPages ?? 'لا توجد صفحات',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface,
-                ),
-              ),
-            ),
-          ),
-        ),
+      return _readerFeedback(
+        context,
+        title: AppLocalizations.of(context)?.mangaNoPages ?? 'لا توجد صفحات',
       );
     }
 
@@ -1496,15 +1584,17 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     // inside the stream (adoptions change it constantly), so its key is
     // anchored to the chapter the stream was built around, not the one
     // currently on screen.
+    final doublePage = _usesDoublePage(context, settings);
+    // Single pages and cover-first/regular spreads give the same physical
+    // offset different meanings. Re-anchor to the active chapter page when
+    // that mapping changes (including automatic spreads during rotation),
+    // not on unrelated viewport resizes that leave the mapping intact.
+    final grouping = doublePage
+        ? (settings.doublePageSingleFirstPage ? 'cover' : 'paired')
+        : 'single';
     final key = ValueKey<String>(
       '${_streamModeActive && _streamAnchorChapterId != null ? _streamAnchorChapterId : _controller.currentChapter.id}-${_controller.mode.name}-'
-      '$_readerEpoch-$_forceDoublePage',
-    );
-    final doublePage = shouldUseMangaDoublePage(
-      settings: settings,
-      viewport: MediaQuery.sizeOf(context),
-      mode: _controller.mode,
-      forceDoublePage: _forceDoublePage,
+      '$_readerEpoch-$grouping',
     );
 
     return switch (_controller.mode) {
@@ -1547,7 +1637,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       ),
       MangaReaderMode.verticalContinuous =>
         !_streamReady
-            ? const Center(child: AppLoadingIndicator())
+            ? _readerLoading()
             : MangaContinuousReader(
                 key: key,
                 pages: _streamFlatPages,
@@ -1566,7 +1656,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
               ),
       MangaReaderMode.webtoon =>
         !_streamReady
-            ? const Center(child: AppLoadingIndicator())
+            ? _readerLoading()
             : _webtoonBody(key, settings, doublePage),
       MangaReaderMode.horizontalContinuous => MangaContinuousReader(
         key: key,

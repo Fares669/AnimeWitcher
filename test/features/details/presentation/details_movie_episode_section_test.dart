@@ -657,6 +657,162 @@ Future<void> _testTitleNewsOverlappingAppend(
 }
 
 void main() {
+  Future<
+    ({MultimediaItem first, MultimediaItem second, NavigatorState navigation})
+  >
+  prepareNestedDetails(WidgetTester t, {required bool wide}) async {
+    t.view.physicalSize = wide ? const Size(1360, 1050) : const Size(430, 1000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    addTearDown(resetEpisodeBrowse);
+    addTearDown(() => episodeSearchQuery.value = '');
+    final first = _projectionItem();
+    final second = first.copyWith(
+      title: 'المسلسل الثاني',
+      url: 'https://example.test/series-two',
+      episodes: [
+        for (final episode in first.episodes!)
+          episode.copyWith(url: '${episode.url}-other'),
+      ],
+    );
+    final navKey = GlobalKey<NavigatorState>();
+    final watch = _ProjectionWatch();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        for (final item in [first, second])
+          detailsControllerProvider(item.url)
+              .overrideWith(() => _ProjectionDetails(item)),
+        libraryProvider.overrideWith(_EmptyLibrary.new),
+        watchHistoryProvider.overrideWith(_ProjectionHistory.new),
+        episodeWatchRepositoryProvider.overrideWithValue(watch),
+        logicalDownloadStoreV2Provider.overrideWithValue(
+          InMemoryLogicalDownloadStoreV2(),
+        ),
+        downloadsProvider.overrideWith(_EmptyDownloads.new),
+        downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+        episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          navigatorKey: navKey,
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData.dark().copyWith(platform: TargetPlatform.iOS),
+          home: DetailsScreen(item: first),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await _tapProjection(t, _projectionKey('details-episodes-toggle').first);
+    return (first: first, second: second, navigation: navKey.currentState!);
+  }
+
+  Future<void> coverDetails(
+    WidgetTester t, {
+    required NavigatorState nav,
+    required MultimediaItem withTitle,
+  }) async {
+    unawaited(
+      nav.push<void>(
+        MaterialPageRoute(builder: (_) => DetailsScreen(item: withTitle)),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('C411 stacked anime keeps the first route episode range', (
+    t,
+  ) async {
+    final mount = await prepareNestedDetails(t, wide: false);
+    await _tapProjection(t, _projectionKey('episode-range-menu').first);
+    await _tapProjection(t, _projectionKey('episode-range-1'));
+    expect(_shownProjection(t), [100, 101, 102, 103, 104]);
+    await coverDetails(t, nav: mount.navigation, withTitle: mount.second);
+    expect(find.text('المسلسل الثاني'), findsWidgets);
+    mount.navigation.pop();
+    await t.pumpAndSettle();
+    expect(_shownProjection(t), [100, 101, 102, 103, 104]);
+  });
+
+  testWidgets(
+    'C412 opening another anime does not clear unwatched selection underneath',
+    (t) async {
+      final mount = await prepareNestedDetails(t, wide: false);
+      await _tapProjection(t, _projectionKey('episode-filter-unwatched').first);
+      expect(
+        t
+            .widget<FilterChip>(
+              _projectionKey('episode-filter-unwatched').first,
+            )
+            .selected,
+        isTrue,
+      );
+      await coverDetails(t, nav: mount.navigation, withTitle: mount.second);
+      mount.navigation.pop();
+      await t.pumpAndSettle();
+      expect(
+        t
+            .widget<FilterChip>(
+              _projectionKey('episode-filter-unwatched').first,
+            )
+            .selected,
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'C413 desktop search text and matching rows survive a nested title',
+    (t) async {
+      final mount = await prepareNestedDetails(t, wide: true);
+      await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
+      final field = find.byType(TextField).last;
+      await t.enterText(field, 'Café');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [104]);
+      await coverDetails(t, nav: mount.navigation, withTitle: mount.second);
+      mount.navigation.pop();
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), [104]);
+      expect(t.widget<TextField>(field).controller!.text, 'Café');
+    },
+  );
+
+  testWidgets('C414 phone episode drawer can search by the Arabic title text', (
+    t,
+  ) async {
+    await prepareNestedDetails(t, wide: false);
+    await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
+    final field = find.byType(TextField).first;
+    expect(t.widget<TextField>(field).keyboardType, TextInputType.text);
+    await t.enterText(field, 'الحلقة الخاصة');
+    await t.pumpAndSettle();
+    expect(_shownProjection(t), [0]);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'C415 phone search empty reason and clear retain the selected range',
+    (t) async {
+      await prepareNestedDetails(t, wide: false);
+      await _tapProjection(t, _projectionKey('episode-range-menu').first);
+      await _tapProjection(t, _projectionKey('episode-range-1'));
+      await _tapProjection(t, find.byTooltip('ابحث عن حلقة').first);
+      await t.enterText(find.byType(TextField).first, 'لا يوجد تطابق');
+      await t.pumpAndSettle();
+      expect(_shownProjection(t), isEmpty);
+      expect(find.textContaining('لا توجد حلقة تطابق'), findsOneWidget);
+      await _tapProjection(t, find.byTooltip('مسح').first);
+      expect(_shownProjection(t), [100, 101, 102, 103, 104]);
+    },
+  );
+
   const stock = bool.fromEnvironment('AW_DETAILS_TITLE_NEWS_STOCK');
   for (final race in _TitleNewsRace.values) {
     if (stock && race.startsWhileOldHeld) continue;
@@ -2411,7 +2567,13 @@ void main() {
       expect(_shownProjection(tester), isEmpty);
       await _tapProjection(tester, _projectionKey('episode-filter-all'));
       expect(_shownProjection(tester), [891]);
-      expect(episodeRangeIndex.value, 8);
+      expect(
+        find.descendant(
+          of: _projectionKey('episode-range-menu'),
+          matching: find.text('الحلقات 801–900'),
+        ),
+        findsOneWidget,
+      );
       tester.state<NavigatorState>(find.byType(Navigator)).pop();
       await tester.pumpAndSettle();
       expect(find.text('افتح التفاصيل'), findsOneWidget);

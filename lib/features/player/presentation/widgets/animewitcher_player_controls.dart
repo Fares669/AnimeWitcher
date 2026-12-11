@@ -2429,6 +2429,9 @@ class AnimeWitcherPlayerControlsState
                       player: widget.player,
                       videoViewController: widget.videoViewController,
                       onSeekStart: _cancelHideTimer,
+                      onSeekEnd: () {
+                        if (_isPlaying) _startHideTimer();
+                      },
                       isTv: _isTv,
                       focusNode: _scrubFocusNode,
                       onArrowUp: () {

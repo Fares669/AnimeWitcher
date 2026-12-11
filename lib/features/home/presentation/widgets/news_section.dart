@@ -15,6 +15,7 @@ class NewsSection extends StatelessWidget {
     this.onViewAll,
     this.showTitleAccent = true,
     this.onOpen,
+    this.canOpen,
     this.onAnimeTap,
   });
 
@@ -23,6 +24,7 @@ class NewsSection extends StatelessWidget {
   final VoidCallback? onViewAll;
   final bool showTitleAccent;
   final void Function(NewsItem item)? onOpen;
+  final bool Function(NewsItem item)? canOpen;
   final void Function(NewsItem item)? onAnimeTap;
 
   @override
@@ -77,7 +79,9 @@ class NewsSection extends StatelessWidget {
                     child: NewsCard(
                       item: item,
                       compact: true,
-                      onOpen: onOpen == null ? null : () => onOpen!(item),
+                      onOpen: onOpen == null || canOpen?.call(item) == false
+                          ? null
+                          : () => onOpen!(item),
                       onAnimeTap: onAnimeTap == null
                           ? null
                           : () => onAnimeTap!(item),

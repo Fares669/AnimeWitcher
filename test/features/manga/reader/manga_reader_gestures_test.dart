@@ -15,6 +15,7 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings_provide
 import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_image_painter.dart';
 import 'package:animewitcher/features/manga/reader/subsampling/ffi_image_decoder.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_zoom_surface.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_image_actions_sheet.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_settings_panel.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_navigation_overlay.dart';
@@ -69,6 +70,20 @@ final class _Storage extends StorageService {
   Future<void> setString(String key, String? value) async {}
 }
 
+final class _MemoryProgress extends StorageService {
+  final values = <String, String>{};
+  @override
+  String? getString(String key) => values[key];
+  @override
+  Future<void> setString(String key, String? value) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+  }
+}
+
 final class _Settings extends MangaReaderSettingsNotifier {
   _Settings(this.initial);
   final MangaReaderSettings initial;
@@ -89,6 +104,7 @@ Future<ProviderContainer> _pumpReader(
   bool usePageTapZones = true,
   int navigationLayout = 0,
   bool doublePage = false,
+  bool doublePageAuto = false,
   bool navigateToPan = true,
   bool showActionsOnLongTap = true,
   bool webtoonDoubleTapZoomEnabled = true,
@@ -99,6 +115,7 @@ Future<ProviderContainer> _pumpReader(
   bool flashOnPageChange = false,
   int pageCount = 4,
   double textScale = 1,
+  StorageService? progressStorage,
 }) async {
   // Real local static pages exercise the nested image, zoom, and scroll
   // recognizers. An empty-page screen would miss their gesture competition.
@@ -138,6 +155,7 @@ Future<ProviderContainer> _pumpReader(
   });
   final settings = MangaReaderSettings(
     defaultMode: mode,
+    doublePageAuto: doublePageAuto,
     showReadingMode: false,
     keepScreenOn: false,
     fullScreen: false,
@@ -177,7 +195,7 @@ Future<ProviderContainer> _pumpReader(
       overrides: [
         extensionManagerProvider.overrideWith(_Manager.new),
         mangaReadingRepositoryProvider.overrideWithValue(
-          MangaReadingRepository(_Storage()),
+          MangaReadingRepository(progressStorage ?? _Storage()),
         ),
         mangaReaderSettingsProvider.overrideWith(() => _Settings(settings)),
       ],
@@ -597,6 +615,152 @@ void main() {
       );
     });
   });
+
+  testWidgets(
+    'next C739: automatic spreads keep the actual page through a rotation',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        doublePageAuto: true,
+        pageCount: 9,
+      );
+      for (var i = 0; i < 3; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await _settleTap(tester);
+      }
+      double? projection() =>
+          tester.widget<PageView>(find.byType(PageView)).controller!.page;
+      expect(_page(tester), 3);
+      expect(projection(), 3);
+
+      tester.view.physicalSize = const Size(844, 390);
+      await _settleTap(tester);
+      expect(tester.widget<Slider>(_slider).label, '3-4');
+      expect(
+        projection(),
+        1,
+        reason: 'spread containing the actual fourth page',
+      );
+      expect(_page(tester), 3, reason: 'rotation must not write new progress');
+
+      tester.view.physicalSize = const Size(390, 844);
+      await _settleTap(tester);
+      expect(projection(), 3);
+      expect(tester.widget<Slider>(_slider).label, '4');
+      expect(_page(tester), 3);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C743: one reading shortcut advances one full spread and returns',
+    (tester) async {
+      final container = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        doublePage: true,
+        progressStorage: _MemoryProgress(),
+      );
+      expect(tester.widget<Slider>(_slider).label, '1-2');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(tester.widget<Slider>(_slider).label, '3-4');
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).controller!.page,
+        1,
+      );
+      expect(
+        container
+            .read(mangaReadingRepositoryProvider)
+            .get('gesture-manga', 'gesture-chapter')
+            ?.isRead,
+        isTrue,
+        reason: 'turning to the terminal spread still completes the chapter',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await _settleTap(tester);
+      expect(tester.widget<Slider>(_slider).label, '1-2');
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).controller!.page,
+        0,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C744: rotated Webtoon keeps the already-scrolled artwork in view',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await _pumpReader(
+        tester,
+        MangaReaderMode.webtoon,
+        doublePageAuto: true,
+        pageCount: 15,
+      );
+      for (var i = 0; i < 4; i++) {
+        await tester.timedDragFrom(
+          const Offset(195, 660),
+          const Offset(0, -410),
+          const Duration(milliseconds: 600),
+        );
+        await _settleTap(tester);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 70)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      final reading = _page(tester).toInt();
+      expect(
+        reading,
+        greaterThan(1),
+        reason: 'we actually scrolled from chapter start',
+      );
+      expect(
+        reading,
+        lessThan(11),
+        reason: 'test a mid-chapter row, not the boundary',
+      );
+      bool pageVisible(int page) {
+        final art = find.byWidgetPredicate(
+          (widget) => widget is MangaPageImage && widget.page.index == page,
+        );
+        for (final element in art.evaluate()) {
+          final bounds = tester.getRect(
+            find.byElementPredicate((e) => identical(e, element)),
+          );
+          final visiblePart = bounds.intersect(
+            Offset.zero & tester.view.physicalSize,
+          );
+          if (visiblePart.width > 40 && visiblePart.height > 100) return true;
+        }
+        return false;
+      }
+
+      expect(pageVisible(reading), isTrue);
+      tester.view.physicalSize = const Size(844, 390);
+      await _settleTap(tester);
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(
+        pageVisible(reading),
+        isTrue,
+        reason:
+            'rotation hid page ${reading + 1}; dock is now at ${_page(tester) + 1}',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   group('reader adaptive controls', () {
     Future<void> openPanel(WidgetTester tester) async {

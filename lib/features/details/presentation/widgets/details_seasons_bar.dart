@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +13,7 @@ import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/catalog_label.dart';
 import 'package:animewitcher/core/utils/digit_normalization.dart';
+import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 
 /// Relations that are part of the same story: the seasons before and after,
@@ -709,6 +712,7 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
     final style = ref.watch(seasonsBarStyleProvider);
     final entries = _walked ?? const <SeasonsBarEntry>[];
     if (entries.isEmpty) return const SizedBox.shrink();
+    final scaler = MediaQuery.textScalerOf(context);
 
     final pageBanner = widget.current.bannerUrl?.trim() ?? '';
     final pageArt = pageBanner.isNotEmpty
@@ -722,7 +726,10 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
       padding: const EdgeInsets.only(bottom: 16),
       child: switch (style) {
         SeasonsBarStyle.cards => _ScrollStrip(
-          height: 96,
+          height: math.max(
+            96.0,
+            20 + 1.3 * (scaler.scale(14) + scaler.scale(11)),
+          ),
           controller: _scroll,
           child: ListView.separated(
             controller: _scroll,
@@ -737,7 +744,7 @@ class _DetailsSeasonsBarState extends ConsumerState<DetailsSeasonsBar> {
           ),
         ),
         SeasonsBarStyle.pills => _ScrollStrip(
-          height: 36,
+          height: math.max(44.0, 14 + 1.3 * scaler.scale(13)),
           controller: _scroll,
           child: ListView.separated(
             controller: _scroll,
@@ -826,6 +833,10 @@ class _ScrollStripState extends State<_ScrollStrip> {
           position.minScrollExtent,
           position.maxScrollExtent,
         );
+    if (MediaQuery.disableAnimationsOf(context)) {
+      widget.controller.jumpTo(target);
+      return;
+    }
     widget.controller.animateTo(
       target,
       duration: const Duration(milliseconds: 320),
@@ -882,6 +893,11 @@ class _ScrollStripState extends State<_ScrollStrip> {
                 icon: rtl
                     ? Icons.chevron_right_rounded
                     : Icons.chevron_left_rounded,
+                label: appText(
+                  context,
+                  english: 'Previous seasons',
+                  arabic: 'المواسم السابقة',
+                ),
                 onTap: () => _page(-1),
               ),
             ),
@@ -894,6 +910,11 @@ class _ScrollStripState extends State<_ScrollStrip> {
                 icon: rtl
                     ? Icons.chevron_left_rounded
                     : Icons.chevron_right_rounded,
+                label: appText(
+                  context,
+                  english: 'Next seasons',
+                  arabic: 'المواسم التالية',
+                ),
                 onTap: () => _page(1),
               ),
             ),
@@ -904,28 +925,39 @@ class _ScrollStripState extends State<_ScrollStrip> {
 }
 
 class _StripArrow extends StatelessWidget {
-  const _StripArrow({required this.icon, required this.onTap});
+  const _StripArrow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
 
   final IconData icon;
+  final String label;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Material(
-        color: Colors.black.withValues(alpha: 0.72),
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: Icon(icon, color: Colors.white, size: 24),
+  Widget build(BuildContext context) => Center(
+    child: Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: label,
+        button: true,
+        child: Material(
+          color: Colors.black.withValues(alpha: 0.72),
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox.square(
+              dimension: 44,
+              child: Icon(icon, color: Colors.white, size: 24),
+            ),
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// The caption under a season's name: its type and year.

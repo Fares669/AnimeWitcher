@@ -2,7 +2,12 @@ part of 'downloads_tab_test.dart';
 
 // Real, navigated DownloadsScreen; controlled local rows, no network/engine.
 class _JourneyDownloads extends _StubDownloadsNotifier {
-  _JourneyDownloads(super.items, {super.pauseAction});
+  _JourneyDownloads(
+    super.items, {
+    super.pauseAction,
+    super.removeAction,
+    super.removeResult,
+  });
   int builds = 0;
   @override
   Future<List<DownloadItem>> build() {
@@ -24,6 +29,36 @@ class _JourneyDownloads extends _StubDownloadsNotifier {
   );
 }
 
+class _ArchiveArtworkPaths extends _ArtworkPaths {
+  _ArchiveArtworkPaths(super.root, {this.hold});
+
+  final Future<void>? hold;
+  int reads = 0;
+
+  @override
+  Future<String?> getApplicationSupportPath() async {
+    reads++;
+    await hold;
+    return root;
+  }
+}
+
+Future<File> _retainJourneyPoster(WidgetTester t, String id) async {
+  final dir = Directory(
+    p.join(
+      _artworkFixtureRoot.path,
+      'download_artwork_v2',
+      sha256.convert(utf8.encode(id)).toString(),
+    ),
+  );
+  final file = File(p.join(dir.path, 'poster.img'));
+  await t.runAsync(() async {
+    await dir.create(recursive: true);
+    await file.writeAsBytes(await _episodeArtworkPng(const Color(0xff278cee)));
+  });
+  return file;
+}
+
 const _routeFrame = ValueKey('round-two-downloads-frame');
 Future<void> _openDownloadJourney(
   WidgetTester t,
@@ -32,6 +67,7 @@ Future<void> _openDownloadJourney(
   double scale = 1.0,
   bool chapters = false,
   Map<String, DownloadProgressData> metrics = const {},
+  NotificationService? notifications,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -43,6 +79,8 @@ Future<void> _openDownloadJourney(
     ProviderScope(
       overrides: [
         downloadsProvider.overrideWith(() => n),
+        if (notifications != null)
+          notificationServiceProvider.overrideWithValue(notifications),
         if (chapters)
           storageServiceProvider.overrideWithValue(MemoryStorageService()),
         downloadProgressProvider.overrideWith((_) => metrics),
@@ -149,6 +187,528 @@ void downloadsInteractionCases() {
         await t.pump(const Duration(milliseconds: 350));
       }
     }
+
+    testWidgets(
+      'UI586 a previous task snapshot cannot control a replacement row',
+      (t) async {
+        final row = running('replacement');
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads([row]),
+          metrics: const {
+            'replacement': DownloadProgressData(
+              taskId: 'earlier-transport',
+              progress: .87,
+              status: TaskStatus.paused,
+            ),
+          },
+        );
+        expect(find.text('0×  40%'), findsOneWidget);
+        expect(find.text('0×  87%'), findsNothing);
+        expect(
+          find.widgetWithIcon(IconButton, Icons.pause_rounded),
+          findsOneWidget,
+        );
+        expect(
+          find.widgetWithIcon(IconButton, Icons.play_arrow_rounded),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'UI587 a row with persisted bytes displays its size before telemetry',
+      (t) async {
+        final row = DownloadItem(
+          task: _task(taskId: 'size-row', filename: 's.mp4'),
+          status: TaskStatus.paused,
+          progress: .30,
+          totalBytes: 120000000,
+          transferredBytes: 36000000,
+          item: _blackTorch(),
+          timestamp: 7,
+        );
+        await _openDownloadJourney(t, _JourneyDownloads([row]));
+        expect(find.text('36.0 MB / 120.0 MB'), findsOneWidget);
+        expect(find.text('-- / -- MB'), findsNothing);
+      },
+    );
+
+    testWidgets('UI588 invalid source progress cannot become a full transfer', (
+      t,
+    ) async {
+      final row = DownloadItem(
+        task: _task(taskId: 'bad-progress', filename: 'bad.mp4'),
+        status: TaskStatus.running,
+        progress: double.nan,
+        totalBytes: 80000000,
+        item: _blackTorch(),
+        timestamp: 8,
+        logicalId: 'bad-progress',
+      );
+      await _openDownloadJourney(
+        t,
+        _JourneyDownloads([row]),
+        metrics: {row.logicalId!: row.progressViewFor(null)},
+      );
+      expect(find.textContaining('100%'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('-- / 80.0 MB'), findsOneWidget);
+    });
+
+    testWidgets(
+      'UI589 manga with an unread page total keeps the count without invented percent',
+      (t) async {
+        final item = _mangaDownload();
+        final reading = DownloadItem(
+          task: item.task,
+          status: TaskStatus.running,
+          progress: .30,
+          item: item.item,
+          chapter: item.chapter,
+          mediaKind: item.mediaKind,
+          completedPages: 7,
+          timestamp: 9,
+        );
+        await _openDownloadJourney(t, _JourneyDownloads([reading]));
+        expect(find.text('7/? صفحة'), findsOneWidget);
+        expect(find.text('30%'), findsNothing);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+      },
+    );
+
+    final bulkControl = find.byKey(
+      const ValueKey('downloads-pause-resume-all'),
+    );
+    testWidgets(
+      'UI590 bulk pause rechecks a peer that was paused concurrently',
+      (t) async {
+        final started = Completer<void>();
+        final first = running('pause-first');
+        final peer = running('pause-peer');
+        final n = _JourneyDownloads([
+          first,
+          peer,
+        ], pauseAction: () => started.future);
+        await _openDownloadJourney(t, n);
+        await t.tap(bulkControl);
+        await t.pump();
+        expect(n.pausedIds, [first.id]);
+        n.publish([
+          first,
+          _item(
+            taskId: peer.id,
+            timestamp: 2,
+            logicalId: peer.logicalId,
+            status: TaskStatus.paused,
+          ),
+        ]);
+        await t.pump();
+        started.complete();
+        await t.pumpAndSettle();
+        expect(n.pausedIds, [first.id]);
+      },
+    );
+
+    testWidgets(
+      'UI591 an already deleted peer is not addressed by a queued bulk action',
+      (t) async {
+        final started = Completer<void>();
+        final first = running('queue-first');
+        final removed = running('queue-removed');
+        final third = running('queue-third');
+        final n = _JourneyDownloads([
+          first,
+          removed,
+          third,
+        ], pauseAction: () => started.future);
+        await _openDownloadJourney(t, n);
+        await t.tap(bulkControl);
+        await t.pump();
+        expect(n.pausedIds, [first.id]);
+        n.publish([first, third]);
+        await t.pump();
+        started.complete();
+        await t.pumpAndSettle();
+        expect(n.pausedIds, [first.id, third.id]);
+      },
+    );
+
+    testWidgets(
+      'a user-initiated bulk pause finishes after leaving Downloads',
+      (t) async {
+        final started = Completer<void>();
+        final items = [running('background-first'), running('background-peer')];
+        final n = _JourneyDownloads(items, pauseAction: () => started.future);
+        await _openDownloadJourney(t, n);
+        await t.tap(bulkControl);
+        await t.pump();
+        expect(n.pausedIds, [items.first.id]);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(find.text('فتح التنزيلات'), findsOneWidget);
+        started.complete();
+        await t.pumpAndSettle();
+        expect(n.pausedIds, items.map((item) => item.id));
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI592 completing a failed bulk removal does not toast over a different screen',
+      (t) async {
+        final hold = Completer<void>();
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        final n = _JourneyDownloads(
+          [running()],
+          removeAction: () => hold.future,
+          removeResult: false,
+        );
+        await _openDownloadJourney(t, n, notifications: notifications);
+        await t.tap(find.byKey(const ValueKey('downloads-delete-all')));
+        await t.pumpAndSettle();
+        await t.tap(find.text('حذف').hitTestable());
+        await t.pumpAndSettle();
+        expect(n.removeCalls, 1);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(find.text('فتح التنزيلات'), findsOneWidget);
+        hold.complete();
+        await t.pump();
+        expect(notifications.toasts, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI593 movie and series archives keep independent TMDB namespaces',
+      (t) async {
+        DownloadItem saved(
+          String id,
+          String title,
+          MultimediaContentType type,
+        ) => _item(
+          taskId: id,
+          timestamp: 1,
+          logicalId: id,
+          media: MultimediaItem(
+            title: title,
+            url: 'https://animewitcher.test/$id',
+            posterUrl: '',
+            contentType: type,
+            provider: 'shared-library-provider',
+            tmdbId: 23,
+          ),
+        );
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads([
+            saved('movie23', 'فيلم بنفس الرقم', MultimediaContentType.movie),
+            saved('series23', 'مسلسل بنفس الرقم', MultimediaContentType.series),
+          ]),
+        );
+        await openArchive(t);
+        expect(find.text('فيلم بنفس الرقم'), findsOneWidget);
+        expect(find.text('مسلسل بنفس الرقم'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI594 an archived folder with missing chapter metadata stays manageable',
+      (t) async {
+        final valid = _mangaDownload();
+        final missing = DownloadItem(
+          task: valid.task,
+          status: valid.status,
+          progress: valid.progress,
+          item: valid.item,
+          mediaKind: DownloadMediaKind.mangaChapter,
+          timestamp: valid.timestamp,
+        );
+        final n = _JourneyDownloads([missing]);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openArchive(t);
+        await t.tap(find.text(valid.item.title));
+        await t.pumpAndSettle();
+        expect(find.text('بيانات الفصل غير متوفرة'), findsOneWidget);
+        await t.tap(find.text('بيانات الفصل غير متوفرة'));
+        await t.pumpAndSettle();
+        expect(find.byType(DownloadsScreen), findsOneWidget);
+        expect(find.byTooltip('حذف الفصل'), findsOneWidget);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI603 Escape clears the download dock without leaving the route',
+      (t) async {
+        final row = running();
+        await _openDownloadJourney(t, _JourneyDownloads([row]));
+        await t.longPress(find.byKey(ValueKey(row.id)));
+        await t.pumpAndSettle();
+        final selection = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(selection, findsOneWidget);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        expect(selection, findsNothing);
+        expect(find.byType(DownloadsScreen), findsOneWidget);
+        expect(find.byKey(ValueKey(row.id)), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI604 Shift-F10 selects the focused download without a pointer',
+      (t) async {
+        final row = running();
+        final n = _JourneyDownloads([row]);
+        await _openDownloadJourney(t, n);
+        final target = t.element(find.byKey(ValueKey(row.id)));
+        bool focusedRow() {
+          var matches = false;
+          FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
+            e,
+          ) {
+            if (e == target) matches = true;
+            return !matches;
+          });
+          return matches;
+        }
+
+        for (var i = 0; i < 20 && !focusedRow(); i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.tab);
+          await t.pump();
+        }
+        expect(focusedRow(), isTrue);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        try {
+          await t.sendKeyEvent(LogicalKeyboardKey.f10);
+        } finally {
+          await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        }
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('downloads-selection-bar')),
+          findsOneWidget,
+        );
+        expect(n.pausedIds, isEmpty);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI609 interrupted bulk control reports indeterminate remaining jobs',
+      (t) async {
+        final hold = Completer<void>();
+        final first = running('verified-first');
+        final peer = running('unverified-peer');
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        final n = _JourneyDownloads([
+          first,
+          peer,
+        ], pauseAction: () => hold.future);
+        await _openDownloadJourney(t, n, notifications: notifications);
+        await t.tap(bulkControl);
+        await t.pump();
+        expect(n.pausedIds, [first.id]);
+        n.failQueue();
+        await t.pump();
+        hold.complete();
+        await t.pumpAndSettle();
+        expect(n.pausedIds, [first.id]);
+        expect(
+          notifications.toasts.single.message,
+          'تعذّر التحقق من حالة 1 من التنزيلات. افتح القائمة وحاول مجددًا.',
+        );
+        expect(find.text('تعذر عرض قائمة التنزيلات'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI610 a large archived group finds the retained last poster with one path read',
+      (t) async {
+        final oldPaths = PathProviderPlatform.instance;
+        final observed = _ArchiveArtworkPaths(_artworkFixtureRoot.path);
+        PathProviderPlatform.instance = observed;
+        addTearDown(() => PathProviderPlatform.instance = oldPaths);
+        const count = 35;
+        const last = 'large-owned-34';
+        final expected = await _retainJourneyPoster(t, last);
+        await t.pumpWidget(
+          _downloadsApp([
+            for (var i = 0; i < count; i++)
+              _item(
+                taskId: 'large-task-$i',
+                timestamp: i,
+                logicalId: 'large-owned-$i',
+              ),
+          ], progressData: const {}),
+        );
+        await t.pumpAndSettle();
+        await openArchive(t);
+        await _awaitArtworkLookups(t);
+        final owned = find.byWidgetPredicate(
+          (w) =>
+              w is Image &&
+              (w.image is FileImage ||
+                  (w.image is ResizeImage &&
+                      (w.image as ResizeImage).imageProvider is FileImage)),
+        );
+        final image = t.widget<Image>(owned).image;
+        final url = image is FileImage
+            ? image.file.path
+            : ((image as ResizeImage).imageProvider as FileImage).file.path;
+        expect(url, expected.path);
+        debugPrint(
+          'UI610_ARCHIVE_ART members=$count support_reads=${observed.reads}',
+        );
+        expect(observed.reads, 1);
+      },
+    );
+
+    testWidgets(
+      'UI611 verified sibling artwork can cover the group during a slow retained read',
+      (t) async {
+        final hold = Completer<void>();
+        final oldPaths = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _ArchiveArtworkPaths(
+          _artworkFixtureRoot.path,
+          hold: hold.future,
+        );
+        addTearDown(() {
+          if (!hold.isCompleted) hold.complete();
+          PathProviderPlatform.instance = oldPaths;
+        });
+        const siblingId = 'slower-poster-sibling';
+        const siblingPoster = 'https://archive.invalid/verified-sibling.png';
+        await _retainJourneyPoster(t, siblingId);
+        final sibling = DownloadItem(
+          task: _task(taskId: 'slow-sibling-task', filename: '2.mp4'),
+          status: TaskStatus.complete,
+          progress: 1,
+          item: _blackTorch().copyWith(posterUrl: siblingPoster),
+          logicalId: siblingId,
+          artworkMetadataVerified: true,
+          timestamp: 2,
+        );
+        await t.pumpWidget(
+          _downloadsApp([
+            _item(
+              taskId: 'first-no-poster',
+              timestamp: 1,
+              logicalId: 'first-no-poster',
+            ),
+            sibling,
+          ], progressData: const {}),
+        );
+        await t.pumpAndSettle();
+        await openArchive(t, settle: false);
+        await t.pump(const Duration(milliseconds: 75));
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is CachedNetworkImage && w.imageUrl == siblingPoster,
+          ),
+          findsOneWidget,
+        );
+        hold.complete();
+        await _awaitArtworkLookups(t);
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is CachedNetworkImage && w.imageUrl == siblingPoster,
+          ),
+          findsNothing,
+        );
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pump(const Duration(seconds: 11));
+      },
+    );
+
+    testWidgets(
+      'UI612 leaving a pending archive lookup does not start a later repair',
+      (t) async {
+        final hold = Completer<void>();
+        final oldPaths = PathProviderPlatform.instance;
+        final observed = _ArchiveArtworkPaths(
+          _artworkFixtureRoot.path,
+          hold: hold.future,
+        );
+        PathProviderPlatform.instance = observed;
+        addTearDown(() {
+          if (!hold.isCompleted) hold.complete();
+          PathProviderPlatform.instance = oldPaths;
+        });
+        final row = DownloadItem(
+          task: _task(taskId: 'abandoned-read', filename: 'late.mp4'),
+          status: TaskStatus.complete,
+          progress: 1,
+          item: _blackTorch(),
+          timestamp: 1,
+          logicalId: 'abandoned-read',
+          artworkMetadataVerified: true,
+        );
+        await t.pumpWidget(_downloadsApp([row], progressData: const {}));
+        await t.pumpAndSettle();
+        await openArchive(t);
+        final pending = t
+            .widget<FutureBuilder<File?>>(
+              find.byWidgetPredicate((w) => w is FutureBuilder<File?>),
+            )
+            .future!;
+        expect(observed.reads, 1);
+        await t.pumpWidget(const SizedBox.shrink());
+        hold.complete();
+        await pumpUntilFuture(t, pending, 'abandoned archive lookup');
+        expect(observed.reads, 1);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI613 a retained poster that cannot decode uses its normal fallback',
+      (t) async {
+        await _prepareArtworkStorage(t);
+        const id = 'truncated-owned-group-poster';
+        const url = 'https://archive.invalid/decode-fallback.png';
+        final damaged = await _retainJourneyPoster(t, id);
+        final bytes = await t.runAsync(() async {
+          final original = await damaged.readAsBytes();
+          await damaged.writeAsBytes(original.sublist(0, 35));
+          return damaged.length();
+        });
+        expect(bytes, 35);
+        final row = _item(
+          taskId: id,
+          timestamp: 1,
+          logicalId: id,
+          media: _blackTorch().copyWith(posterUrl: url),
+        );
+        await t.pumpWidget(_downloadsApp([row], progressData: const {}));
+        await t.pumpAndSettle();
+        await openArchive(t);
+        await _awaitArtworkLookups(t);
+        final normalFallback = find.byWidgetPredicate(
+          (w) => w is CachedNetworkImage && w.imageUrl == url,
+        );
+        await _pumpEpisodeArtRealTime(
+          t,
+          () =>
+              normalFallback.evaluate().isNotEmpty ||
+              find.byIcon(Icons.movie_outlined).evaluate().isNotEmpty,
+        );
+        expect(normalFallback, findsOneWidget);
+        expect(await t.runAsync(damaged.length), 35);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pump(const Duration(seconds: 11));
+      },
+    );
 
     testWidgets('UI535 archive read failure is not a genuinely empty archive', (
       t,
@@ -314,7 +874,7 @@ void downloadsInteractionCases() {
             ),
           },
         );
-        expect(find.textContaining('0%'), findsOneWidget);
+        expect(find.text('0×  40%'), findsOneWidget);
         expect(find.textContaining('100%'), findsNothing);
         expect(find.textContaining('987.7 MB'), findsOneWidget);
         expect(t.takeException(), isNull);

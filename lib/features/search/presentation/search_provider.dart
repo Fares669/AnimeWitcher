@@ -105,6 +105,7 @@ class SearchAggregateState {
   final bool isLoadingMore;
   final bool loadMoreFailed;
   final bool visibleReloadFailed;
+  final Set<SearchDomain> failedAllDomains;
   final bool hasMore;
   final int nextOffset;
   final String? errorMessage;
@@ -116,6 +117,7 @@ class SearchAggregateState {
     this.isLoadingMore = false,
     this.loadMoreFailed = false,
     this.visibleReloadFailed = false,
+    this.failedAllDomains = const {},
     this.hasMore = false,
     this.nextOffset = 0,
     this.errorMessage,
@@ -128,6 +130,7 @@ class SearchAggregateState {
     bool? isLoadingMore,
     bool? loadMoreFailed,
     bool? visibleReloadFailed,
+    Set<SearchDomain>? failedAllDomains,
     bool? hasMore,
     int? nextOffset,
     String? errorMessage,
@@ -140,6 +143,7 @@ class SearchAggregateState {
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
       loadMoreFailed: loadMoreFailed ?? this.loadMoreFailed,
       visibleReloadFailed: visibleReloadFailed ?? this.visibleReloadFailed,
+      failedAllDomains: failedAllDomains ?? this.failedAllDomains,
       hasMore: hasMore ?? this.hasMore,
       nextOffset: nextOffset ?? this.nextOffset,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -405,9 +409,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
 
   /// The first page of each category at once, for [SearchDomain.all]: one
   /// result group per category that found something, named after it, and
-  /// the characters beside them. A category that fails is left out rather
-  /// than failing the rest; only when every one fails is it an error. There
-  /// is no next page — each group links to its own category for more.
+  /// the characters beside them. A failed category is identified separately
+  /// so the remaining results stay useful. Only when every one fails is it a
+  /// full error. Each group links to its own category for more.
   Future<({SearchAggregateState state, _AllAnimeHandoff? handoff})>
   _loadEverything(AnimeWitcherProvider provider, int generation) async {
     const media = <SearchDomain>[
@@ -428,6 +432,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
 
     CancelToken? nativeToken;
+    Set<SearchDomain>? failed;
     _AllAnimeHandoff? handoff;
     Future<ProviderMediaPage?> mediaPage(SearchDomain domain) {
       final catalog = domain == SearchDomain.anime
@@ -483,6 +488,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
         (page) => page,
         onError: (Object e) {
           if (e is! DioException || !CancelToken.isCancel(e)) {
+            (failed ??= <SearchDomain>{}).add(domain);
             debugPrint('[SEARCH ALL] ${domain.name} failed: $e');
           }
           return null;
@@ -500,6 +506,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
             ).then<ProviderCharacterPage?>(
               (page) => page,
               onError: (Object e) {
+                (failed ??= <SearchDomain>{}).add(SearchDomain.characters);
                 debugPrint('[SEARCH ALL] characters failed: $e');
                 return null;
               },
@@ -522,6 +529,9 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
                 ),
           ],
           characters: characters?.items ?? const <Actor>[],
+          failedAllDomains: failed == null
+              ? const {}
+              : Set.unmodifiable(failed!),
           isLoading: false,
         ),
         handoff: handoff,
@@ -571,6 +581,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
               isLoadingMore: false,
               loadMoreFailed: false,
               visibleReloadFailed: keepReloadNotice,
+              failedAllDomains: const {},
               hasMore: false,
               nextOffset: 0,
               clearError: true,

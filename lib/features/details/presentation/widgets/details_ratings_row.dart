@@ -289,6 +289,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
   String? _loadedAnimeId;
   int _routeGeneration = 0;
   int _loadGeneration = 0;
+  Object? _openingReviewsTicket;
 
   AnimeDetailsRatings get _ratings => AnimeDetailsRatings.fromItem(widget.item);
 
@@ -315,6 +316,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     if (oldWidget.item.url != widget.item.url ||
         oldWidget.item.provider != widget.item.provider) {
       ++_routeGeneration;
+      _openingReviewsTicket = null;
       _userRating = null;
       _loadedRating = false;
       _loadUserRating();
@@ -435,11 +437,28 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     }
   }
 
+  bool _isCurrentReviewOrigin(int generation) =>
+      _isCurrent(generation) && ModalRoute.of(context)?.isCurrent != false;
+
   Future<void> _onReviewsPressed() async {
     final generation = _routeGeneration;
+    if (_openingReviewsTicket != null || !_isCurrentReviewOrigin(generation)) {
+      return;
+    }
+    final ticket = _openingReviewsTicket = Object();
+    try {
+      await _openReviewsFrom(generation);
+    } finally {
+      if (identical(_openingReviewsTicket, ticket)) {
+        _openingReviewsTicket = null;
+      }
+    }
+  }
+
+  Future<void> _openReviewsFrom(int generation) async {
     if (widget.item.provider == Anime3rbProvider.id) {
       final a3Target = Anime3rbCommentTarget.fromAnime(widget.item);
-      if (a3Target == null || !mounted) return;
+      if (a3Target == null || !_isCurrentReviewOrigin(generation)) return;
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => Anime3rbCommentsScreen(target: a3Target),
@@ -456,7 +475,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
     if (service.isSignedIn && ratings.animeId.isNotEmpty) {
       try {
         final closed = await service.isAnimeReviewsClosed(ratings.animeId);
-        if (!_isCurrent(generation)) return;
+        if (!_isCurrentReviewOrigin(generation)) return;
         if (closed) {
           _toast(kReviewsClosedToast);
           return;
@@ -466,7 +485,7 @@ class _DetailsRatingsRowState extends ConsumerState<DetailsRatingsRow> {
       }
     }
     final target = animeWitcherAnimeReviewTarget(widget.item);
-    if (target == null || !_isCurrent(generation)) return;
+    if (target == null || !_isCurrentReviewOrigin(generation)) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => AnimeWitcherCommentsScreen(target: target),

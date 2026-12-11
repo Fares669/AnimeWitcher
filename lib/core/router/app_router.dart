@@ -205,7 +205,7 @@ class MangaDetailsRouteExtra {
 /// Opening a title's details page — the one way every card, rail and
 /// list does it, so the route's construction lives in a single place.
 extension OpenDetailsRoute on MultimediaItem {
-  Future<void> openDetails(BuildContext context) {
+  Future<void> openDetails(BuildContext context, {bool autoPlay = false}) {
     final watch = switch (provider) {
       WitanimeProvider.id
           when syncData?[WitanimeProvider.watchUrlKey] != null =>
@@ -222,6 +222,7 @@ extension OpenDetailsRoute on MultimediaItem {
     return DetailsRoute(
       $extra: DetailsRouteExtra(
         item: this,
+        autoPlay: autoPlay,
         resumeEpisodeUrl: watch?.work.toString() == url
             ? watch?.watch?.toString()
             : null,

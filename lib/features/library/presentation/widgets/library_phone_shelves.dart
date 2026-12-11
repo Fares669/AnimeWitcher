@@ -61,6 +61,7 @@ typedef _LibrarySearchResults = ({
   LibraryMediaKind kind,
   List<HistoryItem>? history,
   List<MultimediaItem> items,
+  Expando<String> titleKeys,
 });
 
 /// The phone library is always a poster grid. The bar below search selects a
@@ -117,18 +118,15 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         ? LibraryPhoneSection.manga
         : LibraryPhoneSection.anime;
     _selectedListKey = library.category.storageKey;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled || _startedHistorySync) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
       _syncHistoryIfNeeded();
-      final state = ref.read(libraryProvider);
-      unawaited(
-        ref
-            .read(libraryProvider.notifier)
-            .refreshVisibleFromServer(
-              category: state.category,
-              mediaKind: state.mediaKind,
-            ),
-      );
     });
   }
 
@@ -263,6 +261,21 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
 
   void _forgetSearchResults() => _searchResults = null;
 
+  bool _searchHasUnloadedItems(
+    LibraryMediaKind kind, {
+    required bool witanimeAnime,
+  }) {
+    final library = ref.read(libraryProvider.notifier);
+    for (final category in LibraryCategory.valuesForCatalog(
+      witanimeAnime: witanimeAnime,
+    ).where(_prefs.shows)) {
+      final loaded = _lists[(kind, category)]?.length;
+      final page = library.pageInfo(kind, category, loadedLocalCount: loaded);
+      if (page.hasMore || page.loading || page.loadFailed) return true;
+    }
+    return false;
+  }
+
   void _onShelfPrefsChanged() {
     setState(() {
       _nativeNameSortSource = null;
@@ -288,15 +301,19 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
         prior.kind == kind &&
         identical(prior.history, sourceHistory);
     if (reusable && prior.input == _query) return prior.items;
+    // Keep normalized text only while searching the same snapshot. These
+    // weak keys neither retain old titles nor grow the persistent shelf data.
+    final titleKeys = reusable ? prior.titleKeys : Expando<String>();
 
     final List<MultimediaItem> items;
     if (reusable && query.sameWordsAs(prior.query)) {
       items = prior.items;
     } else if (reusable && query.narrows(prior.query)) {
-      items = query.filter(prior.items);
+      items = query.filter(prior.items, titleKeys: titleKeys);
     } else {
       items = query.filter(
         _entries(kind, history, witanimeAnime: witanimeAnime),
+        titleKeys: titleKeys,
       );
     }
     // Keep only the list that the grid would already hold. Clearing the field
@@ -307,6 +324,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       kind: kind,
       history: sourceHistory,
       items: items,
+      titleKeys: titleKeys,
     );
     return items;
   }
@@ -535,14 +553,26 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 witanimeAnime: witanimeAnime,
                 query: query,
               );
+              final partial = _searchHasUnloadedItems(
+                kind,
+                witanimeAnime: witanimeAnime,
+              );
               body = shown.isEmpty
-                  ? _LibrarySearchEmpty(onClear: _clearSearch)
-                  : LibraryItemsGrid(
-                      key: ValueKey<String>(
-                        'library-grid-${kind.storageKey}-search',
-                      ),
-                      items: shown,
-                      heroPrefix: 'lib_search_${kind.storageKey}',
+                  ? _LibrarySearchEmpty(onClear: _clearSearch, partial: partial)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (partial) const _LibrarySearchCoverageNotice(),
+                        Expanded(
+                          child: LibraryItemsGrid(
+                            key: ValueKey<String>(
+                              'library-grid-${kind.storageKey}-search',
+                            ),
+                            items: shown,
+                            heroPrefix: 'lib_search_${kind.storageKey}',
+                          ),
+                        ),
+                      ],
                     );
             } else if (tabs.isEmpty) {
               body = Center(
@@ -683,7 +713,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                         ],
                         onTap: kind == null
                             ? null
-                            : (index) => _selectList(kind, tabs[index]),
+                            : (index) {
+                                FocusScope.of(context).unfocus();
+                                _clearSearch();
+                                _selectList(kind, tabs[index]);
+                              },
                       ),
               ),
               body: body,
@@ -737,9 +771,10 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
 }
 
 class _LibrarySearchEmpty extends StatelessWidget {
-  const _LibrarySearchEmpty({required this.onClear});
+  const _LibrarySearchEmpty({required this.onClear, required this.partial});
 
   final VoidCallback onClear;
+  final bool partial;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -752,12 +787,19 @@ class _LibrarySearchEmpty extends StatelessWidget {
           Semantics(
             liveRegion: true,
             child: Text(
-              'لا توجد نتائج',
+              partial
+                  ? _t(
+                      context,
+                      'No matches in loaded titles',
+                      'لا توجد نتائج في العناصر المحمّلة',
+                    )
+                  : _t(context, 'No results', 'لا توجد نتائج'),
               key: const ValueKey<String>('library-search-empty'),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
           ),
+          if (partial) const _LibrarySearchCoverageNotice(),
           const SizedBox(height: 12),
           OutlinedButton(
             onPressed: onClear,
@@ -765,6 +807,24 @@ class _LibrarySearchEmpty extends StatelessWidget {
           ),
         ],
       ),
+    ),
+  );
+}
+
+class _LibrarySearchCoverageNotice extends StatelessWidget {
+  const _LibrarySearchCoverageNotice();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    child: Text(
+      _t(
+        context,
+        'Other titles may appear after opening a shelf and loading more.',
+        'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
+      ),
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.bodySmall,
     ),
   );
 }

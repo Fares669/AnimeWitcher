@@ -52,10 +52,18 @@ class DownloadItem {
     if (cached != null && identical(cached.snapshot, snapshot)) {
       return cached.data;
     }
-    final progress = (snapshot?.progress ?? this.progress).clamp(0.0, 1.0);
+    final snapshotFraction = snapshot?.progress;
+    final rawProgress = snapshotFraction?.isFinite == true
+        ? snapshotFraction!
+        : progress;
+    // Transport may not yet have a finite sample. Dart's clamp would turn
+    // NaN into 100%; keep the last valid fraction or a stable unknown value.
+    final fraction = rawProgress.isFinite && rawProgress >= 0
+        ? rawProgress.clamp(0.0, 1.0).toDouble()
+        : -1.0;
     final data = DownloadProgressData(
       taskId: id,
-      progress: progress.toDouble(),
+      progress: fraction,
       totalSize: snapshot?.totalBytes ?? totalBytes ?? -1,
       completedPages: mediaKind == DownloadMediaKind.mangaChapter
           ? (snapshot?.completedPages ?? completedPages ?? 0)
@@ -781,7 +789,8 @@ class DownloadsNotifier extends _$DownloadsNotifier {
           manager.activeConnectionsFor(
                 DownloadLogicalId(logicalId),
                 expectedTaskId: row.id,
-              ) != row.activeConnections;
+              ) !=
+              row.activeConnections;
     }
 
     if (!identical(visible, _lastConnectionProjection)) {
@@ -795,13 +804,16 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     // writer can affect the list only if its exact task is visible.
     for (final task in manager.measuredConnectionTasks) {
       final key = task.logicalId.value;
-      if (previous.any((row) => row.logicalId == key && row.id == task.taskId)) {
+      if (previous.any(
+        (row) => row.logicalId == key && row.id == task.taskId,
+      )) {
         continue;
       }
       if (manager.activeConnectionsFor(
-            task.logicalId,
-            expectedTaskId: task.taskId,
-          ) != 0 &&
+                task.logicalId,
+                expectedTaskId: task.taskId,
+              ) !=
+              0 &&
           visible.any((row) => row.logicalId == key && row.id == task.taskId)) {
         return true;
       }
@@ -925,11 +937,11 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     }
 
     return field(metadata, 'item', 'posterUrl') ==
-            field(offeredMetadata, 'item', 'posterUrl') &&
-        field(metadata, 'item', 'bannerUrl') ==
-            field(offeredMetadata, 'item', 'bannerUrl') &&
-        field(metadata, 'episode', 'posterUrl') ==
-            field(offeredMetadata, 'episode', 'posterUrl')
+                field(offeredMetadata, 'item', 'posterUrl') &&
+            field(metadata, 'item', 'bannerUrl') ==
+                field(offeredMetadata, 'item', 'bannerUrl') &&
+            field(metadata, 'episode', 'posterUrl') ==
+                field(offeredMetadata, 'episode', 'posterUrl')
         ? DownloadProjectedArtworkAccessV2.allowed
         : DownloadProjectedArtworkAccessV2.stale;
   }

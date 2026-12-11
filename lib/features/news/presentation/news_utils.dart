@@ -37,5 +37,45 @@ Uri? newsArticleUri(NewsItem item) {
 Future<void> openNewsUrl(NewsItem item) async {
   final uri = newsArticleUri(item);
   if (uri == null) return;
-  await launchUrl(uri, mode: LaunchMode.externalApplication);
+  await _launchArticle(uri);
+}
+
+Future<bool> _launchArticle(Uri uri) =>
+    launchUrl(uri, mode: LaunchMode.externalApplication);
+
+/// One launcher per surface, so rapidly tapping a headline cannot open
+/// two browser tabs. Results from a closed or covered route have no UI owner.
+class NewsArticleOpener {
+  bool _opening = false;
+
+  Future<void> open(BuildContext context, NewsItem item) async {
+    final uri = newsArticleUri(item);
+    if (_opening || uri == null) return;
+    final route = ModalRoute.of(context);
+    if (route?.isCurrent == false) return;
+    _opening = true;
+    bool opened;
+    try {
+      opened = await _launchArticle(uri);
+    } catch (_) {
+      opened = false;
+    } finally {
+      _opening = false;
+    }
+
+    if (opened || !context.mounted || route?.isCurrent == false) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: const Text('تعذّر فتح رابط الخبر.'),
+        action: SnackBarAction(
+          label: 'إعادة المحاولة',
+          onPressed: () {
+            if (context.mounted && route?.isCurrent != false) {
+              open(context, item);
+            }
+          },
+        ),
+      ),
+    );
+  }
 }

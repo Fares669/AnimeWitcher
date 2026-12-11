@@ -68,7 +68,6 @@ import 'widgets/details_seasons_bar.dart';
 import 'widgets/details_hero_actions.dart';
 import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_rotating_arrow.dart';
-import 'widgets/episode_search.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
 import 'widgets/details_anime_news.dart';
@@ -199,8 +198,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   late final Animation<double> _episodesReveal;
   final GlobalKey _extraTabsKey = GlobalKey();
   final _routeItemMerge = DetailsRouteItemMerge();
+  final _episodeSearch = ValueNotifier<String>('');
+  final _episodeBrowse = EpisodeBrowseState();
   int? _userRating;
   bool _loadingUserRating = false;
+  Future<void>? _heroRatingLoad;
+  bool _heroRatingDialogOpen = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingAnimeId;
 
@@ -651,11 +654,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       curve: Curves.easeOutCubic,
       reverseCurve: Curves.easeInCubic,
     );
-    // A number typed on one series means nothing on the next: arriving at an
-    // anime already filtered down to four episodes reads as a broken list.
-    episodeSearchQuery.value = '';
-    // Likewise a block or filter picked on the last series.
-    resetEpisodeBrowse();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final controller = ref.read(
@@ -679,6 +677,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     if (oldWidget.item.url != widget.item.url ||
         oldWidget.item.provider != widget.item.provider ||
         oldWidget.item.contentType != widget.item.contentType) {
+      _episodeSearch.value = '';
+      _episodeBrowse.reset();
       scheduleLibraryRead();
     }
   }
@@ -691,7 +691,13 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     }
   }
 
-  Future<void> _loadUserRatingFor(MultimediaItem item) async {
+  Future<void> _loadUserRatingFor(MultimediaItem item) {
+    return _heroRatingLoad ??= _readUserRatingFor(item).whenComplete(() {
+      _heroRatingLoad = null;
+    });
+  }
+
+  Future<void> _readUserRatingFor(MultimediaItem item) async {
     if (item.provider == Anime3rbProvider.id) {
       final a3Account = ref.read(anime3rbAccountServiceProvider);
       if (!a3Account.isSignedIn) {
@@ -796,27 +802,46 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   }
 
   Future<void> _rateAnimeFromHero(MultimediaItem item) async {
-    final isAnime3rb = item.provider == Anime3rbProvider.id;
-    final animeId = isAnime3rb ? item.url : animeWitcherAnimeIdFromItem(item);
-    if (_loadedUserRatingAnimeId != animeId || !_loadedUserRatingSignedIn) {
-      await _loadUserRatingFor(item);
+    if (_heroRatingDialogOpen || ModalRoute.of(context)?.isCurrent == false) {
+      return;
     }
-    if (!mounted) return;
-    final outcome = await openAnimeRatingDialog(
-      context,
-      ref,
-      ratings: AnimeDetailsRatings.fromItem(item),
-      item: item,
-      initialRating: _userRating ?? 0,
-    );
-    if (!mounted || !outcome.changed) return;
-    setState(() {
-      _userRating = outcome.rating;
-      _loadedUserRatingAnimeId = animeId;
-      _loadedUserRatingSignedIn = isAnime3rb
-          ? ref.read(anime3rbAccountServiceProvider).isSignedIn
-          : (_accountServiceOrNull()?.isSignedIn ?? false);
-    });
+    _heroRatingDialogOpen = true;
+    final origin = widget.item;
+    bool ownsOrigin() =>
+        mounted &&
+        widget.item.url == origin.url &&
+        widget.item.provider == origin.provider &&
+        widget.item.contentType == origin.contentType;
+
+    try {
+      final isAnime3rb = item.provider == Anime3rbProvider.id;
+      final animeId = isAnime3rb ? item.url : animeWitcherAnimeIdFromItem(item);
+      if (_loadedUserRatingAnimeId != animeId || !_loadedUserRatingSignedIn) {
+        // Join the read started while painting the page. A duplicate request
+        // or a default zero here would hide the saved rating's clear action.
+        await _loadUserRatingFor(item);
+      }
+      if (!ownsOrigin() || ModalRoute.of(context)?.isCurrent == false) return;
+      final outcome = await openAnimeRatingDialog(
+        context,
+        ref,
+        ratings: AnimeDetailsRatings.fromItem(item),
+        item: item,
+        initialRating: _loadedUserRatingAnimeId == animeId
+            ? _userRating ?? 0
+            : 0,
+      );
+      if (!ownsOrigin() || !outcome.changed) return;
+      setState(() {
+        _userRating = outcome.rating;
+        _loadedUserRatingAnimeId = animeId;
+        _loadedUserRatingSignedIn = isAnime3rb
+            ? ref.read(anime3rbAccountServiceProvider).isSignedIn
+            : (_accountServiceOrNull()?.isSignedIn ?? false);
+      });
+    } finally {
+      _heroRatingDialogOpen = false;
+    }
   }
 
   Future<void> _refreshDetails() {
@@ -829,6 +854,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   void dispose() {
     applePersistentGlassHeaderController.hide(this);
     _episodesRevealController.dispose();
+    _episodeSearch.dispose();
+    _episodeBrowse.dispose();
     super.dispose();
   }
 
@@ -1162,6 +1189,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         parentItem: item,
         itemUrl: detailsControllerKey(widget.item),
         isMovie: false,
+        browseState: _episodeBrowse,
+        search: _episodeSearch,
         transition: _episodesReveal,
         transitionOffset: const Offset(0, -0.045),
       ),
@@ -1851,6 +1880,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                         parentItem: item,
                         itemUrl: detailsControllerKey(widget.item),
                         isMovie: false,
+                        browseState: _episodeBrowse,
+                        search: _episodeSearch,
                       ),
                     ],
                   ),

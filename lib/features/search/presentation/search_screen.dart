@@ -1292,7 +1292,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (!hasAny && state.errorMessage != null) {
       return clearOfHeader(_buildSearchError(context));
     }
-    if (!hasAny) return clearOfHeader(_buildEmptyState(context, bodyRef));
+    final partial = state.failedAllDomains.isEmpty
+        ? null
+        : _buildPartialSearchNotice(
+            context,
+            state.failedAllDomains,
+            hasAny: hasAny,
+          );
+    if (!hasAny) {
+      return clearOfHeader(
+        partial == null
+            ? _buildEmptyState(context, bodyRef)
+            : Center(
+                child: SingleChildScrollView(primary: false, child: partial),
+              ),
+      );
+    }
 
     final limit = _allSectionLimit(context);
     // The results are laid out left to right, the way posters read; the
@@ -1313,6 +1328,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return _buildResultsScroll([
       SliverToBoxAdapter(child: SizedBox(height: topInset)),
       SliverToBoxAdapter(child: _buildRecentSearches(context, bodyRef)),
+      if (partial != null) SliverToBoxAdapter(child: partial),
       for (var index = 0; index < state.results.length; index++) ...[
         heading(SearchDomain.values.byName(state.results[index].providerId)),
         SearchResultSection(
@@ -1336,6 +1352,71 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ],
       const SliverToBoxAdapter(child: SizedBox(height: 100)),
     ]);
+  }
+
+  Widget _buildPartialSearchNotice(
+    BuildContext context,
+    Set<SearchDomain> failed, {
+    required bool hasAny,
+  }) {
+    final theme = Theme.of(context);
+    return Directionality(
+      textDirection: Directionality.of(context),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        child: Material(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    appText(
+                      context,
+                      english: 'Some search categories could not load.',
+                      arabic: 'تعذّر تحميل بعض أقسام البحث.',
+                    ),
+                  ),
+                ),
+                if (!hasAny)
+                  Text(
+                    appText(
+                      context,
+                      english: 'There were no results in the categories that did load.',
+                      arabic: 'لم تظهر نتائج في الأقسام التي اكتمل البحث فيها.',
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                Text(
+                  appText(
+                    context,
+                    english: 'Retry a category:',
+                    arabic: 'أعد المحاولة في:',
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final domain in SearchDomain.values)
+                      if (failed.contains(domain))
+                        TextButton(
+                          onPressed: () => _selectSearchDomain(domain),
+                          child: Text(searchDomainLabel(context, domain)),
+                        ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _characterGrid(

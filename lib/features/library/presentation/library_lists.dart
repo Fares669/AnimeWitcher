@@ -156,9 +156,16 @@ List<HistoryItem> sortLibrarySearchHistory(
 
 // Search keys only. Keep the actual titles, their spelling and sort order.
 final _arabicSearchVariants = RegExp(r'[أإآٱىیـً-ٰٟ٠-٩۰-۹]');
+final _libraryTitleDirectionMarks = RegExp(
+  r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
+);
+final _libraryTitleSeparators = RegExp(r'[-‐‑‒–—−:/]+');
 
-String _librarySearchKey(String value) =>
-    value.toLowerCase().replaceAllMapped(_arabicSearchVariants, (match) {
+String _librarySearchKey(String value) => value
+    .toLowerCase()
+    .replaceAll(_libraryTitleDirectionMarks, '')
+    .replaceAll(_libraryTitleSeparators, ' ')
+    .replaceAllMapped(_arabicSearchVariants, (match) {
       final code = match[0]!.codeUnitAt(0);
       if (code >= 0x660 && code <= 0x669) return '${code - 0x660}';
       if (code >= 0x6f0 && code <= 0x6f9) return '${code - 0x6f0}';
@@ -201,19 +208,25 @@ class LibraryTitleQuery {
     return true;
   }
 
-  List<MultimediaItem> filter(Iterable<MultimediaItem> items) {
+  List<MultimediaItem> filter(
+    Iterable<MultimediaItem> items, {
+    Expando<String>? titleKeys,
+  }) {
     if (_words.isEmpty) return items.toList();
+    String key(MultimediaItem item) => titleKeys == null
+        ? _librarySearchKey(item.title)
+        : titleKeys[item] ??= _librarySearchKey(item.title);
     final matches = <MultimediaItem>[];
     if (_words.length == 1) {
       final word = _words.single;
       for (final item in items) {
-        if (_librarySearchKey(item.title).contains(word)) matches.add(item);
+        if (key(item).contains(word)) matches.add(item);
       }
       return matches;
     }
     candidate:
     for (final item in items) {
-      final title = _librarySearchKey(item.title);
+      final title = key(item);
       for (final word in _words) {
         if (!title.contains(word)) continue candidate;
       }

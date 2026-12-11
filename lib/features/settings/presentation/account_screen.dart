@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_config.dart';
 import '../../../core/account/animewitcher_account_models.dart';
-import '../../../core/services/notification_service.dart';
 import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/localized_text.dart';
@@ -43,13 +42,22 @@ class _AnimeWitcherAccountScreenState
   final _confirmController = TextEditingController();
   _AccountFormMode _mode = _AccountFormMode.signIn;
   bool _submitting = false;
+  bool _signOutDialogOpen = false;
   String? _formError;
+  String? _verificationEmail;
+  String? _verificationMessage;
   bool _editedAfterFailure = false;
 
   void _editSignInDraft() {
-    if (_formError == null && _editedAfterFailure) return;
+    if (_formError == null &&
+        _verificationEmail == null &&
+        _verificationMessage == null &&
+        _editedAfterFailure)
+      return;
     setState(() {
       _formError = null;
+      _verificationEmail = null;
+      _verificationMessage = null;
       _editedAfterFailure = true;
     });
   }
@@ -108,7 +116,10 @@ class _AnimeWitcherAccountScreenState
         titleActionClearance: kMinInteractiveDimension + 8,
         title: appText(context, english: 'Account', arabic: 'الحساب'),
         canPop: canPop,
-        actions: [if (profile != null) const AccountNotificationsButton()],
+        actions: [
+          if (profile != null)
+            const AccountNotificationsButton(containLargeBadge: true),
+        ],
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -349,6 +360,16 @@ class _AnimeWitcherAccountScreenState
                       ),
                     ],
                     const SizedBox(height: LayoutConstants.spacingLg),
+                    if (_verificationEmail != null)
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton(
+                          onPressed: busy ? null : _resendVerification,
+                          child: const Text('إعادة إرسال رسالة التحقق'),
+                        ),
+                      ),
+                    if (_verificationMessage case final message?)
+                      Semantics(liveRegion: true, child: Text(message)),
                     FilledButton.icon(
                       onPressed: busy ? null : _submitEmail,
                       icon: inProgress
@@ -969,6 +990,8 @@ class _AnimeWitcherAccountScreenState
     setState(() {
       _submitting = true;
       _formError = null;
+      _verificationEmail = null;
+      _verificationMessage = null;
       _editedAfterFailure = false;
     });
     try {
@@ -1001,7 +1024,7 @@ class _AnimeWitcherAccountScreenState
       explain(_localizedError(error));
       if (error is AnimeWitcherAccountException &&
           error.code == 'email-not-verified') {
-        _offerVerificationResend(email, password);
+        setState(() => _verificationEmail = email);
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -1009,41 +1032,27 @@ class _AnimeWitcherAccountScreenState
   }
 
   Future<void> _signOut() async {
-    final confirmed = await showGlassDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(
-          appText(dialogContext, english: 'Sign out?', arabic: 'تسجيل الخروج؟'),
-        ),
-        content: Text(
-          appText(
-            dialogContext,
-            english: 'Synced data stays in AnimeWitcher and local data stays on this device.',
-            arabic: 'ستبقى البيانات المزامنة في AnimeWitcher والبيانات المحلية على هذا الجهاز.',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(
-              appText(dialogContext, english: 'Cancel', arabic: 'إلغاء'),
-            ),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              appText(dialogContext, english: 'Sign out', arabic: 'خروج'),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    setState(() => _submitting = true);
+    if (_submitting || _signOutDialogOpen) return;
+    _signOutDialogOpen = true;
+    final controller = ref.read(animeWitcherAccountControllerProvider.notifier);
     try {
-      await ref.read(animeWitcherAccountControllerProvider.notifier).signOut();
+      await showGlassDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => _AccountSignOutDialog(
+          signOut: () async {
+            if (!mounted || _submitting) return;
+            setState(() => _submitting = true);
+            try {
+              await controller.signOut();
+            } finally {
+              if (mounted) setState(() => _submitting = false);
+            }
+          },
+        ),
+      );
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      _signOutDialogOpen = false;
     }
   }
 
@@ -1064,42 +1073,31 @@ class _AnimeWitcherAccountScreenState
     }
   }
 
-  void _offerVerificationResend(String email, String password) {
-    ref
-        .read(notificationServiceProvider)
-        .showToast(
-          message: appText(
-            context,
-            english: 'Verify your email before signing in.',
-            arabic: 'تحقق من بريدك الإلكتروني قبل تسجيل الدخول.',
-          ),
-          type: ToastType.info,
-          actionLabel: appText(
-            context,
-            english: 'Resend',
-            arabic: 'إعادة الإرسال',
-          ),
-          onAction: () async {
-            try {
-              await ref
-                  .read(animeWitcherAccountControllerProvider.notifier)
-                  .resendEmailVerification(email: email, password: password);
-              if (mounted) {
-                _showMessage(
-                  appText(
-                    context,
-                    english: 'Verification email sent again.',
-                    arabic: 'تم إرسال رسالة التحقق مرة ثانية.',
-                  ),
-                );
-              }
-            } catch (error) {
-              if (mounted) {
-                _showMessage(_localizedError(error), isError: true);
-              }
-            }
-          },
-        );
+  Future<void> _resendVerification() async {
+    final email = _verificationEmail;
+    if (_submitting || email == null || email != _emailController.text.trim())
+      return;
+    final password = _passwordController.text;
+    if (password.isEmpty) return;
+    setState(() {
+      _submitting = true;
+      _verificationMessage = 'جارٍ إعادة إرسال رسالة التحقق…';
+    });
+    try {
+      await ref
+          .read(animeWitcherAccountControllerProvider.notifier)
+          .resendEmailVerification(email: email, password: password);
+      if (!mounted) return;
+      setState(() {
+        _verificationEmail = null;
+        _verificationMessage = 'تم إرسال رسالة التحقق مرة ثانية.';
+      });
+    } catch (error) {
+      if (mounted)
+        setState(() => _verificationMessage = _localizedError(error));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   String _localizedError(Object error) {
@@ -1109,6 +1107,69 @@ class _AnimeWitcherAccountScreenState
   void _showMessage(String message, {bool isError = false}) {
     showAnimeWitcherAccountMessage(context, message, isError: isError);
   }
+}
+
+class _AccountSignOutDialog extends StatefulWidget {
+  const _AccountSignOutDialog({required this.signOut});
+  final Future<void> Function() signOut;
+
+  @override
+  State<_AccountSignOutDialog> createState() => _AccountSignOutDialogState();
+}
+
+class _AccountSignOutDialogState extends State<_AccountSignOutDialog> {
+  bool _pending = false;
+  String? _error;
+
+  Future<void> _confirm() async {
+    if (_pending) return;
+    setState(() {
+      _pending = true;
+      _error = null;
+    });
+    try {
+      await widget.signOut();
+      if (mounted) Navigator.of(context).pop<void>();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _pending = false;
+        _error = localizedAnimeWitcherAccountError(context, error);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_pending,
+    child: AlertDialog(
+      scrollable: true,
+      title: const Text('تسجيل الخروج؟'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'ستبقى البيانات المزامنة في AnimeWitcher والبيانات المحلية على هذا الجهاز.',
+          ),
+          if (_error case final error?) ...[
+            const SizedBox(height: 12),
+            Semantics(liveRegion: true, child: _ErrorBanner(message: error)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _pending ? null : () => Navigator.pop<void>(context),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: _pending ? null : _confirm,
+          child: Text(_pending ? 'جارٍ تسجيل الخروج…' : 'خروج'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _PasswordResetRequestDialog extends StatefulWidget {

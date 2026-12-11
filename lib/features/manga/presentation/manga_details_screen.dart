@@ -149,6 +149,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
   String? _loadedUserRatingMangaId;
   ({MultimediaItem base, String url, MultimediaItem item})? _coverProjection;
   final _chapterSelectionBar = ValueNotifier<Widget?>(null);
+  bool _openingChapter = false;
   bool _chaptersExpanded = false;
   bool _chaptersVisible = false;
   late final AnimationController _chaptersRevealController;
@@ -432,23 +433,41 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     MangaChapter chapter,
     List<MangaChapter> chapters,
   ) async {
-    List<DownloadItem> downloads;
+    if (_openingChapter || ModalRoute.of(context)?.isCurrent == false) return;
+    _openingChapter = true;
+    final origin = widget.item;
     try {
-      downloads = await ref.read(downloadsProvider.future);
-    } catch (_) {
-      downloads = const <DownloadItem>[];
-    }
-    if (!mounted) return;
+      List<DownloadItem> downloads;
+      try {
+        downloads = await ref.read(downloadsProvider.future);
+      } catch (_) {
+        downloads = const <DownloadItem>[];
+      }
+      // A file lookup can outlive the current page or immediate second tap.
+      // Never use the completed lookup to push over a different screen.
+      if (!mounted ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          origin.url != widget.item.url ||
+          origin.provider != widget.item.provider ||
+          origin.contentType != widget.item.contentType) {
+        return;
+      }
 
-    final completedDownload = completedMangaChapterDownload(downloads, chapter);
-    MangaReaderRoute(
-      $extra: MangaReaderRouteExtra(
-        manga: item,
-        chapter: chapter,
-        chapters: chapters,
-        localChapterDirectory: completedDownload?.destinationPath,
-      ),
-    ).push<void>(context);
+      final completedDownload = completedMangaChapterDownload(
+        downloads,
+        chapter,
+      );
+      await MangaReaderRoute(
+        $extra: MangaReaderRouteExtra(
+          manga: item,
+          chapter: chapter,
+          chapters: chapters,
+          localChapterDirectory: completedDownload?.destinationPath,
+        ),
+      ).push<void>(context);
+    } finally {
+      _openingChapter = false;
+    }
   }
 
   Future<void> _showPoster(MultimediaItem item) async {
@@ -518,16 +537,18 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
         children: <Widget>[
           Icon(Icons.menu_book_rounded, size: 22, color: foreground),
           const SizedBox(width: 8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: foreground,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -770,17 +791,18 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Row(
                     children: <Widget>[
-                      Text(
-                        chapterTitle,
-                        style: Theme.of(context).textTheme.titleLarge
-                            ?.copyWith(fontWeight: FontWeight.bold),
+                      Flexible(
+                        child: Text(
+                          chapterTitle,
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                        ),
                       ),
                       const SizedBox(width: 6),
                       DetailsRotatingArrow(
                         icon: Icons.keyboard_arrow_down_rounded,
                         flipped: _chaptersExpanded,
                       ),
-                      const Spacer(),
                     ],
                   ),
                 ),

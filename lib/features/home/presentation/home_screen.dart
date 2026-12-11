@@ -293,8 +293,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
+  final _newsArticleOpener = NewsArticleOpener();
+
   void _openNewsArticle(NewsItem item) {
-    openNewsUrl(item);
+    unawaited(_newsArticleOpener.open(context, item));
   }
 
   void _openNewsList(
@@ -424,6 +426,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             items: news,
             onViewAll: () => _openNewsList(context, provider, news),
             onOpen: _openNewsArticle,
+            canOpen: (item) => newsArticleUri(item) != null,
             onAnimeTap: (item) {
               openLinkedNewsAnime(context, provider, item);
             },
@@ -707,6 +710,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onTap: (item) {
                     item.openDetails(context);
                   },
+                  onPlay: (item) => item.openDetails(context, autoPlay: true),
                 ),
               )
             else if (!isWidescreen)

@@ -24,9 +24,12 @@ final ValueNotifier<String> episodeSearchQuery = ValueNotifier<String>('');
 
 /// A glyph that opens into a field, and closes again when left empty.
 class EpisodeSearchButton extends StatefulWidget {
-  const EpisodeSearchButton({super.key, this.height = 38});
+  const EpisodeSearchButton({super.key, this.height = 38, this.query});
 
   final double height;
+
+  /// The search belongs to one details route, not every route on the stack.
+  final ValueNotifier<String>? query;
 
   @override
   State<EpisodeSearchButton> createState() => _EpisodeSearchButtonState();
@@ -37,16 +40,41 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   final _focusNode = FocusNode();
   bool _open = false;
 
+  ValueNotifier<String> get _query => widget.query ?? episodeSearchQuery;
+
   @override
   void initState() {
     super.initState();
-    _controller.text = episodeSearchQuery.value;
+    _controller.text = _query.value;
     _open = _controller.text.isNotEmpty;
     _focusNode.addListener(_onFocusChanged);
+    _query.addListener(_onQueryChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant EpisodeSearchButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) {
+      (oldWidget.query ?? episodeSearchQuery).removeListener(_onQueryChanged);
+      _query.addListener(_onQueryChanged);
+      _onQueryChanged();
+    }
+  }
+
+  void _onQueryChanged() {
+    final text = _query.value;
+    if (_controller.text == text) return;
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    final open = text.isNotEmpty || _focusNode.hasFocus;
+    if (_open != open) setState(() => _open = open);
   }
 
   @override
   void dispose() {
+    _query.removeListener(_onQueryChanged);
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -63,7 +91,7 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
 
   void _close() {
     _controller.clear();
-    episodeSearchQuery.value = '';
+    _query.value = '';
     setState(() => _open = false);
   }
 
@@ -86,8 +114,8 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
       fallbackBorder: BorderSide(
         color: colors.onSurfaceVariant.withValues(alpha: 0.12),
       ),
-      child: SizedBox(
-        height: widget.height,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: widget.height),
         child: _open
             ? _buildField(context, colors, label)
             : Tooltip(
@@ -121,8 +149,11 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
   }
 
   Widget _buildField(BuildContext context, ColorScheme colors, String label) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    final largeText = textScaler.scale(14) > 18;
     return SizedBox(
-      width: 168,
+      width: largeText ? 210 : 168,
+      height: largeText ? null : widget.height,
       child: Row(
         children: [
           const SizedBox(width: 12),
@@ -133,10 +164,9 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
               controller: _controller,
               focusNode: _focusNode,
               autofocus: true,
-              // A number pad on a phone: the field is for episode numbers
-              // first, and reaching one should not start with a keyboard of
-              // letters.
-              keyboardType: TextInputType.number,
+              // This control also matches a title. On iOS the number pad
+              // hides both the Arabic letters and the Search action.
+              keyboardType: TextInputType.text,
               textInputAction: TextInputAction.search,
               inputFormatters: <TextInputFormatter>[
                 LengthLimitingTextInputFormatter(24),
@@ -150,7 +180,7 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
                   color: colors.onSurfaceVariant.withValues(alpha: 0.7),
                 ),
               ),
-              onChanged: (value) => episodeSearchQuery.value = value,
+              onChanged: (value) => _query.value = value,
               onSubmitted: (_) => _focusNode.unfocus(),
             ),
           ),

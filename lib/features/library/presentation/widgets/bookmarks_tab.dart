@@ -229,17 +229,31 @@ class LibraryItemsGrid extends StatelessWidget {
                   child: loadingMore
                       ? const AnimePosterShimmer()
                       : TextButton(
-                          onPressed: () {
-                            onLoadMore?.call();
-                          },
-                          child: Text(
-                            loadFailed
-                                ? 'إعادة المحاولة'
-                                : totalCount == null
-                                ? 'تحميل المزيد'
-                                : '${items.length} / $totalCount',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodySmall,
+                          onPressed: onLoadMore,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                loadFailed
+                                    ? appText(
+                                        context,
+                                        english: 'Retry',
+                                        arabic: 'إعادة المحاولة',
+                                      )
+                                    : appText(
+                                        context,
+                                        english: 'Load more',
+                                        arabic: 'تحميل المزيد',
+                                      ),
+                                textAlign: TextAlign.center,
+                              ),
+                              if (!loadFailed && totalCount != null)
+                                Text(
+                                  '${items.length} / $totalCount',
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                            ],
                           ),
                         ),
                 );

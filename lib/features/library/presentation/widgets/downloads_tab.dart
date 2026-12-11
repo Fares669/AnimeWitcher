@@ -9,6 +9,7 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
@@ -18,6 +19,8 @@ import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 
 import '../../../../core/domain/entity/manga.dart';
+import '../../../../core/utils/download_progress_data.dart'
+    show visibleDownloadFraction;
 import '../../../../core/services/download_v2/download_continued_processing_v2.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/router/app_router.dart';
@@ -82,6 +85,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     with AutomaticKeepAliveClientMixin, TickerProviderStateMixin {
   late final TabController _tabs;
   final _selectionOverlay = OverlayPortalController();
+  final _selectionFocus = FocusNode(debugLabel: 'Download selection');
   final Set<String> _selectedIds = <String>{};
   bool _bulkInFlight = false;
   int _tabIndex = 0;
@@ -125,6 +129,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         _selectedIds.remove(item.id);
       }
     });
+    _focusSelection();
   }
 
   void _toggleGroupSelection(List<DownloadItem> items) {
@@ -135,6 +140,13 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         _selectedIds.addAll(items.map((item) => item.id));
       }
     });
+    _focusSelection();
+  }
+
+  void _focusSelection() {
+    if (_selectedIds.isNotEmpty && !_selectionFocus.hasFocus) {
+      _selectionFocus.requestFocus();
+    }
   }
 
   Future<void> _bulkAction(List<DownloadItem> items, String action) async {
@@ -149,6 +161,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
 
   Future<void> _runBulkAction(List<DownloadItem> items, String action) async {
     final l10n = AppLocalizations.of(context)!;
+    final origin = ModalRoute.of(context);
+    bool canShowFeedback() =>
+        mounted &&
+        (origin?.isCurrent ?? true) &&
+        TickerMode.valuesOf(context).enabled;
     if (action == 'delete') {
       final confirmed = await showConfirmDialog(
         context,
@@ -160,12 +177,14 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       if (!confirmed || !mounted) return;
     }
     var failed = 0;
-    final notifier = ref.read(downloadsProvider.notifier);
-    final notifications = ref.read(notificationServiceProvider);
+    var unverified = 0;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final notifier = container.read(downloadsProvider.notifier);
+    final notifications = container.read(notificationServiceProvider);
     try {
       if (action == 'delete') {
         final complete = await notifier.removeDownloads(items);
-        if (!complete) {
+        if (!complete && canShowFeedback()) {
           notifications.showError('لم يكتمل حذف التنزيلات. حاول مجددًا.');
         }
         if (mounted) {
@@ -178,12 +197,35 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
           }
         }
       } else {
-        for (final item in items) {
+        final positions = <String, int>{};
+        final startingRows = container.read(downloadsProvider).value;
+        if (startingRows != null) {
+          for (var i = 0; i < startingRows.length; i++) {
+            positions[startingRows[i].id] = i;
+          }
+        }
+        for (var i = 0; i < items.length; i++) {
+          final item = items[i];
+          final state = container.read(downloadsProvider);
+          if (!state.hasValue || state.hasError || state.isLoading) {
+            unverified = items.length - i;
+            break;
+          }
+          final latest = state.value!;
+          var index = positions[item.id] ?? -1;
+          if (index < 0 ||
+              index >= latest.length ||
+              latest[index].id != item.id) {
+            index = latest.indexWhere((row) => row.id == item.id);
+          }
+          if (index < 0) continue;
+          final current = latest[index];
           try {
-            if (action == 'pause' && _canPauseDownload(item.status)) {
-              await notifier.pauseDownload(item.id);
-            } else if (action == 'resume' && item.status == TaskStatus.paused) {
-              await notifier.resumeDownload(item.id);
+            if (action == 'pause' && _canPauseDownload(current.status)) {
+              await notifier.pauseDownload(current.id);
+            } else if (action == 'resume' &&
+                current.status == TaskStatus.paused) {
+              await notifier.resumeDownload(current.id);
             }
           } catch (_) {
             // Bulk actions can fail for several downloads at once. One
@@ -192,14 +234,18 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
           }
         }
       }
-      if (failed > 0) {
+      if (unverified > 0 && canShowFeedback()) {
+        notifications.showError(
+          'تعذّر التحقق من حالة $unverified من التنزيلات. افتح القائمة وحاول مجددًا.',
+        );
+      } else if (failed > 0 && canShowFeedback()) {
         final failedAction = action == 'pause' ? 'إيقاف' : 'إكمال';
         notifications.showError(
           'تعذّر $failedAction $failed من التنزيلات. حاول مجددًا من صف التنزيل.',
         );
       }
     } catch (error) {
-      showDownloadActionError(notifications, error);
+      if (canShowFeedback()) showDownloadActionError(notifications, error);
     }
   }
 
@@ -376,6 +422,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
 
   @override
   void dispose() {
+    _selectionFocus.dispose();
     _tabs.removeListener(_handleTabChanged);
     _tabs.dispose();
     super.dispose();
@@ -642,14 +689,29 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         ],
       ),
     );
-    return PopScope<Object?>(
-      canPop: !activePage || selected.isEmpty,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && activePage && selected.isNotEmpty && mounted) {
+    return Focus(
+      focusNode: _selectionFocus,
+      skipTraversal: true,
+      includeSemantics: false,
+      onKeyEvent: (_, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.escape &&
+            activePage &&
+            selected.isNotEmpty) {
           setState(_selectedIds.clear);
+          return KeyEventResult.handled;
         }
+        return KeyEventResult.ignored;
       },
-      child: portal,
+      child: PopScope<Object?>(
+        canPop: !activePage || selected.isEmpty,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && activePage && selected.isNotEmpty && mounted) {
+            setState(_selectedIds.clear);
+          }
+        },
+        child: portal,
+      ),
     );
   }
 }
@@ -884,7 +946,7 @@ class _CompletedDownloadsListState extends State<_CompletedDownloadsList> {
     final grouped = <String, List<DownloadItem>>{};
     for (final item in widget.items) {
       final mediaIdentity =
-          item.item.tmdbId?.toString() ??
+          downloadTmdbIdentity(item.item) ??
           (item.item.url.trim().isNotEmpty
               ? item.item.url.trim()
               : item.item.title);
@@ -957,6 +1019,8 @@ class _GroupedDownloadTile extends ConsumerStatefulWidget {
 class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
   late Future<File?> _poster;
   late Future<bool> _showNetworkFallback;
+  String? _remotePosterUrl;
+  int _artworkGeneration = 0;
   Widget? _posterWidget;
   (String?, Color)? _posterInputs;
   bool _deleteInFlight = false;
@@ -991,31 +1055,37 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
 
   void _startPosterLookup() {
     _posterWidget = null;
+    final generation = ++_artworkGeneration;
+    bool current() => mounted && generation == _artworkGeneration;
     final input = items;
-    final local = _findLocalPoster(input);
-    _poster = local.then((saved) => saved ?? _restorePoster(input));
+    _remotePosterUrl = AppImageFallbacks.poster(input.first.item.posterUrl);
+    if (_remotePosterUrl == null) {
+      for (final item in input.skip(1)) {
+        if (!item.artworkMetadataVerified) continue;
+        _remotePosterUrl = AppImageFallbacks.poster(item.item.posterUrl);
+        if (_remotePosterUrl != null) break;
+      }
+    }
+    final local = firstExistingDownloadedPosterArtwork(input.map(_artworkId));
+    _poster = local.then(
+      (saved) => saved ?? (current() ? _restorePoster(input, current) : null),
+    );
     // A retained poster should not start a second disk/network image decode.
     // Bound the grace period so slow storage or a very large group cannot hold
     // up the ordinary remote fallback.
-    _showNetworkFallback =
-        AppImageFallbacks.poster(input.first.item.posterUrl) == null
+    _showNetworkFallback = _remotePosterUrl == null
         ? Future.value(false)
         : local
               .then((saved) => saved == null)
               .timeout(const Duration(milliseconds: 60), onTimeout: () => true);
   }
 
-  Future<File?> _findLocalPoster(List<DownloadItem> input) async {
-    // A group's first row may lack artwork while another retained copy exists.
+  Future<File?> _restorePoster(
+    List<DownloadItem> input,
+    bool Function() current,
+  ) async {
     for (final item in input) {
-      final saved = await existingDownloadedPosterArtwork(_artworkId(item));
-      if (saved != null) return saved;
-    }
-    return null;
-  }
-
-  Future<File?> _restorePoster(List<DownloadItem> input) async {
-    for (final item in input) {
+      if (!current()) return null;
       if (!item.artworkMetadataVerified) continue;
       final saved = await ensureDownloadedPosterArtwork(
         logicalId: _artworkId(item),
@@ -1058,6 +1128,18 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
               key: ObjectKey(poster),
               future: poster,
               builder: (context, snapshot) {
+                final remote = url;
+                Widget fallback() => remote == null
+                    ? placeholder()
+                    : CachedNetworkImage(
+                        imageUrl: remote,
+                        width: 80,
+                        height: 120,
+                        fit: BoxFit.cover,
+                        memCacheWidth: decodeWidth,
+                        filterQuality: FilterQuality.medium,
+                        errorWidget: (_, _, _) => placeholder(),
+                      );
                 final saved = snapshot.data;
                 if (saved != null) {
                   return Image.file(
@@ -1067,23 +1149,14 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                     fit: BoxFit.cover,
                     cacheWidth: decodeWidth,
                     filterQuality: FilterQuality.medium,
-                    errorBuilder: (_, _, _) => placeholder(),
+                    errorBuilder: (_, _, _) => fallback(),
                   );
                 }
-                if (url == null) return placeholder();
+                if (remote == null) return placeholder();
                 return FutureBuilder<bool>(
                   future: showNetworkFallback,
-                  builder: (context, fallback) => fallback.data != true
-                      ? placeholder()
-                      : CachedNetworkImage(
-                          imageUrl: url,
-                          width: 80,
-                          height: 120,
-                          fit: BoxFit.cover,
-                          memCacheWidth: decodeWidth,
-                          filterQuality: FilterQuality.medium,
-                          errorWidget: (_, _, _) => placeholder(),
-                        ),
+                  builder: (context, allowed) =>
+                      allowed.data != true ? placeholder() : fallback(),
                 );
               },
             ),
@@ -1136,7 +1209,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
           child: Row(
             textDirection: TextDirection.ltr,
             children: [
-              _posterFor(firstItem.item.posterUrl, theme.dividerColor),
+              _posterFor(_remotePosterUrl, theme.dividerColor),
               const SizedBox(width: LayoutConstants.spacingMd),
               Expanded(
                 child: Column(
@@ -1574,7 +1647,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         final data = rows[progressKey];
         // The shared projection allocates the data object on every emission.
         // Compare only what this row actually uses.
-        return data == null
+        return data == null || data.taskId != item.id
             ? null
             : (
                 data.progress,
@@ -1585,8 +1658,6 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
               );
       }),
     );
-    final rawProgress = progressData?.$1 ?? item.progress;
-    final progress = rawProgress.isFinite ? rawProgress.clamp(0.0, 1.0) : 0.0;
     final status = progressData?.$2 ?? item.status;
     final isDone = status == TaskStatus.complete;
     final isQueued = status == TaskStatus.enqueued;
@@ -1604,6 +1675,11 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
             serverName: item.episode!.serverName,
           );
     final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
+    final totalPages = progressData?.$5 ?? item.totalPages;
+    final progress = isChapter && (totalPages ?? 0) <= 0
+        ? null
+        : visibleDownloadFraction(progressData?.$1 ?? -1) ??
+              visibleDownloadFraction(item.progress);
     final unitLabel = isChapter ? item.chapter?.displayName : episodeLabel;
 
     final poster = _posterFor(
@@ -1692,7 +1768,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                         _downloadedSizeText(
                           context,
                           progress,
-                          progressData?.$3,
+                          (progressData?.$3 ?? -1) > 0
+                              ? progressData!.$3
+                              : item.totalBytes,
                           progressData?.$4,
                           progressData?.$5,
                         ),
@@ -1704,28 +1782,33 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
-                      Text(
-                        isChapter
-                            ? '${(progress * 100).floor()}%'
-                            : '${item.activeConnections}×  ${(progress * 100).floor()}%',
-                        textDirection: TextDirection.ltr,
-                        textAlign: TextAlign.end,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: theme.colorScheme.onSurfaceVariant,
+                      if (progress != null)
+                        Text(
+                          isChapter
+                              ? '${(progress * 100).floor()}%'
+                              : '${item.activeConnections}×  ${(progress * 100).floor()}%',
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 4),
-                SegmentedDownloadProgress(
-                  task: item.task,
-                  value: progress,
-                  backgroundColor: theme.dividerColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(LayoutConstants.radiusSm),
-                ),
+                if (progress != null) ...[
+                  const SizedBox(height: 4),
+                  SegmentedDownloadProgress(
+                    task: item.task,
+                    value: progress,
+                    backgroundColor: theme.dividerColor.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(
+                      LayoutConstants.radiusSm,
+                    ),
+                  ),
+                ],
               ],
               if (widget.selecting)
                 Align(
@@ -1807,15 +1890,23 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       ],
     );
 
-    final tile = InkWell(
-      onLongPress: widget.onToggleSelection,
-      onTap: widget.selecting
-          ? widget.onToggleSelection
-          : isDone
-          ? () => _playLocalFile(context, ref, l10n)
-          : null,
-      borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
-      child: content,
+    final tile = CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.contextMenu):
+            widget.onToggleSelection,
+        const SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            widget.onToggleSelection,
+      },
+      child: InkWell(
+        onLongPress: widget.onToggleSelection,
+        onTap: widget.selecting
+            ? widget.onToggleSelection
+            : isDone
+            ? () => _playLocalFile(context, ref, l10n)
+            : null,
+        borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
+        child: content,
+      ),
     );
 
     return Card(
@@ -1862,7 +1953,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
 
   String _downloadedSizeText(
     BuildContext context,
-    double progress,
+    double? progress,
     int? totalBytes,
     int? completedPages,
     int? totalPages,
@@ -1874,9 +1965,12 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         pageLabel: appText(context, english: 'pages', arabic: 'صفحة'),
       );
     }
+    if (progress == null && (totalBytes ?? 0) > 0) {
+      return '-- / ${formatFileSize(totalBytes!, fractionDigits: 1)}';
+    }
     return formatDownloadSizePair(
       totalBytes: totalBytes ?? -1,
-      progress: progress,
+      progress: progress ?? 0,
     );
   }
 

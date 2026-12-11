@@ -53,6 +53,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   static const _columnGap = 12.0;
 
   late final ScrollController _scrollController;
+  final _newsArticleOpener = NewsArticleOpener();
   late AppPageAppBar _appBar;
 
   // Feed page updates do not change the progressive header. Keep the same
@@ -471,7 +472,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     final onOpen = customOpen != null
         ? () => customOpen(item)
         : newsArticleUri(item) != null
-        ? () => openNewsUrl(item)
+        ? () => _newsArticleOpener.open(context, item)
         : null;
     return NewsCard(
       item: item,

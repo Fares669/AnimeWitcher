@@ -452,14 +452,30 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           value: settings.navigateToPan,
           onChanged: (value) => update((s) => s.copyWith(navigateToPan: value)),
         ),
-        _sliderTile(
-          _t(context, 'Reader hide threshold', 'عتبة إخفاء أدوات القارئ'),
-          max: 3,
-          divisions: 3,
-          value: settings.readerHideThreshold.toDouble(),
-          label: settings.readerHideThreshold.toString(),
-          onChanged: (value) =>
-              update((s) => s.copyWith(readerHideThreshold: value.toInt())),
+        ListTile(
+          title: Text(
+            _t(context, 'Reader hide threshold', 'عتبة إخفاء أدوات القارئ'),
+          ),
+          subtitle: Text(
+            mangaReaderHideSensitivityName(settings.readerHideThreshold),
+          ),
+          trailing: const Icon(Icons.arrow_drop_down),
+          onTap: () async {
+            final value = await _choose<int>(
+              context: context,
+              title: _t(
+                context,
+                'Reader hide threshold',
+                'عتبة إخفاء أدوات القارئ',
+              ),
+              value: settings.readerHideThreshold,
+              values: const [0, 1, 2, 3],
+              label: mangaReaderHideSensitivityName,
+            );
+            if (value != null && context.mounted) {
+              await update((s) => s.copyWith(readerHideThreshold: value));
+            }
+          },
         ),
         SwitchListTile(
           title: Text(_t(context, 'Landscape zoom', 'تكبير الوضع الأفقي')),
@@ -467,13 +483,26 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
           onChanged: (value) => update((s) => s.copyWith(landscapeZoom: value)),
         ),
         if (settings.landscapeZoom)
-          _sliderTile(
-            _t(context, 'Zoom start position', 'بداية موضع التكبير'),
-            max: 2,
-            divisions: 2,
-            value: settings.zoomStartPosition.toDouble(),
-            onChanged: (value) =>
-                update((s) => s.copyWith(zoomStartPosition: value.toInt())),
+          ListTile(
+            title: Text(
+              _t(context, 'Zoom start position', 'بداية موضع التكبير'),
+            ),
+            subtitle: Text(
+              mangaReaderZoomStartName(settings.zoomStartPosition),
+            ),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: () async {
+              final value = await _choose<int>(
+                context: context,
+                title: _t(context, 'Zoom start position', 'بداية موضع التكبير'),
+                value: settings.zoomStartPosition,
+                values: const [0, 1, 2],
+                label: mangaReaderZoomStartName,
+              );
+              if (value != null && context.mounted) {
+                await update((s) => s.copyWith(zoomStartPosition: value));
+              }
+            },
           ),
         SwitchListTile(
           title: Text(

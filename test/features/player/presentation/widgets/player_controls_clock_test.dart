@@ -521,6 +521,56 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+
+  for (final (caseId, playing, cancel, behavior) in [
+    (936, true, false, 'release restores auto-hide while playing'),
+    (937, true, true, 'pointer cancel restores auto-hide without a seek'),
+    (938, false, false, 'release keeps paused controls open'),
+  ]) {
+    testWidgets('$caseId scrub $behavior', (tester) async {
+      final source = _FixtureMediaKit()..setPlaying(playing);
+      final player = mk.Player(platformPlayer: source);
+      final controller = _Controller();
+      final visibility = <bool>[];
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          onVisibilityChanged: visibility.add,
+        );
+        await tester.tapAt(_showPoint);
+        await tester.pumpAndSettle();
+        expect(visibility, [true]);
+
+        final track = tester.getRect(_seekTrack);
+        final gesture = await tester.startGesture(
+          Offset(track.left + track.width * .35, track.center.dy),
+          kind: ui.PointerDeviceKind.touch,
+        );
+        await gesture.moveBy(Offset(track.width * .18, 0));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 4));
+        expect(visibility, [true], reason: 'Chrome stays while scrubbing.');
+        expect(controller.seeks, isEmpty);
+
+        if (cancel) {
+          await gesture.cancel();
+        } else {
+          await gesture.up();
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 2800));
+        expect(visibility, [true], reason: 'Start a fresh idle deadline.');
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(visibility, playing ? [true, false] : [true]);
+        expect(controller.seeks, hasLength(cancel ? 0 : 1));
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
   testWidgets('TV scrub repeat commits its last target at the same deadline', (
     tester,
   ) async {

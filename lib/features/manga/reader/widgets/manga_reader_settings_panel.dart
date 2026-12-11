@@ -28,6 +28,7 @@ class MangaReaderSettingsPanel extends StatefulWidget {
     this.showVolumeKeys = false,
     this.autoScroll,
     this.onAutoScrollChanged,
+    this.onUseDefaultAutoScroll,
     this.touchDevice = true,
   });
 
@@ -63,6 +64,7 @@ class MangaReaderSettingsPanel extends StatefulWidget {
   /// Auto-scroll is saved per manga, independently of the session pause.
   final ({bool enabled, double speed})? autoScroll;
   final void Function(bool enabled, double speed)? onAutoScrollChanged;
+  final VoidCallback? onUseDefaultAutoScroll;
 
   /// A phone or tablet. A computer has no system bars to hide, no screen to
   /// keep awake while reading, and a right click for the page's actions, so
@@ -480,6 +482,18 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
                 max: 30,
                 onChanged: (speed) => setAuto(true, speed),
               ),
+            if (widget.onUseDefaultAutoScroll != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  key: const ValueKey<String>(
+                    'manga-reader-auto-scroll-global',
+                  ),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: widget.onUseDefaultAutoScroll,
+                  child: const Text('استخدام إعداد التمرير العام'),
+                ),
+              ),
           ],
           ..._stripOptions(settings),
         ] else
@@ -563,9 +577,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     _subheading(_t('Zoom start position', 'موضع بدء التكبير')),
     _chips<int>(
       options: <(int, String)>[
-        (0, _t('Left', 'اليسار')),
-        (1, _t('Right', 'اليمين')),
-        (2, _t('Center', 'الوسط')),
+        for (var option = 0; option <= 2; option++)
+          (option, mangaReaderZoomStartName(option)),
       ],
       isSelected: (value) => settings.zoomStartPosition == value,
       keyPrefix: 'zoom-start',

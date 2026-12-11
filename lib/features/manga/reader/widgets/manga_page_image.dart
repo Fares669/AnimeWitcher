@@ -99,6 +99,7 @@ class _MangaPageImageState extends State<MangaPageImage> {
   int? _activeSizeEpoch;
   Size? _imageSize;
   int _retryEpoch = 0;
+  int? _retryInFlight;
   bool _loadSettledNotified = false;
   int? _scheduledSettledEpoch;
   late ImageProvider<Object> _imageProvider;
@@ -243,17 +244,32 @@ class _MangaPageImageState extends State<MangaPageImage> {
   }
 
   Future<void> _retry() async {
-    if (_localFile == null) {
-      await CachedNetworkImage.evictFromCache(widget.page.imageUrl);
+    final epoch = _retryEpoch;
+    if (_retryInFlight == epoch) return;
+    _retryInFlight = epoch;
+    try {
+      if (_localFile == null) {
+        await CachedNetworkImage.evictFromCache(widget.page.imageUrl);
+      } else if (!_useSubsampling) {
+        // A live FileImage stream can still own the failed GIF codec. A
+        // new widget key alone would reconnect to that failure; discard the
+        // failed cache entry so a repaired local file can decode again.
+        await _imageProvider.evict();
+      }
+      // An old retry must never restart the next page's decode after its
+      // source changed during cache eviction.
+      if (!mounted || epoch != _retryEpoch) return;
+      _stopListeningForImageSize();
+      setState(() {
+        _imageSize = null;
+        _keepLocalGifExtent = false;
+        _loadSettledNotified = false;
+        _retryEpoch++;
+      });
+      _listenForImageSize();
+    } finally {
+      if (_retryInFlight == epoch) _retryInFlight = null;
     }
-    if (!mounted) return;
-    setState(() {
-      _imageSize = null;
-      _keepLocalGifExtent = false;
-      _loadSettledNotified = false;
-      _retryEpoch++;
-    });
-    _listenForImageSize();
   }
 
   Widget _errorView(BuildContext context) {

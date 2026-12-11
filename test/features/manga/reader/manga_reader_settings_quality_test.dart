@@ -8,8 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Settings extends MangaReaderSettingsNotifier {
   @override
-  MangaReaderSettings build() =>
-      const MangaReaderSettings(navigationLayout: 1, tappingInversion: 2);
+  MangaReaderSettings build() => const MangaReaderSettings(
+    navigationLayout: 1,
+    tappingInversion: 2,
+    landscapeZoom: true,
+    zoomStartPosition: 1,
+  );
   @override
   Future<void> setSettings(MangaReaderSettings settings) async =>
       state = settings;
@@ -44,6 +48,51 @@ Future<void> _center(WidgetTester tester, Finder control) async {
 }
 
 void main() {
+  testWidgets(
+    'refine C734: chrome hide sensitivity is labeled rather than numeric',
+    (t) async {
+      final scope = await _pump(t);
+      final row = find.widgetWithText(ListTile, 'عتبة إخفاء أدوات القارئ');
+      await _center(t, row);
+      expect(
+        find.descendant(of: row, matching: find.text('حساسية عالية')),
+        findsOneWidget,
+      );
+      await t.tap(row);
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(RadioListTile<int>, 'حساسية منخفضة'));
+      await t.pumpAndSettle();
+      expect(scope.read(mangaReaderSettingsProvider).readerHideThreshold, 3);
+      expect(
+        find.descendant(of: row, matching: find.text('حساسية منخفضة')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('refine C735: initial zoom position indicates which side opens', (
+    t,
+  ) async {
+    final scope = await _pump(t);
+    final row = find.widgetWithText(ListTile, 'بداية موضع التكبير');
+    await _center(t, row);
+    expect(
+      find.descendant(of: row, matching: find.text('اليمين')),
+      findsOneWidget,
+    );
+    await t.tap(row);
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(RadioListTile<int>, 'الوسط'));
+    await t.pumpAndSettle();
+    final settings = scope.read(mangaReaderSettingsProvider);
+    expect(settings.zoomStartPosition, 2);
+    expect(settings.landscapeZoom, isTrue);
+    expect(
+      find.descendant(of: row, matching: find.text('الوسط')),
+      findsOneWidget,
+    );
+  });
+
   test(
     'pref C729: global auto-scroll applies only absent a per-title override',
     () {

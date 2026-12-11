@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../shared/widgets/custom_widgets.dart';
@@ -41,38 +42,70 @@ Future<void> showComponentLicenses(BuildContext context) {
   }
 
   final document = readLicense();
+  String? copyStatus;
+  var copying = false;
   return showDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      key: const ValueKey('component-licenses-dialog'),
-      title: Text(strings.componentLicenses),
-      content: SizedBox(
-        width: 460,
-        child: FutureBuilder<String?>(
-          future: document,
-          builder: (_, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
+    builder: (_) => FutureBuilder<String?>(
+      future: document,
+      builder: (context, snapshot) => StatefulBuilder(
+        builder: (context, update) {
+          final loading = snapshot.connectionState != ConnectionState.done;
+          final license = snapshot.data;
+          final hasDocument = license?.trim().isNotEmpty == true;
+
+          Future<void> copy() async {
+            if (copying || !hasDocument) return;
+            copying = true;
+            String message;
+            try {
+              await Clipboard.setData(ClipboardData(text: license!));
+              message = 'تم نسخ نص الترخيص';
+            } catch (_) {
+              message = 'تعذّر النسخ. جرّب مرة ثانية.';
+            } finally {
+              copying = false;
             }
-            final license = snapshot.data;
-            if (license == null) {
-              return Text(strings.componentLicenseUnavailable);
-            }
-            return SingleChildScrollView(
-              child: Directionality(
-                textDirection: TextDirection.ltr,
-                child: SelectableText(license),
+            if (context.mounted) update(() => copyStatus = message);
+          }
+
+          return AlertDialog(
+            key: const ValueKey('component-licenses-dialog'),
+            scrollable: true,
+            title: Text(strings.componentLicenses),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (loading)
+                    const Center(child: CircularProgressIndicator())
+                  else if (hasDocument)
+                    Directionality(
+                      textDirection: TextDirection.ltr,
+                      child: SelectableText(license!),
+                    )
+                  else
+                    Text(strings.componentLicenseUnavailable),
+                  if (copyStatus case final message?) ...[
+                    const SizedBox(height: 8),
+                    Semantics(liveRegion: true, child: Text(message)),
+                  ],
+                ],
               ),
-            );
-          },
-        ),
+            ),
+            actions: [
+              if (hasDocument)
+                TextButton(onPressed: copy, child: const Text('نسخ الترخيص')),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(strings.close),
+              ),
+            ],
+          );
+        },
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(strings.close),
-        ),
-      ],
     ),
   );
 }
@@ -801,55 +834,98 @@ void showDefaultPlayerDialog(
 }
 
 /// Shows a dialog to factory reset.
-void showFactoryResetDialog(BuildContext context, WidgetRef ref) {
+Future<void> showFactoryResetDialog(BuildContext context) async {
   final l10n = AppLocalizations.of(context)!;
-  final callerContext = context;
-  showGlassDialog<void>(
+  final container = ProviderScope.containerOf(context, listen: false);
+  var resetting = false;
+  var failed = false;
+  var complete = false;
+
+  await showGlassDialog<void>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      surfaceTintColor: Colors.transparent,
-      title: Text(l10n.factoryResetDialogTitle),
-      content: Text(l10n.factoryResetDialogContent),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop<void>(dialogContext),
-          child: Text(
-            l10n.cancel,
-            style: TextStyle(
-              color: Theme.of(dialogContext).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-        TextButton(
-          onPressed: () async {
-            Navigator.pop<void>(dialogContext);
+    barrierDismissible: false,
+    builder: (_) => StatefulBuilder(
+      builder: (context, update) {
+        Future<void> reset() async {
+          if (resetting) return;
+          update(() {
+            resetting = true;
+            failed = false;
+          });
+          try {
             await runFactoryReset(
-              // Clear OAuth credentials (including platform-secure storage)
-              // before wiping Hive and preferences. A factory reset must not
-              // restore a prior account after the app restarts.
-              clearAccountSession: () => ref
+              // Keep credential cleanup ahead of local preferences/metadata.
+              clearAccountSession: () => container
                   .read(animeWitcherAccountControllerProvider.notifier)
                   .signOut(),
               clearSecureTokens: () =>
-                  ref.read(secureTokenStorageProvider).clearAll(),
-              // Deep clean extensions, preferences, and Hive databases.
+                  container.read(secureTokenStorageProvider).clearAll(),
               clearLocalData: () =>
-                  ref.read(settingsRepositoryProvider).deleteAllData(),
+                  container.read(settingsRepositoryProvider).deleteAllData(),
             );
-
-            // Restart App - use caller's context; dialog context may be disposed after pop
-            if (callerContext.mounted) {
-              await AppUtils.restartApp(callerContext);
+          } catch (_) {
+            if (context.mounted) {
+              update(() {
+                resetting = false;
+                failed = true;
+              });
             }
-          },
-          style: TextButton.styleFrom(
-            foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            return;
+          }
+          complete = true;
+          if (context.mounted) Navigator.of(context).pop<void>();
+        }
+
+        return PopScope(
+          canPop: !resetting,
+          child: AlertDialog(
+            scrollable: true,
+            surfaceTintColor: Colors.transparent,
+            title: Text(l10n.factoryResetDialogTitle),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(l10n.factoryResetDialogContent),
+                if (failed || resetting) ...[
+                  const SizedBox(height: 12),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      failed
+                          ? 'تعذّرت إعادة ضبط التطبيق. جرّب مرة ثانية.'
+                          : 'جارٍ إعادة ضبط التطبيق…',
+                      style: TextStyle(
+                        color: failed
+                            ? Theme.of(context).colorScheme.error
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: resetting
+                    ? null
+                    : () => Navigator.pop<void>(context),
+                child: Text(l10n.cancel),
+              ),
+              TextButton(
+                onPressed: resetting ? null : reset,
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+                child: Text(l10n.factoryReset),
+              ),
+            ],
           ),
-          child: Text(l10n.factoryReset),
-        ),
-      ],
+        );
+      },
     ),
   );
+  if (complete && context.mounted) await AppUtils.restartApp(context);
 }
 
 /// Confirms a cache clear without blocking unrelated settings during I/O.

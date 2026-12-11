@@ -280,6 +280,179 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
 }
 
 void main() {
+  Future<({Finder strip, List<MultimediaItem> opened})> mountSeasonStrip(
+    WidgetTester tester, {
+    SeasonsBarStyle style = SeasonsBarStyle.cards,
+    bool reduceMotion = false,
+    double scale = 1,
+  }) async {
+    tester.view.physicalSize = const Size(320, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final storage = _Storage()
+      ..settings[SeasonsBarStyleNotifier.storageKey] = style.name;
+    final current = _franchiseFixture(
+      1,
+      provider: animeWitcherNativeProviderId,
+    );
+    final nodes = {
+      for (var i = 1; i <= 5; i++)
+        i: AniListFranchiseNode(
+          item: _franchiseFixture(i),
+          related: i == 5 ? [] : [_franchiseFixture(i + 1, relation: 'SEQUEL')],
+        ),
+    };
+    final catalogue = _CatalogueProbe(storage, {
+      for (var i = 2; i <= 5; i++)
+        i: _franchiseFixture(i, provider: animeWitcherNativeProviderId),
+    });
+    final opened = <MultimediaItem>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          itemSourceProvider(animeWitcherNativeProviderId)
+              .overrideWithValue(catalogue),
+          storageServiceProvider.overrideWithValue(storage),
+          aniListFranchiseServiceProvider.overrideWithValue(
+            _FranchiseProbe(nodes),
+          ),
+        ],
+        child: MaterialApp(
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(scale),
+              disableAnimations: reduceMotion,
+            ),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: DetailsSeasonsBar(
+              itemUrl: current.url,
+              current: current,
+              onOpen: opened.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final strip = find.descendant(
+      of: find.byType(DetailsSeasonsBar),
+      matching: find.byType(Scrollable),
+    );
+    expect(strip, findsOneWidget);
+    expect(Directionality.of(tester.element(strip)), TextDirection.rtl);
+    expect(catalogue.requests.single, {2, 3, 4, 5});
+    return (strip: strip, opened: opened);
+  }
+
+  testWidgets(
+    'C476 next seasons arrow exposes an Arabic screen-reader action',
+    (tester) async {
+      await mountSeasonStrip(tester);
+      final arrow = find.bySemanticsLabel('المواسم التالية');
+      expect(arrow, findsOneWidget);
+      expect(
+        tester.getSemantics(arrow),
+        matchesSemantics(
+          label: 'المواسم التالية',
+          isButton: true,
+          hasTapAction: true,
+          hasFocusAction: true,
+          isFocusable: true,
+        ),
+      );
+    },
+  );
+
+  testWidgets(
+    'C477 the next strip arrow has a 44-point target on a narrow phone',
+    (tester) async {
+      await mountSeasonStrip(tester);
+      final arrow = find.ancestor(
+        of: find.byIcon(Icons.chevron_left_rounded),
+        matching: find.byType(InkWell),
+      );
+      expect(arrow, findsOneWidget);
+      expect(tester.getSize(arrow).shortestSide, greaterThanOrEqualTo(44));
+      expect(tester.getCenter(arrow).dx, lessThan(44));
+    },
+  );
+
+  testWidgets(
+    'C478 reduced-motion season navigation moves the viewport without animation',
+    (tester) async {
+      final fixture = await mountSeasonStrip(tester, reduceMotion: true);
+      final position = tester.state<ScrollableState>(fixture.strip).position;
+      expect(position.pixels, 0);
+      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+      await tester.pump();
+      expect(position.pixels, greaterThan(230));
+      await tester.pumpAndSettle();
+      expect(fixture.opened, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'C479 previously hidden seasons can be reached with a labelled RTL return control',
+    (tester) async {
+      final fixture = await mountSeasonStrip(tester);
+      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+      await tester.pumpAndSettle();
+      final returnArrow = find.bySemanticsLabel('المواسم السابقة');
+      expect(returnArrow.hitTestable(), findsOneWidget);
+      expect(tester.getCenter(returnArrow).dx, greaterThan(276));
+      await tester.tap(returnArrow.hitTestable());
+      await tester.pumpAndSettle();
+      expect(tester.state<ScrollableState>(fixture.strip).position.pixels, 0);
+    },
+  );
+
+  testWidgets(
+    'C480 enlarged Arabic season pills fit the painted label and its vertical padding',
+    (tester) async {
+      final fixture = await mountSeasonStrip(
+        tester,
+        style: SeasonsBarStyle.pills,
+        scale: 2.5,
+      );
+      final label = find.text('الموسم 1');
+      expect(label, findsOneWidget);
+      final centeredLine = tester.getSize(label).height;
+      // The line may have been constrained by an already too-short viewport;
+      // independently measure its natural height at the same text size.
+      final text = tester.widget<Text>(label);
+      final painter = TextPainter(
+        text: TextSpan(text: text.data, style: text.style),
+        textDirection: TextDirection.rtl,
+        textScaler: const TextScaler.linear(2.5),
+      )..layout();
+      expect(centeredLine, greaterThanOrEqualTo(painter.height));
+      expect(
+        tester.getSize(fixture.strip).height,
+        greaterThanOrEqualTo(painter.height + 8),
+      );
+      painter.dispose();
+    },
+  );
+
+  testWidgets(
+    'C481 moving a season strip still selects the correct underlying work',
+    (tester) async {
+      final fixture = await mountSeasonStrip(tester);
+      await tester.tap(find.byIcon(Icons.chevron_left_rounded));
+      await tester.pumpAndSettle();
+      final next = find.text('الموسم 3');
+      expect(next.hitTestable(), findsOneWidget);
+      await tester.tap(next.hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.opened.single.syncData!['malId'], '3');
+    },
+  );
+
   testWidgets(
     'phone details places anime news between metadata and discovery even without episodes',
     (tester) async {

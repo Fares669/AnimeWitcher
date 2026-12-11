@@ -26,6 +26,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +42,8 @@ final _grid = find.descendant(of: _route, matching: find.byType(GridView));
 final _scroll = find.descendant(of: _route, matching: find.byType(Scrollable));
 
 final class _FakeLauncher extends UrlLauncherPlatform {
+  _FakeLauncher([this.result]);
+  final Future<bool> Function(int attempt)? result;
   final urls = <String>[];
 
   @override
@@ -50,7 +53,7 @@ final class _FakeLauncher extends UrlLauncherPlatform {
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     urls.add(url);
     expect(options.mode, PreferredLaunchMode.externalApplication);
-    return true;
+    return result?.call(urls.length) ?? true;
   }
 }
 
@@ -152,13 +155,19 @@ List<NewsItem> _series(String prefix, int size) => [
 Future<void> _mount(
   WidgetTester tester,
   _Source source,
-  List<NewsItem> seed,
-) async {
+  List<NewsItem> seed, {
+  bool handset = false,
+  bool openList = true,
+}) async {
   final oldPlatform = debugDefaultTargetPlatformOverride;
   final oldVisibility = VisibilityDetectorController.instance.updateInterval;
-  debugDefaultTargetPlatformOverride = TargetPlatform.android;
+  debugDefaultTargetPlatformOverride = handset
+      ? TargetPlatform.iOS
+      : TargetPlatform.android;
   VisibilityDetectorController.instance.updateInterval = Duration.zero;
-  tester.view.physicalSize = const Size(1400, 900);
+  tester.view.physicalSize = handset
+      ? const Size(390, 844)
+      : const Size(1400, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(() {
     debugDefaultTargetPlatformOverride = oldPlatform;
@@ -202,15 +211,29 @@ Future<void> _mount(
   );
   await tester.pumpAndSettle();
   expect(find.byType(HomeScreen), findsOneWidget);
+  if (!openList) return;
+  await _openNewsFromShell(tester);
+  await tester.pumpAndSettle();
+  expect(_route, findsOneWidget);
+  expect(_grid, findsOneWidget);
+  expect(Directionality.of(tester.element(_grid)), TextDirection.rtl);
+}
+
+Future<void> _openNewsFromShell(WidgetTester tester) async {
   final entry = find.descendant(
     of: find.byType(AppSideRail),
     matching: find.byIcon(Icons.newspaper_rounded),
   );
   await tester.tap(entry.hitTestable());
-  await tester.pumpAndSettle();
-  expect(_route, findsOneWidget);
-  expect(_grid, findsOneWidget);
-  expect(Directionality.of(tester.element(_grid)), TextDirection.rtl);
+  await tester.pump();
+}
+
+_FakeLauncher _installLauncher([Future<bool> Function(int attempt)? result]) {
+  final previous = UrlLauncherPlatform.instance;
+  final isolated = _FakeLauncher(result);
+  UrlLauncherPlatform.instance = isolated;
+  addTearDown(() => UrlLauncherPlatform.instance = previous);
+  return isolated;
 }
 
 ScrollPosition _position(WidgetTester tester) =>
@@ -290,6 +313,167 @@ Future<String> _frame(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    '283 Home News does not advertise an external tap for a linkless headline',
+    (t) async {
+      final launcher = _installLauncher();
+      final source = _Source();
+      const article = NewsItem(
+        id: 'missing',
+        title: 'خبر بلا رابط خارجي',
+        imageUrl: '',
+        animeId: 'series-A',
+      );
+      await _mount(t, source, [article], handset: true, openList: false);
+      final card = find.byType(NewsCard);
+      expect(card, findsOneWidget);
+      final headlineTap = t
+          .widgetList<InkWell>(
+            find.descendant(of: card, matching: find.byType(InkWell)),
+          )
+          .first;
+      debugPrint('DISC283 linklessHomeTap=${headlineTap.onTap != null}');
+      expect(headlineTap.onTap, isNull);
+      expect(find.byTooltip('فتح الأنمي'), findsOneWidget);
+      await t.tap(find.text(article.title));
+      await t.pumpAndSettle();
+      expect(launcher.urls, isEmpty);
+      expect(source.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    '284 a valid Home News link rejected by the OS gives an in-app explanation',
+    (t) async {
+      final launcher = _installLauncher((_) async => false);
+      final source = _Source();
+      final article = _article('unopened', 'original');
+      await _mount(t, source, [article], handset: true, openList: false);
+      await t.tap(find.text(article.title));
+      await t.pumpAndSettle();
+      final notice = find.text('تعذّر فتح رابط الخبر.');
+      debugPrint(
+        'DISC284 failureNotice=${notice.evaluate().length} urls=${launcher.urls}',
+      );
+      expect(launcher.urls, [article.newsUrl]);
+      expect(notice.hitTestable(), findsOneWidget);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(source.calls, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '285 news failure action retries the same external article and clears after success',
+    (t) async {
+      final launcher = _installLauncher((request) async => request == 2);
+      final source = _Source();
+      final article = _article('retry', 'original');
+      await _mount(t, source, [article], handset: true, openList: false);
+      await t.tap(find.text(article.title));
+      await t.pumpAndSettle();
+      final retry = find
+          .descendant(
+            of: find.byType(SnackBar),
+            matching: find.text('إعادة المحاولة'),
+          )
+          .hitTestable();
+      expect(retry, findsOneWidget);
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(launcher.urls, [article.newsUrl, article.newsUrl]);
+      expect(find.text('تعذّر فتح رابط الخبر.'), findsNothing);
+      expect(source.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    '286 full News catches a launcher exception without crashing or blanking the feed',
+    (t) async {
+      final launcher = _installLauncher(
+        (_) async => throw PlatformException(code: 'fixture-launch-error'),
+      );
+      final source = _Source();
+      final article = _article('throw', 'original');
+      await _mount(t, source, [article]);
+      await t.tap(find.text(article.title));
+      await t.pumpAndSettle();
+      expect(launcher.urls, [article.newsUrl]);
+      expect(find.byType(NewsListScreen), findsOneWidget);
+      expect(find.text(article.title), findsOneWidget);
+      expect(find.text('تعذّر فتح رابط الخبر.').hitTestable(), findsOneWidget);
+      expect(find.textContaining('fixture-launch-error'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '287 rapid repeated taps cannot dispatch two external launches while the first is unresolved',
+    (t) async {
+      final pending = Completer<bool>();
+      final launcher = _installLauncher((_) => pending.future);
+      final source = _Source();
+      final article = _article('pending', 'original');
+      await _mount(t, source, [article]);
+      await t.tap(find.text(article.title));
+      await t.pump();
+      await t.tap(find.text(article.title));
+      await t.pump();
+      debugPrint('DISC287 unresolvedNativeCalls=${launcher.urls.length}');
+      pending.complete(true);
+      await t.pumpAndSettle();
+      expect(launcher.urls, [article.newsUrl]);
+      expect(find.text('تعذّر فتح رابط الخبر.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '288 result from a closed News route cannot display launch feedback in Home',
+    (t) async {
+      final pending = Completer<bool>();
+      final launcher = _installLauncher((_) => pending.future);
+      final source = _Source();
+      final article = _article('cancelled', 'original');
+      await _mount(t, source, [article]);
+      await t.tap(find.text(article.title));
+      await t.pump();
+      expect(launcher.urls, [article.newsUrl]);
+      await t.tap(find.byType(AppBackButton).hitTestable());
+      await t.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.byType(NewsListScreen), findsNothing);
+      pending.complete(false);
+      await t.pumpAndSettle();
+      expect(find.text('تعذّر فتح رابط الخبر.'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '289 backing out of the first page and reopening News ignores the old failed fetch',
+    (t) async {
+      final source = _Source();
+      await _mount(t, source, const [], openList: false);
+      await _openNewsFromShell(t);
+      await t.pump(const Duration(milliseconds: 450));
+      expect(source.calls.map((call) => call.offset), [0]);
+      await t.tap(find.byType(AppBackButton).hitTestable());
+      await t.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      await _openNewsFromShell(t);
+      await t.pump(const Duration(milliseconds: 450));
+      expect(source.calls.map((call) => call.offset), [0, 0]);
+      final fresh = _article('current', 'live');
+      source.calls[1].finish([fresh]);
+      await t.pumpAndSettle();
+      source.calls[0].fail();
+      await t.pumpAndSettle();
+      expect(find.text(fresh.title).hitTestable(), findsOneWidget);
+      expect(find.text('تعذّر تحميل الأخبار'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'a failed manual refresh keeps articles and can immediately retry the refresh',
     (tester) async {

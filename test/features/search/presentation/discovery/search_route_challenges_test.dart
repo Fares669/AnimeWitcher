@@ -6,6 +6,8 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -107,11 +109,66 @@ final class _Catalog extends WitanimeProvider {
   }
 }
 
-final class _Extensions extends ExtensionManager {
-  _Extensions(this.catalog);
-  final _Catalog catalog;
+class _OtherCatalogs extends AnimeWitcherNativeProvider {
+  _OtherCatalogs() : super(Dio(), SettingsRepository(MemoryStorageService()));
+
+  final requests = <String>[];
+
   @override
-  List<AnimeWitcherProvider> build() => [catalog];
+  Future<ProviderMediaPage> searchAnimationPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) async {
+    requests.add('animation');
+    return const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false);
+  }
+
+  @override
+  Future<ProviderMediaPage> searchMangaPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) async {
+    requests.add('manga');
+    if (requests.where((type) => type == 'manga').length == 1) {
+      throw StateError('fixture manga failure');
+    }
+    return ProviderMediaPage(
+      items: [
+        MultimediaItem(
+          title: 'مانجا بعد إعادة المحاولة',
+          url: '/manga/fixture',
+          posterUrl: '',
+          contentType: MultimediaContentType.manga,
+        ),
+      ],
+      nextOffset: 1,
+      hasMore: false,
+    );
+  }
+
+  @override
+  Future<ProviderCharacterPage> searchCharacterPage(
+    String query, {
+    int page = 0,
+    CancelToken? cancelToken,
+  }) async {
+    requests.add('characters');
+    return const ProviderCharacterPage(items: [], page: 0, hasMore: false);
+  }
+}
+
+final class _Extensions extends ExtensionManager {
+  _Extensions(this.catalog, this.extraCatalog);
+  final _Catalog catalog;
+  final AnimeWitcherProvider? extraCatalog;
+  @override
+  List<AnimeWitcherProvider> build() => [catalog, ?extraCatalog];
 }
 
 final class _Route {
@@ -128,6 +185,7 @@ final class _Route {
     bool empty = false,
     List<String> recents = const [],
     bool all = false,
+    AnimeWitcherProvider? extraCatalog,
   }) async {
     final fallback = artworkFallbackEnabled.value;
     artworkFallbackEnabled.value = false;
@@ -152,7 +210,9 @@ final class _Route {
     container = ProviderContainer(
       overrides: [
         activeProviderProvider.overrideWithValue(empty ? null : catalog),
-        extensionManagerProvider.overrideWith(() => _Extensions(catalog)),
+        extensionManagerProvider.overrideWith(
+          () => _Extensions(catalog, extraCatalog),
+        ),
         storageServiceProvider.overrideWithValue(MemoryStorageService()),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
       ],
@@ -246,6 +306,91 @@ Future<void> _failSearchSort(WidgetTester t, _Route route) async {
 }
 
 void main() {
+  testWidgets(
+    '279 Search All labels a partial category failure without hiding good results',
+    (t) async {
+      final route = _Route();
+      final others = _OtherCatalogs();
+      await route.start(t, all: true, extraCatalog: others);
+      final message = find.text('تعذّر تحميل بعض أقسام البحث.');
+      debugPrint(
+        'DISC279 partialNotice=${message.evaluate().length} requests=${others.requests}',
+      );
+      expect(
+        route.container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .single,
+        same(_row),
+      );
+      expect(message.hitTestable(), findsOneWidget);
+      expect(find.text('مانجا').hitTestable(), findsOneWidget);
+      expect(find.text('انميشن').hitTestable(), findsNothing);
+      expect(
+        others.requests,
+        unorderedEquals(['animation', 'manga', 'characters']),
+      );
+    },
+  );
+
+  testWidgets(
+    '280 Retry from partial Search All opens only the failing Manga category',
+    (t) async {
+      final route = _Route();
+      final others = _OtherCatalogs();
+      await route.start(t, all: true, extraCatalog: others);
+      final retry = find.text('مانجا').hitTestable();
+      expect(retry, findsOneWidget);
+      await t.tap(retry);
+      await t.pumpAndSettle();
+      expect(route.container.read(searchDomainProvider), SearchDomain.manga);
+      expect(route.catalog.offsets, [0]);
+      expect(
+        others.requests,
+        unorderedEquals(['animation', 'manga', 'manga', 'characters']),
+      );
+      expect(find.text('مانجا بعد إعادة المحاولة'), findsWidgets);
+      expect(find.text('تعذّر تحميل بعض أقسام البحث.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '281 partially failed Search All with no returned cards does not imply a complete empty search',
+    (t) async {
+      final route = _Route();
+      route.catalog.emptyFirst = true;
+      await route.start(t, all: true, extraCatalog: _OtherCatalogs());
+      final message = find.text(
+        'لم تظهر نتائج في الأقسام التي اكتمل البحث فيها.',
+      );
+      debugPrint('DISC281 partialEmptyNotice=${message.evaluate().length}');
+      expect(message.hitTestable(), findsOneWidget);
+      expect(find.text('مانجا').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '282 Search All never labels unavailable provider capabilities as failed connections',
+    (t) async {
+      final route = _Route();
+      await route.start(t, all: true);
+      expect(
+        route.container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .single,
+        same(_row),
+      );
+      expect(find.text('تعذّر تحميل بعض أقسام البحث.'), findsNothing);
+      expect(route.catalog.offsets, [0]);
+    },
+  );
+
   testWidgets(
     '277 Search with one visible non-scrollable result can advance the provider cursor',
     (t) async {

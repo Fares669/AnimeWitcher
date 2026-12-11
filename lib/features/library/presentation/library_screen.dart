@@ -41,6 +41,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   /// The favourite characters are picked rather than a list.
   bool _characters = false;
   bool _filterOpen = false;
+  ModalRoute<void>? _wideFilterRoute;
+  bool _requestedEntry = false;
+  bool _entryScheduled = false;
 
   /// The filter's settings, shared with the phone's shelves.
   late final LibraryShelfPrefs _prefs;
@@ -49,17 +52,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void initState() {
     super.initState();
     _prefs = LibraryShelfPrefs(ref.read(storageServiceProvider));
-    // Desktop's first opened shelf has the same bounded server query as
-    // phones. Other shelves load only after the user selects them.
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled ||
+        _requestedEntry ||
+        _entryScheduled) {
+      return;
+    }
+    // Shell branches can mount before the user opens this destination.
+    // One coordinator avoids repeating the same entry read after a resize.
+    _entryScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _entryScheduled = false;
       if (!mounted || !TickerMode.valuesOf(context).enabled) return;
-      final profile = ref.read(deviceProfileProvider).asData?.value;
-      final isTv = profile?.isTv == true || context.isTv;
-      if (isTv || context.isTabletOrLarger) {
-        unawaited(
-          ref.read(libraryProvider.notifier).refreshVisibleFromServer(),
-        );
-      }
+      _requestedEntry = true;
+      final state = ref.read(libraryProvider);
+      unawaited(
+        ref
+            .read(libraryProvider.notifier)
+            .refreshVisibleFromServer(
+              category: state.category,
+              mediaKind: state.mediaKind,
+            ),
+      );
     });
   }
 
@@ -75,18 +93,22 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     try {
       await showDialog<void>(
         context: context,
-        builder: (_) => Dialog(
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: LibraryFilterPanel(prefs: _prefs, kind: kind),
+        builder: (dialogContext) {
+          _wideFilterRoute = ModalRoute.of(dialogContext);
+          return Dialog(
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: LibraryFilterPanel(prefs: _prefs, kind: kind),
+              ),
             ),
-          ),
-        ),
+          );
+        },
       );
     } finally {
+      _wideFilterRoute = null;
       _filterOpen = false;
     }
   }
@@ -102,6 +124,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         context.isTv;
     final isWidescreen = isTv || context.isTabletOrLarger;
     if (isWidescreen) return _buildWide(context);
+    final oldFilter = _wideFilterRoute;
+    if (oldFilter != null) {
+      _wideFilterRoute = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (oldFilter.isActive) oldFilter.navigator?.removeRoute(oldFilter);
+      });
+    }
 
     final phone = LibraryPhoneShelves(prefs: _prefs);
     if (!appleUsesPersistentLiquidGlassHeader) return phone;

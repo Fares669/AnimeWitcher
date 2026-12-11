@@ -153,6 +153,43 @@ void main() {
     expect(tester.takeException(), isNull);
     await fixture.unmount();
   });
+  testWidgets('934 duration loss cancels a held seek and the preview time', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    final drag = await tester.startGesture(tester.getCenter(fixture.track));
+    await drag.moveBy(const Offset(35, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(75, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('0:05 / 2:00'), findsNothing);
+    fixture.media.publishDuration(Duration.zero);
+    await tester.pumpAndSettle();
+    expect(find.text('0:05 / 0:00'), findsOneWidget);
+    expect(fixture.ends, 1);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(fixture.controller.seeks, isEmpty);
+    fixture.media.publishDuration(const Duration(minutes: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('0:05 / 2:00'), findsOneWidget);
+    await fixture.unmount();
+  });
+
+  testWidgets('935 deferred TV scrub is clamped if duration shrinks', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, tv: true);
+    fixture.focus.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    fixture.media.publishDuration(const Duration(seconds: 8));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(fixture.controller.seeks, [const Duration(seconds: 8)]);
+    await fixture.unmount();
+  });
 }
 
 class _Controller extends PlayerController {

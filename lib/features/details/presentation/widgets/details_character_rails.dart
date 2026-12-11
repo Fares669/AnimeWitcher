@@ -86,7 +86,11 @@ class DetailsCharacterRails extends StatefulWidget {
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
 
-  static bool isMainCast(Actor actor) => actor.role == 'شخصية رئيسية';
+  static bool isMainCast(Actor actor) =>
+      switch (actor.role?.trim().toLowerCase()) {
+        'شخصية رئيسية' || 'main' => true,
+        _ => false,
+      };
 
   @override
   State<DetailsCharacterRails> createState() => _DetailsCharacterRailsState();
@@ -97,6 +101,7 @@ typedef _CastRailPreview = ({
   List<Actor> supporting,
   int mainCount,
   int supportingCount,
+  Set<String> duplicateHeroIds,
 });
 
 class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
@@ -126,18 +131,32 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
         }
       }
     }
+    final seen = <String>{};
+    final duplicated = <String>{};
+    for (final actor in [...main, ...supporting]) {
+      final id = actor.id?.trim();
+      if (id != null && id.isNotEmpty && !seen.add(id)) duplicated.add(id);
+    }
     return (
       main: main,
       supporting: supporting,
       mainCount: mainCount,
       supportingCount: supportingCount,
+      duplicateHeroIds: duplicated,
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final (:main, :supporting, :mainCount, :supportingCount) = _preview ??=
-        _projectCast(widget.cast);
+    final (
+      :main,
+      :supporting,
+      :mainCount,
+      :supportingCount,
+      :duplicateHeroIds,
+    ) = _preview ??= _projectCast(
+      widget.cast,
+    );
     if (main.isEmpty && supporting.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -152,6 +171,7 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
             fetchedCount: mainCount,
             role: 'Main',
             onCharacterTap: widget.onCharacterTap,
+            duplicateHeroIds: duplicateHeroIds,
             onShowMore: widget.onShowMore,
           ),
         if (main.isNotEmpty && supporting.isNotEmpty)
@@ -163,6 +183,7 @@ class _DetailsCharacterRailsState extends State<DetailsCharacterRails> {
             fetchedCount: supportingCount,
             role: 'Supporting',
             onCharacterTap: widget.onCharacterTap,
+            duplicateHeroIds: duplicateHeroIds,
             onShowMore: widget.onShowMore,
           ),
       ],
@@ -177,6 +198,7 @@ class _CharacterRoleRail extends StatefulWidget {
     required this.fetchedCount,
     required this.role,
     required this.onCharacterTap,
+    required this.duplicateHeroIds,
     this.onShowMore,
   });
 
@@ -184,6 +206,7 @@ class _CharacterRoleRail extends StatefulWidget {
   final List<Actor> characters;
   final int fetchedCount;
   final String role;
+  final Set<String> duplicateHeroIds;
   final void Function(Actor actor) onCharacterTap;
   final void Function(String role)? onShowMore;
 
@@ -199,7 +222,6 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   Timer? _unlockTimer;
   List<Widget?>? _cardConfigs;
 
-
   @override
   void initState() {
     super.initState();
@@ -214,6 +236,7 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
   void didUpdateWidget(covariant _CharacterRoleRail oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.characters, widget.characters) ||
+        !identical(oldWidget.duplicateHeroIds, widget.duplicateHeroIds) ||
         oldWidget.role != widget.role) {
       _cardConfigs = null;
     }
@@ -338,7 +361,11 @@ class _CharacterRoleRailState extends State<_CharacterRoleRail> {
           imageUrl: actor.image,
           likes: actor.likes,
         ),
-        onTap: id.isEmpty ? () {} : () => widget.onCharacterTap(actor),
+        // Keep valid duplicates tappable, but Flutter must never collect two
+        // Hero registrations for one id during a details-route transition.
+        heroEnabled: !widget.duplicateHeroIds.contains(id),
+        isInteractive: id.isNotEmpty,
+        onTap: () => widget.onCharacterTap(actor),
       ),
     );
     if (cache != null) cache[index] = card;

@@ -39,9 +39,36 @@ class _LocalAccount extends AnimeWitcherAccountController {
     required String email,
     required String password,
   }) async => newAccounts.add((userName, email, password));
+  final resends = <(String, String)>[];
+  Completer<void>? resendHold;
+  Object? resendFailure;
+
+  @override
+  Future<void> resendEmailVerification({
+    required String email,
+    required String password,
+  }) async {
+    resends.add((email, password));
+    final wait = resendHold;
+    if (wait != null) await wait.future;
+    final error = resendFailure;
+    if (error != null) throw error;
+  }
 }
 
 class _LocalNotifications extends NotificationService {
+  @override
+  void showToast({
+    String? title,
+    required String message,
+    ToastType type = ToastType.info,
+    IconData? icon,
+    Widget? leading,
+    Duration duration = NotificationService.defaultDuration,
+    VoidCallback? onAction,
+    String? actionLabel,
+  }) {}
+
   @override
   void showSuccess(
     String message, {
@@ -135,6 +162,32 @@ Future<void> _tapSubmit(WidgetTester t, [String label = _signIn]) async {
   await t.ensureVisible(_submit(label));
   await t.tap(_submit(label));
   await t.pump();
+}
+
+const _resendLabel = 'إعادة إرسال رسالة التحقق';
+const _resendPending = 'جارٍ إعادة إرسال رسالة التحقق…';
+const _sentAgain = 'تم إرسال رسالة التحقق مرة ثانية.';
+const _verifyFirst = 'لم يتم التحقق من البريد الإلكتروني بعد.';
+
+Future<_LocalAccount> _unverified(WidgetTester t) async {
+  final auth = await _open(t);
+  await _enter(t, _email, 'unverified@example.invalid');
+  await _enter(t, _password, 'fixturePass');
+  auth.failure = const AnimeWitcherAccountException(
+    'email-not-verified',
+    'fixture verification pending',
+  );
+  await _tapSubmit(t);
+  await t.pumpAndSettle();
+  return auth;
+}
+
+Future<Finder> _resendButton(WidgetTester t) async {
+  final button = find.widgetWithText(TextButton, _resendLabel);
+  expect(button, findsOneWidget);
+  await Scrollable.ensureVisible(t.element(button), alignment: 0.5);
+  await t.pumpAndSettle();
+  return button;
 }
 
 void main() {
@@ -324,6 +377,115 @@ void main() {
         t.widget<TextField>(_field(_confirm)).controller?.text,
         'notMatched',
       );
+    },
+  );
+
+  testWidgets(
+    '1185 verification-only sign-in failure leaves a persistent resend action next to instructions',
+    (t) async {
+      final auth = await _unverified(t);
+      expect(find.text(_verifyFirst), findsOneWidget);
+      expect((await _resendButton(t)).hitTestable(), findsOneWidget);
+      expect(auth.resends, isEmpty);
+    },
+  );
+
+  testWidgets(
+    '1186 changing the email clears the verification action for the previous address',
+    (t) async {
+      final auth = await _unverified(t);
+      await _resendButton(t);
+      await _enter(t, _email, 'other@example.invalid');
+      expect(find.text(_resendLabel), findsNothing);
+      expect(auth.resends, isEmpty);
+    },
+  );
+
+  testWidgets(
+    '1187 repeated same-frame verification clicks send one request for the entered address',
+    (t) async {
+      final auth = await _unverified(t);
+      final button = await _resendButton(t);
+      final gate = auth.resendHold = Completer<void>();
+      final at = t.getCenter(button);
+      await t.tapAt(at);
+      await t.tapAt(at);
+      await t.pump();
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(auth.resends, [('unverified@example.invalid', 'fixturePass')]);
+    },
+  );
+
+  testWidgets(
+    '1188 while verification is pending the draft cannot change and the request is visible',
+    (t) async {
+      final auth = await _unverified(t);
+      final button = await _resendButton(t);
+      final gate = auth.resendHold = Completer<void>();
+      await t.tap(button);
+      await t.pump();
+      final disabled = t.widget<TextField>(_field(_email)).enabled == false;
+      final labeled = find.text(_resendPending).evaluate().isNotEmpty;
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(disabled, isTrue);
+      expect(labeled, isTrue);
+    },
+  );
+
+  testWidgets(
+    '1189 verification cooldown is readable inline and preserves the draft for later retry',
+    (t) async {
+      final auth = await _unverified(t);
+      auth.resendFailure = const AnimeWitcherAccountException(
+        'verification-cooldown',
+        'fixture-private',
+      );
+      await t.tap(await _resendButton(t));
+      await t.pumpAndSettle();
+      expect(
+        find.text('يمكنك طلب رسالة تفعيل جديدة بعد مرور 60 ثانية.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('fixture-private'), findsNothing);
+      expect(
+        t.widget<TextField>(_field(_email)).controller?.text,
+        'unverified@example.invalid',
+      );
+      expect(find.text(_resendLabel), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '1190 after a completed resend the user sees a stable success acknowledgement',
+    (t) async {
+      await _unverified(t);
+      await t.tap(await _resendButton(t));
+      await t.pumpAndSettle();
+      expect(find.text(_sentAgain), findsOneWidget);
+      expect(find.text(_resendLabel), findsNothing);
+    },
+  );
+
+  testWidgets(
+    '1191 wrong credentials still do not present any verification resend action',
+    (t) async {
+      final auth = await _open(t);
+      await _enter(t, _email, 'current@example.invalid');
+      await _enter(t, _password, 'fixturePass');
+      auth.failure = const AnimeWitcherAccountException(
+        'invalid-credentials',
+        'fixture-only',
+      );
+      await _tapSubmit(t);
+      await t.pumpAndSettle();
+      expect(find.text(_resendLabel), findsNothing);
+      expect(
+        find.text('البريد الإلكتروني أو كلمة المرور غير صحيحة.'),
+        findsOneWidget,
+      );
+      expect(auth.resends, isEmpty);
     },
   );
 }

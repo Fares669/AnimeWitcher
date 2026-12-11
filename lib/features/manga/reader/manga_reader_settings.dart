@@ -22,6 +22,19 @@ String mangaReaderTapInversionName(int value) => switch (value) {
   _ => 'بدون',
 };
 
+String mangaReaderZoomStartName(int value) => switch (value) {
+  1 => 'اليمين',
+  2 => 'الوسط',
+  _ => 'اليسار',
+};
+
+String mangaReaderHideSensitivityName(int value) => switch (value) {
+  0 => 'حساسية عالية جدًا',
+  2 => 'حساسية متوسطة',
+  3 => 'حساسية منخفضة',
+  _ => 'حساسية عالية',
+};
+
 enum MangaReaderMode {
   vertical,
   pagedLtr,
@@ -290,6 +303,22 @@ class MangaReaderSettings {
     return (
       enabled: personalAutoScrollEnabled[id] ?? autoScrollEnabled,
       speed: personalAutoScrollSpeed[id] ?? autoScrollSpeed,
+    );
+  }
+
+  bool hasMangaAutoScroll(String mangaId) {
+    final id = mangaId.trim();
+    return personalAutoScrollEnabled.containsKey(id) ||
+        personalAutoScrollSpeed.containsKey(id);
+  }
+
+  /// Return this manga to the shared default without editing other books.
+  MangaReaderSettings withoutMangaAutoScroll(String mangaId) {
+    final id = mangaId.trim();
+    if (!hasMangaAutoScroll(id)) return this;
+    return copyWith(
+      personalAutoScrollEnabled: {...personalAutoScrollEnabled}..remove(id),
+      personalAutoScrollSpeed: {...personalAutoScrollSpeed}..remove(id),
     );
   }
 

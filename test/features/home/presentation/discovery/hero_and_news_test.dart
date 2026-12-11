@@ -9,10 +9,14 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 // Keep the app's Material compatibility types in these route tests.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
+
+import '../../../../support/test_fonts.dart';
 
 typedef _Changes = ({List<int> ids, bool reduced, ScrollController? scroll});
 MultimediaItem _item(int id) => MultimediaItem(
@@ -110,6 +114,82 @@ class _Scroll extends ScrollController {
 }
 
 void main() {
+  testWidgets(
+    '278 landscape Home hero keeps long captions out of the side cutouts without letterboxing artwork',
+    (t) async {
+      final fallback = artworkFallbackEnabled.value;
+      final interval = VisibilityDetectorController.instance.updateInterval;
+      artworkFallbackEnabled.value = false;
+      VisibilityDetectorController.instance.updateInterval = Duration.zero;
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(844, 390);
+      t.view.viewPadding = const FakeViewPadding(left: 47, right: 47);
+      t.view.padding = const FakeViewPadding(left: 47, right: 47);
+      addTearDown(() {
+        artworkFallbackEnabled.value = fallback;
+        VisibilityDetectorController.instance.updateInterval = interval;
+        debugDefaultTargetPlatformOverride = null;
+        t.view.reset();
+      });
+      await t.runAsync(() async {
+        await TestFonts.loadFamily('Readex Pro', [
+          for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+            'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+        ]);
+      });
+      final label = List.filled(6, 'مغامرات الساحر المجهول').join(' ');
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: ThemeData(
+              fontFamily: 'Readex Pro',
+              platform: TargetPlatform.iOS,
+            ),
+            home: Scaffold(
+              body: HomeHeroCarousel(
+                movies: [
+                  MultimediaItem(
+                    title: label,
+                    url: '/catalog/long',
+                    posterUrl: '',
+                  ),
+                ],
+                onTap: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      final title = find.byWidgetPredicate(
+        (w) => w is Text && w.data == label && w.style?.fontSize == 18,
+      );
+      expect(title, findsOneWidget);
+      final bounds = t.getRect(title);
+      final artwork = t.getRect(find.byType(FallbackPosterImage));
+      debugPrint(
+        'DISC278 caption=${bounds.left}..${bounds.right} art=${artwork.left}..${artwork.right}',
+      );
+      expect(artwork.left, 0);
+      expect(artwork.right, 844);
+      expect(bounds.left, greaterThanOrEqualTo(47));
+      expect(bounds.right, lessThanOrEqualTo(797));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump();
+    },
+  );
+
   testWidgets('235 hovering over a desktop hero pauses slide rotation', (
     t,
   ) async {

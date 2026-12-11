@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:ui' as ui;
 
@@ -96,9 +97,10 @@ class _Downloads extends DownloadsNotifier {
 }
 
 class _OfflineAccount extends AnimeWitcherAccountService {
-  _OfflineAccount(MemoryStorageService storage)
+  _OfflineAccount(MemoryStorageService storage, {this.pendingRating})
     : super(storage: storage, secureStorage: SecureTokenStorage(storage));
 
+  final Future<int?>? pendingRating;
   final requests = <String>[];
   final writes = <int>[];
 
@@ -115,7 +117,8 @@ class _OfflineAccount extends AnimeWitcherAccountService {
   @override
   Future<int?> loadAnimeUserRating(String animeId) async {
     requests.add(animeId);
-    return 6;
+    final pending = pendingRating;
+    return pending != null ? await pending : 6;
   }
 
   @override
@@ -191,6 +194,152 @@ Future<String> _frameHash(WidgetTester tester) async {
 }
 
 void main() {
+  Future<
+    ({
+      Completer<int?> rating,
+      _OfflineAccount account,
+      GlobalKey<NavigatorState> nav,
+      Finder action,
+    })
+  >
+  mountPendingHeroRating(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fallback = artworkFallbackEnabled.value;
+    artworkFallbackEnabled.value = false;
+    addTearDown(() => artworkFallbackEnabled.value = fallback);
+    final rating = Completer<int?>();
+    final storage = MemoryStorageService();
+    final account = _OfflineAccount(storage, pendingRating: rating.future);
+    final nav = GlobalKey<NavigatorState>();
+    final item = MultimediaItem(
+      url: _url,
+      title: 'قصة المدينة',
+      description: 'وصف من اختبار محلي',
+      posterUrl: '',
+      provider: 'Local',
+      status: ShowStatus.ongoing,
+      syncData: const {'awScore': '9.1'},
+    );
+    final container = ProviderContainer(
+      overrides: [
+        detailsControllerProvider(_url).overrideWith(() => _Details(item)),
+        storageServiceProvider.overrideWithValue(storage),
+        animeWitcherAccountServiceProvider.overrideWithValue(account),
+        libraryProvider.overrideWith(_Library.new),
+        downloadsProvider.overrideWith(_Downloads.new),
+        logicalDownloadStoreV2Provider.overrideWithValue(
+          InMemoryLogicalDownloadStoreV2(),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          navigatorKey: nav,
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: ThemeData.dark(),
+          home: DetailsScreen(item: item),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final action = find.byWidgetPredicate(
+      (widget) => widget is DetailsHeroIconButton && widget.tooltip == 'قيّم',
+    );
+    expect(action.hitTestable(), findsOneWidget);
+    expect(account.requests, ['rated-anime']);
+    return (rating: rating, account: account, nav: nav, action: action);
+  }
+
+  testWidgets(
+    'C471 hero rating waits for the real saved value instead of opening at zero',
+    (tester) async {
+      final fixture = await mountPendingHeroRating(tester);
+      await tester.tap(fixture.action.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      fixture.rating.complete(6);
+      await tester.pumpAndSettle();
+      expect(find.text('6 /10').hitTestable(), findsOneWidget);
+      expect(find.text('مسح التقييم').hitTestable(), findsOneWidget);
+      expect(fixture.account.requests, ['rated-anime']);
+    },
+  );
+
+  testWidgets(
+    'C472 two same-frame hero rating activations open only one modal',
+    (tester) async {
+      final fixture = await mountPendingHeroRating(tester);
+      await tester.tap(fixture.action.hitTestable());
+      await tester.tap(fixture.action.hitTestable());
+      fixture.rating.complete(6);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
+      await tester.tap(find.text('إلغاء').hitTestable());
+      await tester.pumpAndSettle();
+      expect(fixture.action.hitTestable(), findsOneWidget);
+      expect(fixture.account.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'C473 a late previous rating cannot place a dialog above an unrelated route',
+    (tester) async {
+      final fixture = await mountPendingHeroRating(tester);
+      await tester.tap(fixture.action.hitTestable());
+      unawaited(
+        fixture.nav.currentState!.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) =>
+                const Scaffold(body: Center(child: Text('صفحة أخرى'))),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      fixture.rating.complete(6);
+      await tester.pumpAndSettle();
+      expect(find.text('صفحة أخرى').hitTestable(), findsOneWidget);
+      expect(find.byType(AlertDialog, skipOffstage: false), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'C474 cancelling a hero rating permits a new dialog without rewriting the account',
+    (tester) async {
+      final fixture = await mountPendingHeroRating(tester);
+      fixture.rating.complete(6);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(fixture.action.hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.text('6 /10').hitTestable(), findsOneWidget);
+        await tester.tap(find.text('إلغاء').hitTestable());
+        await tester.pumpAndSettle();
+      }
+      expect(fixture.account.writes, isEmpty);
+      expect(fixture.account.requests, ['rated-anime']);
+    },
+  );
+
+  testWidgets(
+    'C475 a hero rating read error still allows manual rating on the same title',
+    (tester) async {
+      final fixture = await mountPendingHeroRating(tester);
+      await tester.tap(fixture.action.hitTestable());
+      fixture.rating.completeError(StateError('fixture storage unavailable'));
+      await tester.pumpAndSettle();
+      expect(find.text('0 /10').hitTestable(), findsOneWidget);
+      expect(fixture.account.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final size in [const Size(390, 844), const Size(1280, 900)]) {
     testWidgets(
       'Arabic Details projects current compact scores once at ${size.width}',

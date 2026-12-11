@@ -4622,6 +4622,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _episodeRecordRequests.remove(key);
   }
 
+  /// Home's failed catalogue can reload without force-closing healthy
+  /// streams on the shared transport. Refresh constants if no read is pending;
+  /// the normal Home request and idle-socket recovery still run as usual.
+  void prepareForHomeNetworkRetry() {
+    _remoteConstantsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
   @override
   void prepareForNetworkRetry() {
     _remoteConstantsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);

@@ -281,6 +281,16 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
       builder: (context, duration, signals) {
         final durationMs = duration.inMilliseconds.toDouble();
         final canScrub = canSeek && durationMs > 0;
+        if (!canScrub && _dragValue != null) {
+          // Duration can vanish without a new source ID (live recovery, for
+          // example). This builder is already laying out the new clock; do
+          // not keep rendering the previous preview or commit its old target.
+          _dragValue = null;
+          _gestureRevision++;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _dragValue == null) widget.onSeekEnd?.call();
+          });
+        }
         final fixedPosition = _dragValue == null
             ? null
             : Duration(milliseconds: _dragValue!.toInt());
@@ -333,7 +343,11 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
                         if (_dragValue == null) return;
                         ref
                             .read(playerControllerProvider.notifier)
-                            .seekTo(Duration(milliseconds: val.toInt()));
+                            .seekTo(
+                              Duration(
+                                milliseconds: val.clamp(0, durationMs).toInt(),
+                              ),
+                            );
                         _cancelGesture();
                       }
                     : null,

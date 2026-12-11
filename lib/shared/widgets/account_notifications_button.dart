@@ -21,9 +21,13 @@ class AccountNotificationsButton extends ConsumerWidget {
     super.key,
     this.foregroundColor,
     this.beforeOpen,
+    this.containLargeBadge = false,
   });
   final Color? foregroundColor;
   final VoidCallback? beforeOpen;
+
+  /// Use next to a physical viewport edge in a compact account toolbar.
+  final bool containLargeBadge;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -36,10 +40,15 @@ class AccountNotificationsButton extends ConsumerWidget {
     final count =
         ref.watch(accountNotificationCountProvider).asData?.value ?? 0;
     final colors = Theme.of(context).colorScheme;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final contained =
+        containLargeBadge && count > 0 && textScaler.scale(12) > 16;
+    const bell = Icon(Icons.notifications_none_rounded);
     return IconButton(
       key: const ValueKey('account-notifications-button'),
       tooltip: count > 0 ? 'الإشعارات، $count غير مشاهدة' : 'الإشعارات',
       color: foregroundColor,
+      padding: contained ? EdgeInsets.zero : null,
       onPressed: () async {
         final navigator = Navigator.of(context, rootNavigator: true);
         beforeOpen?.call();
@@ -50,13 +59,37 @@ class AccountNotificationsButton extends ConsumerWidget {
         );
         if (context.mounted) ref.invalidate(accountNotificationCountProvider);
       },
-      icon: Badge.count(
-        count: count,
-        isLabelVisible: count > 0,
-        backgroundColor: colors.primary,
-        textColor: colors.onPrimary,
-        child: const Icon(Icons.notifications_none_rounded),
-      ),
+      icon: contained
+          ? SizedBox.square(
+              dimension: kMinInteractiveDimension,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  bell,
+                  Align(
+                    alignment: Alignment.topCenter,
+                    // The button's tooltip already announces the exact count.
+                    child: ExcludeSemantics(
+                      child: Badge(
+                        backgroundColor: colors.primary,
+                        textColor: colors.onPrimary,
+                        label: Text(
+                          count > 999 ? '999+' : '$count',
+                          textScaler: textScaler.clamp(maxScaleFactor: 1.3),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Badge.count(
+              count: count,
+              isLabelVisible: count > 0,
+              backgroundColor: colors.primary,
+              textColor: colors.onPrimary,
+              child: bell,
+            ),
     );
   }
 }

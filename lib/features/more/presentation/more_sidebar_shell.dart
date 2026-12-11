@@ -231,6 +231,7 @@ class _SidebarRowState extends DesktopSidebarRowState<_SidebarRow> {
       selected: widget.selected,
       onTap: widget.onTap,
       verticalPadding: 11,
+      accessibleSizing: true,
       accent: colors.primary,
       onSurface: colors.onSurface,
       onSurfaceVariant: colors.onSurfaceVariant,

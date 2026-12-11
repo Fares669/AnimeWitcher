@@ -330,10 +330,19 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                     Flexible(
                       child: scroll == null
                           ? scrollView
-                          : Scrollbar(
-                              controller: scroll,
-                              thumbVisibility: true,
-                              child: scrollView,
+                          : MediaQuery.removePadding(
+                              context: context,
+                              // Placement already applied the display insets.
+                              // A local scrollbar must size to the card itself.
+                              removeLeft: true,
+                              removeTop: true,
+                              removeRight: true,
+                              removeBottom: true,
+                              child: Scrollbar(
+                                controller: scroll,
+                                thumbVisibility: true,
+                                child: scrollView,
+                              ),
                             ),
                     ),
                     if (!isCompact) _buildButtons(isCompact, l10n),
@@ -522,6 +531,9 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        // Keep the surrounding controls physically LTR. Only the card's
+        // metadata edge follows the app language.
+        textDirection: WidgetsLocalizations.of(context).textDirection,
         mainAxisSize: MainAxisSize.min,
         children: [
           if (widget.animeTitle?.trim().isNotEmpty == true) ...[
@@ -616,6 +628,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
         widget.onSkipFiller != null && destination?.isNotEmpty == true;
 
     return Wrap(
+      textDirection: WidgetsLocalizations.of(context).textDirection,
       spacing: 8,
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
