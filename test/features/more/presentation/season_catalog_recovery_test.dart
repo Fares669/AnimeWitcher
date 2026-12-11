@@ -371,12 +371,13 @@ void main() {
     (t) async {
       final api = _Catalogue(
         page: (_, offset, i) {
-          if (offset == 0)
+          if (offset == 0) {
             return _rows(
               [for (int j = 0; j < 28; j++) 'عمل $j'],
               offset: 28,
               more: true,
             );
+          }
           if (i == 2) return _rows(['مكرر خاطئ'], offset: 14, more: true);
           return _rows(['صحيح']);
         },
@@ -703,12 +704,13 @@ void main() {
     (t) async {
       final api = _Catalogue(
         page: (_, offset, _) {
-          if (offset == 0)
+          if (offset == 0) {
             return _rows(
               [for (int i = 0; i < 30; i++) 'عنوان $i'],
               offset: 30,
               more: true,
             );
+          }
           throw StateError('offline');
         },
       );

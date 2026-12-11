@@ -314,5 +314,332 @@ void downloadsIdentityGuardCases() {
         expect(sink.toasts.single.message, 'File still in use');
       },
     );
+    group('Command ownership', () {
+      final clear = find.byKey(const ValueKey('downloads-clear-selection'));
+      final selectAll = find.byKey(const ValueKey('downloads-select-all'));
+      final singlePause = find.widgetWithIcon(IconButton, Icons.pause_rounded);
+      final groupDelete = find.byTooltip('حذف تنزيلات Black Torch');
+      Finder selectedAction(String label) => find.descendant(
+        of: dock,
+        matching: find.widgetWithText(FilledButton, label),
+      );
+      Future<void> cover(WidgetTester t) async {
+        unawaited(
+          Navigator.of(t.element(find.byType(DownloadsScreen))).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('صفحة أخرى')),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      Future<void> startSeriesDelete(WidgetTester t) async {
+        await tap(t, groupDelete);
+        await confirm(t, 'حذف الكل');
+      }
+
+      IconButton header(WidgetTester t) => t.widget<IconButton>(
+        find.byWidgetPredicate(
+          (w) => w is IconButton && w.tooltip == 'حذف تنزيلات Black Torch',
+        ),
+      );
+      testWidgets('A covered queue cannot start a background Pause All', (
+        t,
+      ) async {
+        final n = _JourneyDownloads([job('first')]);
+        await _openDownloadJourney(t, n);
+        final old = t.widget<FilledButton>(bulkPause).onPressed!;
+        await cover(t);
+        old();
+        await t.pumpAndSettle();
+        expect(n.pausedIds, isEmpty);
+        expect(find.text('صفحة أخرى'), findsOneWidget);
+      });
+      testWidgets(
+        'An outgoing Delete All cannot reopen the queue or update disposed state',
+        (t) async {
+          final n = _JourneyDownloads([job('first')]);
+          await _openDownloadJourney(t, n);
+          final old = t.widget<FilledButton>(deleteAll).onPressed!;
+          Navigator.of(t.element(find.byType(DownloadsScreen))).pop();
+          await t.pumpAndSettle();
+          old();
+          await t.pumpAndSettle();
+          expect(t.takeException(), isNull);
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(n.removeCalls, 0);
+        },
+      );
+      testWidgets(
+        'Queue-wide commands expire as soon as manual selection takes over',
+        (t) async {
+          final n = _JourneyDownloads([job('a'), job('b')]);
+          await _openDownloadJourney(t, n);
+          final old = t.widget<FilledButton>(bulkPause).onPressed!;
+          await select(t, 'a');
+          old();
+          await t.pumpAndSettle();
+          expect(n.pausedIds, isEmpty);
+          await tap(t, selectedAction('إيقاف'));
+          expect(n.pausedIds, ['a']);
+        },
+      );
+      testWidgets(
+        'An old selection cannot pause just one job after a second is checked',
+        (t) async {
+          final n = _JourneyDownloads([job('a'), job('b')]);
+          await _openDownloadJourney(t, n);
+          await select(t, 'a');
+          final old = t
+              .widget<FilledButton>(selectedAction('إيقاف'))
+              .onPressed!;
+          await tap(t, selectAll);
+          old();
+          await t.pumpAndSettle();
+          expect(n.pausedIds, isEmpty);
+          await tap(t, selectedAction('إيقاف'));
+          expect(n.pausedIds, ['a', 'b']);
+        },
+      );
+      testWidgets('Clearing a dock revokes its pending delete command', (
+        t,
+      ) async {
+        final n = _JourneyDownloads([job('a')]);
+        await _openDownloadJourney(t, n);
+        await select(t, 'a');
+        final old = t.widget<FilledButton>(selectedAction('حذف')).onPressed!;
+        await tap(t, clear);
+        old();
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(n.removeCalls, 0);
+      });
+      testWidgets(
+        'Switching panes cannot leave an invisible queue action on the archive',
+        (t) async {
+          final n = _JourneyDownloads([job('a'), saved()]);
+          await _openDownloadJourney(t, n);
+          final old = t.widget<FilledButton>(bulkPause).onPressed!;
+          await tap(t, find.text('المكتملة'));
+          old();
+          await t.pumpAndSettle();
+          expect(n.pausedIds, isEmpty);
+          expect(groupDelete, findsOneWidget);
+        },
+      );
+      testWidgets(
+        'A delayed Select All does not revive a dismissed selection dock',
+        (t) async {
+          final n = _JourneyDownloads([job('a'), job('b')]);
+          await _openDownloadJourney(t, n);
+          await select(t, 'a');
+          final old = t.widget<IconButton>(selectAll).onPressed!;
+          await tap(t, clear);
+          old();
+          await t.pumpAndSettle();
+          expect(dock, findsNothing);
+          expect(bulkPause.hitTestable(), findsOneWidget);
+        },
+      );
+      testWidgets(
+        'Delayed Clear cannot discard a new selection with the same count',
+        (t) async {
+          final n = _JourneyDownloads([job('a'), job('b')]);
+          await _openDownloadJourney(t, n);
+          await select(t, 'a');
+          final old = t.widget<IconButton>(clear).onPressed!;
+          await tap(t, clear);
+          await select(t, 'b');
+          old();
+          await t.pumpAndSettle();
+          expect(dock, findsOneWidget);
+          await tap(t, selectedAction('إيقاف'));
+          expect(n.pausedIds, ['b']);
+        },
+      );
+      // These simulate a provider microtask before the next Flutter frame.
+      testWidgets(
+        'A pause reaching a recycled transfer before repaint is discarded',
+        (t) async {
+          final n = _JourneyDownloads([job('slot')]);
+          await _openDownloadJourney(t, n);
+          final old = t.widget<IconButton>(singlePause).onPressed!;
+          n.publish([job('slot', logical: 'new')]);
+          old();
+          await t.pumpAndSettle();
+          expect(n.pausedIds, isEmpty);
+          await tap(t, singlePause);
+          expect(n.pausedIds, ['slot']);
+        },
+      );
+      testWidgets(
+        'A pre-frame service status change cancels the obsolete Resume',
+        (t) async {
+          final n = _JourneyDownloads([
+            job('owned', status: TaskStatus.paused),
+          ]);
+          await _openDownloadJourney(t, n);
+          final old = t
+              .widget<IconButton>(
+                find.widgetWithIcon(IconButton, Icons.play_arrow_rounded),
+              )
+              .onPressed!;
+          n.publish([job('owned')]);
+          old();
+          await t.pumpAndSettle();
+          expect(n.resumedIds, isEmpty);
+          expect(singlePause.hitTestable(), findsOneWidget);
+        },
+      );
+      testWidgets(
+        'A retained refresh error blocks retry before the recovery pane paints',
+        (t) async {
+          final n = _JourneyDownloads([
+            job('retry', status: TaskStatus.failed),
+          ]);
+          await _openDownloadJourney(t, n);
+          final old = t
+              .widget<IconButton>(
+                find.widgetWithIcon(IconButton, Icons.refresh_rounded),
+              )
+              .onPressed!;
+          n.retainError();
+          old();
+          await t.pumpAndSettle();
+          expect(n.retriedIds, isEmpty);
+        },
+      );
+      testWidgets(
+        'Live progress may still supply a newer status for the current transport',
+        (t) async {
+          final n = _JourneyDownloads([job('current')]);
+          await _openDownloadJourney(
+            t,
+            n,
+            metrics: const {
+              'current': DownloadProgressData(
+                taskId: 'current',
+                progress: .33,
+                status: TaskStatus.paused,
+              ),
+            },
+          );
+          await tap(
+            t,
+            find.widgetWithIcon(IconButton, Icons.play_arrow_rounded),
+          );
+          expect(n.resumedIds, ['current']);
+          expect(n.pausedIds, isEmpty);
+        },
+      );
+      testWidgets(
+        'A restored series gets one error even when its old header unmounted',
+        (t) async {
+          final sink = messages();
+          final gate = Completer<void>();
+          final n = _JourneyDownloads([
+            saved(),
+          ], removeAction: () => gate.future);
+          await archive(t, n, sink: sink);
+          await startSeriesDelete(t);
+          expect(n.removedBatches, [
+            ['archive-slot'],
+          ]);
+          n.publish([]);
+          await t.pumpAndSettle();
+          n.publish([saved()]);
+          await t.pumpAndSettle();
+          gate.completeError(StateError('Storage busy'));
+          await t.pumpAndSettle();
+          expect(sink.toasts.single.message, 'Storage busy');
+          expect(groupDelete.hitTestable(), findsOneWidget);
+        },
+      );
+      testWidgets(
+        'An incomplete series result offers a retry without inventing a filesystem cause',
+        (t) async {
+          final sink = messages();
+          final n = _JourneyDownloads([saved()], removeResult: false);
+          await archive(t, n, sink: sink);
+          await startSeriesDelete(t);
+          expect(
+            sink.toasts.single.message,
+            'لم يكتمل حذف التنزيلات. حاول مجددًا.',
+          );
+          expect(header(t).onPressed, isNotNull);
+        },
+      );
+      testWidgets(
+        'An in-flight episode removal disables the competing series action',
+        (t) async {
+          final gate = Completer<void>();
+          final n = _JourneyDownloads([
+            saved(),
+          ], removeAction: () => gate.future);
+          await archive(t, n);
+          await tap(t, find.byTooltip('حذف الحلقة'));
+          await confirm(t);
+          expect(n.removeCalls, 1);
+          final disabled = header(t).onPressed == null;
+          gate.complete();
+          await t.pumpAndSettle();
+          expect(disabled, isTrue);
+          expect(header(t).onPressed, isNotNull);
+        },
+      );
+      testWidgets(
+        'A header rebuilt mid-removal re-enables after the episode finishes',
+        (t) async {
+          final gate = Completer<void>();
+          final n = _JourneyDownloads([
+            saved(),
+          ], removeAction: () => gate.future);
+          await archive(t, n);
+          await tap(t, find.byTooltip('حذف الحلقة'));
+          await confirm(t);
+          n.publish([saved()]);
+          await t.pumpAndSettle();
+          expect(header(t).onPressed, isNull);
+          gate.complete();
+          await t.pumpAndSettle();
+          expect(header(t).onPressed, isNotNull);
+          await tap(t, groupDelete);
+          expect(find.byType(AlertDialog), findsOneWidget);
+          expect(n.removeCalls, 1);
+        },
+      );
+      testWidgets(
+        'An archived episode must not open a confirmation over a different screen',
+        (t) async {
+          final n = _JourneyDownloads([saved()]);
+          await archive(t, n);
+          final old = t
+              .widget<CompletedDownloadEpisodeCard>(
+                find.byKey(const ValueKey('archive-slot')),
+              )
+              .onDelete;
+          await cover(t);
+          old();
+          await t.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(n.removeCalls, 0);
+        },
+      );
+      testWidgets(
+        'An old group trash command cannot override a new episode selection',
+        (t) async {
+          final n = _JourneyDownloads([saved()]);
+          await archive(t, n);
+          final old = header(t).onPressed!;
+          await select(t, 'archive-slot');
+          old();
+          await t.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(dock, findsOneWidget);
+          expect(n.removeCalls, 0);
+        },
+      );
+    });
   });
 }

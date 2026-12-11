@@ -227,8 +227,9 @@ void main() {
     (t) async {
       late _Catalogue catalogue;
       catalogue = _Catalogue((_) {
-        if (catalogue.calls.length == 1)
+        if (catalogue.calls.length == 1) {
           return _page(items: [_item('Known')], next: 10, more: true);
+        }
         if (catalogue.calls.length == 2) throw StateError('offline');
         return _page(items: [_item('Updated')]);
       });
@@ -369,8 +370,9 @@ void main() {
     (t) async {
       late _Catalogue catalogue;
       catalogue = _Catalogue((call) {
-        if (call.offset == 0)
+        if (call.offset == 0) {
           return _page(items: [_item('First')], next: 14, more: true);
+        }
         if (catalogue.calls.length == 2) throw _cancelled();
         return _page(items: [_item('Second')]);
       });
@@ -390,8 +392,9 @@ void main() {
     (t) async {
       late _Catalogue catalogue;
       catalogue = _Catalogue((call) {
-        if (catalogue.calls.length == 1)
+        if (catalogue.calls.length == 1) {
           return _page(items: [_item('Cached')], next: 12, more: true);
+        }
         if (catalogue.calls.length == 2) throw _cancelled();
         return _page();
       });

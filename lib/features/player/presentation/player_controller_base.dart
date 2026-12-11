@@ -565,6 +565,7 @@ class PlayerController extends Notifier<PlayerState> {
   })? _nextEpisodeWarmAttempt;
   bool _manualSelectionPending = false;
   int _manualChoice = 0;
+  int _previousStreamIndex = -1;
   int? _manualOpenSession;
   ({int session, String link, Future<List<StreamResult>> request})?
   _sourceExtraction;
@@ -3896,6 +3897,34 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  // The chosen object matters: the same transport can advertise several
+  // renditions or track headers. Keep the cheap common path for retry.
+  int _sourceIndex(StreamResult target) {
+    final rows = state.streams;
+    final active = state.currentStreamIndex;
+    if (active >= 0 && active < rows.length && identical(rows[active], target)) {
+      return active;
+    }
+    int? sameServer;
+    int? sameRendition;
+    late final url = target.url;
+    for (var index = 0; index < rows.length; index++) {
+      final row = rows[index];
+      if (identical(row, target)) return index;
+      if (row.url != url || row.source != target.source) continue;
+      sameServer ??= index;
+      if (row.quality != target.quality) continue;
+      sameRendition ??= index;
+      if (row.requiresResolution == target.requiresResolution &&
+          identical(row.headers, target.headers) &&
+          identical(row.subtitles, target.subtitles) &&
+          row.refreshUrl == target.refreshUrl) {
+        return index;
+      }
+    }
+    return sameRendition ?? sameServer ?? active;
+  }
+
   Future<void> _changeStream(
     StreamResult stream, {
     bool isRevert = false,
@@ -3905,16 +3934,12 @@ class PlayerController extends Notifier<PlayerState> {
     final sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
+    final restoreIndex = _previousStreamIndex;
     if (!isRevert) {
-      final matchingIndex = state.streams.indexWhere(
-        (candidate) =>
-            candidate.url == stream.url && candidate.source == stream.source,
-      );
+      _previousStreamIndex = state.currentStreamIndex;
       state = state.copyWith(
         previousStream: state.currentStream,
-        currentStreamIndex: matchingIndex == -1
-            ? state.currentStreamIndex
-            : matchingIndex,
+        currentStreamIndex: _sourceIndex(stream),
       );
     }
 
@@ -3982,6 +4007,17 @@ class PlayerController extends Notifier<PlayerState> {
         );
       } else if (resetPosition) {
         await seekTo(Duration.zero, fast: true);
+      }
+      // Restore the cursor only once the previous source actually reopened.
+      // No catalogue rescan, and no pointing into a reordered/replaced list.
+      if (isRevert &&
+          _isCurrentSourceSession(sourceSessionId) &&
+          identical(state.currentStream, stream) &&
+          restoreIndex != state.currentStreamIndex &&
+          restoreIndex >= 0 &&
+          restoreIndex < state.streams.length &&
+          identical(state.streams[restoreIndex], stream)) {
+        state = state.copyWith(currentStreamIndex: restoreIndex);
       }
     } catch (e) {
       if (!_isCurrentSourceSession(sourceSessionId)) return;

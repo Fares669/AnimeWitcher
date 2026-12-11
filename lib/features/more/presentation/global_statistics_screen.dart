@@ -427,8 +427,9 @@ class _RankingPageState extends State<_RankingPage>
   void _onScroll() {
     if (!_canAutoPage ||
         widget.tabs.index != widget.tabIndex ||
-        !_scrollController.hasClients)
+        !_scrollController.hasClients) {
       return;
+    }
     final position = _scrollController.position;
     if (position.pixels > position.minScrollExtent &&
         position.extentAfter <= _loadMoreThreshold) {

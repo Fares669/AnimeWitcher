@@ -175,7 +175,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final disabled =
         MediaQuery.disableAnimationsOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
-    final ticking = TickerMode.of(context);
+    final ticking = TickerMode.valuesOf(context).enabled;
     if (_reducedMotion != disabled || _tickerEnabled != ticking) {
       _tickerEnabled = ticking;
       _reducedMotion = disabled;

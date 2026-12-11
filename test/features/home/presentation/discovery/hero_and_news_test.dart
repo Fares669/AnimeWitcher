@@ -100,8 +100,9 @@ class _Hero {
                   ),
                 );
                 Widget content = shell?.call(hero) ?? hero;
-                if (capture)
+                if (capture) {
                   content = RepaintBoundary(key: phoneRegion, child: content);
+                }
                 return content;
               },
             ),
@@ -381,8 +382,9 @@ void main() {
       SemanticsNode indicator() {
         final matching = <SemanticsNode>[];
         void visit(SemanticsNode n) {
-          if (n.getSemanticsData().hasAction(SemanticsAction.increase))
+          if (n.getSemanticsData().hasAction(SemanticsAction.increase)) {
             matching.add(n);
+          }
           n.visitChildren((child) {
             visit(child);
             return true;

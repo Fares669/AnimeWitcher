@@ -234,8 +234,28 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     return false;
   }
 
-  Future<void> _bulkAction(List<DownloadItem> items, String action) async {
+  bool get _inForeground =>
+      mounted && _canShowDownloadFeedback(context, ModalRoute.of(context));
+
+  bool get _canStartArchiveDelete =>
+      _inForeground && _tabIndex == 1 && _selection.isEmpty;
+
+  bool _ownsSelection(List<DownloadItem> items) =>
+      _inForeground &&
+      _selection.length == items.length &&
+      items.every(_isSelected);
+
+  Future<void> _bulkAction(
+    List<DownloadItem> items,
+    String action, {
+    bool selectedOnly = false,
+  }) async {
     if (_bulkInFlight || items.isEmpty) return;
+    if (selectedOnly
+        ? !_ownsSelection(items)
+        : !_inForeground || _tabIndex != 0 || _selection.isNotEmpty) {
+      return;
+    }
     setState(() => _bulkInFlight = true);
     try {
       await _runBulkAction(items, action);
@@ -390,7 +410,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             english: 'Clear selection',
             arabic: 'إلغاء التحديد',
           ),
-          onPressed: () => setState(_selection.clear),
+          onPressed: () {
+            if (_ownsSelection(selected)) setState(_selection.clear);
+          },
           icon: const Icon(Icons.close_rounded),
           constraints: compact
               ? const BoxConstraints(minWidth: 48, minHeight: 48)
@@ -412,7 +434,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             ),
             onPressed: _bulkInFlight
                 ? null
-                : () => _bulkAction(selected, 'delete'),
+                : () => _bulkAction(selected, 'delete', selectedOnly: true),
             icon: const Icon(Icons.delete_outline_rounded, size: 19),
             label: FittedBox(fit: BoxFit.scaleDown, child: Text(l10n.delete)),
           ),
@@ -427,7 +449,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
               ),
               onPressed: _bulkInFlight || !canPause
                   ? null
-                  : () => _bulkAction(selected, 'pause'),
+                  : () => _bulkAction(selected, 'pause', selectedOnly: true),
               icon: const Icon(Icons.pause_rounded, size: 19),
               label: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -446,7 +468,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
               ),
               onPressed: _bulkInFlight || !canResume
                   ? null
-                  : () => _bulkAction(selected, 'resume'),
+                  : () => _bulkAction(selected, 'resume', selectedOnly: true),
               icon: const Icon(Icons.play_arrow_rounded, size: 19),
               label: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -467,7 +489,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                   arabic: 'إلغاء تحديد الكل',
                 )
               : appText(context, english: 'Select all', arabic: 'تحديد الكل'),
-          onPressed: () => _toggleGroupSelection(currentDownloads),
+          onPressed: () {
+            if (_ownsSelection(selected)) {
+              _toggleGroupSelection(currentDownloads);
+            }
+          },
           icon: const Icon(Icons.select_all_rounded),
           style: IconButton.styleFrom(
             minimumSize: const Size(48, 48),
@@ -986,8 +1012,10 @@ const _largeDownloadGroupLimit = 64;
 
 typedef _ArchivePosition = (String, String?);
 
-class _ArchiveDeleteGuard {
-  bool busy = false;
+// Shared by the series and its visible (possibly virtualized) episodes. Only
+// the header action needs rebuilding when an individual removal starts/ends.
+class _ArchiveDeleteGuard extends ValueNotifier<bool> {
+  _ArchiveDeleteGuard() : super(false);
 }
 
 class _CompletedDownloadsList extends ConsumerStatefulWidget {
@@ -1532,46 +1560,50 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                 ),
               ),
               const SizedBox(width: LayoutConstants.spacingSm),
-              IconButton(
-                focusNode: _deleteButtonFocus,
-                tooltip: selecting
-                    ? allSelected
-                          ? appText(
-                              context,
-                              english: 'Deselect group',
-                              arabic: 'إلغاء تحديد المجموعة',
-                            )
-                          : appText(
-                              context,
-                              english: 'Select group',
-                              arabic: 'تحديد المجموعة',
-                            )
-                    : appText(
-                        context,
-                        english: 'Delete downloads for ${firstItem.item.title}',
-                        arabic: 'حذف تنزيلات ${firstItem.item.title}',
-                      ),
-                icon: Icon(
-                  selecting
+              ValueListenableBuilder<bool>(
+                valueListenable: _deleteGuard,
+                builder: (_, busy, _) => IconButton(
+                  focusNode: _deleteButtonFocus,
+                  tooltip: selecting
                       ? allSelected
-                            ? Icons.check_circle_rounded
-                            : anySelected
-                            ? Icons.remove_circle_outline_rounded
-                            : Icons.radio_button_unchecked_rounded
-                      : Icons.delete_outline_rounded,
-                ),
-                onPressed: widget.selectedIds.isNotEmpty
-                    ? () => widget.onToggleGroupSelection(items)
-                    : _deleteGuard.busy
-                    ? null
-                    : () => _confirmDeleteAll(context, ref),
-                color: selecting
-                    ? theme.colorScheme.primary
-                    : theme.colorScheme.error.withValues(alpha: 0.8),
-                visualDensity: VisualDensity.standard,
-                constraints: const BoxConstraints(
-                  minWidth: kMinInteractiveDimension,
-                  minHeight: kMinInteractiveDimension,
+                            ? appText(
+                                context,
+                                english: 'Deselect group',
+                                arabic: 'إلغاء تحديد المجموعة',
+                              )
+                            : appText(
+                                context,
+                                english: 'Select group',
+                                arabic: 'تحديد المجموعة',
+                              )
+                      : appText(
+                          context,
+                          english:
+                              'Delete downloads for ${firstItem.item.title}',
+                          arabic: 'حذف تنزيلات ${firstItem.item.title}',
+                        ),
+                  icon: Icon(
+                    selecting
+                        ? allSelected
+                              ? Icons.check_circle_rounded
+                              : anySelected
+                              ? Icons.remove_circle_outline_rounded
+                              : Icons.radio_button_unchecked_rounded
+                        : Icons.delete_outline_rounded,
+                  ),
+                  onPressed: widget.selectedIds.isNotEmpty
+                      ? () => widget.onToggleGroupSelection(items)
+                      : busy
+                      ? null
+                      : () => _confirmDeleteAll(context, ref),
+                  color: selecting
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.error.withValues(alpha: 0.8),
+                  visualDensity: VisualDensity.standard,
+                  constraints: const BoxConstraints(
+                    minWidth: kMinInteractiveDimension,
+                    minHeight: kMinInteractiveDimension,
+                  ),
                 ),
               ),
             ],
@@ -1613,11 +1645,14 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
   );
 
   Future<void> _confirmDeleteAll(BuildContext context, WidgetRef ref) async {
+    if (!mounted || !context.mounted) return;
     final guard = _deleteGuard;
-    if (guard.busy) return;
+    if (guard.value) return;
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+    if (tab == null || !tab._canStartArchiveDelete) return;
     final hadActionFocus = _deleteButtonFocus.hasPrimaryFocus;
     var restoreOnCancel = false;
-    setState(() => guard.busy = true);
+    guard.value = true;
     final l10n = AppLocalizations.of(context)!;
     final selected = List<DownloadItem>.of(items);
     final origin = ModalRoute.of(context);
@@ -1641,30 +1676,37 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         restoreOnCancel = !confirmed && hadActionFocus;
         return;
       }
-      final tab = context.findAncestorStateOfType<_DownloadsTabState>();
-      if (tab == null || !tab._canConfirmRemoval(selected)) return;
+      if (!tab._canConfirmRemoval(selected)) return;
       final removed = await ref
           .read(downloadsProvider.notifier)
           .removeDownloads(selected);
-      if (!removed) {
-        throw StateError('Unable to delete download while it is in use');
+      if (!removed && tab.mounted && tab._tabIndex == 1 && tab._inForeground) {
+        notifications.showError(
+          appText(
+            tab.context,
+            english: 'Some downloads could not be deleted. Try again.',
+            arabic: 'لم يكتمل حذف التنزيلات. حاول مجددًا.',
+          ),
+        );
       }
     } catch (error) {
-      if (mounted && _canShowDownloadFeedback(context, origin)) {
-        showDownloadActionError(notifications, error);
+      if (tab._tabIndex == 1 && tab._inForeground) {
+        showDownloadActionError(
+          notifications,
+          error,
+          fallbackMessage: 'تعذّر حذف التنزيلات. حاول مرة أخرى.',
+        );
       }
     } finally {
-      guard.busy = false;
-      if (mounted) {
-        setState(() {});
-        if (restoreOnCancel) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_canShowDownloadFeedback(context, origin) &&
-                _deleteButtonFocus.canRequestFocus) {
-              _deleteButtonFocus.requestFocus();
-            }
-          });
-        }
+      guard.value = false;
+      if (mounted && restoreOnCancel) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _canShowDownloadFeedback(context, origin) &&
+              _deleteButtonFocus.canRequestFocus) {
+            _deleteButtonFocus.requestFocus();
+          }
+        });
       }
     }
   }
@@ -1783,24 +1825,24 @@ class _ArchiveDownloadRow extends ConsumerWidget {
       onToggleSelection(item);
       return;
     }
-    if (deleteGuard.busy) return;
-    deleteGuard.busy = true;
-    final origin = ModalRoute.of(context);
+    if (deleteGuard.value || !context.mounted) return;
     final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+    if (tab == null || !tab._canStartArchiveDelete) return;
+    deleteGuard.value = true;
+    final origin = ModalRoute.of(context);
     try {
       await confirmAndRemoveDownload(
         context,
         ref,
         item,
-        canRemove: () => tab != null && tab._canConfirmRemoval([item]),
+        canRemove: () => tab._canConfirmRemoval([item]),
         canShowFailure: () =>
-            tab != null &&
             tab.mounted &&
             tab._tabIndex == 1 &&
             _canShowDownloadFeedback(tab.context, origin),
       );
     } finally {
-      deleteGuard.busy = false;
+      deleteGuard.value = false;
     }
   }
 
@@ -1969,12 +2011,38 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   bool _deleteInFlight = false;
   late TaskStatus _displayedStatus;
 
-  bool _canActOn(DownloadItem shown) =>
-      mounted &&
-      !widget.selecting &&
-      shown.id == item.id &&
-      _targetOf(shown) == _targetOf(item) &&
-      _canShowDownloadFeedback(context, ModalRoute.of(context));
+  String _progressKey(DownloadItem row) {
+    final logical = row.logicalId?.trim();
+    if (logical != null && logical.isNotEmpty) return logical;
+    return row.task.metaData.isNotEmpty ? row.task.metaData : row.task.url;
+  }
+
+  bool _canActOn(DownloadItem shown, {TaskStatus? expectedStatus}) {
+    if (!mounted ||
+        widget.selecting ||
+        shown.id != item.id ||
+        _targetOf(shown) != _targetOf(item) ||
+        !_canShowDownloadFeedback(context, ModalRoute.of(context))) {
+      return false;
+    }
+    // A provider can publish a replacement between activation and repaint.
+    // Recheck only on a user command, never scan the queue on a progress tick.
+    final latest = ref.read(downloadsProvider);
+    if (!latest.hasValue || latest.isLoading || latest.hasError) return false;
+    final index = latest.value!.indexWhere((row) => row.id == shown.id);
+    if (index < 0) return false;
+    final current = latest.value![index];
+    if (current.status == TaskStatus.complete ||
+        _targetOf(shown) != _targetOf(current)) {
+      return false;
+    }
+    if (expectedStatus == null) return true;
+    final progress = ref.read(downloadProgressProvider)[_progressKey(current)];
+    final status = progress != null && progress.taskId == current.id
+        ? progress.status
+        : current.status;
+    return status == expectedStatus;
+  }
 
   DownloadItem get item => widget.item;
 
@@ -2029,12 +2097,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     // status a second line when the user has asked for larger type.
     final labelLines = MediaQuery.textScalerOf(context).scale(14) > 18 ? 2 : 1;
     final l10n = AppLocalizations.of(context)!;
-    final logicalId = item.logicalId?.trim();
-    final progressKey = logicalId?.isNotEmpty == true
-        ? logicalId!
-        : item.task.metaData.isNotEmpty
-        ? item.task.metaData
-        : item.task.url;
+    final progressKey = _progressKey(item);
     final progressData = ref.watch(
       downloadProgressProvider.select((rows) {
         final data = rows[progressKey];
@@ -2333,8 +2396,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   Future<void> _controlDownload(DownloadItem shown, TaskStatus status) async {
     if (_controlInFlight ||
         _deleteInFlight ||
-        !_canActOn(shown) ||
-        status != _displayedStatus) {
+        status != _displayedStatus ||
+        !_canActOn(shown, expectedStatus: status)) {
       return;
     }
     setState(() => _controlInFlight = true);
