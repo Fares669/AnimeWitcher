@@ -20,6 +20,7 @@ import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
+import 'package:animewitcher/shared/widgets/catalog_page.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
@@ -31,6 +32,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
+part 'library_recent_flight_cases.dart';
 part 'library_shelf_access_cases.dart';
 
 const _sort = 'library_shelves_sort';
@@ -250,6 +252,8 @@ Future<_Store> _route(
   bool light = false,
   ValueNotifier<bool>? branch,
   _Shelves? library,
+  _History? history,
+  _LocalAccount? account,
   _GateAccount? gate,
   ValueNotifier<bool>? foreground,
 }) async {
@@ -265,7 +269,9 @@ Future<_Store> _route(
   await t.pumpWidget(
     ProviderScope(
       overrides: [
-        animeWitcherAccountServiceProvider.overrideWithValue(_LocalAccount()),
+        animeWitcherAccountServiceProvider.overrideWithValue(
+          account ?? _LocalAccount(),
+        ),
         animeWitcherAccountControllerProvider.overrideWith(
           () => gate ?? _Guest(),
         ),
@@ -285,7 +291,7 @@ Future<_Store> _route(
         activeProviderProvider.overrideWithValue(null),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
         libraryProvider.overrideWith(() => library ?? _Shelves()),
-        watchHistoryProvider.overrideWith(_History.new),
+        watchHistoryProvider.overrideWith(() => history ?? _History()),
       ],
       child: MaterialApp(
         locale: const Locale('ar'),
@@ -339,6 +345,7 @@ Future<_Store> _route(
 void main() {
   setUpAll(loadArabicSurfaceFonts);
   _shelfAccessCases();
+  _recentFlightCases();
   group('Local shelf filter', () {
     testWidgets('A late Name save cannot replace a newer Year on restart', (
       t,

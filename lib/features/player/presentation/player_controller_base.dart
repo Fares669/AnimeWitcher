@@ -344,6 +344,26 @@ class _PendingContinueCheckpoint {
   bool retryOnFailure = false;
 }
 
+// One engine write at a time. A picker choice followed by a temporary
+// hold needs both values; intermediate slider positions never need a queue.
+final class _PlaybackRateBatch {
+  _PlaybackRateBatch(this.sourceSession);
+
+  final int sourceSession;
+  final settled = Completer<void>();
+  double? choice;
+  double? temporary;
+
+  void request(double rate, bool persist) {
+    if (persist) {
+      choice = rate;
+      temporary = null;
+    } else {
+      temporary = rate;
+    }
+  }
+}
+
 class PlayerController extends Notifier<PlayerState> {
   PlaybackLogRedactor _logRedactor = PlaybackLogRedactor();
 
@@ -468,6 +488,9 @@ class PlayerController extends Notifier<PlayerState> {
   StreamSubscription<dynamic>? _bufferingSub;
   StreamSubscription<dynamic>? _completedSub;
   StreamSubscription<dynamic>? _rateSub;
+  _PlaybackRateBatch? _rateBatch;
+  double? _pendingSpeedPreference;
+  bool _savingSpeedPreference = false;
   StreamSubscription<dynamic>? _logSub;
   StreamSubscription<dynamic>? _trackSub;
   VoidCallback? _autoSubtitleOnTrack;
@@ -1941,7 +1964,25 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupRateListener() {
     _rateSub?.cancel();
-    _rateSub = _player.stream.rate.listen(_publishPlaybackSpeed);
+    final player = _player;
+    _rateSub = player.stream.rate.listen(
+      (rate) {
+        if (_isDisposed ||
+            !identical(_player, player) ||
+            !state.supportsPlaybackSpeed ||
+            state.useExoPlayer ||
+            _rateBatch?.sourceSession == _sourceSessionSerial ||
+            !rate.isFinite ||
+            rate < 0.5 ||
+            rate > state.maxPlaybackSpeed) {
+          return;
+        }
+        _publishPlaybackSpeed(rate);
+      },
+      onError: (Object _) {
+        // A missing telemetry event must not interrupt later speed updates.
+      },
+    );
   }
 
   void _publishPlaybackSpeed(double rate) {
@@ -5498,22 +5539,88 @@ class PlayerController extends Notifier<PlayerState> {
   /// be remembered for the next playback session. Transient sites — the
   /// space-hold 2× boost and its revert — pass false so a momentary
   /// long-press doesn't permanently change the user's default speed.
-  Future<void> setPlaybackSpeed(double rate, {bool persist = false}) async {
-    final appliedRate = rate.clamp(0.5, state.maxPlaybackSpeed);
-
-    if (state.useExoPlayer && _videoViewController != null) {
-      _videoViewController!.setSpeed(appliedRate);
-    } else {
-      await _player.setRate(appliedRate);
+  Future<void> setPlaybackSpeed(double rate, {bool persist = false}) {
+    if (_isDisposed ||
+        !_isInitialized ||
+        !rate.isFinite ||
+        !state.supportsPlaybackSpeed) {
+      return Future<void>.value();
     }
-    _publishPlaybackSpeed(appliedRate);
+    final applied = rate.clamp(0.5, state.maxPlaybackSpeed);
+    final current = _rateBatch;
+    if (current != null && current.sourceSession == _sourceSessionSerial) {
+      current.request(applied, persist);
+      return current.settled.future;
+    }
+    final batch = _rateBatch = _PlaybackRateBatch(_sourceSessionSerial);
+    batch.request(applied, persist);
+    unawaited(_drainPlaybackRates(batch));
+    return batch.settled.future;
+  }
 
-    if (persist) {
-      unawaited(
-        ref
-            .read(playerSettingsProvider.notifier)
-            .setDefaultPlaybackSpeed(appliedRate),
-      );
+  Future<void> _drainPlaybackRates(_PlaybackRateBatch batch) async {
+    double? accepted;
+    double? preference;
+    bool ownsSource() =>
+        _isCurrentSourceSession(batch.sourceSession) &&
+        state.supportsPlaybackSpeed;
+    try {
+      while (ownsSource()) {
+        final requested = batch.choice ?? batch.temporary;
+        if (requested == null) break;
+        final persist = batch.choice != null;
+        if (persist) {
+          batch.choice = null;
+        } else {
+          batch.temporary = null;
+        }
+        if (accepted != requested) {
+          try {
+            if (state.useExoPlayer) {
+              if (_videoViewController?.setSpeed(requested) != true) continue;
+            } else {
+              await _player.setRate(requested);
+            }
+          } catch (_) {
+            // Unawaited shortcuts can outlive a decoder. Keep the last
+            // successful value and allow a queued choice or retry to run.
+            continue;
+          }
+          accepted = requested;
+        }
+        if (persist) preference = requested;
+      }
+      if (!ownsSource() || accepted == null) return;
+      _rateBatch = null;
+      if (preference != null) unawaited(_saveSpeedPreference(preference));
+      _publishPlaybackSpeed(accepted);
+    } finally {
+      if (identical(_rateBatch, batch)) _rateBatch = null;
+      batch.settled.complete();
+    }
+  }
+
+  // Serialize only settings writes, never playback. A slow storage backend
+  // must not restore an older preference after the user's latest choice.
+  Future<void> _saveSpeedPreference(double speed) async {
+    _pendingSpeedPreference = speed;
+    if (_savingSpeedPreference) return;
+    _savingSpeedPreference = true;
+    try {
+      while (ref.mounted && _pendingSpeedPreference != null) {
+        final next = _pendingSpeedPreference!;
+        _pendingSpeedPreference = null;
+        try {
+          await ref
+              .read(playerSettingsProvider.notifier)
+              .setDefaultPlaybackSpeed(next);
+        } catch (_) {
+          // Storage can close independently of a successful engine write.
+          // Keep the applied speed and accept the next user selection.
+        }
+      }
+    } finally {
+      _savingSpeedPreference = false;
     }
   }
 

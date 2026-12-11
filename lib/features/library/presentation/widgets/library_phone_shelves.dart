@@ -96,6 +96,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
 
   final _canClear = ValueNotifier(false);
   bool _startedHistorySync = false;
+  final _historySync = RecentHistorySync();
   bool _filterOpen = false;
   ModalRoute<void>? _filterRoute;
 
@@ -165,7 +166,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
 
   Future<void> _syncHistory() async {
     try {
-      await ref.read(watchHistoryProvider.notifier).refreshFromServer();
+      await _historySync.warm(ref);
     } catch (_) {
       // Keep the latest local history when the account is temporarily offline.
     }
@@ -487,6 +488,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     if (tab.key == LibraryShelfPrefs.recentKey) {
       return RecentWatchedBody(
         key: const ValueKey<String>('library-recent'),
+        historySync: _historySync,
         sort: _prefs.sort,
         isActive: isActive,
       );

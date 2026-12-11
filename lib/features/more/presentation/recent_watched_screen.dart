@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/account/account_providers.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/history_repository.dart'
@@ -32,6 +33,49 @@ class RecentWatchedScreen extends StatelessWidget {
   }
 }
 
+typedef _HistoryOwner = ({WatchHistory history, int revision, String? uid});
+
+_HistoryOwner _historyOwner(WidgetRef ref) {
+  final history = ref.read(watchHistoryProvider.notifier);
+  return (
+    history: history,
+    revision: ref.read(accountDataRevisionProvider),
+    // The real history repository owns this service. Do not start one for a
+    // standalone local history override or a preview.
+    uid: ref.read(animeWitcherAccountServiceProvider.exists)
+        ? ref.read(animeWitcherAccountServiceProvider).accountUid
+        : null,
+  );
+}
+
+/// Library can still be syncing the Recent count when the user opens its tab.
+/// Share only the pending read, not its result or the view's error handling.
+/// This coordinator belongs to a single Library route, never a global cache.
+class RecentHistorySync {
+  ({_HistoryOwner owner, Future<void> task})? _running;
+
+  Future<void> warm(WidgetRef ref) => _read(_historyOwner(ref));
+
+  Future<void> _read(_HistoryOwner owner) {
+    final pending = _running;
+    if (pending != null && pending.owner == owner) return pending.task;
+    late final Future<void> task;
+    task = Future<void>.sync(owner.history.refreshFromServer).whenComplete(() {
+      if (identical(_running?.task, task)) _running = null;
+    });
+    _running = (owner: owner, task: task);
+    return task;
+  }
+}
+
+class _RecentRefresh {
+  _RecentRefresh(this.owner, this.manual);
+
+  final _HistoryOwner owner;
+  bool manual;
+  late final Future<void> task;
+}
+
 /// The watch history as a poster grid, latest first, synced from the
 /// account when it opens. Long press takes a title off it. The library's
 /// "آخر المشاهدات" and the full page both show this.
@@ -41,6 +85,7 @@ class RecentWatchedBody extends ConsumerStatefulWidget {
     this.sort = LibrarySort.added,
     this.topPadding = 0,
     this.isActive = true,
+    this.historySync,
   });
 
   /// The library filter's order; "latest added" here is latest watched.
@@ -49,6 +94,7 @@ class RecentWatchedBody extends ConsumerStatefulWidget {
 
   /// A neighbouring phone tab can be mounted before it is selected.
   final bool isActive;
+  final RecentHistorySync? historySync;
 
   @override
   ConsumerState<RecentWatchedBody> createState() => _RecentWatchedBodyState();
@@ -57,9 +103,8 @@ class RecentWatchedBody extends ConsumerStatefulWidget {
 class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
   bool _entryRequested = false;
   bool _initialSyncRunning = false;
-  bool _refreshFailed = false;
-  bool _manualRefreshRequested = false;
-  Future<void>? _pendingRefresh;
+  _HistoryOwner? _failedOwner;
+  _RecentRefresh? _pendingRefresh;
   final _pendingRemovals = <String>{};
   List<HistoryItem>? _sortedSource;
   LibrarySort? _sortedOrder;
@@ -92,32 +137,44 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
 
   Future<void> _refreshFromServer({bool manual = false}) {
     if (!_foreground) return Future<void>.value();
-    // An explicit gesture may join a silent entry refresh. Don't lose the
-    // requested feedback just because both can use the same server read.
-    _manualRefreshRequested = _manualRefreshRequested || manual;
-    return _pendingRefresh ??= _runRefresh();
+    // Manual pulls can join entry; neither work nor feedback can cross a
+    // sign-in, session revision, or provider replacement.
+    final owner = _historyOwner(ref);
+    final pending = _pendingRefresh;
+    if (pending != null && pending.owner == owner) {
+      pending.manual |= manual;
+      return pending.task;
+    }
+    final request = _RecentRefresh(owner, manual);
+    _pendingRefresh = request;
+    return request.task = _runRefresh(request);
   }
 
-  Future<void> _runRefresh() async {
-    // Defer provider work so even a synchronous failure cannot leave a
-    // completed operation cached as if it were still in flight.
+  Future<void> _runRefresh(_RecentRefresh request) async {
+    // Don't start provider work during the widget lifecycle or cache a
+    // synchronous failure as a pending request.
     await Future<void>.value();
-    if (!_foreground) {
+    if (!identical(_pendingRefresh, request)) return;
+    if (!_foreground || request.owner != _historyOwner(ref)) {
       if (_initialSyncRunning) _entryRequested = false;
-      _initialSyncRunning = false;
-      _pendingRefresh = null;
-      _manualRefreshRequested = false;
+      _finish(request);
       return;
     }
     if (_sortedHistory.isEmpty && !_initialSyncRunning) {
       setState(() => _initialSyncRunning = true);
     }
+    _failedOwner = null;
     try {
-      await ref.read(watchHistoryProvider.notifier).refreshFromServer();
-      _refreshFailed = false;
+      await (widget.historySync?._read(request.owner) ??
+          request.owner.history.refreshFromServer());
     } catch (_) {
-      _refreshFailed = true;
-      if (_foreground && _manualRefreshRequested && _sortedHistory.isNotEmpty) {
+      if (!mounted ||
+          !identical(_pendingRefresh, request) ||
+          request.owner != _historyOwner(ref)) {
+        return;
+      }
+      _failedOwner = request.owner;
+      if (_foreground && request.manual && _sortedHistory.isNotEmpty) {
         ref
             .read(notificationServiceProvider)
             .showError(
@@ -125,14 +182,18 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
             );
       }
     } finally {
-      _pendingRefresh = null;
-      _manualRefreshRequested = false;
-      if (mounted && _initialSyncRunning) {
-        _initialSyncRunning = false;
-        // Only an empty catalogue renders the entry-sync placeholder. The
-        // history listener already rebuilds this view for changed rows.
-        if (_sortedHistory.isEmpty) setState(() {});
-      }
+      _finish(request);
+    }
+  }
+
+  void _finish(_RecentRefresh request) {
+    if (!identical(_pendingRefresh, request)) return;
+    _pendingRefresh = null;
+    if (mounted && _initialSyncRunning) {
+      _initialSyncRunning = false;
+      // Only an empty catalogue renders the entry-sync placeholder. The
+      // history listener already rebuilds this view for changed rows.
+      if (_sortedHistory.isEmpty) setState(() {});
     }
   }
 
@@ -179,6 +240,17 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       _sortedOrder = widget.sort;
     }
     final history = _sortedHistory;
+    // A previous account may never resolve. Retire its UI immediately, not
+    // when that request finishes, without initiating a replacement read.
+    if (_pendingRefresh != null || _failedOwner != null) {
+      final owner = _historyOwner(ref);
+      if (_pendingRefresh?.owner != owner) {
+        _pendingRefresh = null;
+        _initialSyncRunning = false;
+      }
+      if (_failedOwner != owner) _failedOwner = null;
+    }
+    final failure = _failedOwner;
     // A snapshot may change between a pointer-down and a committed gesture.
     // In particular, an item with the same URL may now belong to a new row.
     bool ownsRow() =>
@@ -192,7 +264,16 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
       itemsHaveRepaintBoundaries: true,
       emptyWidget: _EmptyRecentWatched(
         active: widget.isActive,
-        retry: _refreshFailed ? () => _refreshFromServer(manual: true) : null,
+        retry: failure == null
+            ? null
+            : () {
+                if (!_foreground ||
+                    _failedOwner != failure ||
+                    _historyOwner(ref) != failure) {
+                  return Future<void>.value();
+                }
+                return _refreshFromServer(manual: true);
+              },
       ),
       onRefresh: () => _refreshFromServer(manual: true),
       itemCount: history.length,
