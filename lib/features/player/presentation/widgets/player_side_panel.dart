@@ -24,6 +24,7 @@ import '../../../library/presentation/download_delete_confirmation.dart';
 import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/downloads_provider.dart';
 
+import '../episode_navigation.dart' show samePlaybackEpisode;
 import '../player_episode_rows.dart';
 import '../player_controller.dart';
 import '../../../details/presentation/details_controller.dart';
@@ -455,6 +456,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   ({
     List<Episode> catalogue,
     String? currentUrl,
+    Episode? anchor,
     bool isSeries,
     bool ascending,
     DubStatus variant,
@@ -466,6 +468,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   ({List<Object> rows, int anchorIndex}) _episodeRowLayout({
     required List<Episode> catalogue,
     required String? currentUrl,
+    required Episode? anchor,
     required bool isSeries,
     required bool ascending,
   }) {
@@ -477,23 +480,32 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
         identical(previous.catalogue, catalogue) &&
         previous.isSeries == isSeries &&
         previous.ascending == ascending;
-    if (sameCatalogue && previous.currentUrl == currentUrl) {
+    if (sameCatalogue &&
+        previous.currentUrl == currentUrl &&
+        samePlaybackEpisode(previous.anchor, anchor)) {
       return (rows: previous.rows, anchorIndex: previous.anchorIndex);
     }
 
     final variant = isSeries
-        ? catalogue.firstWhereOrNull((e) => e.url == currentUrl)?.dubStatus ??
+        ? anchor?.dubStatus ??
+              catalogue
+                  .firstWhereOrNull((e) => e.url == currentUrl)
+                  ?.dubStatus ??
               DubStatus.none
         : DubStatus.none;
+    bool isAnchor(Object row) =>
+        row is Episode &&
+        row.url == currentUrl &&
+        (anchor == null || samePlaybackEpisode(row, anchor));
+
     if (sameCatalogue && previous.variant == variant) {
       // Changing the active row within this dub only moves the anchor, not
       // any data in the sorted and grouped descriptors.
-      final anchorIndex = previous.rows.indexWhere(
-        (row) => row is Episode && row.url == currentUrl,
-      );
+      final anchorIndex = previous.rows.indexWhere(isAnchor);
       _rowLayout = (
         catalogue: catalogue,
         currentUrl: currentUrl,
+        anchor: anchor,
         isSeries: isSeries,
         ascending: ascending,
         variant: variant,
@@ -509,12 +521,11 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     final episodes = episodesInDisplayOrder(visible, ascending: ascending);
     // Descriptors only; the sliver still creates cards and history lazily.
     final rows = buildPlayerEpisodeRows(episodes);
-    final anchorIndex = rows.indexWhere(
-      (row) => row is Episode && row.url == currentUrl,
-    );
+    final anchorIndex = rows.indexWhere(isAnchor);
     _rowLayout = (
       catalogue: catalogue,
       currentUrl: currentUrl,
+      anchor: anchor,
       isSeries: isSeries,
       ascending: ascending,
       variant: variant,
@@ -613,11 +624,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
       final catalogue = widget.item.episodes;
       if (identical(catalogue, item.episodes)) return episode;
       return catalogue?.firstWhereOrNull(
-        (row) =>
-            row.url == episode.url &&
-            row.season == episode.season &&
-            row.episode == episode.episode &&
-            row.dubStatus == episode.dubStatus,
+        (row) => samePlaybackEpisode(row, episode),
       );
     }
 
@@ -632,7 +639,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
       if (current == null) return;
       await controller.loadEpisode(current, selectedSource: selected);
     } catch (_) {
-      if (currentChoice() == null) return;
+      if (!context.mounted || currentChoice() == null) return;
       ref
           .read(notificationServiceProvider)
           .showError(AppLocalizations.of(context)!.playbackError);
@@ -646,12 +653,20 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     final l10n = AppLocalizations.of(context)!;
 
     const panelDirection = TextDirection.rtl;
-    final currentUrl =
-        ref.watch(playerControllerProvider.select((s) => s.activeEpisodeUrl)) ??
-        ref.read(playerControllerProvider.notifier).currentEpisodeUrl;
+    final player = ref.read(playerControllerProvider.notifier);
+    // A provider can reuse one link for several seasons or dubs. An audio
+    // switch may invalidate the projection without changing the URL.
+    final active = ref.watch(
+      playerControllerProvider.select(
+        (s) => (s.activeEpisodeUrl, s.sourceSessionId),
+      ),
+    );
+    final currentUrl = active.$1 ?? player.currentEpisodeUrl;
+    final selected = player.currentEpisode;
     final (:rows, :anchorIndex) = _episodeRowLayout(
       catalogue: widget.item.episodes ?? const <Episode>[],
       currentUrl: currentUrl,
+      anchor: selected?.url == currentUrl ? selected : null,
       isSeries:
           widget.item.contentType == MultimediaContentType.series ||
           widget.item.contentType == MultimediaContentType.anime,
@@ -690,7 +705,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
         compact: compact,
         parentItem: widget.item,
         episode: ep,
-        isCurrent: ep.url == currentUrl,
+        isCurrent: index == anchorIndex,
         isWatched: isWatched,
         progress: progress,
         isTv: widget.isTv,
@@ -1096,32 +1111,36 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
           runSpacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(
-              label.primary,
-              // At 200% text a narrow drawer can wrap the
-              // episode number below the title word.
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.start,
-              style: TextStyle(
-                color: widget.isCurrent
-                    ? HotstarPlayerStyle.primaryText
-                    : HotstarPlayerStyle.secondaryText,
-                fontSize: 14,
-                fontWeight: widget.isCurrent
-                    ? FontWeight.w800
-                    : FontWeight.w600,
-                shadows: _kGlassTextShadow,
+            if (label.primary.isNotEmpty)
+              Text(
+                label.primary,
+                // At 200% text a narrow drawer can wrap the
+                // episode number below the title word.
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.start,
+                style: TextStyle(
+                  color: widget.isCurrent
+                      ? HotstarPlayerStyle.primaryText
+                      : HotstarPlayerStyle.secondaryText,
+                  fontSize: 14,
+                  fontWeight: widget.isCurrent
+                      ? FontWeight.w800
+                      : FontWeight.w600,
+                  shadows: _kGlassTextShadow,
+                ),
               ),
-            ),
             if (ep.isFiller) const _FillerBadge(),
             if (ep.dubStatus != DubStatus.none &&
-                !isStandaloneEpisodeLabel(ep.serverName))
+                !isStandaloneEpisodeLabel(label.primary))
               _DubBadge(dubStatus: ep.dubStatus, isCurrent: widget.isCurrent),
           ],
         ),
         if (title.isNotEmpty && title.trim() != label.primary.trim()) ...[
-          const SizedBox(height: 4),
+          if (label.primary.isNotEmpty ||
+              ep.isFiller ||
+              ep.dubStatus != DubStatus.none)
+            const SizedBox(height: 4),
           Text(
             title,
             textDirection: Bidi.startsWithRtl(title)

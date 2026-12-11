@@ -19,12 +19,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+part 'player_drawer_identity_cases.dart';
 part 'player_drawer_catalogue_cases.dart';
 part 'player_drawer_surface_cases.dart';
 
 void main() {
   group('drawer continuity', _registerDrawerContinuity);
   group('drawer surface', _registerDrawerSurface);
+  group('drawer identity', _registerDrawerIdentity);
   testWidgets('1018 missing active episode gives drawer Close keyboard focus', (
     t,
   ) async {
@@ -215,6 +217,17 @@ MultimediaItem _item(List<Episode> episodes) => MultimediaItem(
 class _Controller extends PlayerController {
   _Controller(this.activeUrl);
   final String activeUrl;
+  Episode? selected;
+  @override
+  Episode? get currentEpisode => selected;
+  void publishIdentity(Episode row) {
+    selected = row;
+    state = state.copyWith(
+      activeEpisodeUrl: row.url,
+      sourceSessionId: state.sourceSessionId + 1,
+    );
+  }
+
   final started = <(Episode, StreamResult?)>[];
   @override
   PlayerState build() => PlayerState(activeEpisodeUrl: activeUrl);

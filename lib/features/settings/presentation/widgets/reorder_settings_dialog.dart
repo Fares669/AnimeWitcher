@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../shared/widgets/glass_dialog.dart';
+import 'settings_dialog_route.dart';
 
 typedef ReorderSettingsRow<T> = Widget Function(
   BuildContext context,
@@ -74,8 +75,11 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
       !listEquals(_order, widget.initialOrder) ||
       (widget.hasExtraChanges?.call() ?? false);
 
+  bool get _editable =>
+      mounted && !_saving && ModalRoute.isCurrentOf(context) == true;
+
   void _edit(VoidCallback edit) {
-    if (_saving) return;
+    if (!_editable) return;
     setState(() {
       edit();
       _saveFailed = false;
@@ -89,14 +93,16 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
   });
 
   Future<void> _save() async {
-    if (_saving || !_dirty) return;
+    if (!_editable || !_dirty) return;
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context)!;
     setState(() {
       _saving = true;
       _saveFailed = false;
     });
     try {
       await widget.onSave(List<T>.unmodifiable(_order));
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) finishSettingsDialog(navigator, route);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -182,7 +188,11 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
               ),
             ),
           TextButton(
-            onPressed: _saving ? null : () => Navigator.of(context).pop(),
+            onPressed: _saving
+                ? null
+                : () {
+                    if (_editable) Navigator.of(context).pop();
+                  },
             child: const Text('إلغاء'),
           ),
           FilledButton(

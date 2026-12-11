@@ -51,7 +51,9 @@ Future<void> showTaskbarCustomizationDialog(
                   : (value) => edit(() {
                       if (value) {
                         hidden.remove(destination.id);
-                      } else {
+                      } else if (hidden.length < order.length - 1) {
+                        // Another switch may have hidden the penultimate
+                        // item since this row was built, before the next frame.
                         hidden.add(destination.id);
                       }
                     }),

@@ -9,6 +9,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
+import 'package:animewitcher/features/player/presentation/episode_navigation.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
@@ -39,6 +40,7 @@ import 'package:video_view/video_view.dart' as vv;
 part 'player_controls_touch_cases.dart';
 part 'player_controls_loading_cases.dart';
 part 'player_episode_handoff_cases.dart';
+part 'player_episode_identity_cases.dart';
 part 'player_backend_handoff_cases.dart';
 part 'player_enhancement_write_cases.dart';
 
@@ -621,6 +623,7 @@ void main() {
   group('loading journey', _registerLoadingJourneys);
   group('loading journey / episode picker', _registerEpisodeHandoffs);
   group('backend journey', _registerBackendHandoffs);
+  group('identity handoff', _registerIdentityHandoffs);
   group('enhancement writes', _registerEnhancementWrites);
 
   for (final (caseId, action, change) in [

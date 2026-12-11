@@ -106,7 +106,7 @@ class AnimeWitcherPlayerControlsState
   ({
     List<Episode>? episodes,
     String currentUrl,
-    DubStatus variant,
+    Episode? anchor,
     bool includeFillerStory,
     ({Episode? previous, Episode? next, Episode? story}) neighbors,
   })?
@@ -118,7 +118,8 @@ class AnimeWitcherPlayerControlsState
     int sourceId,
     int streamIndex,
     String? activeEpisode,
-    String target,
+    Episode? anchor,
+    Episode target,
   })?
   _episodeChoice;
 
@@ -129,14 +130,13 @@ class AnimeWitcherPlayerControlsState
   ) {
     final episodes = player.multimediaItem?.episodes;
     final currentUrl = episode?.url ?? player.currentEpisodeUrl ?? '';
-    final variant = episode?.dubStatus ?? DubStatus.none;
     final before = _navigationSnapshot;
     // The controller replaces the catalogue list when switching sources/items.
     // Chrome-only changes should not repeat a scan of that catalogue.
     if (before != null &&
         identical(before.episodes, episodes) &&
         before.currentUrl == currentUrl &&
-        before.variant == variant &&
+        samePlaybackEpisode(before.anchor, episode) &&
         before.includeFillerStory == includeFillerStory) {
       return before.neighbors;
     }
@@ -149,7 +149,7 @@ class AnimeWitcherPlayerControlsState
     _navigationSnapshot = (
       episodes: episodes,
       currentUrl: currentUrl,
-      variant: variant,
+      anchor: episode,
       includeFillerStory: includeFillerStory,
       neighbors: neighbors,
     );
@@ -747,6 +747,7 @@ class AnimeWitcherPlayerControlsState
     // Compare the published session identity, which can be null before the
     // backend attaches. The imperative URL getter assumes an attached player.
     final before = playback.activeEpisodeUrl;
+    final anchor = controller.currentEpisode;
     final pending = _episodeChoice;
     // The timer and transport can target the same episode in one frame,
     // before the prompt has rebuilt and paused. Do not start a second picker.
@@ -755,7 +756,8 @@ class AnimeWitcherPlayerControlsState
         pending.sourceId == playback.sourceSessionId &&
         pending.streamIndex == playback.currentStreamIndex &&
         pending.activeEpisode == before &&
-        pending.target == episode.url) {
+        samePlaybackEpisode(pending.anchor, anchor) &&
+        samePlaybackEpisode(pending.target, episode)) {
       return;
     }
     final choice = (
@@ -764,7 +766,8 @@ class AnimeWitcherPlayerControlsState
       sourceId: playback.sourceSessionId,
       streamIndex: playback.currentStreamIndex,
       activeEpisode: before,
-      target: episode.url,
+      anchor: anchor,
+      target: episode,
     );
 
     bool stillOwnsChoice() {
@@ -780,6 +783,7 @@ class AnimeWitcherPlayerControlsState
           active.sourceSessionId == choice.sourceId &&
           active.currentStreamIndex == choice.streamIndex &&
           active.activeEpisodeUrl == choice.activeEpisode &&
+          samePlaybackEpisode(current.currentEpisode, choice.anchor) &&
           currentItem?.url == item.url &&
           currentItem?.provider == item.provider;
     }
@@ -796,8 +800,7 @@ class AnimeWitcherPlayerControlsState
       // source credentials to a different neighbor or audio variant.
       final currentTarget = destination();
       if (currentTarget == null ||
-          currentTarget.url != choice.target ||
-          currentTarget.dubStatus != episode.dubStatus) {
+          !samePlaybackEpisode(currentTarget, choice.target)) {
         return;
       }
       if (step == _EpisodeStep.next) {
@@ -806,7 +809,11 @@ class AnimeWitcherPlayerControlsState
         await controller.loadEpisode(currentTarget, selectedSource: selected);
       }
     } catch (_) {
-      if (!mounted || !stillOwnsChoice()) return;
+      if (!mounted ||
+          !stillOwnsChoice() ||
+          !samePlaybackEpisode(destination(), choice.target)) {
+        return;
+      }
       ref
           .read(notificationServiceProvider)
           .showError(AppLocalizations.of(context)!.playbackError);

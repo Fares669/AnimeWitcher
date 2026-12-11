@@ -181,7 +181,9 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
       });
       if (sameDirectory) {
         await _refreshPipeline();
-        if (mounted && ref.exists(playerControllerProvider)) await _reapply();
+        if (mounted && ref.read(playerControllerProvider.exists)) {
+          await _reapply();
+        }
       }
     } catch (_) {
       if (!mounted) return;

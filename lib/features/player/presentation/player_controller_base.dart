@@ -1871,6 +1871,7 @@ class PlayerController extends Notifier<PlayerState> {
     final next = episodeAtOffsetInVariant(
       episodes,
       currentUrl: active?.url ?? _videoUrl,
+      currentEpisode: active,
       variant: isSeries ? active?.dubStatus ?? DubStatus.none : DubStatus.none,
     );
     _nextEpisodeOverlayLookup = (

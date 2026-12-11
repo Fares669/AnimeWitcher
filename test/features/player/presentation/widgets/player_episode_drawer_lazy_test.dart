@@ -383,7 +383,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Local episode 2'), findsOneWidget);
     debugPrint('PLAYBACK0852_SAME_DUB_CATALOGUE_READS ${catalogue.reads}');
-    expect(catalogue.reads, 2);
+    // The active episode already identifies its audio edition. Moving
+    // through this cached list must not scan the provider catalogue again.
+    expect(catalogue.reads, 0);
+    final activeRow = find.ancestor(
+      of: find.text('Local episode 2'),
+      matching: find.byType(AnimatedContainer),
+    ).first;
+    expect(
+      find.descendant(
+        of: activeRow,
+        matching: find.byIcon(Icons.play_arrow_rounded),
+      ),
+      findsOneWidget,
+    );
 
     controller.select(episodes.last);
     await tester.pumpAndSettle();

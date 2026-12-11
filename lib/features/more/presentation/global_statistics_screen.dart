@@ -11,12 +11,14 @@ import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
+import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../../core/router/app_router.dart';
+import 'more_catalog_feedback.dart';
 import 'more_catalog_grid_layout.dart';
 
 typedef _RankingPageLoader = Future<ProviderMediaPage> Function(
@@ -45,7 +47,7 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
   late final TabController _tabController;
   _NativeRankingInputs? _inputsAtLoad;
   int _rankingGeneration = 0;
-  int _pendingLoads = 0;
+  AnimeWitcherNativeProvider? _source;
   final _failedRankings = <AnimeWitcherGlobalRanking>{};
   final _latestLoads = <AnimeWitcherGlobalRanking, Object>{};
 
@@ -56,6 +58,7 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
       length: AnimeWitcherGlobalRanking.values.length,
       vsync: this,
     );
+    _source = ref.nativeProvider;
     _inputsAtLoad = _readNativeInputs();
   }
 
@@ -93,7 +96,6 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
     final provider = ref.nativeProvider;
     final request = Object();
     _latestLoads[ranking] = request;
-    _pendingLoads++;
     try {
       if (provider == null) {
         throw StateError('AnimeWitcher Native provider is unavailable');
@@ -103,9 +105,15 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
         offset: offset,
         limit: limit,
       );
-      if (mounted && identical(_latestLoads[ranking], request)) {
-        _failedRankings.remove(ranking);
+      if (!mounted || !identical(_latestLoads[ranking], request)) return page;
+      // A populated last page can legitimately reuse the requested cursor.
+      // Keep those rows once; a backwards page or empty stall needs retry.
+      if (page.hasMore &&
+          (page.nextOffset < offset ||
+              (page.nextOffset == offset && page.items.isEmpty))) {
+        throw StateError('Ranking cursor did not advance');
       }
+      _failedRankings.remove(ranking);
       return page;
     } catch (_) {
       // Preserve the child's original error/retry path.
@@ -117,17 +125,31 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
       if (identical(_latestLoads[ranking], request)) {
         _latestLoads.remove(ranking);
       }
-      _pendingLoads--;
     }
+  }
+
+  void _restart(_NativeRankingInputs? inputs) {
+    _inputsAtLoad = inputs;
+    _failedRankings.clear();
+    _latestLoads.clear();
+    setState(() => _rankingGeneration++);
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(activeProviderProvider, (_, _) {
+      final current = ref.nativeProvider;
+      // Changing an unrelated active extension is not a reason to refetch a
+      // public native ranking. A replacement of that native source is.
+      if (identical(current, _source)) return;
+      _source = current;
+      _restart(_readNativeInputs());
+    });
     ref.listen<int>(accountDataRevisionProvider, (_, next) {
       final inputs = _readNativeInputs();
       final sameInputs = inputs != null && inputs == _inputsAtLoad;
       if (sameInputs &&
-          _pendingLoads == 0 &&
+          _latestLoads.isEmpty &&
           _failedRankings.isEmpty &&
           ref
               .read(accountDataRevisionProvider.notifier)
@@ -135,10 +157,8 @@ class _GlobalStatisticsScreenState extends ConsumerState<GlobalStatisticsScreen>
         // Profile metadata does not change a settled native public ranking.
         return;
       }
-      _inputsAtLoad = inputs;
-      _failedRankings.clear();
-      _latestLoads.clear();
-      setState(() => _rankingGeneration++);
+      _source = ref.nativeProvider;
+      _restart(inputs);
     });
     final rankingGeneration = _rankingGeneration;
 
@@ -201,14 +221,20 @@ class _RankingPageState extends State<_RankingPage>
   static const double _loadMoreThreshold = 900;
   static const int _appendIndexMinItems = _pageSize * 4;
 
-  final ScrollController _scrollController = ScrollController();
+  // Kept-alive tabs retain their actual position. A replacement generation
+  // must not read the previous account's deep offset from PageStorage.
+  final ScrollController _scrollController = ScrollController(
+    keepScrollOffset: false,
+  );
   final List<MultimediaItem> _items = <MultimediaItem>[];
   Set<String>? _appendKeys;
   late final ValueNotifier<bool> _tabTickerEnabled;
   int _loadGeneration = 0;
   int _nextOffset = 0;
   bool _hasMore = true;
-  bool _initialLoading = true;
+  bool _initialLoading = false;
+  bool _manualContinue = false;
+  bool _deferredFill = false;
   bool _loadingMore = false;
   Object? _initialError;
   Object? _loadMoreError;
@@ -261,7 +287,12 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   void _onTabChange() {
-    if (widget.tabs.index != widget.tabIndex) _appendKeys = null;
+    if (widget.tabs.index != widget.tabIndex) {
+      _appendKeys = null;
+    } else if (_deferredFill) {
+      _deferredFill = false;
+      _maybeFillViewport();
+    }
     _updateTabTicker();
   }
 
@@ -309,10 +340,12 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   Future<void> _loadInitial() async {
-    if (!mounted) return;
+    if (!mounted || _initialLoading) return;
     final generation = ++_loadGeneration;
     setState(() {
       _initialLoading = true;
+      _manualContinue = false;
+      _deferredFill = false;
       // A fresh first page supersedes any append already in flight.
       _loadingMore = false;
       _initialError = null;
@@ -329,6 +362,7 @@ class _RankingPageState extends State<_RankingPage>
         _replaceItems(page.items);
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore && page.nextOffset > 0;
+        _manualContinue = _hasMore && _items.isEmpty;
         _initialLoading = false;
       });
       _maybeFillViewport();
@@ -342,7 +376,13 @@ class _RankingPageState extends State<_RankingPage>
   }
 
   Future<void> _loadMore() async {
-    if (_initialLoading || _loadingMore || !_hasMore) return;
+    if (!mounted ||
+        _initialLoading ||
+        _initialError != null ||
+        _loadingMore ||
+        !_hasMore) {
+      return;
+    }
     final generation = _loadGeneration;
     final requestedOffset = _nextOffset;
     setState(() {
@@ -356,14 +396,14 @@ class _RankingPageState extends State<_RankingPage>
         limit: _pageSize,
       );
       if (!mounted || generation != _loadGeneration) return;
-      final nextOffset = page.nextOffset > requestedOffset
-          ? page.nextOffset
-          : requestedOffset + _pageSize;
-      final hasMore = page.hasMore && page.nextOffset > requestedOffset;
       setState(() {
-        _appendItems(page.items, hasMore: hasMore);
-        _nextOffset = nextOffset;
-        _hasMore = hasMore;
+        final before = _items.length;
+        _hasMore = page.hasMore && page.nextOffset > requestedOffset;
+        _appendItems(page.items, hasMore: _hasMore);
+        _nextOffset = page.nextOffset;
+        // A remote filter can advance by several windows with no visible
+        // change. Preserve the cursor without repeatedly fetching offscreen.
+        _manualContinue = _hasMore && _items.length == before;
         _loadingMore = false;
       });
       _maybeFillViewport();
@@ -376,24 +416,38 @@ class _RankingPageState extends State<_RankingPage>
     }
   }
 
+  bool get _canAutoPage =>
+      _hasMore &&
+      !_manualContinue &&
+      !_initialLoading &&
+      !_loadingMore &&
+      _initialError == null &&
+      _loadMoreError == null;
+
   void _onScroll() {
-    if (!_scrollController.hasClients || !_hasMore || _loadingMore) return;
-    if (_scrollController.position.extentAfter <= _loadMoreThreshold) {
-      _loadMore();
+    if (!_canAutoPage ||
+        widget.tabs.index != widget.tabIndex ||
+        !_scrollController.hasClients)
+      return;
+    final position = _scrollController.position;
+    if (position.pixels > position.minScrollExtent &&
+        position.extentAfter <= _loadMoreThreshold) {
+      unawaited(_loadMore());
     }
   }
 
   void _maybeFillViewport() {
+    if (!_canAutoPage) return;
+    final generation = _loadGeneration;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_hasMore ||
-          _initialLoading ||
-          _loadingMore ||
-          !_scrollController.hasClients) {
+      if (!mounted || generation != _loadGeneration || !_canAutoPage) return;
+      if (widget.tabs.index != widget.tabIndex) {
+        _deferredFill = true;
         return;
       }
-      if (_scrollController.position.maxScrollExtent < _loadMoreThreshold) {
-        _loadMore();
+      if (_scrollController.hasClients &&
+          _scrollController.position.maxScrollExtent < _loadMoreThreshold) {
+        unawaited(_loadMore());
       }
     });
   }
@@ -401,39 +455,76 @@ class _RankingPageState extends State<_RankingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    if (_initialLoading && _items.isEmpty) {
-      return _rankingShimmerTicker(
-        _tabTickerEnabled,
-        const AnimeCatalogShimmer(),
-      );
-    }
-    if (_initialError != null && _items.isEmpty) {
-      return _RankingError(onRetry: _loadInitial);
-    }
     if (_items.isEmpty) {
+      if (_initialLoading || _loadingMore) {
+        return _rankingShimmerTicker(
+          _tabTickerEnabled,
+          Semantics(
+            container: true,
+            liveRegion: true,
+            excludeSemantics: true,
+            label: _initialLoading
+                ? 'جارٍ تحميل ${widget.ranking.arabicTitle}'
+                : 'جارٍ تحميل المزيد من ${widget.ranking.arabicTitle}',
+            child: const AnimeCatalogShimmer(),
+          ),
+        );
+      }
+      if (_initialError != null || _loadMoreError != null) {
+        return CatalogFirstPageError(
+          message: 'تعذر تحميل هذا التصنيف',
+          onRetry: _initialError != null ? _loadInitial : _loadMore,
+        );
+      }
       return MouseDragRefreshIndicator(
         onRefresh: _loadInitial,
-        child: ListView(
+        child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
-          children: [
-            SizedBox(
-              height: MediaQuery.sizeOf(context).height * 0.55,
-              child: Center(child: Text('لا توجد نتائج في هذا التصنيف حاليًا')),
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: _manualContinue
+                    ? TextButton.icon(
+                        onPressed: _loadMore,
+                        icon: const Icon(Icons.expand_more_rounded),
+                        label: const Text(
+                          'تحميل المزيد',
+                          textAlign: TextAlign.center,
+                        ),
+                      )
+                    : const Text(
+                        'لا توجد نتائج في هذا التصنيف حاليًا',
+                        textAlign: TextAlign.center,
+                      ),
+              ),
             ),
           ],
         ),
       );
     }
 
-    return _RankingGrid(
-      controller: _scrollController,
-      items: _items,
-      ranking: widget.ranking,
-      shimmerTickerEnabled: _tabTickerEnabled,
-      loadingMore: _loadingMore,
-      loadMoreError: _loadMoreError != null,
-      onLoadMoreRetry: _loadMore,
-      onRefresh: _loadInitial,
+    return Column(
+      children: [
+        Expanded(
+          child: _RankingGrid(
+            controller: _scrollController,
+            items: _items,
+            ranking: widget.ranking,
+            shimmerTickerEnabled: _tabTickerEnabled,
+            loadingMore: _loadingMore,
+            loadMoreError: _loadMoreError != null,
+            continueManually: _manualContinue,
+            onLoadMoreRetry: _loadMore,
+            onRefresh: _loadInitial,
+          ),
+        ),
+        if (_initialError != null)
+          CatalogRecoveryNotice(
+            message: 'تعذر تحديث التصنيف، يتم عرض النتائج السابقة',
+            onRetry: _loadInitial,
+          ),
+      ],
     );
   }
 }
@@ -457,6 +548,7 @@ class _RankingGrid extends StatelessWidget {
     required this.shimmerTickerEnabled,
     required this.loadingMore,
     required this.loadMoreError,
+    required this.continueManually,
     required this.onLoadMoreRetry,
     required this.onRefresh,
   });
@@ -468,6 +560,7 @@ class _RankingGrid extends StatelessWidget {
   final ValueListenable<bool> shimmerTickerEnabled;
   final bool loadingMore;
   final bool loadMoreError;
+  final bool continueManually;
   final Future<void> Function() onLoadMoreRetry;
   final Future<void> Function() onRefresh;
 
@@ -476,7 +569,7 @@ class _RankingGrid extends StatelessWidget {
     final grid = moreCatalogGridLayout(context);
     final footerCount = loadingMore
         ? AnimeCatalogShimmer.loadMoreCount
-        : loadMoreError
+        : loadMoreError || continueManually
         ? 1
         : 0;
     return MouseDragRefreshIndicator(
@@ -488,26 +581,46 @@ class _RankingGrid extends StatelessWidget {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: grid.padding,
           gridDelegate: grid.delegate,
+          // MultimediaCard already isolates its artwork and labels.
+          addRepaintBoundaries: false,
           itemCount: items.length + footerCount,
           itemBuilder: (context, index) {
             if (index >= items.length) {
               if (loadingMore) {
-                return _rankingShimmerTicker(
+                final shimmer = _rankingShimmerTicker(
                   shimmerTickerEnabled,
                   const AnimePosterShimmer(),
+                );
+                return RepaintBoundary(
+                  child: index == items.length
+                      ? Semantics(
+                          container: true,
+                          liveRegion: true,
+                          excludeSemantics: true,
+                          label: 'جارٍ تحميل المزيد من ${ranking.arabicTitle}',
+                          child: shimmer,
+                        )
+                      : shimmer,
                 );
               }
               return Center(
                 child: TextButton.icon(
-                  onPressed: () => onLoadMoreRetry(),
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: Text('إعادة المحاولة'),
+                  onPressed: onLoadMoreRetry,
+                  icon: Icon(
+                    loadMoreError
+                        ? Icons.refresh_rounded
+                        : Icons.expand_more_rounded,
+                  ),
+                  label: Text(
+                    loadMoreError ? 'إعادة المحاولة' : 'تحميل المزيد',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               );
             }
             final item = items[index];
             return MultimediaCard.fromItem(
-              key: ValueKey('${ranking.queryType}-${item.url}'),
+              key: ValueKey((ranking, index, item.url)),
               item: item,
               heroTag: heroTagWithId(
                 'global-ranking-${ranking.queryType}',
@@ -518,35 +631,6 @@ class _RankingGrid extends StatelessWidget {
               onTap: () => item.openDetails(context),
             );
           },
-        ),
-      ),
-    );
-  }
-}
-
-class _RankingError extends StatelessWidget {
-  const _RankingError({required this.onRetry});
-
-  final Future<void> Function() onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off_rounded, size: 42),
-            const SizedBox(height: 12),
-            Text('تعذر تحميل هذا التصنيف', textAlign: TextAlign.center),
-            const SizedBox(height: 12),
-            FilledButton.tonalIcon(
-              onPressed: () => onRetry(),
-              icon: const Icon(Icons.refresh_rounded),
-              label: Text('إعادة المحاولة'),
-            ),
-          ],
         ),
       ),
     );
