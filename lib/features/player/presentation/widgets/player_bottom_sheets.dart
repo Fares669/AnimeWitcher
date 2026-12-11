@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 
@@ -7,37 +9,56 @@ import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
 class PlayerBottomSheets {
-  static void showSpeedSelection({
+  static Future<void> showSpeedSelection({
     required BuildContext context,
     required double currentSpeed,
     required double maxSpeed,
     required void Function(double) onSpeedSelected,
-  }) {
-    // The source may become unavailable before a visible button is used.
-    // Do not open an impossible slider or imply support from unknown data.
-    if (!maxSpeed.isFinite || maxSpeed <= minPlaybackSpeed) return;
+    double minSpeed = minPlaybackSpeed,
+    Future<void>? invalidated,
+  }) async {
+    if (!minSpeed.isFinite ||
+        !maxSpeed.isFinite ||
+        minSpeed < minPlaybackSpeed ||
+        minSpeed >= 3 ||
+        maxSpeed <= minSpeed) {
+      return;
+    }
     final l10n = AppLocalizations.of(context)!;
     final sliderMax = maxSpeed < 3.0 ? maxSpeed : 3.0;
     final speeds = [
-      minPlaybackSpeed,
+      minSpeed,
       1.0,
       1.25,
       1.5,
       2.0,
     ].where((speed) => speed <= sliderMax).toList();
-    final sliderDivisions =
-        ((sliderMax - minPlaybackSpeed) / 0.05).round();
+    final sliderDivisions = ((sliderMax - minSpeed) / 0.05).round();
     var selectedSpeed = (currentSpeed.isFinite ? currentSpeed : 1.0)
-        .clamp(minPlaybackSpeed, sliderMax)
+        .clamp(minSpeed, sliderMax)
         .toDouble();
 
-    showPlayerDialog<void>(
+    bool trackingRoute = false;
+    await showPlayerDialog<void>(
       context: context,
       builder: (ctx) {
+        if (invalidated != null && !trackingRoute) {
+          trackingRoute = true;
+          final rateRoute = ModalRoute.of(ctx);
+          unawaited(
+            invalidated.then((_) {
+              // Remove only this dialog, even if another route is above it.
+              if (rateRoute != null && rateRoute.isActive) {
+                rateRoute.navigator?.removeRoute(rateRoute);
+              }
+            }),
+          );
+        }
         return StatefulBuilder(
           builder: (context, setState) {
             void setSpeed(double value) {
-              final next = value.clamp(minPlaybackSpeed, sliderMax).toDouble();
+              if (!context.mounted || !value.isFinite) return;
+              final next = value.clamp(minSpeed, sliderMax).toDouble();
               if ((next - selectedSpeed).abs() < 0.00001) return;
               setState(() => selectedSpeed = next);
               onSpeedSelected(next);
@@ -136,7 +157,7 @@ class PlayerBottomSheets {
                                 children: [
                                   _speedStepButton(
                                     icon: Icons.remove,
-                                    onPressed: selectedSpeed <= minPlaybackSpeed + 0.00001
+                                    onPressed: selectedSpeed <= minSpeed + 0.00001
                                         ? null
                                         : () => setSpeed(selectedSpeed - 0.1),
                                     compact: isCompact,
@@ -168,7 +189,7 @@ class PlayerBottomSheets {
                                       ),
                                       child: CustomSlider(
                                         value: selectedSpeed,
-                                        min: minPlaybackSpeed,
+                                        min: minSpeed,
                                         max: sliderMax,
                                         step: 0.05,
                                         divisions: sliderDivisions > 0

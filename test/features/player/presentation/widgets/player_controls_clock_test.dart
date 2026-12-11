@@ -34,6 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
 
@@ -44,6 +45,7 @@ part 'player_episode_identity_cases.dart';
 part 'player_backend_handoff_cases.dart';
 part 'player_enhancement_write_cases.dart';
 part 'player_paused_metadata_cases.dart';
+part 'player_speed_entry_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -627,6 +629,7 @@ void main() {
   group('identity handoff', _registerIdentityHandoffs);
   group('enhancement writes', _registerEnhancementWrites);
   group('pause ownership', _registerPauseOwnership);
+  group('rate entry', _registerSpeedEntries);
 
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),

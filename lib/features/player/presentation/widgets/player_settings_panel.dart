@@ -29,6 +29,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     required this.onResize,
     required this.showSpeed,
     required this.speed,
+    this.minSpeed = 0.5,
     required this.maxSpeed,
     required this.onSpeed,
     this.adaptiveLines,
@@ -54,6 +55,7 @@ class PlayerSettingsPanel extends StatefulWidget {
 
   final bool showSpeed;
   final double speed;
+  final double minSpeed;
   final double maxSpeed;
   final ValueChanged<double> onSpeed;
 
@@ -546,19 +548,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                             onTap: () => _openSub(_Sub.quality, _qualityFocus),
                           ),
                       ],
-                      _Tab.speed => [
-                        _Chips<double>(
-                          values: [
-                            for (final speed in playerSettingsSpeeds)
-                              if (speed <= widget.maxSpeed + 0.001) speed,
-                          ],
-                          selected: widget.speed,
-                          label: playerSettingsSpeedLabel,
-                          exposeSelection: true,
-                          accent: accent,
-                          onSelected: widget.onSpeed,
-                        ),
-                      ],
+                      _Tab.speed => [_speedOptions(accent)],
                     },
                   ],
                 ),
@@ -569,6 +559,25 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 }
 
 extension on _PlayerSettingsPanelState {
+  Widget _speedOptions(Color accent) {
+    final speed = widget.speed;
+    final selected = speed.isFinite ? (speed * 100).round() / 100 : speed;
+    return _Chips<double>(
+      values: playerSettingsSpeedChoices(
+        min: widget.minSpeed,
+        max: widget.maxSpeed,
+        selected: selected,
+      ),
+      selected: selected,
+      label: playerSettingsSpeedLabel,
+      exposeSelection: true,
+      accent: accent,
+      onSelected: (next) {
+        if (next != selected) widget.onSpeed(next);
+      },
+    );
+  }
+
   /// The list a row opens: a way back, then each option with the current
   /// one ticked. Choosing one applies it and returns to the rows.
   Widget _buildSubList(BuildContext context, Color accent) {

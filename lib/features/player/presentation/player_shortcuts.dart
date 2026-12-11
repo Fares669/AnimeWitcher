@@ -64,20 +64,26 @@ double steppedPlaybackSpeed(
   double current, {
   required bool faster,
   required double maxSpeed,
+  double minSpeed = minPlaybackSpeed,
 }) {
   // The speed sheet caps its own slider the same way; a source that cannot be
   // sped up at all reports a maximum below the minimum, and then there is no
   // step to take.
   final ceiling = maxSpeed < 3.0 ? maxSpeed : 3.0;
-  if (ceiling <= minPlaybackSpeed) return current;
+  if (!current.isFinite ||
+      !minSpeed.isFinite ||
+      !maxSpeed.isFinite ||
+      ceiling <= minSpeed) {
+    return current;
+  }
 
   final steps = current / _playbackSpeedStep;
   final target = faster ? steps.floor() + 1 : steps.ceil() - 1;
   final next = target * _playbackSpeedStep;
-  if (next < minPlaybackSpeed) {
+  if (next < minSpeed) {
     // Already at or below the floor: stay where we are rather than climbing
     // back up to it, which would make the slower key speed playback up.
-    return current <= minPlaybackSpeed ? current : minPlaybackSpeed;
+    return current <= minSpeed ? current : minSpeed;
   }
   if (next > ceiling) {
     return current >= ceiling ? current : ceiling;

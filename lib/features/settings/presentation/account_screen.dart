@@ -42,7 +42,10 @@ class _AnimeWitcherAccountScreenState
   final _confirmController = TextEditingController();
   _AccountFormMode _mode = _AccountFormMode.signIn;
   bool _submitting = false;
-  bool _signOutDialogOpen = false;
+  bool _confirming = false;
+  ModalRoute<dynamic>? _confirmationRoute;
+  int _ownerRevision = 0;
+
   String? _formError;
   String? _verificationEmail;
   String? _verificationMessage;
@@ -81,6 +84,24 @@ class _AnimeWitcherAccountScreenState
 
   @override
   Widget build(BuildContext context) {
+    // A prompt must not become valid again after A → signed out → A, even
+    // when those events are coalesced into the same frame. Ordinary syncs
+    // for the same person do not invalidate a choice.
+    ref.listen(animeWitcherAccountControllerProvider, (before, after) {
+      final a = before?.asData?.value.profile;
+      final b = after.asData?.value.profile;
+      if (a?.uid != b?.uid || a?.documentId != b?.documentId) {
+        _ownerRevision++;
+        final obsolete = _confirmationRoute;
+        if (!_submitting && obsolete != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (identical(_confirmationRoute, obsolete)) {
+              _finishAccountDialog(obsolete);
+            }
+          });
+        }
+      }
+    });
     // A background sync can advance lastSyncAt without changing the account
     // page. Keep the complete profile for editing and privacy actions, but
     // only listen to the parts of the snapshot this page actually uses.
@@ -731,7 +752,7 @@ class _AnimeWitcherAccountScreenState
             arabic: 'ستبقى البيانات المحلية محفوظة على هذا الجهاز',
           ),
           isLast: true,
-          onTap: busy ? null : _signOut,
+          onTap: busy ? null : () => _signOut(profile),
         ),
       ],
     );
@@ -847,61 +868,60 @@ class _AnimeWitcherAccountScreenState
     }
   }
 
-  Future<void> _deleteAccount(AnimeWitcherProfile profile) async {
-    final displayName = profile.userName ?? profile.email ?? 'AnimeWitcher';
-    final confirmed = await showGlassDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        icon: Icon(
-          Icons.warning_amber_rounded,
-          color: Theme.of(dialogContext).colorScheme.error,
-        ),
-        title: Text(
-          appText(
-            dialogContext,
-            english: 'Delete $displayName?',
-            arabic: 'حذف حساب $displayName؟',
-          ),
-        ),
-        content: Text(
-          appText(
-            dialogContext,
-            english: 'AnimeWitcher will receive a permanent deletion request. You will be signed out immediately.',
-            arabic: 'سيتلقى AnimeWitcher طلب حذف نهائي للحساب، وسيتم تسجيل خروجك فورًا.',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(
-              appText(dialogContext, english: 'Cancel', arabic: 'إلغاء'),
-            ),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(dialogContext).colorScheme.error,
-              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
-            ),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              appText(
-                dialogContext,
-                english: 'Delete account',
-                arabic: 'حذف الحساب',
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+  bool get _activePage =>
+      mounted &&
+      TickerMode.valuesOf(context).enabled &&
+      ModalRoute.of(context)?.isCurrent == true;
 
+  bool _ownsConfirmation(AnimeWitcherProfile expected, int revision) {
+    if (!mounted ||
+        _submitting ||
+        revision != _ownerRevision ||
+        !TickerMode.valuesOf(context).enabled) {
+      return false;
+    }
+    final current = ref
+        .read(animeWitcherAccountControllerProvider)
+        .asData
+        ?.value
+        .profile;
+    return current?.uid == expected.uid &&
+        current?.documentId == expected.documentId;
+  }
+
+  Future<void> _deleteAccount(AnimeWitcherProfile profile) async {
+    final revision = _ownerRevision;
+    if (_confirming || !_activePage || !_ownsConfirmation(profile, revision)) {
+      return;
+    }
+    _confirming = true;
+    try {
+      if (!await _confirmDeletion(profile) ||
+          !_activePage ||
+          !_ownsConfirmation(profile, revision)) {
+        return;
+      }
+    } finally {
+      _confirmationRoute = null;
+      _confirming = false;
+    }
     setState(() => _submitting = true);
     try {
       await ref
           .read(animeWitcherAccountControllerProvider.notifier)
           .deleteAccount();
-      if (mounted) {
+      if (!mounted || !_activePage) return;
+      // A successful request normally signs this person out. A replacement
+      // account must not inherit success or failure messages from this one.
+      final signedOut =
+          _ownerRevision == revision + 1 &&
+          ref
+                  .read(animeWitcherAccountControllerProvider)
+                  .asData
+                  ?.value
+                  .isSignedIn ==
+              false;
+      if (revision == _ownerRevision || signedOut) {
         _showMessage(
           appText(
             context,
@@ -911,10 +931,84 @@ class _AnimeWitcherAccountScreenState
         );
       }
     } catch (error) {
-      if (mounted) _showMessage(_localizedError(error), isError: true);
+      if (_activePage && revision == _ownerRevision) {
+        _showMessage(_localizedError(error), isError: true);
+      }
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  Future<bool> _confirmDeletion(AnimeWitcherProfile profile) async {
+    final name = accountPublicName(profile);
+    final displayName = name.isEmpty ? 'AnimeWitcher' : name;
+    final email = profile.email?.trim() ?? '';
+    // A generic pop(true) is not the dialog's explicit confirmation.
+    final approval = Object();
+    final result = await showGlassDialog<Object>(
+      context: context,
+      builder: (dialogContext) {
+        _confirmationRoute = ModalRoute.of(dialogContext);
+        return AlertDialog(
+          scrollable: true,
+          icon: Icon(
+            Icons.warning_amber_rounded,
+            color: Theme.of(dialogContext).colorScheme.error,
+          ),
+          title: Text(
+            appText(
+              dialogContext,
+              english: 'Delete $displayName?',
+              arabic: 'حذف حساب $displayName؟',
+            ),
+          ),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (email.isNotEmpty) ...[
+                Text(
+                  maskedAccountEmail(email),
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.ltr,
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text(
+                appText(
+                  dialogContext,
+                  english: 'AnimeWitcher will receive a permanent deletion request. You will be signed out immediately.',
+                  arabic: 'سيتلقى AnimeWitcher طلب حذف نهائي للحساب، وسيتم تسجيل خروجك فورًا.',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => _answerAccountDialog(dialogContext),
+              child: Text(
+                appText(dialogContext, english: 'Cancel', arabic: 'إلغاء'),
+              ),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(dialogContext).colorScheme.error,
+                foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+              ),
+              onPressed: () => _answerAccountDialog(dialogContext, approval),
+              child: Text(
+                appText(
+                  dialogContext,
+                  english: 'Delete account',
+                  arabic: 'حذف الحساب',
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    return identical(result, approval);
   }
 
   Future<void> _submitEmail() async {
@@ -1032,28 +1126,38 @@ class _AnimeWitcherAccountScreenState
     }
   }
 
-  Future<void> _signOut() async {
-    if (_submitting || _signOutDialogOpen) return;
-    _signOutDialogOpen = true;
-    final controller = ref.read(animeWitcherAccountControllerProvider.notifier);
+  Future<void> _signOut(AnimeWitcherProfile profile) async {
+    final revision = _ownerRevision;
+    if (_confirming || !_activePage || !_ownsConfirmation(profile, revision)) {
+      return;
+    }
+    _confirming = true;
     try {
       await showGlassDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (context) => _AccountSignOutDialog(
-          signOut: () async {
-            if (!mounted || _submitting) return;
-            setState(() => _submitting = true);
-            try {
-              await controller.signOut();
-            } finally {
-              if (mounted) setState(() => _submitting = false);
-            }
-          },
-        ),
+        builder: (dialogContext) {
+          _confirmationRoute = ModalRoute.of(dialogContext);
+          return _AccountSignOutDialog(
+            signOut: () async {
+              if (!_ownsConfirmation(profile, revision)) return;
+              setState(() => _submitting = true);
+              try {
+                await ref
+                    .read(animeWitcherAccountControllerProvider.notifier)
+                    .signOut();
+              } catch (_) {
+                if (mounted && revision == _ownerRevision) rethrow;
+              } finally {
+                if (mounted) setState(() => _submitting = false);
+              }
+            },
+          );
+        },
       );
     } finally {
-      _signOutDialogOpen = false;
+      _confirmationRoute = null;
+      _confirming = false;
     }
   }
 
@@ -1110,6 +1214,21 @@ class _AnimeWitcherAccountScreenState
   }
 }
 
+// A delayed button event must never pop an unrelated route.
+void _answerAccountDialog(BuildContext context, [Object? result]) {
+  if (context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+    Navigator.of(context).pop(result);
+  }
+}
+
+void _finishAccountDialog(ModalRoute<dynamic> route) {
+  if (route.isCurrent) {
+    route.navigator?.pop();
+  } else if (route.isActive) {
+    route.navigator?.removeRoute(route);
+  }
+}
+
 class _AccountSignOutDialog extends StatefulWidget {
   const _AccountSignOutDialog({required this.signOut});
   final Future<void> Function() signOut;
@@ -1123,14 +1242,18 @@ class _AccountSignOutDialogState extends State<_AccountSignOutDialog> {
   String? _error;
 
   Future<void> _confirm() async {
-    if (_pending) return;
+    if (!mounted || _pending) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+
     setState(() {
       _pending = true;
       _error = null;
     });
     try {
       await widget.signOut();
-      if (mounted) Navigator.of(context).pop<void>();
+      if (!mounted) return;
+      _finishAccountDialog(route);
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -1161,7 +1284,7 @@ class _AccountSignOutDialogState extends State<_AccountSignOutDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _pending ? null : () => Navigator.pop<void>(context),
+          onPressed: _pending ? null : () => _answerAccountDialog(context),
           child: const Text('إلغاء'),
         ),
         FilledButton(

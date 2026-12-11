@@ -11,6 +11,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/inert_account_sections.dart';
+
 class _LocalAccount extends AnimeWitcherAccountController {
   int requests = 0;
   Object? failure;
@@ -64,6 +66,7 @@ Future<_LocalAccount> _open(
     ProviderScope(
       overrides: [
         animeWitcherAccountControllerProvider.overrideWith(() => auth),
+        ...inertAccountSections(),
         accountNotificationCountProvider.overrideWith((_) async => 2),
       ],
       child: MaterialApp(

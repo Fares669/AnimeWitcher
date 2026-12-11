@@ -251,6 +251,7 @@ class AnimeWitcherPlayerControlsState
   int _qualityVisit = 0;
   int _qualityRequest = 0;
   bool _anime4kSheetOpen = false;
+  Completer<void>? _rateDialog;
   bool _blockingSurfaceActive = false;
   // Separate queues: a pending base-mode write must never block darkening.
   final _modeWrites = UpscalingMutations();
@@ -514,6 +515,12 @@ class AnimeWitcherPlayerControlsState
           final backendChanged = before.useExoPlayer != next.useExoPlayer;
           if (backendChanged ||
               before.sourceSessionId != next.sourceSessionId ||
+              before.activeEpisodeUrl != next.activeEpisodeUrl ||
+              !next.supportsPlaybackSpeed) {
+            _invalidateRateDialog();
+          }
+          if (backendChanged ||
+              before.sourceSessionId != next.sourceSessionId ||
               before.currentStreamIndex != next.currentStreamIndex ||
               before.activeEpisodeUrl != next.activeEpisodeUrl ||
               (!before.showEpisodeList && next.showEpisodeList) ||
@@ -574,6 +581,7 @@ class AnimeWitcherPlayerControlsState
 
   @override
   void dispose() {
+    _invalidateRateDialog();
     _unbindBackend();
     final touchSpeedController = _touchSpeedController;
     if (_touchHeldForSpeed &&
@@ -1011,6 +1019,7 @@ class AnimeWitcherPlayerControlsState
     if (!_isVisible ||
         _panelOpen ||
         _anime4kSheetOpen ||
+        _rateDialog != null ||
         _settingsOpen ||
         _episodeChoice != null ||
         _blockingSurfaceActive) {
@@ -1292,10 +1301,12 @@ class AnimeWitcherPlayerControlsState
   /// Steps playback speed by a quarter — the `,` and `.` keys.
   void stepPlaybackSpeed({required bool faster}) {
     final playerState = ref.read(playerControllerProvider);
+    if (!playerState.supportsPlaybackSpeed) return;
     final current = playerState.playbackSpeed;
     final next = steppedPlaybackSpeed(
       current,
       faster: faster,
+      minSpeed: playerState.minSupportedPlaybackSpeed,
       maxSpeed: playerState.maxPlaybackSpeed,
     );
     // Already at the end of the range: say nothing rather than flashing a
@@ -1384,6 +1395,9 @@ class AnimeWitcherPlayerControlsState
       onResize: setResizeMode,
       showSpeed: supportsPlaybackSpeed && playerSettings.showPlaybackSpeed,
       speed: playbackSpeed,
+      minSpeed: ref.watch(
+        playerControllerProvider.select((s) => s.minSupportedPlaybackSpeed),
+      ),
       maxSpeed: maxPlaybackSpeed,
       onSpeed: (speed) => ref
           .read(playerControllerProvider.notifier)
@@ -1444,6 +1458,40 @@ class AnimeWitcherPlayerControlsState
         ),
       ),
     );
+  }
+
+  void _invalidateRateDialog() {
+    final dialog = _rateDialog;
+    if (dialog != null && !dialog.isCompleted) dialog.complete();
+  }
+
+  Future<void> _showRateDialog() async {
+    if (!mounted || _rateDialog != null) return;
+    final player = ref.read(playerControllerProvider);
+    if (!player.supportsPlaybackSpeed) return;
+    _cancelPictureGestures();
+    final dialog = _rateDialog = Completer<void>();
+    _cancelHideTimer();
+    try {
+      await PlayerBottomSheets.showSpeedSelection(
+        context: context,
+        currentSpeed: player.playbackSpeed,
+        minSpeed: player.minSupportedPlaybackSpeed,
+        maxSpeed: player.maxPlaybackSpeed,
+        invalidated: dialog.future,
+        onSpeedSelected: (rate) {
+          if (!mounted || dialog.isCompleted) return;
+          unawaited(
+            ref
+                .read(playerControllerProvider.notifier)
+                .setPlaybackSpeed(rate, persist: true),
+          );
+        },
+      );
+    } finally {
+      _rateDialog = null;
+      if (mounted) _startHideTimer();
+    }
   }
 
   Future<void> _showAnime4kSheet(Anime4kMode mode, AdaptiveLines lines) async {
@@ -1749,6 +1797,7 @@ class AnimeWitcherPlayerControlsState
       _isLocked ||
       _settingsOpen ||
       _anime4kSheetOpen ||
+      _rateDialog != null ||
       _episodeChoice != null ||
       _panelOpen;
 
@@ -2067,7 +2116,6 @@ class AnimeWitcherPlayerControlsState
                     hasEpisodePicker: hasEpisodePicker,
                     supportsPlaybackSpeed: supportsPlaybackSpeed,
                     playbackSpeed: playbackSpeed,
-                    maxPlaybackSpeed: maxPlaybackSpeed,
                   ),
 
                 // Touch play/pause â a screen-centered overlay (not inside the
@@ -2326,6 +2374,7 @@ class AnimeWitcherPlayerControlsState
                       chooserOwnsScreen ||
                       showNextEpOverlay ||
                       _anime4kSheetOpen ||
+                      _rateDialog != null ||
                       _isLocked,
                   controlsVisible: _isVisible,
                   isTv: _isTv,
@@ -2389,7 +2438,6 @@ class AnimeWitcherPlayerControlsState
     required bool hasEpisodePicker,
     required bool supportsPlaybackSpeed,
     required double playbackSpeed,
-    required double maxPlaybackSpeed,
   }) {
     final l10n = AppLocalizations.of(context)!;
     final isTouch = !_isTv && (Platform.isAndroid || Platform.isIOS);
@@ -2628,15 +2676,8 @@ class AnimeWitcherPlayerControlsState
           PlayerChromeAction.playbackSpeed => PlayerIconButton(
             icon: LucideIcons200.gauge,
             tooltip:
-                "${playbackSpeed.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}x",
-            onPressed: () => PlayerBottomSheets.showSpeedSelection(
-              context: context,
-              currentSpeed: playbackSpeed,
-              maxSpeed: maxPlaybackSpeed,
-              onSpeedSelected: (s) => ref
-                  .read(playerControllerProvider.notifier)
-                  .setPlaybackSpeed(s, persist: true),
-            ),
+                '${l10n.playbackSpeed}: ${playbackSpeedLabel(playbackSpeed)}',
+            onPressed: _showRateDialog,
             isTv: _isTv,
           ),
           PlayerChromeAction.pip => PlayerIconButton(
