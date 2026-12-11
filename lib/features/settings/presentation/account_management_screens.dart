@@ -21,9 +21,16 @@ import 'account_image_input.dart';
 import 'account_ui_helpers.dart';
 
 class AnimeWitcherProfileEditScreen extends ConsumerStatefulWidget {
-  const AnimeWitcherProfileEditScreen({super.key, required this.profile});
+  const AnimeWitcherProfileEditScreen({
+    super.key,
+    required this.profile,
+    this.bindToCurrentAccount = false,
+  });
 
   final AnimeWitcherProfile profile;
+  // Only the live Account route should subscribe to account changes. A
+  // standalone editor/preview need not start an account session.
+  final bool bindToCurrentAccount;
 
   @override
   ConsumerState<AnimeWitcherProfileEditScreen> createState() =>
@@ -46,6 +53,27 @@ class _AnimeWitcherProfileEditScreenState
   bool _dirty = false;
   bool _askingToDiscard = false;
   String? _saveFailure;
+  bool _retired = false;
+
+  bool _sameOwner(AnimeWitcherProfile? current) =>
+      current?.uid == widget.profile.uid &&
+      current?.documentId == widget.profile.documentId;
+
+  AnimeWitcherProfile? get _currentProfile {
+    if (!mounted || _retired) return null;
+    if (!widget.bindToCurrentAccount) return widget.profile;
+    final current = ref
+        .read(animeWitcherAccountControllerProvider)
+        .asData
+        ?.value
+        .profile;
+    return _sameOwner(current) ? current : null;
+  }
+
+  bool get _foreground =>
+      _currentProfile != null &&
+      TickerMode.valuesOf(context).enabled &&
+      ModalRoute.of(context)?.isCurrent == true;
 
   String _westernDigits(String text) => String.fromCharCodes(
     text.codeUnits.map(
@@ -75,7 +103,9 @@ class _AnimeWitcherProfileEditScreenState
   }
 
   Future<void> _confirmDiscard(bool didPop) async {
-    if (didPop || _saving || !_dirty || _askingToDiscard) return;
+    if (didPop || _saving || !_dirty || _askingToDiscard || !_foreground) {
+      return;
+    }
     _askingToDiscard = true;
     final discard = await showGlassDialog<bool>(
       context: context,
@@ -96,7 +126,9 @@ class _AnimeWitcherProfileEditScreenState
       ),
     );
     _askingToDiscard = false;
-    if (discard == true && mounted && !_saving) Navigator.of(context).pop();
+    if (discard == true && mounted && !_saving && _foreground) {
+      Navigator.of(context).pop(false);
+    }
   }
 
   bool _preparingImage = false;
@@ -132,6 +164,33 @@ class _AnimeWitcherProfileEditScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (widget.bindToCurrentAccount) {
+      ref.listen(animeWitcherAccountControllerProvider, (_, next) {
+        if (!_retired && !_sameOwner(next.asData?.value.profile)) {
+          _readingImage?.cancel();
+          setState(() => _retired = true);
+        }
+      });
+      if (_currentProfile == null) {
+        return Scaffold(
+          appBar: AppPageAppBar.adaptive(context, title: 'تعديل الملف الشخصي'),
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Semantics(
+                  liveRegion: true,
+                  child: const Text(
+                    'تغيّر الحساب. افتح تعديل الملف الشخصي من جديد.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
     final busy = _saving || _preparingImage;
     return PopScope<bool>(
       canPop: !_saving && !_dirty,
@@ -464,11 +523,11 @@ class _AnimeWitcherProfileEditScreenState
   Future<void> _pickImage(AnimeWitcherProfileImageKind kind) async {
     // The disabled controls become visible on the next frame. Before then,
     // a second callback must not open another system picker.
-    if (_preparingImage || _saving) return;
+    if (_preparingImage || _saving || _askingToDiscard || !_foreground) return;
     setState(() => _preparingImage = true);
     try {
       final selection = await FilePicker.pickFile(type: FileType.image);
-      if (selection == null || !mounted) return;
+      if (selection == null || !mounted || !_foreground) return;
       final reader = AccountImageReadCancellation();
       _readingImage = reader;
       final raw = await readAnimeWitcherAccountImage(
@@ -476,14 +535,15 @@ class _AnimeWitcherProfileEditScreenState
         cancellation: reader,
       );
       _readingImage = null;
-      if (!mounted) return;
+      if (!mounted || !_foreground) return;
       final prepared = await showAnimeWitcherAccountImageCropper(
         context,
         bytes: raw,
         kind: kind,
       );
-      if (prepared == null) return;
-      if (!mounted) return;
+      // The returning crop route can still mute this editor for one frame.
+      // Applying the draft locally only requires the original owner.
+      if (prepared == null || _currentProfile == null) return;
       setState(() {
         _dirty = true;
         _saveFailure = null;
@@ -494,7 +554,7 @@ class _AnimeWitcherProfileEditScreenState
         }
       });
     } on AnimeWitcherAccountException catch (error) {
-      if (mounted) {
+      if (mounted && _foreground) {
         showAnimeWitcherAccountMessage(
           context,
           localizedAnimeWitcherAccountError(context, error),
@@ -502,7 +562,7 @@ class _AnimeWitcherProfileEditScreenState
         );
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && _foreground) {
         showAnimeWitcherAccountMessage(
           context,
           appText(
@@ -520,9 +580,39 @@ class _AnimeWitcherProfileEditScreenState
   }
 
   Future<void> _save() async {
-    if (_saving || _preparingImage || !_dirty) return;
-    final name = _nameController.text.trim();
-    final year = _westernDigits(_birthYearController.text.trim());
+    if (_saving ||
+        _preparingImage ||
+        !_dirty ||
+        _askingToDiscard ||
+        !_foreground) {
+      return;
+    }
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    final current = _currentProfile;
+    if (route == null || current == null) return;
+
+    // Profile writes include all four text fields. A concurrent refresh
+    // should not be undone by fields the viewer did not actually change.
+    String edited(String draft, String? original, String? latest) =>
+        draft.trim() == (original ?? '').trim() ? latest ?? '' : draft;
+    final original = widget.profile;
+    final name = edited(
+      _nameController.text,
+      original.userName,
+      current.userName,
+    ).trim();
+    final bio = edited(_bioController.text, original.bio, current.bio);
+    final country = edited(
+      _countryController.text,
+      original.country,
+      current.country,
+    );
+    final year = edited(
+      _westernDigits(_birthYearController.text.trim()),
+      _westernDigits((original.birthYear ?? '').trim()),
+      _westernDigits((current.birthYear ?? '').trim()),
+    );
     if (name.length < 5 || name.length > 25) {
       setState(
         () => _saveFailure = 'يجب أن يتكون اسم المستخدم من 5 إلى 25 حرفًا.',
@@ -543,15 +633,20 @@ class _AnimeWitcherProfileEditScreenState
           .read(animeWitcherAccountControllerProvider.notifier)
           .updateProfile(
             userName: name,
-            bio: _bioController.text,
-            country: _countryController.text,
+            bio: bio,
+            country: country,
             birthYear: year,
             avatarBytes: _avatarBytes,
             coverBytes: _coverBytes,
           );
-      if (mounted) Navigator.of(context).pop(true);
+      if (_currentProfile == null || !route.isActive) return;
+      if (route.isCurrent) {
+        navigator.pop(true);
+      } else {
+        navigator.removeRoute(route, true);
+      }
     } catch (error) {
-      if (mounted) {
+      if (mounted && _currentProfile != null) {
         setState(
           () =>
               _saveFailure = localizedAnimeWitcherAccountError(context, error),

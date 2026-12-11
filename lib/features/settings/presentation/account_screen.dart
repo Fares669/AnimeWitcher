@@ -782,12 +782,21 @@ class _AnimeWitcherAccountScreenState
   }
 
   Future<void> _openProfileEditor(AnimeWitcherProfile profile) async {
-    final updated = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        builder: (_) => AnimeWitcherProfileEditScreen(profile: profile),
+    final revision = _ownerRevision;
+    if (!_activePage || !_canActOn(profile, revision)) return;
+    final editor = MaterialPageRoute<bool>(
+      builder: (_) => AnimeWitcherProfileEditScreen(
+        profile: profile,
+        bindToCurrentAccount: true,
       ),
     );
-    if (updated == true && mounted) {
+    if (await Navigator.of(context).push<bool>(editor) != true || !mounted) {
+      return;
+    }
+    // A full-page editor keeps the account ticker muted during the return
+    // transition. Wait until that page has actually left before notifying.
+    await editor.completed;
+    if (mounted && _activePage && _canActOn(profile, revision)) {
       _showMessage(
         appText(
           context,
@@ -873,7 +882,7 @@ class _AnimeWitcherAccountScreenState
       TickerMode.valuesOf(context).enabled &&
       ModalRoute.of(context)?.isCurrent == true;
 
-  bool _ownsConfirmation(AnimeWitcherProfile expected, int revision) {
+  bool _canActOn(AnimeWitcherProfile expected, int revision) {
     if (!mounted ||
         _submitting ||
         revision != _ownerRevision ||
@@ -891,14 +900,14 @@ class _AnimeWitcherAccountScreenState
 
   Future<void> _deleteAccount(AnimeWitcherProfile profile) async {
     final revision = _ownerRevision;
-    if (_confirming || !_activePage || !_ownsConfirmation(profile, revision)) {
+    if (_confirming || !_activePage || !_canActOn(profile, revision)) {
       return;
     }
     _confirming = true;
     try {
       if (!await _confirmDeletion(profile) ||
           !_activePage ||
-          !_ownsConfirmation(profile, revision)) {
+          !_canActOn(profile, revision)) {
         return;
       }
     } finally {
@@ -1128,7 +1137,7 @@ class _AnimeWitcherAccountScreenState
 
   Future<void> _signOut(AnimeWitcherProfile profile) async {
     final revision = _ownerRevision;
-    if (_confirming || !_activePage || !_ownsConfirmation(profile, revision)) {
+    if (_confirming || !_activePage || !_canActOn(profile, revision)) {
       return;
     }
     _confirming = true;
@@ -1140,7 +1149,7 @@ class _AnimeWitcherAccountScreenState
           _confirmationRoute = ModalRoute.of(dialogContext);
           return _AccountSignOutDialog(
             signOut: () async {
-              if (!_ownsConfirmation(profile, revision)) return;
+              if (!_canActOn(profile, revision)) return;
               setState(() => _submitting = true);
               try {
                 await ref

@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'dart:ui' as ui show ImageByteFormat;
 import 'dart:ui' show Tristate;
 
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -8,6 +10,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+part 'playback_speed_surface_cases.dart';
+
 Future<List<double>> _openSpeed(
   WidgetTester tester, {
   Size size = const Size(926, 428),
@@ -16,6 +20,7 @@ Future<List<double>> _openSpeed(
   double maxRate = 2,
   bool reduceMotion = false,
   FocusNode? opener,
+  GlobalKey? capture,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -33,7 +38,9 @@ Future<List<double>> _openSpeed(
           textScaler: TextScaler.linear(scale),
           disableAnimations: reduceMotion,
         ),
-        child: child!,
+        child: capture == null
+            ? child!
+            : RepaintBoundary(key: capture, child: child),
       ),
       home: Scaffold(
         body: Builder(
@@ -65,8 +72,12 @@ Future<List<double>> _openSpeed(
 }
 
 void main() {
+  group('rate surface', _registerSpeedSurface);
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
+    await (FontLoader('MaterialIcons')
+          ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf')))
+        .load();
     await (FontLoader(AppTheme.appFontFamily)..addFont(
           rootBundle.load('assets/fonts/readex_pro/ReadexPro-Regular.ttf'),
         ))

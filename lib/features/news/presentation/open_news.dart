@@ -22,13 +22,16 @@ void openNewsScreen(BuildContext context, WidgetRef ref) {
   final home = ref.read(homeDataProvider);
   final initial = home is HomeSuccess ? home.news : const <NewsItem>[];
 
+  // Theme rebuilds of this route must not look like a new news source.
+  Future<ProviderNewsPage> loadPage(int offset, int limit) =>
+      provider.getNewsPage(offset: offset, limit: limit);
+
   pushOverTaskbar<void>(
     context,
     MaterialPageRoute<void>(
       builder: (routeContext) => NewsListScreen(
         initialItems: initial,
-        loadPage: (offset, limit) =>
-            provider.getNewsPage(offset: offset, limit: limit),
+        loadPage: loadPage,
         onAnimeTap: (item) => openLinkedNewsAnime(routeContext, provider, item),
       ),
     ),

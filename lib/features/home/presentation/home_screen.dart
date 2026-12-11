@@ -304,13 +304,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     AnimeWitcherProvider provider,
     List<NewsItem> items,
   ) {
+    // Theme rebuilds of this route must not look like a new news source.
+    Future<ProviderNewsPage> loadPage(int offset, int limit) =>
+        provider.getNewsPage(offset: offset, limit: limit);
+
     pushOverTaskbar<void>(
       context,
       MaterialPageRoute<void>(
         builder: (routeContext) => NewsListScreen(
           initialItems: items,
-          loadPage: (offset, limit) =>
-              provider.getNewsPage(offset: offset, limit: limit),
+          loadPage: loadPage,
           onAnimeTap: (item) {
             openLinkedNewsAnime(routeContext, provider, item);
           },

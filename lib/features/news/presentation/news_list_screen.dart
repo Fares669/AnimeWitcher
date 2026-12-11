@@ -8,6 +8,7 @@ import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/utils/artwork_quality.dart';
+import '../../../core/utils/catalog_request_window.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/widgets/news_card.dart';
 import 'news_utils.dart';
@@ -72,6 +73,10 @@ class _NewsListScreenState extends State<NewsListScreen> {
   bool _loadScheduled = false;
   int _nextOffset = 0;
   int _sourceGeneration = 0;
+  // A pull and a continuation are independent. Only page zero is shared,
+  // and switching feeds must release both waiters, not their shared source.
+  final _firstWindow = CatalogRequestWindow();
+  final _appendWindow = CatalogRequestWindow();
   _PendingFirstNewsPage? _pendingFirstPage;
   Future<ProviderNewsPage>? _pendingSnapshotAppend;
 
@@ -79,6 +84,11 @@ class _NewsListScreenState extends State<NewsListScreen> {
   void initState() {
     super.initState();
     _scrollController = ScrollController()..addListener(_onScroll);
+    _installPreview();
+  }
+
+  void _installPreview() {
+    _canAppendInPlace = false;
     _items = List<NewsItem>.from(widget.initialItems);
     _nextOffset = widget.initialNextOffset;
     _hasMore = widget.initialHasMore;
@@ -100,18 +110,30 @@ class _NewsListScreenState extends State<NewsListScreen> {
     if (oldWidget.title != widget.title) {
       _appBar = _makeAppBar();
     }
-    if (!identical(oldWidget.loadPage, widget.loadPage)) {
-      _sourceGeneration++;
-      _pendingFirstPage = null;
-      _pendingSnapshotAppend = null;
+    // Method tear-offs can be equal without being identical. Re-reading
+    // one is not a source switch. A changed seed or cursor, however, is a
+    // new snapshot, even if the same provider still owns it.
+    if (oldWidget.loadPage != widget.loadPage ||
+        oldWidget.initialNextOffset != widget.initialNextOffset ||
+        oldWidget.initialHasMore != widget.initialHasMore ||
+        oldWidget.refreshReplacesPagination !=
+            widget.refreshReplacesPagination ||
+        !listEquals(oldWidget.initialItems, widget.initialItems)) {
+      _retireRequests();
       _isLoading = false;
       _loadScheduled = false;
       _pageLoadFailed = false;
       _refreshFailed = false;
-      if (_items.isEmpty && _hasMore) {
-        _scheduleLoad();
-      }
+      _installPreview();
     }
+  }
+
+  void _retireRequests() {
+    _sourceGeneration++;
+    _pendingFirstPage = null;
+    _pendingSnapshotAppend = null;
+    _firstWindow.cancel();
+    _appendWindow.cancel();
   }
 
   void _scheduleLoad() {
@@ -126,8 +148,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   @override
   void dispose() {
-    _pendingFirstPage = null;
-    _pendingSnapshotAppend = null;
+    _retireRequests();
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -143,16 +164,21 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   Future<ProviderNewsPage> _requestPage(int offset) async {
     final loadPage = widget.loadPage;
-    if (offset != 0) return loadPage(offset, 20);
+    if (offset != 0) {
+      return _appendWindow.run(() => loadPage(offset, 20));
+    }
 
     // An initial load and a pull can request the same first page. Share only
     // the pending fetch; each caller still decides how to apply the result.
     final pending = _pendingFirstPage;
-    if (pending != null && identical(pending.loadPage, loadPage)) {
+    if (pending != null && pending.loadPage == loadPage) {
       return pending.future;
     }
 
-    final request = _PendingFirstNewsPage(loadPage, loadPage(0, 20));
+    final request = _PendingFirstNewsPage(
+      loadPage,
+      _firstWindow.run(() => loadPage(0, 20)),
+    );
     _pendingFirstPage = request;
     try {
       return await request.future;
@@ -258,6 +284,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
           // The old positive-offset page may still complete, but only the
           // newly refreshed cursor can own the next append and its spinner.
           _pendingSnapshotAppend = null;
+          _appendWindow.cancel();
           _isLoading = false;
         }
         _items = page.items;
@@ -285,6 +312,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final generation = _sourceGeneration;
     final size = MediaQuery.sizeOf(context);
     final safe = MediaQuery.paddingOf(context);
     final columns = newsListColumnCount(size);
@@ -325,14 +353,24 @@ class _NewsListScreenState extends State<NewsListScreen> {
                   trailing: IconButton(
                     tooltip: AppLocalizations.of(context)!.retry,
                     icon: const Icon(Icons.refresh_rounded),
-                    onPressed: _refresh,
+                    onPressed: () async {
+                      if (mounted &&
+                          generation == _sourceGeneration &&
+                          _refreshFailed) {
+                        await _refresh();
+                      }
+                    },
                   ),
                 ),
               ),
             )
           : null,
       body: MouseDragRefreshIndicator(
-        onRefresh: _refresh,
+        // Reset scroll and any active pull when replacing the visible feed.
+        key: ValueKey(generation),
+        onRefresh: () async {
+          if (mounted && generation == _sourceGeneration) await _refresh();
+        },
         child: _items.isEmpty
             ? CustomScrollView(
                 controller: _scrollController,
@@ -353,7 +391,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
                             : _NewsMessage(
                                 failed: _pageLoadFailed,
                                 hasMore: _hasMore,
-                                onRetry: () => _loadMore(retry: true),
+                                onRetry: _pageAction(retry: _pageLoadFailed),
                               ),
                       ),
                     ),
@@ -434,6 +472,18 @@ class _NewsListScreenState extends State<NewsListScreen> {
     return (bucket(paintWidth), bucket(paintHeight));
   }
 
+  VoidCallback _pageAction({bool retry = false}) {
+    final generation = _sourceGeneration;
+    final cursor = _nextOffset;
+    return () async {
+      if (generation == _sourceGeneration &&
+          cursor == _nextOffset &&
+          retry == _pageLoadFailed) {
+        await _loadMore(retry: retry);
+      }
+    };
+  }
+
   Widget _newsItem(
     int index, {
     required bool expandToFill,
@@ -443,7 +493,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       if (_pageLoadFailed) {
         return Center(
           child: TextButton.icon(
-            onPressed: () => _loadMore(retry: true),
+            onPressed: _pageAction(retry: true),
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('إعادة محاولة تحميل المزيد'),
           ),
@@ -460,7 +510,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       // the viewport and there is nothing to scroll to trigger a fetch.
       return Center(
         child: TextButton.icon(
-          onPressed: _loadMore,
+          onPressed: _pageAction(),
           icon: const Icon(Icons.expand_more_rounded),
           label: const Text('تحميل المزيد'),
         ),
@@ -468,21 +518,38 @@ class _NewsListScreenState extends State<NewsListScreen> {
     }
 
     final item = _items[index];
-    final customOpen = widget.onOpen;
-    final onOpen = customOpen != null
-        ? () => customOpen(item)
-        : newsArticleUri(item) != null
-        ? () => _newsArticleOpener.open(context, item)
-        : null;
+    final source = _sourceGeneration;
+    // Delayed pointer/assistive activation must still refer to the same
+    // currently visible edition, including in-place duplicate corrections.
+    bool isCurrent() =>
+        mounted &&
+        source == _sourceGeneration &&
+        index < _items.length &&
+        identical(_items[index], item);
+
+    Future<void> open() async {
+      if (!isCurrent()) return;
+      final custom = widget.onOpen;
+      if (custom != null) {
+        custom(item);
+      } else if (newsArticleUri(item) != null) {
+        await _newsArticleOpener.open(context, item);
+      }
+    }
+
     return NewsCard(
       item: item,
       compact: false,
       expandToFill: expandToFill,
       galleryCoverSize: galleryCoverSize,
-      onOpen: onOpen,
+      onOpen: widget.onOpen != null || newsArticleUri(item) != null
+          ? open
+          : null,
       onAnimeTap: widget.onAnimeTap == null
           ? null
-          : () => widget.onAnimeTap!(item),
+          : () {
+              if (isCurrent()) widget.onAnimeTap?.call(item);
+            },
     );
   }
 }

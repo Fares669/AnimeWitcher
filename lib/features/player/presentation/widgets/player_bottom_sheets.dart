@@ -42,9 +42,9 @@ class PlayerBottomSheets {
     await showPlayerDialog<void>(
       context: context,
       builder: (ctx) {
+        final rateRoute = ModalRoute.of(ctx);
         if (invalidated != null && !trackingRoute) {
           trackingRoute = true;
-          final rateRoute = ModalRoute.of(ctx);
           unawaited(
             invalidated.then((_) {
               // Remove only this dialog, even if another route is above it.
@@ -56,9 +56,14 @@ class PlayerBottomSheets {
         }
         return StatefulBuilder(
           builder: (context, setState) {
+            bool active() => context.mounted && rateRoute?.isCurrent == true;
+
             void setSpeed(double value) {
-              if (!context.mounted || !value.isFinite) return;
-              final next = value.clamp(minSpeed, sliderMax).toDouble();
+              if (!active() || !value.isFinite) return;
+              final bounded = value.clamp(minSpeed, sliderMax).toDouble();
+              // Canonicalize tenth-step drift, but don't round off a decoder's exact cap.
+              final clean = (bounded * 100).round() / 100;
+              final next = (bounded - clean).abs() < 1e-10 ? clean : bounded;
               if ((next - selectedSpeed).abs() < 0.00001) return;
               setState(() => selectedSpeed = next);
               onSpeedSelected(next);
@@ -119,17 +124,50 @@ class PlayerBottomSheets {
                       Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              l10n.playbackSpeed,
-                              style: TextStyle(
-                                color: HotstarPlayerStyle.primaryText,
-                                fontSize: isCompact ? 15 : 18,
-                                fontWeight: FontWeight.w800,
+                            child: Semantics(
+                              header: true,
+                              container: true,
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 48,
+                                ),
+                                child: LayoutBuilder(
+                                  builder: (context, bounds) {
+                                    // Keep Arabic reading direction independent from the LTR transport.
+                                    final fontSize = isCompact ? 15.0 : 18.0;
+                                    final minTitleWidth =
+                                        MediaQuery.textScalerOf(context)
+                                            .scale(fontSize) *
+                                        4.6;
+                                    return FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerRight,
+                                      child: SizedBox(
+                                        width: bounds.maxWidth < minTitleWidth
+                                            ? minTitleWidth
+                                            : bounds.maxWidth,
+                                        child: Text(
+                                          l10n.playbackSpeed,
+                                          textDirection: TextDirection.rtl,
+                                          maxLines: 2,
+                                          style: TextStyle(
+                                            color:
+                                                HotstarPlayerStyle.primaryText,
+                                            fontSize: fontSize,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
                               ),
                             ),
                           ),
                           IconButton(
-                            onPressed: () => Navigator.pop(ctx),
+                            onPressed: () {
+                              if (active()) Navigator.pop(ctx);
+                            },
                             tooltip: MaterialLocalizations.of(context)
                                 .closeButtonTooltip,
                             icon: const Icon(Icons.close),
@@ -144,78 +182,69 @@ class PlayerBottomSheets {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               SizedBox(height: isCompact ? 10 : 20),
-                              Text(
-                                _formatSpeed(selectedSpeed),
-                                style: TextStyle(
-                                  color: HotstarPlayerStyle.primaryText,
-                                  fontSize: isCompact ? 23 : 28,
-                                  fontWeight: FontWeight.w500,
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _formatSpeed(selectedSpeed),
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(
+                                    color: HotstarPlayerStyle.primaryText,
+                                    fontSize: isCompact ? 23 : 28,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                               ),
                               SizedBox(height: isCompact ? 14 : 24),
-                              Row(
-                                children: [
-                                  _speedStepButton(
-                                    icon: Icons.remove,
-                                    onPressed: selectedSpeed <= minSpeed + 0.00001
-                                        ? null
-                                        : () => setSpeed(selectedSpeed - 0.1),
-                                    compact: isCompact,
-                                  ),
-                                  SizedBox(width: isCompact ? 10 : 18),
-                                  Expanded(
-                                    child: SliderTheme(
-                                      data: SliderThemeData(
-                                        trackHeight: isCompact ? 10 : 18,
-                                        activeTrackColor: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
-                                        inactiveTrackColor: Theme.of(context)
-                                            .colorScheme
-                                            .primary
-                                            .withValues(alpha: 0.20),
-                                        thumbColor: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
-                                        overlayColor: Theme.of(context)
-                                            .colorScheme
-                                            .primary
-                                            .withValues(alpha: 0.12),
-                                        thumbShape: const RoundSliderThumbShape(
-                                          enabledThumbRadius: 4,
-                                        ),
-                                        trackShape:
-                                            const RoundedRectSliderTrackShape(),
-                                      ),
-                                      child: CustomSlider(
-                                        value: selectedSpeed,
-                                        min: minSpeed,
-                                        max: sliderMax,
-                                        step: 0.05,
-                                        divisions: sliderDivisions > 0
-                                            ? sliderDivisions
-                                            : null,
-                                        // Pure visual indicator on TV — the −/+
-                                        // buttons adjust it. Keeping it out of focus
-                                        // traversal means D-pad Up/Down isn't trapped
-                                        // and moves between the buttons and presets.
-                                        focusable: false,
-                                        semanticFormatterCallback:
-                                            playbackSpeedLabel,
-                                        onChanged: setSpeed,
-                                      ),
+                              _speedRail(
+                                compact: isCompact,
+                                decrease: selectedSpeed <= minSpeed + 0.00001
+                                    ? null
+                                    : () => setSpeed(selectedSpeed - 0.1),
+                                increase: selectedSpeed >= sliderMax - 0.00001
+                                    ? null
+                                    : () => setSpeed(selectedSpeed + 0.1),
+                                slider: SliderTheme(
+                                  data: SliderThemeData(
+                                    trackHeight: isCompact ? 10 : 18,
+                                    activeTrackColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                    inactiveTrackColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary
+                                        .withValues(alpha: 0.20),
+                                    thumbColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                    overlayColor: Theme.of(context)
+                                        .colorScheme
+                                        .primary
+                                        .withValues(alpha: 0.12),
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 4,
                                     ),
+                                    trackShape:
+                                        const RoundedRectSliderTrackShape(),
                                   ),
-                                  SizedBox(width: isCompact ? 10 : 18),
-                                  _speedStepButton(
-                                    icon: Icons.add,
-                                    onPressed:
-                                        selectedSpeed >= sliderMax - 0.00001
-                                        ? null
-                                        : () => setSpeed(selectedSpeed + 0.1),
-                                    compact: isCompact,
+                                  child: CustomSlider(
+                                    value: selectedSpeed,
+                                    min: minSpeed,
+                                    max: sliderMax,
+                                    step: 0.05,
+                                    divisions: sliderDivisions > 0
+                                        ? sliderDivisions
+                                        : null,
+                                    // Pure visual indicator on TV — the −/+
+                                    // buttons adjust it. Keeping it out of focus
+                                    // traversal means D-pad Up/Down isn't trapped
+                                    // and moves between the buttons and presets.
+                                    focusable: false,
+                                    semanticFormatterCallback:
+                                        playbackSpeedLabel,
+                                    onChanged: setSpeed,
                                   ),
-                                ],
+                                ),
                               ),
                               SizedBox(height: isCompact ? 14 : 24),
                               Wrap(
@@ -224,7 +253,8 @@ class PlayerBottomSheets {
                                 runSpacing: isCompact ? 7 : 10,
                                 children: speeds.map((speed) {
                                   final isSelected =
-                                      (selectedSpeed - speed).abs() < 0.01;
+                                      selectedSpeed.toStringAsFixed(2) ==
+                                      speed.toStringAsFixed(2);
                                   return _SpeedPresetChip(
                                     speed: speed,
                                     isSelected: isSelected,
@@ -250,12 +280,50 @@ class PlayerBottomSheets {
 
   static String _formatSpeed(double speed) => playbackSpeedLabel(speed);
 
-  static Widget _speedStepButton({
-    required IconData icon,
-    required VoidCallback? onPressed,
-    bool compact = false,
+  static Widget _speedRail({
+    required bool compact,
+    required VoidCallback? decrease,
+    required VoidCallback? increase,
+    required Widget slider,
   }) {
-    return _SpeedStepButton(icon: icon, onPressed: onPressed, compact: compact);
+    final minus = _SpeedStepButton(
+      icon: Icons.remove,
+      onPressed: decrease,
+      compact: compact,
+    );
+    final plus = _SpeedStepButton(
+      icon: Icons.add,
+      onPressed: increase,
+      compact: compact,
+    );
+    return LayoutBuilder(
+      builder: (_, bounds) {
+        // Narrow split windows must keep a real drag surface and two full-size buttons.
+        if (bounds.maxWidth < 248) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              slider,
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                children: [minus, plus],
+              ),
+            ],
+          );
+        }
+        final gap = SizedBox(width: compact ? 10 : 18);
+        return Row(
+          children: [
+            minus,
+            gap,
+            Expanded(child: slider),
+            gap,
+            plus,
+          ],
+        );
+      },
+    );
   }
 }
 
@@ -339,16 +407,19 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
             child: Center(
               widthFactor: 1,
               heightFactor: 1,
-              child: Text(
-                PlayerBottomSheets._formatSpeed(widget.speed),
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                style: TextStyle(
-                  color: widget.isSelected
-                      ? HotstarPlayerStyle.primaryText
-                      : HotstarPlayerStyle.secondaryText,
-                  fontSize: widget.isCompact ? 13 : 15,
-                  fontWeight: FontWeight.w800,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  PlayerBottomSheets._formatSpeed(widget.speed),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: widget.isSelected
+                        ? HotstarPlayerStyle.primaryText
+                        : HotstarPlayerStyle.secondaryText,
+                    fontSize: widget.isCompact ? 13 : 15,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ),
