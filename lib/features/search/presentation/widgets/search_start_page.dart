@@ -116,40 +116,52 @@ class SearchStartPageState extends State<SearchStartPage> {
 
   Widget _recentsHeading(BuildContext context, double side) {
     final theme = Theme.of(context);
+    final title = Text(
+      appText(context, english: 'Recent', arabic: 'عمليات البحث الأخيرة'),
+      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+    );
+    final clear = TextButton.icon(
+      onPressed: widget.onClearRecents,
+      style: TextButton.styleFrom(foregroundColor: theme.colorScheme.error),
+      icon: const Icon(Icons.delete_outline, size: 16),
+      label: Text(appText(context, english: 'Clear all', arabic: 'مسح الكل')),
+    );
     return Padding(
       padding: EdgeInsetsDirectional.fromSTEB(side, 18, side - 8, 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              appText(
-                context,
-                english: 'Recent',
-                arabic: 'عمليات البحث الأخيرة',
-              ),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          TextButton.icon(
-            onPressed: widget.onClearRecents,
-            style: TextButton.styleFrom(
-              foregroundColor: theme.colorScheme.error,
-            ),
-            icon: const Icon(Icons.delete_outline, size: 16),
-            label: Text(
-              appText(context, english: 'Clear all', arabic: 'مسح الكل'),
-            ),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, slot) {
+          // Keep the full title width at large accessibility sizes rather
+          // than packing single words beside the destructive action.
+          final em = MediaQuery.textScalerOf(context)
+              .scale(theme.textTheme.titleMedium?.fontSize ?? 16);
+          if (slot.maxWidth < em * 16) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                title,
+                Align(alignment: AlignmentDirectional.centerEnd, child: clear),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: title),
+              clear,
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _recentChips(BuildContext context) {
-    final background = Theme.of(context).colorScheme.surfaceContainerHighest
-        .withValues(alpha: 0.6);
+    final theme = Theme.of(context);
+    final labelStyle = TextStyle(
+      fontFamily: theme.textTheme.labelLarge?.fontFamily,
+    );
+    final background = theme.colorScheme.surfaceContainerHighest.withValues(
+      alpha: 0.6,
+    );
     const shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(99)),
     );
@@ -175,6 +187,7 @@ class SearchStartPageState extends State<SearchStartPage> {
                       focusNode: _nodeFor(recent),
                       label: Text(
                         recent,
+                        style: labelStyle,
                         textDirection: searchTextDirection(
                           recent,
                           fallback: Directionality.of(context),

@@ -1657,7 +1657,34 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
+  bool _ownsHistory(List<String> snapshot) =>
+      TickerMode.getValuesNotifier(context).value.enabled &&
+      identical(snapshot, ref.read(recentSearchesProvider));
+
+  Future<void> _checkHistoryWrite(Future<bool> write) async {
+    final snapshot = ref.read(recentSearchesProvider);
+    if (await write || !mounted || !_ownsHistory(snapshot)) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('تعذّر حفظ التغيير في سجل البحث'),
+        action: SnackBarAction(
+          label: AppLocalizations.of(context)!.retry,
+          onPressed: () {
+            if (!mounted || !_ownsHistory(snapshot)) return;
+            unawaited(
+              _checkHistoryWrite(
+                ref.read(recentSearchesProvider.notifier).retrySave(),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmClearRecents() async {
+    final snapshot = ref.read(recentSearchesProvider);
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1679,9 +1706,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ],
       ),
     );
-    if (confirmed == true && mounted) {
-      ref.read(recentSearchesProvider.notifier).clear();
+    if (confirmed != true || !mounted) return;
+    if (!identical(snapshot, ref.read(recentSearchesProvider))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تغيّر سجل البحث. راجعه قبل المسح.')),
+      );
+      return;
     }
+    await _checkHistoryWrite(ref.read(recentSearchesProvider.notifier).clear());
   }
 
   Widget _buildRecentSearches(BuildContext context, WidgetRef bodyRef) {
@@ -1694,8 +1726,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         key: _recentHistory,
         recents: bodyRef.watch(recentSearchesProvider),
         onRecent: _submitSearch,
-        onRemoveRecent: (value) =>
+        onRemoveRecent: (value) => unawaited(
+          _checkHistoryWrite(
             ref.read(recentSearchesProvider.notifier).remove(value),
+          ),
+        ),
         onClearRecents: _confirmClearRecents,
         onRequestSearchFocus: _requestSearchFocus,
       ),

@@ -6,6 +6,7 @@
 /// convenience, not part of the account.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -67,7 +68,7 @@ List<String> withoutRecentSearch(List<String> existing, String query) {
 /// Storage is shared with older and newer versions of the app, so this takes
 /// what it recognises rather than failing on a shape it does not.
 List<String> parseRecentSearches(String? raw, {int max = recentSearchesMax}) {
-  if (raw == null || raw.trim().isEmpty) return const <String>[];
+  if (max <= 0 || raw == null || raw.trim().isEmpty) return const <String>[];
   try {
     final decoded = jsonDecode(raw);
     if (decoded is! List) return const <String>[];
@@ -110,23 +111,59 @@ class RecentSearches extends _$RecentSearches {
     // Published history is trimmed and case-insensitively unique. The
     // newest exact title cannot have an equivalent elsewhere in this state.
     if (current.isNotEmpty && current.first == trimmed) return;
-    _write(_prependTrimmedRecent(current, trimmed, recentSearchesMax));
+    unawaited(
+      _write(_prependTrimmedRecent(current, trimmed, recentSearchesMax)),
+    );
   }
 
   /// Forgets one entry — the x beside it.
-  void remove(String query) => _write(withoutRecentSearch(state, query));
+  Future<bool> remove(String query) =>
+      _write(withoutRecentSearch(state, query));
 
   /// Forgets all of them.
-  void clear() => _write(const <String>[]);
+  Future<bool> clear() => _write(const <String>[]);
 
-  void _write(List<String> next) {
-    if (_sameOrder(state, next)) return;
-    state = next;
+  /// Retry only the current snapshot; never replay an old destructive command.
+  Future<bool> retrySave() => _write(state, retry: true);
+
+  Completer<bool>? _saving;
+  List<String>? _latest;
+
+  Future<bool> _write(List<String> next, {bool retry = false}) {
+    if (!retry && _sameOrder(state, next)) return Future.value(true);
+    final ongoing = _saving;
+    final done = _saving ??= Completer<bool>();
+    // Stage the snapshot before notifying listeners. A synchronous listener
+    // may already remove an entry while the new state is being published.
+    _latest = next;
+    if (!retry) state = next;
+    if (ongoing == null) unawaited(_flush(done));
+    return done.future;
+  }
+
+  Future<void> _flush(Completer<bool> done) async {
+    bool saved = false;
     try {
-      _storage.setString(storageKey, jsonEncode(next));
+      // Capture once. A queued deletion still owns this store even if the
+      // search screen or container goes away while an older write finishes.
+      final storage = _storage;
+      while (_latest != null) {
+        final next = _latest!;
+        _latest = null;
+        try {
+          await storage.setString(storageKey, jsonEncode(next));
+          saved = true;
+        } catch (_) {
+          // A rejected save must not block a newer pending deletion.
+          saved = false;
+        }
+      }
     } catch (_) {
-      // The list is a convenience; losing it costs one retyped query.
+      // The local store is unavailable. Keep in-memory search usable.
+      _latest = null;
     }
+    _saving = null;
+    done.complete(saved);
   }
 
   static bool _sameOrder(List<String> a, List<String> b) {

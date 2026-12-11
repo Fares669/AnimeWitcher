@@ -172,91 +172,127 @@ class LibraryItemsGrid extends StatelessWidget {
         if (items.isEmpty && loadingMore && canLoadMore) {
           return const AnimeCatalogShimmer();
         }
-        return CatalogDirection(
-          child: GridView.builder(
-            key: PageStorageKey<String>('library-scroll-$heroPrefix'),
-            padding: EdgeInsets.fromLTRB(
-              gridHorizontalPadding,
-              LayoutConstants.spacingMd,
-              gridHorizontalPadding,
-              100,
-            ),
-            gridDelegate: ResponsiveBreakpoints.animeGridDelegate(
-              context,
-              maxCrossAxisExtent: maxCardWidth,
-              childAspectRatio: MultimediaCardLayout.gridAspectRatio(
-                isPortrait: true,
-                isDesktop: isDesktop,
-              ),
-              crossAxisSpacing:
-                  MultimediaCardLayout.catalogGridCrossAxisSpacing(context),
-              mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(
-                context,
-              ),
-              handsetPortraitCrossAxisCount:
-                  MultimediaCardLayout.handsetPortraitGridColumns,
-              horizontalPadding: gridHorizontalPadding,
-            ),
-            itemCount:
-                items.length +
-                (loadingMore && canLoadMore
-                    ? 3
-                    : canLoadMore
-                    ? 1
-                    : 0),
-            itemBuilder: (context, index) {
-              if (index >= items.length) {
-                return Center(
-                  key: ValueKey<String>(
-                    'library-lazy-loading-${index - items.length}',
-                  ),
-                  child: loadingMore
-                      ? const AnimePosterShimmer()
-                      : pager.footer(totalCount),
-                );
-              }
-              final item = items[index];
-              final card = MultimediaCard.fromItem(
-                key: ValueKey(item.url),
-                item: item,
-                heroTag: heroTagWithUrl(heroPrefix, item, index),
-                onTap: () => openLibraryItem(context, item),
-                onLongPress: onLongPress == null
-                    ? null
-                    : () => onLongPress!(item),
+        // Unlike the poster thumbnails, an enlarged action needs a fluid
+        // height and the width of the shelf. Keep one lazy grid and scroll
+        // identity through all page states, including loading skeletons.
+        final largeType = MediaQuery.textScalerOf(context).scale(14) >= 18;
+        final footerBelow = largeType && canLoadMore && !loadingMore;
+        final scrollKey = PageStorageKey<String>('library-scroll-$heroPrefix');
+        final padding = EdgeInsets.fromLTRB(
+          gridHorizontalPadding,
+          LayoutConstants.spacingMd,
+          gridHorizontalPadding,
+          100,
+        );
+        final gridDelegate = ResponsiveBreakpoints.animeGridDelegate(
+          context,
+          maxCrossAxisExtent: maxCardWidth,
+          childAspectRatio: MultimediaCardLayout.gridAspectRatio(
+            isPortrait: true,
+            isDesktop: isDesktop,
+          ),
+          crossAxisSpacing: MultimediaCardLayout.catalogGridCrossAxisSpacing(
+            context,
+          ),
+          mainAxisSpacing: MultimediaCardLayout.catalogGridMainAxisSpacing(
+            context,
+          ),
+          handsetPortraitCrossAxisCount:
+              MultimediaCardLayout.handsetPortraitGridColumns,
+          horizontalPadding: gridHorizontalPadding,
+        );
+        final children = SliverChildBuilderDelegate(
+          (context, index) {
+            if (index >= items.length) {
+              return Center(
+                key: ValueKey<String>(
+                  'library-lazy-loading-${index - items.length}',
+                ),
+                child: loadingMore
+                    ? const AnimePosterShimmer()
+                    : pager.footer(totalCount),
               );
-              final label = labels?[index];
-              if (label == null) return card;
-              return Stack(
-                children: [
-                  Positioned.fill(child: card),
-                  if (label != null)
-                    PositionedDirectional(
-                      top: 6,
-                      start: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.surface.withValues(alpha: 0.86),
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: colors.primary,
+            }
+            final item = items[index];
+            final card = MultimediaCard.fromItem(
+              key: ValueKey(item.url),
+              item: item,
+              heroTag: heroTagWithUrl(heroPrefix, item, index),
+              onTap: () => openLibraryItem(context, item),
+              onLongPress: onLongPress == null
+                  ? null
+                  : () => onLongPress!(item),
+            );
+            final label = labels?[index];
+            if (label == null) return card;
+            return Stack(
+              children: [
+                Positioned.fill(child: card),
+                PositionedDirectional(
+                  top: 6,
+                  start: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surface.withValues(alpha: 0.86),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+          childCount:
+              items.length +
+              (!canLoadMore || footerBelow
+                  ? 0
+                  : loadingMore
+                  ? 3
+                  : 1),
+        );
+        return CatalogDirection(
+          child: largeType
+              ? CustomScrollView(
+                  key: scrollKey,
+                  slivers: [
+                    SliverPadding(
+                      padding: footerBelow
+                          ? padding.copyWith(bottom: LayoutConstants.spacingSm)
+                          : padding,
+                      sliver: SliverGrid(
+                        gridDelegate: gridDelegate,
+                        delegate: children,
+                      ),
+                    ),
+                    if (footerBelow)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: padding.copyWith(top: 0),
+                          child: Center(
+                            key: const ValueKey('library-lazy-loading-0'),
+                            child: pager.footer(totalCount),
                           ),
                         ),
                       ),
-                    ),
-                ],
-              );
-            },
-          ),
+                  ],
+                )
+              : GridView.custom(
+                  key: scrollKey,
+                  padding: padding,
+                  gridDelegate: gridDelegate,
+                  childrenDelegate: children,
+                ),
         );
       },
     );
@@ -379,34 +415,50 @@ class _ShelfPagerState extends State<_ShelfPager> {
       valueListenable: _status,
       builder: (context, status, _) {
         final retry = widget.failed || status.failed;
-        return TextButton(
-          onPressed: status.pending || widget.onLoadMore == null
-              ? null
-              : () => _request(cursor, manual: true),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                retry
-                    ? appText(
-                        context,
-                        english: 'Retry',
-                        arabic: 'إعادة المحاولة',
-                      )
-                    : appText(
-                        context,
-                        english: 'Load more',
-                        arabic: 'تحميل المزيد',
-                      ),
-                textAlign: TextAlign.center,
-              ),
-              if (!retry && total != null)
+        final announcement =
+            widget.onLoadMore == null || !libraryControlsActive(context)
+            ? null
+            : status.pending
+            ? 'جارٍ تحميل المزيد'
+            : retry
+            ? 'تعذّر تحميل المزيد'
+            : null;
+        return Semantics(
+          label: announcement,
+          liveRegion: announcement != null,
+          excludeSemantics: status.pending,
+          child: TextButton(
+            onPressed: status.pending || widget.onLoadMore == null
+                ? null
+                : () => _request(cursor, manual: true),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Text(
-                  '${widget.loadedCount} / $total',
+                  retry
+                      ? appText(
+                          context,
+                          english: 'Retry',
+                          arabic: 'إعادة المحاولة',
+                        )
+                      : appText(
+                          context,
+                          english: 'Load more',
+                          arabic: 'تحميل المزيد',
+                        ),
                   textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall,
                 ),
-            ],
+                if (!retry && total != null)
+                  Text(
+                    '${widget.loadedCount} / $total',
+                    textDirection: TextDirection.ltr,
+                    semanticsLabel:
+                        'تم تحميل ${widget.loadedCount} من أصل $total',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+              ],
+            ),
           ),
         );
       },

@@ -176,6 +176,39 @@ class _HeldPages extends _Shelves {
   }
 }
 
+class _CachedPage extends _HeldPages {
+  _CachedPage({this.retry = false});
+  final bool retry;
+  final cached = [
+    MultimediaItem(title: 'القمر', url: 'https://shelf.test/1', posterUrl: ''),
+  ];
+
+  @override
+  LibraryState build() =>
+      LibrarySuccess(cached, LibraryCategory.watching, LibraryMediaKind.anime);
+
+  @override
+  List<MultimediaItem> itemsForCategory(
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => cached;
+
+  @override
+  LibraryShelfPageInfo pageInfo(
+    LibraryMediaKind kind,
+    LibraryCategory category, {
+    int? loadedLocalCount,
+  }) => LibraryShelfPageInfo(
+    loaded: 1,
+    total: 1200,
+    hasMore: true,
+    loading: false,
+    loadFailed: retry,
+  );
+
+  Completer<void> get wait => waits[LibraryCategory.watching]!;
+}
+
 final _panel = find.byType(LibraryFilterPanel);
 final _empty = find.byKey(const ValueKey('library-filter-hide-empty'));
 final _favorites = find.byKey(const ValueKey('library-filter-favorite'));
@@ -1022,6 +1055,205 @@ void main() {
         await t.pumpAndSettle();
         expect(t.widget<TextButton>(more).onPressed, isNotNull);
         expect(fake.requests, hasLength(2));
+      },
+    );
+  });
+  group('Library paging presentation', () {
+    final retry = find.widgetWithText(TextButton, 'إعادة المحاولة');
+    final load = find.widgetWithText(TextButton, 'تحميل المزيد');
+    final count = find.descendant(
+      of: find.text('1 / 1200'),
+      matching: find.byType(RichText),
+    );
+
+    int lines(WidgetTester t, Finder text, int from, int to) => t
+        .renderObject<RenderParagraph>(text)
+        .getBoxesForSelection(TextSelection(baseOffset: from, extentOffset: to))
+        .map((box) => box.top.round())
+        .toSet()
+        .length;
+
+    Finder live(String label) => find.byWidgetPredicate(
+      (w) =>
+          w is Semantics &&
+          w.properties.liveRegion == true &&
+          w.properties.label == label,
+    );
+
+    testWidgets(
+      'Arabic Retry keeps the entire final word visible beside a cached phone title at large type',
+      (t) async {
+        final fake = _CachedPage(retry: true);
+        await _route(
+          t,
+          library: fake,
+          size: const Size(320, 810),
+          scale: 2.5,
+          open: false,
+        );
+        await t.ensureVisible(retry);
+        await t.pumpAndSettle();
+        await captureArabicSurface(t, _frame, 'shelf-phone-retry');
+        expect(t.takeException(), isNull);
+        expect(
+          lines(
+            t,
+            find.text('إعادة المحاولة'),
+            'إعادة '.length,
+            'إعادة المحاولة'.length,
+          ),
+          1,
+        );
+        await _tap(t, retry);
+        expect(fake.requests.single, (
+          LibraryMediaKind.anime,
+          LibraryCategory.watching,
+        ));
+        fake.wait.complete();
+        await t.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'The full four digit loaded count stays on one line at an enlarged size',
+      (t) async {
+        final fake = _CachedPage();
+        await _route(t, library: fake, scale: 2, open: false);
+        fake.wait.complete();
+        await t.pumpAndSettle();
+        await captureArabicSurface(t, _frame, 'shelf-phone-count');
+        expect(t.takeException(), isNull);
+        expect(lines(t, count, 0, '1 / 1200'.length), 1);
+        expect(load.hitTestable(), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'A right-to-left shelf shows the numerator before the total rather than 1200 / 1',
+      (t) async {
+        final fake = _CachedPage();
+        await _route(t, library: fake, open: false);
+        fake.wait.complete();
+        await t.pumpAndSettle();
+        final p = t.renderObject<RenderParagraph>(count);
+        double x(int i) => p
+            .getBoxesForSelection(
+              TextSelection(baseOffset: i, extentOffset: i + 1),
+            )
+            .first
+            .left;
+        expect(x(0), lessThan(x(2)));
+        expect(x(2), lessThan(x(4)));
+        expect(Directionality.of(t.element(load)), TextDirection.rtl);
+      },
+    );
+
+    testWidgets(
+      'The shelf announces a loaded quantity instead of a spoken slash or reversed ratio',
+      (t) async {
+        final fake = _CachedPage();
+        await _route(t, library: fake, open: false);
+        fake.wait.complete();
+        await t.pumpAndSettle();
+        final row = t.getSemantics(load);
+        expect(row.label, contains('تم تحميل 1 من أصل 1200'));
+        expect(row.label, isNot(contains('/')));
+        expect(
+          row.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'Pending Retry announces that loading has started and clears the live status on completion',
+      (t) async {
+        final fake = _CachedPage(retry: true);
+        await _route(t, library: fake, open: false);
+        await _tap(t, retry);
+        expect(live('جارٍ تحميل المزيد'), findsOneWidget);
+        final node = t.getSemantics(live('جارٍ تحميل المزيد'));
+        expect(node.label, contains('جارٍ تحميل المزيد'));
+        expect(node.flagsCollection.isLiveRegion, isTrue);
+        fake.wait.complete();
+        await t.pumpAndSettle();
+        expect(live('جارٍ تحميل المزيد'), findsNothing);
+        expect(t.widget<TextButton>(retry).onPressed, isNotNull);
+      },
+    );
+
+    testWidgets(
+      'A late page error announces failure without losing the visible cached title',
+      (t) async {
+        final fake = _CachedPage();
+        await _route(t, library: fake, open: false);
+        fake.wait.completeError(StateError('fixture-only'));
+        await t.pumpAndSettle();
+        expect(live('تعذّر تحميل المزيد'), findsOneWidget);
+        final node = t.getSemantics(live('تعذّر تحميل المزيد'));
+        expect(node.label, contains('تعذّر تحميل المزيد'));
+        expect(node.flagsCollection.isLiveRegion, isTrue);
+        expect(retry.hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(ValueKey(fake.cached.first.url)).hitTestable(),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'The light footer keeps readable Retry text on its own surface',
+      (t) async {
+        await _route(
+          t,
+          library: _CachedPage(retry: true),
+          open: false,
+          light: true,
+        );
+        final text = find.text('إعادة المحاولة');
+        final color = t.renderObject<RenderParagraph>(text).text.style!.color!;
+        final bg = Theme.of(t.element(text)).scaffoldBackgroundColor;
+        final surface = bg.computeLuminance();
+        final ink = Color.alphaBlend(color, bg).computeLuminance();
+        expect((surface + .05) / (ink + .05), greaterThanOrEqualTo(4.5));
+      },
+    );
+
+    testWidgets(
+      'A short landscape shelf can reveal its retry completely at maximum type without a clipped card',
+      (t) async {
+        final fake = _CachedPage(retry: true);
+        await _route(
+          t,
+          library: fake,
+          size: const Size(650, 360),
+          scale: 3,
+          open: false,
+        );
+        await t.ensureVisible(retry);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        final text = t.getRect(find.text('إعادة المحاولة'));
+        expect(t.getRect(retry).contains(text.center), isTrue);
+        expect(t.getRect(retry).height, greaterThanOrEqualTo(text.height));
+        expect(retry.hitTestable(), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'The cached poster remains in the leading column during a delayed retry',
+      (t) async {
+        final fake = _CachedPage(retry: true);
+        await _route(t, library: fake, open: false, scale: 1.7);
+        final card = find.byKey(ValueKey(fake.cached.first.url));
+        final box = t.getRect(card);
+        expect(box.center.dx, greaterThan(_phone.width / 2));
+        await _tap(t, retry);
+        expect(t.getRect(card), box);
+        fake.wait.complete();
+        await t.pumpAndSettle();
+        expect(t.getRect(card), box);
       },
     );
   });
