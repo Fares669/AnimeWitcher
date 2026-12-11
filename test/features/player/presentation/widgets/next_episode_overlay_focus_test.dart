@@ -18,6 +18,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+part 'next_episode_continuity_cases.dart';
+
 const _nextTitle = 'Local episode two';
 
 class _TrackedFocusNode extends FocusNode {
@@ -163,6 +165,8 @@ void _mockVolume(WidgetTester tester) {
 }
 
 void main() {
+  group('up next journey', _registerNextContinuity);
+
   testWidgets('next card reuses art as the autoplay countdown pauses', (
     tester,
   ) async {

@@ -78,7 +78,7 @@ class NextEpisodeOverlay extends StatefulWidget {
 }
 
 class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   // Use monotonic elapsed time in production, and honor the fake clock
   // supplied by the Flutter test zone so timeout/pause behavior is testable.
   final Stopwatch _countdownClock = identical(clock, const Clock())
@@ -95,7 +95,9 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   bool _manualChoice = false;
   bool _entranceStarted = false;
   bool _reduceMotion = false;
-  bool _timerPaused = false;
+  int _heldPointers = 0;
+  bool _isCurrent = false;
+  bool _isForeground = true;
   ({String? poster, int? runtime, double width, double height, Widget child})?
   _thumbnail;
   static const _countdownDuration = Duration(seconds: 15);
@@ -130,16 +132,18 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
       ),
     );
 
-    if (widget.isPlaying) {
-      _startCountdown();
-    } else {
-      _timerPaused = true;
-    }
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    final phase = binding.lifecycleState;
+    _isForeground = phase == null || phase == AppLifecycleState.resumed;
+    _cancelFocusNode.addListener(_syncCountdown);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    _syncCountdown();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (_dismissed) return;
     if (_reduceMotion) {
@@ -152,42 +156,49 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
 
   bool get _interactionBlocked => _dismissed || _actionPending;
 
-  void _startCountdown() {
-    _timerPaused = false;
+  // The 15 seconds count only when the prompt is actionable. A temporary
+  // blocker neither consumes time nor awards a fresh interval. Re-evaluate
+  // all owners together so releasing one does not bypass another.
+  void _syncCountdown() {
+    if (_interactionBlocked ||
+        _manualChoice ||
+        !widget.isPlaying ||
+        !_isForeground ||
+        !_isCurrent ||
+        _heldPointers > 0 ||
+        _cancelFocusNode.hasFocus) {
+      _countdownClock.stop();
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    if (_timer != null) return;
     _countdownClock.start();
-    // Nothing paints countdown progress. A timeout does not need a ticker.
     _timer = Timer(
       _countdownDuration - _countdownClock.elapsed,
       _handleTimeout,
     );
   }
 
-  void _pauseCountdown() {
-    if (_timerPaused || _dismissed || _manualChoice) return;
-    _timerPaused = true;
-    _countdownClock.stop();
-    _timer?.cancel();
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isForeground = state == AppLifecycleState.resumed;
+    _syncCountdown();
   }
 
-  void _resumeCountdown() {
-    if (!_timerPaused || _dismissed || _manualChoice) return;
-    _startCountdown();
+  void _endTouch(PointerEvent event) {
+    if (_heldPointers > 0 && --_heldPointers == 0) _syncCountdown();
   }
 
   @override
   void didUpdateWidget(NextEpisodeOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isPlaying != oldWidget.isPlaying) {
-      if (widget.isPlaying) {
-        _resumeCountdown();
-      } else {
-        _pauseCountdown();
-      }
-    }
+    if (widget.isPlaying != oldWidget.isPlaying) _syncCountdown();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _entranceController.dispose();
     _cancelFocusNode.dispose();
@@ -320,33 +331,40 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
                 controller: scroll,
                 child: card,
               );
-              return SizedBox(
-                width: width,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (isCompact) _buildCompactClose(closeHeight),
-                    Flexible(
-                      child: scroll == null
-                          ? scrollView
-                          : MediaQuery.removePadding(
-                              context: context,
-                              // Placement already applied the display insets.
-                              // A local scrollbar must size to the card itself.
-                              removeLeft: true,
-                              removeTop: true,
-                              removeRight: true,
-                              removeBottom: true,
-                              child: Scrollbar(
-                                controller: scroll,
-                                thumbVisibility: true,
-                                child: scrollView,
+              return Listener(
+                onPointerDown: (_) {
+                  if (++_heldPointers == 1) _syncCountdown();
+                },
+                onPointerUp: _endTouch,
+                onPointerCancel: _endTouch,
+                child: SizedBox(
+                  width: width,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (isCompact) _buildCompactClose(closeHeight),
+                      Flexible(
+                        child: scroll == null
+                            ? scrollView
+                            : MediaQuery.removePadding(
+                                context: context,
+                                // Placement already applied the display insets.
+                                // A local scrollbar must size to the card itself.
+                                removeLeft: true,
+                                removeTop: true,
+                                removeRight: true,
+                                removeBottom: true,
+                                child: Scrollbar(
+                                  controller: scroll,
+                                  thumbVisibility: true,
+                                  child: scrollView,
+                                ),
                               ),
-                            ),
-                    ),
-                    if (!isCompact) _buildButtons(isCompact, l10n),
-                  ],
+                      ),
+                      if (!isCompact) _buildButtons(isCompact, l10n),
+                    ],
+                  ),
                 ),
               );
             },

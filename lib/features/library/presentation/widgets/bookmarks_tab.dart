@@ -105,12 +105,21 @@ class LibraryShelfNetworkError extends ConsumerWidget {
   final LibraryCategory category;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => RecoverableNetworkState(
+  Widget build(BuildContext context, WidgetRef ref) => Builder(
+    // The outer consumer can be reused as the selected category changes.
+    // Retire the exact commands as well as the previous busy indicator.
     key: ValueKey((mediaKind, category)),
-    onRetry: () => ref
-        .read(libraryProvider.notifier)
-        .refreshVisibleFromServer(mediaKind: mediaKind, category: category),
-    onOpenDownloads: () => const DownloadsRoute().go(context),
+    builder: (owner) => RecoverableNetworkState(
+      onRetry: () async {
+        if (!libraryControlsActive(owner)) return;
+        await ref
+            .read(libraryProvider.notifier)
+            .refreshVisibleFromServer(mediaKind: mediaKind, category: category);
+      },
+      onOpenDownloads: () {
+        if (libraryControlsActive(owner)) const DownloadsRoute().go(owner);
+      },
+    ),
   );
 }
 
@@ -491,7 +500,13 @@ class _ShelfPagerState extends State<_ShelfPager> {
 
 /// Said in place of an empty list; for anime while signed out, the way in.
 class LibraryEmptyState extends ConsumerWidget {
-  const LibraryEmptyState({super.key, required this.mediaKind});
+  const LibraryEmptyState({
+    super.key,
+    required this.mediaKind,
+    this.isActive = true,
+  });
+
+  final bool isActive;
 
   final LibraryMediaKind mediaKind;
 
@@ -525,45 +540,88 @@ class LibraryEmptyState extends ConsumerWidget {
                   ? Icons.bookmark_outline_rounded
                   : Icons.lock_outline_rounded,
               size: 64,
-              color: Theme.of(context).dividerColor,
+              color: signedIn
+                  ? colors.onSurfaceVariant
+                  : libraryForegroundAccent(colors),
             ),
             const SizedBox(height: 16),
-            Text(
-              signedIn
-                  ? appText(
-                      context,
-                      english: isManga
-                          ? 'No manga in this list yet'
-                          : 'No titles in this list yet',
-                      arabic: isManga
-                          ? 'لا توجد مانجا في هذه القائمة بعد'
-                          : 'لا توجد أعمال في هذه القائمة بعد',
-                    )
-                  : librarySignInRequiredMessage(),
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge,
+            Semantics(
+              liveRegion: isActive && libraryControlsActive(context),
+              child: Text(
+                signedIn
+                    ? appText(
+                        context,
+                        english: isManga
+                            ? 'No manga in this list yet'
+                            : 'No titles in this list yet',
+                        arabic: isManga
+                            ? 'لا توجد مانجا في هذه القائمة بعد'
+                            : 'لا توجد أعمال في هذه القائمة بعد',
+                      )
+                    : librarySignInRequiredMessage(),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
             ),
             if (!signedIn) ...[
               const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () =>
-                    Navigator.of(context, rootNavigator: true).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const AnimeWitcherAccountScreen(),
-                      ),
-                    ),
-                style: FilledButton.styleFrom(
-                  backgroundColor: colors.primary,
-                  foregroundColor: colors.onPrimary,
-                ),
-                child: Text(
-                  appText(context, english: 'Sign in', arabic: 'تسجيل الدخول'),
-                ),
-              ),
+              _ShelfSignInButton(active: isActive),
             ],
           ],
         ),
       ),
+    );
+  }
+}
+
+// Keep a route handoff bound to this specific guest prompt, not the
+// surrounding shelf (which can survive login, logout or a switch to Manga).
+class _ShelfSignInButton extends ConsumerStatefulWidget {
+  const _ShelfSignInButton({required this.active});
+  final bool active;
+
+  @override
+  ConsumerState<_ShelfSignInButton> createState() => _ShelfSignInButtonState();
+}
+
+class _ShelfSignInButtonState extends ConsumerState<_ShelfSignInButton> {
+  bool _opening = false;
+
+  Future<void> _openAccount() async {
+    if (!mounted ||
+        _opening ||
+        !widget.active ||
+        !libraryControlsActive(context)) {
+      return;
+    }
+    // Restoration may have finished between this frame and the tap.
+    final account = ref
+        .read(animeWitcherAccountControllerProvider)
+        .asData
+        ?.value;
+    if (account?.isSignedIn == true) return;
+    _opening = true;
+    try {
+      await Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const AnimeWitcherAccountScreen(),
+        ),
+      );
+    } finally {
+      _opening = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return FilledButton(
+      onPressed: widget.active ? _openAccount : null,
+      style: FilledButton.styleFrom(
+        backgroundColor: colors.primary,
+        foregroundColor: colors.onPrimary,
+      ),
+      child: Text(appText(context, english: 'Sign in', arabic: 'تسجيل الدخول')),
     );
   }
 }

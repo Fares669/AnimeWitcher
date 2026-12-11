@@ -271,6 +271,10 @@ class PlayerState {
     List<SkipSegment>? skipSegments,
     List<Episode>? episodes,
   }) {
+    // Opening publishes a complete new Up Next card. Closing releases the
+    // whole snapshot. Only normal (non-visibility) updates patch the current
+    // card: an omitted field from a new episode is not previous metadata.
+    final retainPrompt = showNextEpisodeOverlay == null;
     return PlayerState(
       errorMessage: errorMessage ?? this.errorMessage,
       playerTitle: playerTitle ?? this.playerTitle,
@@ -282,17 +286,28 @@ class PlayerState {
       externalSubtitles: externalSubtitles ?? this.externalSubtitles,
       showNextEpisodeOverlay:
           showNextEpisodeOverlay ?? this.showNextEpisodeOverlay,
-      nextEpisodeTitle: nextEpisodeTitle ?? this.nextEpisodeTitle,
-      nextEpisodePosterUrl: nextEpisodePosterUrl ?? this.nextEpisodePosterUrl,
-      nextEpisodeRating: nextEpisodeRating ?? this.nextEpisodeRating,
-      nextEpisodeNumber: nextEpisodeNumber ?? this.nextEpisodeNumber,
-      nextEpisodeSeason: nextEpisodeSeason ?? this.nextEpisodeSeason,
-      nextEpisodeRuntime: nextEpisodeRuntime ?? this.nextEpisodeRuntime,
+      nextEpisodeTitle:
+          nextEpisodeTitle ?? (retainPrompt ? this.nextEpisodeTitle : null),
+      nextEpisodePosterUrl:
+          nextEpisodePosterUrl ??
+          (retainPrompt ? this.nextEpisodePosterUrl : null),
+      nextEpisodeRating:
+          nextEpisodeRating ?? (retainPrompt ? this.nextEpisodeRating : null),
+      nextEpisodeNumber:
+          nextEpisodeNumber ?? (retainPrompt ? this.nextEpisodeNumber : null),
+      nextEpisodeSeason:
+          nextEpisodeSeason ?? (retainPrompt ? this.nextEpisodeSeason : null),
+      nextEpisodeRuntime:
+          nextEpisodeRuntime ?? (retainPrompt ? this.nextEpisodeRuntime : null),
       nextEpisodeDescription:
-          nextEpisodeDescription ?? this.nextEpisodeDescription,
-      nextEpisodeIsFinal: nextEpisodeIsFinal ?? this.nextEpisodeIsFinal,
+          nextEpisodeDescription ??
+          (retainPrompt ? this.nextEpisodeDescription : null),
+      nextEpisodeIsFinal:
+          nextEpisodeIsFinal ??
+          (retainPrompt ? this.nextEpisodeIsFinal : false),
       nextEpisodeServerName:
-          nextEpisodeServerName ?? this.nextEpisodeServerName,
+          nextEpisodeServerName ??
+          (retainPrompt ? this.nextEpisodeServerName : null),
       isAdaptiveBufferingActive:
           isAdaptiveBufferingActive ?? this.isAdaptiveBufferingActive,
       showEpisodeList: showEpisodeList ?? this.showEpisodeList,

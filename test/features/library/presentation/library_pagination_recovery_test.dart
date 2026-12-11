@@ -9,6 +9,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/bookmarks_tab.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/recoverable_network_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -134,16 +135,33 @@ class _ShelfFetch extends Library {
   }
 }
 
-Future<GoRouter> _mountError(WidgetTester t, _ShelfFetch fake) async {
+Future<GoRouter> _mountError(
+  WidgetTester t,
+  _ShelfFetch fake, {
+  ValueNotifier<bool>? foreground,
+  ValueNotifier<LibraryCategory>? category,
+}) async {
+  final active = foreground ?? ValueNotifier(true);
+  final selected = category ?? ValueNotifier(LibraryCategory.planToWatch);
+  addTearDown(active.dispose);
+  addTearDown(selected.dispose);
   final route = const DownloadsRoute().location;
   final router = GoRouter(
     routes: [
       GoRoute(
         path: '/',
-        builder: (_, _) => const Scaffold(
-          body: LibraryShelfNetworkError(
-            mediaKind: LibraryMediaKind.manga,
-            category: LibraryCategory.planToWatch,
+        builder: (_, _) => Scaffold(
+          body: ValueListenableBuilder<bool>(
+            valueListenable: active,
+            builder: (_, enabled, child) =>
+                TickerMode(enabled: enabled, child: child!),
+            child: ValueListenableBuilder<LibraryCategory>(
+              valueListenable: selected,
+              builder: (_, shelf, _) => LibraryShelfNetworkError(
+                mediaKind: LibraryMediaKind.manga,
+                category: shelf,
+              ),
+            ),
           ),
         ),
       ),
@@ -172,6 +190,142 @@ Future<GoRouter> _mountError(WidgetTester t, _ShelfFetch fake) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadArabicSurfaceFonts);
+  group('Library offline actions', () {
+    final retry = find.widgetWithText(FilledButton, _retry);
+    final downloads = find.widgetWithText(OutlinedButton, 'التنزيلات');
+    final redirect = find.text('Saved archive fixture');
+    Future<NavigatorState> cover(WidgetTester t) async {
+      final nav = Navigator.of(t.element(retry));
+      unawaited(
+        nav.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('صفحة أخرى')),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      return nav;
+    }
+
+    testWidgets(
+      'Retry on a covered offline shelf cannot request the old category until Back',
+      (t) async {
+        final fake = _ShelfFetch();
+        await _mountError(t, fake);
+        final press = t.widget<FilledButton>(retry).onPressed!;
+        final nav = await cover(t);
+        fake.hold.complete();
+        press();
+        await t.pumpAndSettle();
+        expect(fake.requested, isEmpty);
+        nav.pop();
+        await t.pumpAndSettle();
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(fake.requested, [
+          (LibraryMediaKind.manga, LibraryCategory.planToWatch),
+        ]);
+      },
+    );
+    testWidgets(
+      'A covered archive shortcut cannot replace the newer destination',
+      (t) async {
+        final fake = _ShelfFetch();
+        await _mountError(t, fake);
+        final press = t.widget<OutlinedButton>(downloads).onPressed!;
+        final nav = await cover(t);
+        press();
+        await t.pumpAndSettle();
+        expect(redirect, findsNothing);
+        expect(find.text('صفحة أخرى'), findsOneWidget);
+        nav.pop();
+        await t.pumpAndSettle();
+        await t.tap(downloads);
+        await t.pumpAndSettle();
+        expect(redirect, findsOneWidget);
+      },
+    );
+    testWidgets(
+      'A pull refresh finishing its drag after a shell switch is ignored',
+      (t) async {
+        final active = ValueNotifier(true);
+        final fake = _ShelfFetch();
+        await _mountError(t, fake, foreground: active);
+        final refresh = t
+            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+            .onRefresh;
+        active.value = false;
+        await t.pumpAndSettle();
+        fake.hold.complete();
+        await refresh();
+        await t.pumpAndSettle();
+        expect(fake.requested, isEmpty);
+        active.value = true;
+        await t.pumpAndSettle();
+        await refresh();
+        await t.pumpAndSettle();
+        expect(fake.requested, hasLength(1));
+      },
+    );
+    testWidgets(
+      'An outgoing retry cannot hydrate a different visible category with stale ownership',
+      (t) async {
+        final shelf = ValueNotifier(LibraryCategory.planToWatch);
+        final fake = _ShelfFetch();
+        await _mountError(t, fake, category: shelf);
+        final fetch = t
+            .widget<RecoverableNetworkState>(
+              find.byType(RecoverableNetworkState),
+            )
+            .onRetry;
+        shelf.value = LibraryCategory.completed;
+        await t.pumpAndSettle();
+        fake.hold.complete();
+        await fetch();
+        await t.pumpAndSettle();
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(fake.requested, [
+          (LibraryMediaKind.manga, LibraryCategory.completed),
+        ]);
+      },
+    );
+    testWidgets(
+      'The archive action is inert once a successful navigation retired its route',
+      (t) async {
+        final fake = _ShelfFetch();
+        await _mountError(t, fake);
+        final press = t.widget<OutlinedButton>(downloads).onPressed!;
+        await t.tap(downloads);
+        await t.pumpAndSettle();
+        expect(redirect, findsOneWidget);
+        expect(press, returnsNormally);
+        await t.pumpAndSettle();
+        expect(redirect, findsOneWidget);
+        expect(fake.requested, isEmpty);
+      },
+    );
+    testWidgets(
+      'Switching failed categories while awaiting a retry preserves the new recovery button',
+      (t) async {
+        final shelf = ValueNotifier(LibraryCategory.planToWatch);
+        final fake = _ShelfFetch();
+        await _mountError(t, fake, category: shelf);
+        await t.tap(retry);
+        await t.pump();
+        expect(t.widget<FilledButton>(retry).onPressed, isNull);
+        shelf.value = LibraryCategory.completed;
+        await t.pumpAndSettle();
+        expect(t.widget<FilledButton>(retry).onPressed, isNotNull);
+        fake.hold.complete();
+        await t.pumpAndSettle();
+        expect(fake.requested, [
+          (LibraryMediaKind.manga, LibraryCategory.planToWatch),
+        ]);
+        expect(t.takeException(), isNull);
+      },
+    );
+  });
   group('Library page guard', () {
     final more = find.widgetWithText(TextButton, _loadMore);
     final retry = find.widgetWithText(TextButton, _retry);

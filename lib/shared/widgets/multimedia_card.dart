@@ -125,7 +125,11 @@ class MultimediaCardLayout {
     final isDesktop = context.isDesktop;
     final titleSize = effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0);
     final subtitleSize = effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0);
-    return 6 + (titleSize * 1.2) + 2 + (subtitleSize * 1.2);
+    final scaler = MediaQuery.textScalerOf(context);
+    return 6 +
+        scaler.scale(titleSize) * 1.2 +
+        2 +
+        scaler.scale(subtitleSize) * 1.2;
   }
 
   /// Character cards only have the name line under the image.
@@ -562,10 +566,50 @@ class MultimediaCard extends StatelessWidget {
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? caption,
+    required BoxConstraints constraints,
+    required TextScaler scaler,
   }) {
     final hasRating = catalogRating != null;
-    final subtitleHeight =
-        (subtitleTextStyle.fontSize ?? 11) * (subtitleTextStyle.height ?? 1.2);
+    final subtitleSize = subtitleTextStyle.fontSize ?? 11;
+    final scaledSize = scaler.scale(subtitleSize);
+    final subtitleHeight = scaledSize * (subtitleTextStyle.height ?? 1.2);
+    final contentWidth = (constraints.maxWidth - 4)
+        .clamp(0.0, double.infinity)
+        .toDouble();
+
+    // Leave one compact row at ordinary sizes. When a scaled source, score
+    // and category compete for a narrow slot, give the rating a separate
+    // line if the bounded card can still display its poster.
+    final stackRating =
+        hasRating &&
+        caption != null &&
+        scaledSize > subtitleSize &&
+        contentWidth < 8 * scaledSize &&
+        constraints.maxHeight >=
+            8 +
+                scaler.scale(titleTextStyle.fontSize!) * 1.2 +
+                2 * subtitleHeight +
+                24;
+    final gap = contentWidth.clamp(0.0, 8.0).toDouble();
+    final label = caption == null
+        ? null
+        : Text(
+            caption,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textDirection: TextDirection.ltr,
+            textAlign: TextAlign.left,
+            style: subtitleTextStyle,
+          );
+
+    Widget rating(double width) => ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: width),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: _buildCatalogRating(subtitleTextStyle),
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsetsDirectional.only(top: 6, start: 2, end: 2),
@@ -583,31 +627,21 @@ class MultimediaCard extends StatelessWidget {
               style: titleTextStyle,
             ),
             const SizedBox(height: 2),
-            if (caption != null || hasRating)
-              SizedBox(
-                height: subtitleHeight,
-                child: Row(
-                  children: [
-                    if (caption != null)
-                      Flexible(
-                        child: Text(
-                          caption,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textDirection: TextDirection.ltr,
-                          textAlign: TextAlign.left,
-                          style: subtitleTextStyle,
-                        ),
-                      ),
-                    // Intentionally no bullet/dot between the catalog caption
-                    // and the rating source.
-                    if (caption != null && hasRating) const SizedBox(width: 8),
-                    if (hasRating) _buildCatalogRating(subtitleTextStyle),
-                  ],
-                ),
-              )
-            else
-              SizedBox(height: subtitleHeight),
+            if (stackRating) SizedBox(height: subtitleHeight, child: label),
+            SizedBox(
+              height: subtitleHeight,
+              child: !hasRating
+                  ? label
+                  : label == null || stackRating
+                  ? rating(contentWidth)
+                  : Row(
+                      children: [
+                        Flexible(child: label),
+                        SizedBox(width: gap),
+                        rating((contentWidth - gap) * 0.72),
+                      ],
+                    ),
+            ),
           ],
         ),
       ),
@@ -631,14 +665,15 @@ class MultimediaCard extends StatelessWidget {
       cornerBadge: cornerBadge,
       yearText: yearText,
     );
-    final captionBlock = _buildCaption(
-      titleTextStyle: titleTextStyle,
-      subtitleTextStyle: subtitleTextStyle,
-      caption: caption,
-    );
-
     return LayoutBuilder(
       builder: (context, constraints) {
+        final captionBlock = _buildCaption(
+          titleTextStyle: titleTextStyle,
+          subtitleTextStyle: subtitleTextStyle,
+          caption: caption,
+          constraints: constraints,
+          scaler: MediaQuery.textScalerOf(context),
+        );
         final boundedHeight =
             constraints.maxHeight.isFinite &&
             constraints.maxHeight < double.infinity;

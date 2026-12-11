@@ -1859,7 +1859,9 @@ class AnimeWitcherPlayerControlsState
     // Watch relevant player state selectively, falling back to props for initial frame
     final playerNotifier = ref.read(playerControllerProvider.notifier);
     ref.watch(playerControllerProvider.select((s) => s.episodes));
-    ref.watch(playerControllerProvider.select((s) => s.activeEpisodeUrl));
+    final activeEpisodeUrl = ref.watch(
+      playerControllerProvider.select((s) => s.activeEpisodeUrl),
+    );
     final controllerTitle = ref.watch(
       playerControllerProvider.select((s) => s.playerTitle),
     );
@@ -2158,6 +2160,18 @@ class AnimeWitcherPlayerControlsState
                       child: Stack(
                         children: [
                           NextEpisodeOverlay(
+                            // A new decision must not inherit a countdown,
+                            // a pending button or an old dismissal animation.
+                            // Retitling a numbered episode is cosmetic.
+                            key: ValueKey((
+                              activeEpisodeUrl,
+                              navigation.next?.url,
+                              nextEpisode.season,
+                              nextEpisode.number,
+                              (nextEpisode.number ?? 0) > 0
+                                  ? null
+                                  : nextEpTitle.trim(),
+                            )),
                             focusNode: _nextEpFocusNode,
                             animeTitle: playerNotifier.multimediaItem?.title,
                             nextEpisodeTitle: nextEpTitle,

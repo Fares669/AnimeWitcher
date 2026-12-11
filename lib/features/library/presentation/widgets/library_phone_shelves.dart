@@ -500,7 +500,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       return LibraryShelfNetworkError(mediaKind: kind, category: category);
     }
     return items.isEmpty && !page.hasMore && !page.loading
-        ? LibraryEmptyState(mediaKind: kind)
+        ? LibraryEmptyState(mediaKind: kind, isActive: isActive)
         : LibraryItemsGrid(
             key: ValueKey<String>(
               'library-grid-${kind.storageKey}-${category.storageKey}',

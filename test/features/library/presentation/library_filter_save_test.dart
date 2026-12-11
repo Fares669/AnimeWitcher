@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/anime3rb_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/witanime_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
@@ -17,6 +19,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_screen.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
+import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
@@ -27,6 +30,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
+
+part 'library_shelf_access_cases.dart';
 
 const _sort = 'library_shelves_sort';
 const _hidden = 'library_shelves_hidden';
@@ -245,6 +250,8 @@ Future<_Store> _route(
   bool light = false,
   ValueNotifier<bool>? branch,
   _Shelves? library,
+  _GateAccount? gate,
+  ValueNotifier<bool>? foreground,
 }) async {
   final box = store ?? _Store();
   t.view.physicalSize = size;
@@ -259,7 +266,21 @@ Future<_Store> _route(
     ProviderScope(
       overrides: [
         animeWitcherAccountServiceProvider.overrideWithValue(_LocalAccount()),
-        animeWitcherAccountControllerProvider.overrideWith(_Guest.new),
+        animeWitcherAccountControllerProvider.overrideWith(
+          () => gate ?? _Guest(),
+        ),
+        if (gate != null) ...[
+          anime3rbAccountServiceProvider.overrideWith((ref) {
+            final auth = _NoAnime3rb();
+            ref.onDispose(auth.dispose);
+            return auth;
+          }),
+          witanimeAccountServiceProvider.overrideWith((ref) {
+            final auth = _NoWitanime();
+            ref.onDispose(auth.dispose);
+            return auth;
+          }),
+        ],
         storageServiceProvider.overrideWithValue(box),
         activeProviderProvider.overrideWithValue(null),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
@@ -292,7 +313,14 @@ Future<_Store> _route(
             ),
           ),
         ),
-        home: branch == null
+        home: foreground != null
+            ? ValueListenableBuilder<bool>(
+                valueListenable: foreground,
+                builder: (_, visible, child) =>
+                    TickerMode(enabled: visible, child: child!),
+                child: const LibraryScreen(),
+              )
+            : branch == null
             ? const LibraryScreen()
             : ValueListenableBuilder<bool>(
                 valueListenable: branch,
@@ -310,6 +338,7 @@ Future<_Store> _route(
 
 void main() {
   setUpAll(loadArabicSurfaceFonts);
+  _shelfAccessCases();
   group('Local shelf filter', () {
     testWidgets('A late Name save cannot replace a newer Year on restart', (
       t,

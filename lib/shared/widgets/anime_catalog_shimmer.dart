@@ -38,10 +38,13 @@ class AnimePosterShimmer extends StatelessWidget {
     final isDesktopLandscape = context.isDesktopLandscape;
     final isDesktop = context.isDesktop;
     final effectiveCompact = isDesktopLandscape;
+    final scaler = characterCaptionSpace
+        ? TextScaler.noScaling
+        : MediaQuery.textScalerOf(context);
     final titleHeight =
-        (effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0)) * 1.2;
+        scaler.scale(effectiveCompact ? 12.0 : (isDesktop ? 15.0 : 13.0)) * 1.2;
     final subtitleHeight =
-        (effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0)) * 1.2;
+        scaler.scale(effectiveCompact ? 10.0 : (isDesktop ? 12.0 : 11.0)) * 1.2;
     final characterTitleHeight =
         MultimediaCardLayout.characterCaptionExtent(context) - 6;
 
