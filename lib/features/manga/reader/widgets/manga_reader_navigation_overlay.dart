@@ -1,6 +1,7 @@
 // Adapted from Mangayomi's ReaderNavigationOverlay (Apache-2.0).
 // See docs/third_party/MANGAYOMI_READER_NOTICE.md.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class MangaReaderNavigationOverlay extends StatelessWidget {
   const MangaReaderNavigationOverlay({
@@ -9,12 +10,14 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
     required this.tappingInversion,
     required this.isRtl,
     required this.onClose,
+    this.focusNode,
   });
 
   final int navigationLayout;
   final int tappingInversion;
   final bool isRtl;
   final VoidCallback onClose;
+  final FocusNode? focusNode;
 
   bool get _invertHorizontal => tappingInversion == 1 || tappingInversion == 3;
   bool get _invertVertical => tappingInversion == 2 || tappingInversion == 3;
@@ -69,27 +72,44 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => BlockSemantics(
-    child: Semantics(
-      container: true,
-      button: true,
-      label: 'إغلاق دليل مناطق اللمس',
-      hint: navigationLayout == 5
-          ? 'اللمس يُظهر أدوات القارئ'
-          : 'دليل لمناطق الانتقال وأدوات القارئ',
-      onTap: onClose,
-      onDismiss: onClose,
-      child: ExcludeSemantics(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onClose,
-          child: switch (navigationLayout) {
-            1 => _lShaped(),
-            2 => _kindle(),
-            3 => _edge(),
-            4 => _rightAndLeft(),
-            5 => SizedBox.expand(child: _zone(_menuColor, 'القائمة')),
-            _ => _default(),
+    child: FocusableActionDetector(
+      focusNode: focusNode,
+      includeFocusSemantics: false,
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            onClose();
+            return null;
           },
+        ),
+      },
+      child: Semantics(
+        container: true,
+        button: true,
+        label: 'إغلاق دليل مناطق اللمس',
+        hint: navigationLayout == 5
+            ? 'اللمس يُظهر أدوات القارئ'
+            : 'دليل لمناطق الانتقال وأدوات القارئ',
+        onTap: onClose,
+        onDismiss: onClose,
+        child: ExcludeSemantics(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onClose,
+            child: switch (navigationLayout) {
+              1 => _lShaped(),
+              2 => _kindle(),
+              3 => _edge(),
+              4 => _rightAndLeft(),
+              5 => SizedBox.expand(child: _zone(_menuColor, 'القائمة')),
+              _ => _default(),
+            },
+          ),
         ),
       ),
     ),

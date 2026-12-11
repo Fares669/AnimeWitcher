@@ -25,10 +25,11 @@ class MangaReaderPageCache {
 
   // Repeated visits and preloads of neighbouring chapters reuse only the
   // filename digest. Directory existence and content are still read afresh.
-  final _recentFileNames = List<({String id, String url, String name})?>.filled(
-    8,
-    null,
-  );
+  final _recentFileNames =
+      List<({String manga, String chapter, String url, String name})?>.filled(
+        8,
+        null,
+      );
 
   final _recentReadablePath = List<String?>.filled(8, null);
 
@@ -59,33 +60,45 @@ class MangaReaderPageCache {
     return Directory(p.join(root.path, cacheFolderName));
   }
 
-  String _fileName(String mangaId, String url) {
-    // Fixed slots avoid a hash-map entry and eviction on unrelated cold
-    // chapters. A collision simply recalculates the exact filename.
-    final slot = url.hashCode & 7;
+  int _slot(MangaChapter chapter) =>
+      (chapter.id.hashCode ^ chapter.url.hashCode) & 7;
+
+  String _fileName(String mangaId, MangaChapter chapter) {
+    // Older URL-only entries cannot prove which chapter they contain when
+    // two catalogue rows share a URL. Ignore them and let the normal size
+    // limit evict them; this is only a disposable page-list cache.
+    final slot = _slot(chapter);
     final prior = _recentFileNames[slot];
-    if (prior != null && prior.id == mangaId && prior.url == url) {
+    if (prior != null &&
+        prior.manga == mangaId &&
+        prior.chapter == chapter.id &&
+        prior.url == chapter.url) {
       return prior.name;
     }
-    final hash = md5.convert(utf8.encode('${mangaId.trim()}_$url')).toString();
+    final key = jsonEncode([mangaId.trim(), chapter.id, chapter.url]);
+    final hash = md5.convert(utf8.encode(key)).toString();
     final name = '$hash.json';
-    _recentFileNames[slot] = (id: mangaId, url: url, name: name);
+    _recentFileNames[slot] = (
+      manga: mangaId,
+      chapter: chapter.id,
+      url: chapter.url,
+      name: name,
+    );
     return name;
   }
 
   Future<File> _file(String mangaId, MangaChapter chapter) async {
     final directory = await _directory();
-    return File(p.join(directory.path, _fileName(mangaId, chapter.url)));
+    return File(p.join(directory.path, _fileName(mangaId, chapter)));
   }
 
   Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async {
-    final slot = chapter.url.hashCode & 7;
+    final slot = _slot(chapter);
     String? attemptedPath;
     try {
       final file = await _file(mangaId, chapter);
       attemptedPath = file.path;
-      if (_recentReadablePath[slot] != attemptedPath &&
-          !await file.exists()) {
+      if (_recentReadablePath[slot] != attemptedPath && !await file.exists()) {
         return null;
       }
       final bytes = await file.readAsBytes();

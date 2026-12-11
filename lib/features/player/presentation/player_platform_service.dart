@@ -185,7 +185,17 @@ class PlayerPlatformService {
   Future<void> _orientationChange = Future<void>.value();
   Future<void>? _orientationRestore;
   List<DeviceOrientation>? _requestedOrientations;
+  Orientation? _manualOrientation;
   int _orientationRequestId = 0;
+
+  static const _landscape = [
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ];
+  static const _portrait = [
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ];
   bool _orientationEnded = false;
 
   bool get _isMobile =>
@@ -205,11 +215,16 @@ class PlayerPlatformService {
     _requestedOrientations = orientations;
     _orientationChange = _orientationChange
         .then((_) async {
-          if (_orientationEnded) return;
+          // Metadata can arrive in a burst while the platform is busy.
+          // Only the latest request should enter the channel.
+          if (_orientationEnded || requestId != _orientationRequestId) return;
           await SystemChrome.setPreferredOrientations(orientations);
         })
         .catchError((Object error) {
-          if (requestId == _orientationRequestId) _requestedOrientations = null;
+          if (requestId == _orientationRequestId) {
+            _requestedOrientations = null;
+            _manualOrientation = null;
+          }
           if (kDebugMode) debugPrint('Player orientation: $error');
         });
   }
@@ -233,30 +248,27 @@ class PlayerPlatformService {
   }
 
   void toggleOrientation(BuildContext context) {
-    final orientation = MediaQuery.of(context).orientation;
-    _setOrientation(
-      orientation == Orientation.landscape
-          ? const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
-          : const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ],
-    );
+    if (!_isMobile || _orientationEnded) return;
+    // The device viewport can still report the old size while the channel
+    // is applying the previous tap. Toggle from the user's latest intent.
+    final previous = _manualOrientation ?? MediaQuery.orientationOf(context);
+    final next = previous == Orientation.landscape
+        ? Orientation.portrait
+        : Orientation.landscape;
+    _manualOrientation = next;
+    _setOrientation(next == Orientation.landscape ? _landscape : _portrait);
   }
 
   void updateOrientation(int? width, int? height) {
-    if (width == null || height == null || width <= 0 || height <= 0) return;
-    _setOrientation(
-      width >= height
-          ? const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ]
-          : const [
-              DeviceOrientation.portraitUp,
-              DeviceOrientation.portraitDown,
-            ],
-    );
+    // An explicit choice owns the route until exit or a native rejection.
+    if (_manualOrientation != null ||
+        width == null ||
+        height == null ||
+        width <= 0 ||
+        height <= 0) {
+      return;
+    }
+    _setOrientation(width >= height ? _landscape : _portrait);
   }
 
   Future<bool> toggleFullscreen() async {

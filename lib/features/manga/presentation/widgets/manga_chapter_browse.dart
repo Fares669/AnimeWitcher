@@ -246,12 +246,38 @@ bool mangaChapterMatchesQuery(MangaChapter chapter, String query) =>
 
 final _numericQuery = RegExp(r'^\d+(\.\d*)?$');
 final _numberInTitle = RegExp(r'\d+(?:[.,٫]\d+)?');
+final _explicitChapterNumber = RegExp(
+  r'(?:^|[\s\-–:،(])(?:الفصل|فصل|chapter|ch\.)\s*[:#-]?\s*(\d+(?:[.,٫]\d+)?)',
+  caseSensitive: false,
+);
+final _wideChapterNumber = RegExp(r'[０-９．]');
+final _textDecimalMark = RegExp(r'(\d)[,٫](?=\d|$)');
+final _textContainsNumber = RegExp(r'\d');
+
+String _chapterDigits(String value) => normalizeLocalizedDigits(value)
+    .replaceAllMapped(_wideChapterNumber, (match) {
+      final code = match[0]!.codeUnitAt(0);
+      return code == 0xff0e ? '.' : String.fromCharCode(0x30 + code - 0xff10);
+    });
+
+String _chapterText(String value) =>
+    _chapterDigits(value)
+        .replaceAllMapped(_textDecimalMark, (m) => '${m[1]}.')
+        .toLowerCase();
+
+String? _chapterNumberFromTitle(String title) {
+  final label = _chapterDigits(title);
+  return (_explicitChapterNumber.firstMatch(label)?.group(1) ??
+          _numberInTitle.firstMatch(label)?.group(0))
+      ?.replaceAll('٫', '.')
+      .replaceAll(',', '.');
+}
 
 /// A query's effective text and mode, reusable across edits.
 final class MangaChapterSearch {
   factory MangaChapterSearch(String query) {
-    final needle = normalizeLocalizedDigits(query)
-        .trim()
+    final raw = query.trim();
+    final needle = _chapterDigits(raw)
         .replaceAll(',', '.')
         .replaceAll('٫', '.');
     final numeric = _numericQuery.hasMatch(needle);
@@ -259,12 +285,13 @@ final class MangaChapterSearch {
         ? int.tryParse(needle)
         : null;
     return MangaChapterSearch._(
-      numeric ? needle : needle.toLowerCase(),
+      numeric ? needle : _chapterText(raw),
       numeric,
       integerPrefix,
       integerPrefix == null
           ? null
           : (integerPrefix == 0 ? 1 : integerPrefix * 10),
+      !numeric && _textContainsNumber.hasMatch(needle),
     );
   }
 
@@ -273,12 +300,14 @@ final class MangaChapterSearch {
     this._numeric,
     this._integerPrefix,
     this._nextIntegerPrefix,
+    this._mixedNumbers,
   );
 
   final String _needle;
   final bool _numeric;
   final int? _integerPrefix;
   final int? _nextIntegerPrefix;
+  final bool _mixedNumbers;
 
   /// An extension in the same mode cannot match a chapter omitted by [other].
   /// Switching modes is not monotonic: numbers and titles are different data.
@@ -287,7 +316,13 @@ final class MangaChapterSearch {
 
   bool matches(MangaChapter chapter) {
     if (_needle.isEmpty) return true;
-    if (!_numeric) return chapter.name.toLowerCase().contains(_needle);
+    if (!_numeric) {
+      final name = chapter.name.toLowerCase();
+      // Leave the common plain word match cheap. Only a query with digits
+      // needs the title's localized number spellings normalized as well.
+      return name.contains(_needle) ||
+          (_mixedNumbers && _chapterText(name).contains(_needle));
+    }
     final number = chapter.number;
     final prefix = _integerPrefix;
     if (prefix != null &&
@@ -308,11 +343,7 @@ final class MangaChapterSearch {
       return candidate == prefix;
     }
     final label = number == null
-        ? _numberInTitle
-              .firstMatch(normalizeLocalizedDigits(chapter.name))
-              ?.group(0)
-              ?.replaceAll('٫', '.')
-              .replaceAll(',', '.')
+        ? _chapterNumberFromTitle(chapter.name)
         : _number(number);
     return label != null && label.startsWith(_needle);
   }

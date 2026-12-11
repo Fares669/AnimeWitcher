@@ -108,6 +108,8 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
   bool _loading = true;
   bool _requestPending = false;
   int _generation = 0;
+  bool _openingTitle = false;
+  String? _loadedProvider;
 
   @override
   void initState() {
@@ -156,10 +158,25 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
     try {
       final items = await widget.load(provider);
       if (!mounted || generation != _generation) return;
+      final declared = widget.source.provider?.trim() ?? '';
+      final catalogue = declared.isEmpty
+          ? provider.packageName.trim()
+          : declared;
+
+      // The list is a set of navigable works, not raw search records. Keep
+      // distinct provider identities and the first credit of a repeated URL.
+      final seen = <(String, String)>{(catalogue, widget.source.url.trim())};
+      final unique = <MultimediaItem>[
+        for (final item in items)
+          if (item.url.trim().isNotEmpty &&
+              seen.add((_recordProvider(item, catalogue), item.url.trim())))
+            item,
+      ];
       setState(() {
+        _loadedProvider = catalogue;
         _items
           ..clear()
-          ..addAll(items);
+          ..addAll(unique);
         _loading = false;
         _requestPending = false;
       });
@@ -173,12 +190,24 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
     }
   }
 
-  MultimediaItem _inheritProvider(MultimediaItem child) {
-    final childProvider = child.provider?.trim();
-    if (childProvider != null && childProvider.isNotEmpty) return child;
-    final parentProvider = widget.source.provider?.trim();
-    if (parentProvider == null || parentProvider.isEmpty) return child;
-    return child.copyWith(provider: parentProvider);
+  static String _recordProvider(MultimediaItem item, String catalogue) {
+    final provider = item.provider?.trim() ?? '';
+    return provider.isEmpty ? catalogue : provider;
+  }
+
+  Future<void> _open(MultimediaItem item) async {
+    if (_openingTitle || ModalRoute.of(context)?.isCurrent == false) return;
+    _openingTitle = true;
+    final provider = _recordProvider(item, _loadedProvider ?? '');
+    final url = item.url.trim();
+    final target = url == item.url && provider == item.provider
+        ? item
+        : item.copyWith(url: url, provider: provider);
+    try {
+      await target.openDetails(context);
+    } finally {
+      _openingTitle = false;
+    }
   }
 
   @override
@@ -198,9 +227,13 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'تعذر تحديث النتائج',
-                      textAlign: TextAlign.center,
+                    const Flexible(
+                      child: Text(
+                        'تعذر تحديث النتائج',
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 3,
+                      ),
                     ),
                     IconButton(
                       tooltip: 'إعادة محاولة تحديث النتائج',
@@ -224,11 +257,7 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
             item: item,
             heroTag: heroTagWithUrl(widget.keyPrefix, item, index),
             showRelationBadge: widget.showRelationBadge,
-            onTap: () {
-              final target = _inheritProvider(item);
-              DetailsRoute($extra: DetailsRouteExtra(item: target))
-                  .push<void>(context);
-            },
+            onTap: () => unawaited(_open(item)),
           );
         },
       ),

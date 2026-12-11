@@ -62,6 +62,8 @@ typedef _LibrarySearchResults = ({
   List<HistoryItem>? history,
   List<MultimediaItem> items,
   Expando<String> titleKeys,
+  bool completeLocal,
+  bool truncated,
 });
 
 /// The phone library is always a poster grid. The bar below search selects a
@@ -265,6 +267,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     LibraryMediaKind kind, {
     required bool witanimeAnime,
   }) {
+    if (_searchResults?.completeLocal == true) return false;
     final library = ref.read(libraryProvider.notifier);
     for (final category in LibraryCategory.valuesForCatalog(
       witanimeAnime: witanimeAnime,
@@ -306,15 +309,76 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     final titleKeys = reusable ? prior.titleKeys : Expando<String>();
 
     final List<MultimediaItem> items;
+    var completeLocal = false;
+    var truncated = false;
     if (reusable && query.sameWordsAs(prior.query)) {
       items = prior.items;
-    } else if (reusable && query.narrows(prior.query)) {
+      completeLocal = prior.completeLocal;
+      truncated = prior.truncated;
+    } else if (reusable && !prior.truncated && query.narrows(prior.query)) {
       items = query.filter(prior.items, titleKeys: titleKeys);
+      completeLocal = prior.completeLocal;
     } else {
-      items = query.filter(
-        _entries(kind, history, witanimeAnime: witanimeAnime),
-        titleKeys: titleKeys,
+      final categories = LibraryCategory.valuesForCatalog(
+        witanimeAnime: witanimeAnime,
+      ).where(_prefs.shows).toList(growable: false);
+      final hasDeepLocalShelf = categories.any(
+        (category) => (_tabCounts[(kind, category)] ?? 0) > Library.pageSize,
       );
+      final historyMatches = hasDeepLocalShelf && sourceHistory != null
+          ? sortLibrarySearchHistory(
+              libraryRecentEntries(
+                sourceHistory,
+                kind,
+              ).where((record) => query.matchesTitle(record.item.title)),
+              _prefs.sort,
+            )
+          : const <HistoryItem>[];
+      final local = hasDeepLocalShelf
+          ? ref
+                .read(libraryProvider.notifier)
+                .findCompleteLocalTitles(
+                  kind,
+                  categories,
+                  matchesTitle: query.matchesTitle,
+                  candidateHistoryUrls: historyMatches
+                      .map((r) => r.item.url)
+                      .toSet(),
+                  limit: 120,
+                  compare: switch (_prefs.sort) {
+                    LibrarySort.added => null,
+                    LibrarySort.name => (
+                      a,
+                      _,
+                      b,
+                      _,
+                    ) => a.toLowerCase().compareTo(b.toLowerCase()),
+                    LibrarySort.year => (_, a, _, b) => (b ?? 0).compareTo(
+                      a ?? 0,
+                    ),
+                  },
+                )
+          : null;
+      if (local == null) {
+        items = query.filter(
+          _entries(kind, history, witanimeAnime: witanimeAnime),
+          titleKeys: titleKeys,
+        );
+      } else {
+        items = local.items;
+        completeLocal = true;
+        truncated = local.truncated;
+        // Existing local shelf priority wins over watch history before matching.
+        final claimed = local.historyOwners;
+        for (final record in historyMatches) {
+          if (!claimed.add(record.item.url)) continue;
+          if (items.length >= 120) {
+            truncated = true;
+            break;
+          }
+          items.add(record.item);
+        }
+      }
     }
     // Keep only the list that the grid would already hold. Clearing the field
     // or changing a data/prefs source releases this view-local reference.
@@ -325,6 +389,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       history: sourceHistory,
       items: items,
       titleKeys: titleKeys,
+      completeLocal: completeLocal,
+      truncated: truncated,
     );
     return items;
   }
@@ -558,11 +624,31 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 witanimeAnime: witanimeAnime,
               );
               body = shown.isEmpty
-                  ? _LibrarySearchEmpty(onClear: _clearSearch, partial: partial)
+                  ? _LibrarySearchEmpty(
+                      onClear: () {
+                        // This action returns to browsing. Clearing from the
+                        // search field itself still lets the user keep typing.
+                        FocusScope.of(context).unfocus();
+                        _clearSearch();
+                      },
+                      partial: partial,
+                    )
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (partial) const _LibrarySearchCoverageNotice(),
+                        if (_searchResults?.truncated == true)
+                          Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Text(
+                              _t(
+                                context,
+                                'Showing the first 120 matches. Refine your search to see others.',
+                                'تظهر أول 120 نتيجة. ضيّق البحث للعثور على نتائج أخرى.',
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
                         Expanded(
                           child: LibraryItemsGrid(
                             key: ValueKey<String>(

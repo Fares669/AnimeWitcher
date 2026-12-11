@@ -368,6 +368,78 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets(
+    'UI629 keyboard clear returns focus to the library search field',
+    (t) async {
+      await _pump(t, size: const Size(320, 720));
+      final field = find.byKey(const ValueKey('library-search'));
+      await searchFor(t, 'berserk');
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+      final clear = find.byTooltip('مسح').hitTestable();
+      bool inside(Finder parent) {
+        final target = t.element(parent);
+        var contained = false;
+        FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+          if (e == target) contained = true;
+          return !contained;
+        });
+        return contained;
+      }
+
+      for (var i = 0; i < 12 && !inside(clear); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(inside(clear), isTrue, reason: 'reach the clear control by Tab');
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(field).controller!.text, isEmpty);
+      expect(
+        inside(field),
+        isTrue,
+        reason: 'the removed button leaves focus at the editor',
+      );
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pump();
+      expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    },
+  );
+
+  testWidgets('UI630 clearing a no-match screen dismisses the iOS keyboard', (
+    t,
+  ) async {
+    await _pump(t, size: const Size(320, 700));
+    final field = find.byKey(const ValueKey('library-search'));
+    await searchFor(t, 'لا يوجد هذا العنوان');
+    expect(t.testTextInput.isVisible, isTrue);
+    final empty = find.byKey(const ValueKey('library-search-empty'));
+    expect(empty.hitTestable(), findsOneWidget);
+    await t.tap(find.text('مسح البحث').hitTestable());
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, isEmpty);
+    expect(t.testTextInput.isVisible, isFalse);
+    expect(find.text('Berserk').hitTestable(), findsWidgets);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  testWidgets('UI631 selecting a shelf still dismisses the search keyboard', (
+    t,
+  ) async {
+    await _pump(t, size: const Size(390, 820));
+    await searchFor(t, 'berserk');
+    expect(t.testTextInput.isVisible, isTrue);
+    final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+    await t.ensureVisible(pinned);
+    await t.pumpAndSettle();
+    await t.tap(pinned.hitTestable());
+    await t.pumpAndSettle();
+    expect(t.testTextInput.isVisible, isFalse);
+    expect(find.text('Dandadan').hitTestable(), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('library-grid-manga-search')),
+      findsNothing,
+    );
+  });
+
   testWidgets('UI595 first activation loads a prebuilt hidden Library once', (
     t,
   ) async {

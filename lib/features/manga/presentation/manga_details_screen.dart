@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -15,7 +14,6 @@ import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/storage/manga_reading_repository.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/responsive_breakpoints.dart';
@@ -27,6 +25,7 @@ import '../../../shared/widgets/loading_indicator.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../details/presentation/details_library_membership.dart';
 import '../../details/presentation/widgets/details_desktop_hero.dart';
+import '../../details/presentation/widgets/details_artwork_viewer.dart';
 import '../../details/presentation/widgets/animewitcher_report_dialog.dart';
 import '../../details/presentation/widgets/details_hero_actions.dart';
 import '../../details/presentation/widgets/details_hero_library_actions.dart';
@@ -470,34 +469,8 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
     }
   }
 
-  Future<void> _showPoster(MultimediaItem item) async {
-    final url =
-        AppImageFallbacks.poster(item.fullPosterUrl ?? item.posterUrl) ?? '';
-    if (url.isEmpty) return;
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black,
-      builder: (dialogContext) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => Navigator.of(dialogContext).pop(),
-        child: Material(
-          color: Colors.black,
-          child: InteractiveViewer(
-            minScale: 1,
-            maxScale: 4,
-            child: Center(
-              child: CachedNetworkImage(
-                imageUrl: url,
-                fit: BoxFit.contain,
-                errorWidget: (_, _, _) =>
-                    const Icon(Icons.broken_image_outlined),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Future<void> _showPoster(MultimediaItem item) =>
+      showDetailsArtworkViewer(context, item, fade: false);
 
   /// The white read pill: the chapter the reader is up to, named.
   Widget _readPill(

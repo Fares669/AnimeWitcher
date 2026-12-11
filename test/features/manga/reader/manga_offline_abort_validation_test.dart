@@ -294,7 +294,193 @@ void _hasExactPages(MangaReaderController controller, Directory folder) {
 String get _complete =>
     'entries=5 stats=8 opens=4 reads=16 bytes=${4 * _pageBody} closes=4';
 
+class _FallbackSource extends Fake implements AnimeWitcherProvider {
+  int calls = 0;
+  @override
+  Future<List<MangaPage>> getMangaChapterPages(
+    String url,
+    MangaChapter chapter,
+  ) async {
+    calls++;
+    return const [
+      MangaPage(index: 0, imageUrl: 'fixture:remote-explicit-retry'),
+    ];
+  }
+}
+
 void main() {
+  test(
+    'offline C767: refresh follows a newly relocated verified download',
+    () async {
+      final root = await _temp();
+      final oldRoot = await Directory(p.join(root.path, 'original')).create();
+      final newRoot = await Directory(p.join(root.path, 'relocated')).create();
+      final oldFolder = await _folder(oldRoot, 'move');
+      final newFolder = await _folder(newRoot, 'move');
+      const chapter = MangaChapter(
+        id: 'move',
+        mangaId: _mangaId,
+        url: 'chapter://move',
+        name: 'محمّل',
+      );
+      String? authoritative;
+      final source = _OfflineOnly();
+      final reader = MangaReaderController(
+        provider: source,
+        progressRepository: MangaReadingRepository(_Progress()),
+        manga: MultimediaItem(
+          title: 'مانجا',
+          url: 'manga://$_mangaId',
+          posterUrl: '',
+        ),
+        chapter: chapter,
+        chapters: const [],
+        localChapterDirectory: oldFolder.path,
+        localChapterDirectoryFor: (_) async => authoritative,
+      );
+      addTearDown(reader.close);
+      await reader.load();
+      _hasExactPages(reader, oldFolder);
+      authoritative = newFolder.path;
+      await reader.reload();
+      _hasExactPages(reader, newFolder);
+      expect(source.calls, 0);
+    },
+  );
+
+  test('offline C768: damaged download can fall back to source and re-enter offline once repaired', () async {
+    final root = await _temp();
+    final folder = await _folder(root, 'repair');
+    const chapter = MangaChapter(
+      id: 'repair',
+      mangaId: _mangaId,
+      url: 'chapter://repair',
+      name: 'محمّل',
+    );
+    final source = _FallbackSource();
+    final reader = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'مانجا',
+        url: 'manga://$_mangaId',
+        posterUrl: '',
+      ),
+      chapter: chapter,
+      chapters: const [],
+      localChapterDirectory: folder.path,
+    );
+    addTearDown(reader.close);
+    await reader.load();
+    _hasExactPages(reader, folder);
+    final missing = File(p.join(folder.path, _pageName(2)));
+    await missing.delete();
+    await reader.reload();
+    expect(reader.pages.map((page) => page.imageUrl), [
+      'fixture:remote-explicit-retry',
+    ]);
+    expect(source.calls, 1);
+    await missing.writeAsBytes(_bytes);
+    await reader.reload();
+    _hasExactPages(reader, folder);
+    expect(source.calls, 1);
+  });
+
+  test('offline C765: selecting B retires A’s in-flight local validation without disposing the reader', () async {
+    final root = await _temp();
+    final a = await _folder(root, 'superseded');
+    final b = await _folder(root, 'active');
+    for (var i = 0; i < 75; i++) {
+      await File(p.join(a.path, 'ignored$i.tmp')).create();
+    }
+    const older = MangaChapter(
+      id: 'superseded',
+      mangaId: _mangaId,
+      url: 'chapter://old',
+      name: 'قديم',
+    );
+    const newer = MangaChapter(
+      id: 'active',
+      mangaId: _mangaId,
+      url: 'chapter://new',
+      name: 'الحالي',
+    );
+    final oldTrace = _ChapterTrace('superseded', holdList: true);
+    final newTrace = _ChapterTrace('active');
+    final trace = _Trace();
+    final source = _OfflineOnly();
+    addTearDown(oldTrace.release);
+    final reader = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'مانجا',
+        url: 'manga://$_mangaId',
+        posterUrl: '',
+      ),
+      chapter: older,
+      chapters: const [],
+      localChapterDirectoryFor: (chapter) async =>
+          chapter.id == older.id ? a.path : b.path,
+    );
+    addTearDown(reader.close);
+    await IOOverrides.runWithIOOverrides(() async {
+      final original = reader.load();
+      await oldTrace.firstEntry.future.timeout(const Duration(seconds: 5));
+      await reader.openChapter(newer).timeout(const Duration(seconds: 5));
+      expect(reader.currentChapter, newer);
+      _hasExactPages(reader, b);
+      oldTrace.release();
+      await original;
+    }, _TraceIO(trace, {a.path: oldTrace, b.path: newTrace}));
+
+    print('OFFLINE_SWITCH_RETIRED ${oldTrace.counts}');
+    expect(oldTrace.entries, 1);
+    expect(oldTrace.opens, 0);
+    expect(oldTrace.bytes, 0);
+    expect(source.calls, 0);
+    _hasExactPages(reader, b);
+  });
+
+  test('offline C766: a valid explicit download opens before the library projection is ready', () async {
+    final root = await _temp();
+    final downloaded = await _folder(root, 'direct');
+    const chapter = MangaChapter(
+      id: 'direct',
+      mangaId: _mangaId,
+      url: 'chapter://direct',
+      name: 'محمّل',
+    );
+    final registry = Completer<String?>();
+    var registryRequests = 0;
+    final source = _OfflineOnly();
+    final reader = MangaReaderController(
+      provider: source,
+      progressRepository: MangaReadingRepository(_Progress()),
+      manga: MultimediaItem(
+        title: 'مانجا',
+        url: 'manga://$_mangaId',
+        posterUrl: '',
+      ),
+      chapter: chapter,
+      chapters: const [],
+      localChapterDirectory: downloaded.path,
+      localChapterDirectoryFor: (_) {
+        registryRequests++;
+        return registry.future;
+      },
+    );
+    addTearDown(reader.close);
+    try {
+      await reader.load().timeout(const Duration(seconds: 2));
+      _hasExactPages(reader, downloaded);
+      expect(registryRequests, 0);
+      expect(source.calls, 0);
+    } finally {
+      registry.complete(null);
+    }
+  });
+
   test(
     'disposing the real reader stops consuming a retired local listing',
     () async {

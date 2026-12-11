@@ -403,6 +403,64 @@ void main() {
   }
 
   testWidgets(
+    'mode C755: active auto-scroll suspends in paged mode and resumes on return',
+    (tester) async {
+      handset(tester);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(tester, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(tester);
+        await fixture.pump(tester);
+        await _interval(
+          tester,
+          ticks,
+          fixture.controller(tester).position,
+          moving: true,
+        );
+
+        Future<void> mode(String name) async {
+          final picker = find.byKey(const ValueKey('manga-reader-bar-mode'));
+          expect(picker.hitTestable(), findsOneWidget);
+          await tester.tap(picker);
+          await _Fixture.finishRoute(tester);
+          final item = find.byKey(ValueKey('manga-reader-bar-mode-$name'));
+          await tester.ensureVisible(item);
+          await tester.pump();
+          await tester.tap(item.hitTestable());
+          await _Fixture.finishRoute(tester);
+        }
+
+        await mode('pagedRtl');
+        expect(_Fixture.webtoon(), findsNothing);
+        expect(find.byType(PageView), findsOneWidget);
+        final pagedTicks = ticks.fired;
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(
+          ticks.fired,
+          pagedTicks,
+          reason: 'single-page reading must stay still',
+        );
+
+        await mode('webtoon');
+        expect(_Fixture.webtoon(), findsOneWidget);
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await _interval(
+          tester,
+          ticks,
+          fixture.controller(tester).position,
+          moving: true,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
+  testWidgets(
     'pref guard: untouched shipped defaults produce no auto-scroll work',
     (tester) async {
       handset(tester);

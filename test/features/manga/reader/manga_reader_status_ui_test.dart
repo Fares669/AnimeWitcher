@@ -16,11 +16,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Source extends Fake implements AnimeWitcherProvider {
-  _Source(this.read);
+  _Source(this.read, {this.id = 'fixture.reader.status'});
+  final String id;
   final Future<List<MangaPage>> Function() read;
+  @override
+  Set<ProviderType> get supportedTypes => {ProviderType.manga};
   int requests = 0;
   @override
-  String get packageName => 'fixture.reader.status';
+  String get packageName => id;
+  @override
+  String get name => id;
   @override
   Future<List<MangaPage>> getMangaChapterPages(
     String url,
@@ -32,10 +37,11 @@ class _Source extends Fake implements AnimeWitcherProvider {
 }
 
 class _Catalogue extends ExtensionManager {
-  _Catalogue(this.source);
-  final _Source source;
+  _Catalogue(this.sources);
+  final List<AnimeWitcherProvider> sources;
   @override
-  List<AnimeWitcherProvider> build() => [source];
+  List<AnimeWitcherProvider> build() => sources;
+  void publish(List<AnimeWitcherProvider> values) => state = values;
 }
 
 class _Downloads extends DownloadsNotifier {
@@ -63,8 +69,15 @@ class _Settings extends MangaReaderSettingsNotifier {
   );
 }
 
-Future<void> _open(WidgetTester t, _Source source, {bool auto = false}) async {
-  t.view.physicalSize = const Size(390, 720);
+Future<void> _open(
+  WidgetTester t,
+  _Source source, {
+  bool auto = false,
+  _Catalogue? catalogue,
+  Size viewport = const Size(390, 720),
+  double textScale = 1,
+}) async {
+  t.view.physicalSize = viewport;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   const c = MangaChapter(
@@ -76,7 +89,9 @@ Future<void> _open(WidgetTester t, _Source source, {bool auto = false}) async {
   await t.pumpWidget(
     ProviderScope(
       overrides: [
-        extensionManagerProvider.overrideWith(() => _Catalogue(source)),
+        extensionManagerProvider.overrideWith(
+          () => catalogue ?? _Catalogue([source]),
+        ),
         downloadsProvider.overrideWith(_Downloads.new),
         mangaReadingRepositoryProvider.overrideWithValue(
           MangaReadingRepository(_Storage()),
@@ -87,6 +102,11 @@ Future<void> _open(WidgetTester t, _Source source, {bool auto = false}) async {
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         home: MangaReaderScreen(
           manga: MultimediaItem(
             title: 'كتاب الاختبار',
@@ -101,7 +121,7 @@ Future<void> _open(WidgetTester t, _Source source, {bool auto = false}) async {
       ),
     ),
   );
-  await _until(t, () => source.requests > 0);
+  if (catalogue == null) await _until(t, () => source.requests > 0);
 }
 
 Future<void> _until(WidgetTester t, bool Function() ready) async {
@@ -146,6 +166,56 @@ class _Clock {
 }
 
 void main() {
+  testWidgets(
+    'status C771: failed chapter Retry remains actionable in short landscape at large type',
+    (t) async {
+      final source = _Source(() async => throw StateError('short layout'));
+      await _open(t, source, viewport: const Size(500, 220), textScale: 2);
+      final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
+      await _until(t, () => retry.evaluate().isNotEmpty);
+      expect(find.text('تعذر تحميل صفحات الفصل'), findsOneWidget);
+      final dock = find.byKey(const ValueKey('manga-reader-page-bar'));
+      debugPrint(
+        'READER_RETRY_AREA retry=${t.getRect(retry)} dock=${t.getRect(dock)}',
+      );
+      expect(retry.hitTestable(), findsOneWidget);
+      await t.tap(retry);
+      await _until(t, () => source.requests == 2);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'status C750: a disabled named source never falls through to another catalogue',
+    (t) async {
+      final actualSource = _Source(() async => []);
+      final unrelatedSource = _Source(() async => [], id: 'fixture.unrelated');
+      final catalogue = _Catalogue([unrelatedSource]);
+      await _open(t, actualSource, catalogue: catalogue);
+      final missing = find.text('مصدر المانجا غير متاح');
+      await _until(
+        t,
+        () => missing.evaluate().isNotEmpty || unrelatedSource.requests > 0,
+      );
+      expect(
+        unrelatedSource.requests,
+        0,
+        reason: 'the chapter belongs to a different source',
+      );
+      expect(missing, findsOneWidget);
+
+      catalogue.publish([actualSource, unrelatedSource]);
+      final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
+      expect(retry.hitTestable(), findsOneWidget);
+      await t.tap(retry);
+      await _until(t, () => actualSource.requests == 1);
+      await t.pump();
+      expect(missing, findsNothing);
+      expect(unrelatedSource.requests, 0);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'status C736: empty chapter has an immediate retry even in immersive reading',
     (t) async {

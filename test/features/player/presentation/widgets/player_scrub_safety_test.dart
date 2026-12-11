@@ -4,6 +4,7 @@ import 'package:animewitcher/features/player/presentation/widgets/player_stream_
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -190,6 +191,127 @@ void main() {
     expect(fixture.controller.seeks, [const Duration(seconds: 8)]);
     await fixture.unmount();
   });
+  testWidgets('943 replacing the backend cancels an active touch scrub', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    final drag = await tester.startGesture(tester.getCenter(fixture.track));
+    await drag.moveBy(const Offset(35, 0));
+    await tester.pump();
+    await drag.moveBy(const Offset(72, 0));
+    await tester.pump();
+    expect(find.text('0:05 / 2:00'), findsNothing);
+    fixture.replaceBackend();
+    await tester.pumpAndSettle();
+    expect(find.text('0:18 / 1:00'), findsOneWidget);
+    expect(fixture.ends, 1);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(fixture.controller.seeks, isEmpty);
+    await fixture.unmount();
+  });
+
+  testWidgets('944 replacing the backend drops a queued TV seek', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester, tv: true);
+    fixture.focus.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    fixture.replaceBackend();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(fixture.controller.seeks, isEmpty);
+    expect(fixture.focus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(fixture.controller.seeks, [const Duration(seconds: 48)]);
+    await fixture.unmount();
+  });
+
+  testWidgets('945 same backend duration refresh preserves a valid DVR drag', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    final drag = await tester.startGesture(tester.getCenter(fixture.track));
+    await drag.moveBy(const Offset(42, 0));
+    await tester.pump();
+    fixture.media.publishDuration(const Duration(minutes: 4));
+    await tester.pump();
+    expect(fixture.ends, 0);
+    expect(find.text('0:05 / 4:00'), findsNothing);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(fixture.controller.seeks, hasLength(1));
+    expect(fixture.ends, 1);
+    await fixture.unmount();
+  });
+
+  testWidgets('946 large text readout fits all digits in a long episode', (
+    tester,
+  ) async {
+    final fixture = await _mount(
+      tester,
+      textScale: 2.6,
+      duration: const Duration(hours: 22, minutes: 24, seconds: 7),
+      position: const Duration(hours: 1, minutes: 2, seconds: 3),
+    );
+    final clock = _clockText(tester, '1:02:03 / 22:24:07');
+    expect(clock.lines, hasLength(2));
+    expect(clock.fits, isTrue);
+    await fixture.unmount();
+  });
+
+  testWidgets('947 remaining-time mode keeps its sign and final digit visible', (
+    tester,
+  ) async {
+    final fixture = await _mount(
+      tester,
+      textScale: 2.6,
+      duration: const Duration(hours: 22, minutes: 24, seconds: 7),
+      position: const Duration(hours: 1, minutes: 2, seconds: 3),
+    );
+    await tester.tap(find.text('1:02:03 / 22:24:07').hitTestable());
+    await tester.pumpAndSettle();
+    final clock = _clockText(tester, '-21:22:04 / 22:24:07');
+    expect(clock.lines, hasLength(2));
+    expect(clock.fits, isTrue);
+    await fixture.unmount();
+  });
+
+  testWidgets('948 normal text remains a one-line full long-episode readout', (
+    tester,
+  ) async {
+    final fixture = await _mount(
+      tester,
+      duration: const Duration(hours: 22, minutes: 24, seconds: 7),
+      position: const Duration(hours: 1, minutes: 2, seconds: 3),
+    );
+    final clock = _clockText(tester, '1:02:03 / 22:24:07');
+    expect(clock.lines, hasLength(1));
+    expect(clock.fits, isTrue);
+    await fixture.unmount();
+  });
+}
+
+({Set<double> lines, bool fits}) _clockText(WidgetTester tester, String label) {
+  final object = tester.renderObject<RenderParagraph>(find.text(label));
+  // The text engine includes invisible trailing space in whole-line boxes.
+  // Check visible characters and allow subpixel glyph overhang, not clipping.
+  final boxes = [
+    for (var index = 0; index < label.length; index++)
+      if (label[index] != ' ')
+        ...object.getBoxesForSelection(
+          TextSelection(baseOffset: index, extentOffset: index + 1),
+        ),
+  ];
+  expect(boxes, hasLength(label.replaceAll(' ', '').length));
+  return (
+    lines: boxes.map((part) => part.top).toSet(),
+    fits: !object.didExceedMaxLines &&
+        boxes.every((part) => part.right <= object.size.width + 0.5),
+  );
 }
 
 class _Controller extends PlayerController {
@@ -210,11 +332,11 @@ class _Controller extends PlayerController {
 }
 
 class _MediaKit extends mk.PlatformPlayer {
-  _MediaKit(Duration duration)
+  _MediaKit(Duration duration, {Duration position = const Duration(seconds: 5)})
     : super(configuration: const mk.PlayerConfiguration()) {
     state = state.copyWith(
       duration: duration,
-      position: const Duration(seconds: 5),
+      position: position,
     );
   }
 
@@ -235,10 +357,22 @@ class _Settings extends PlayerSettingsNotifier {
 }
 
 class _Fixture {
-  _Fixture(this.tester, this.controller, this.media);
+  _Fixture(this.tester, this.controller, this.media, this.backend);
   final WidgetTester tester;
   final _Controller controller;
   final _MediaKit media;
+  final ValueNotifier<mk.Player> backend;
+
+  void replaceBackend() {
+    final player = mk.Player(
+      platformPlayer: _MediaKit(
+        const Duration(minutes: 1),
+        position: const Duration(seconds: 18),
+      ),
+    );
+    addTearDown(player.dispose);
+    backend.value = player;
+  }
   final focus = FocusNode();
   int ends = 0;
 
@@ -259,10 +393,13 @@ Future<_Fixture> _mount(
   bool live = false,
   double textScale = 1,
   Duration duration = const Duration(minutes: 2),
+  Duration position = const Duration(seconds: 5),
 }) async {
-  final media = _MediaKit(duration);
+  final media = _MediaKit(duration, position: position);
   final player = mk.Player(platformPlayer: media);
-  final fixture = _Fixture(tester, _Controller(live), media);
+  final backend = ValueNotifier(player);
+  final fixture = _Fixture(tester, _Controller(live), media, backend);
+  addTearDown(backend.dispose);
   addTearDown(player.dispose);
   addTearDown(fixture.focus.dispose);
 
@@ -289,11 +426,14 @@ Future<_Fixture> _mount(
                 child: Center(
                   child: SizedBox(
                     width: 430,
-                    child: PlayerProgressBar(
-                      player: player,
-                      isTv: tv,
-                      focusNode: fixture.focus,
-                      onSeekEnd: () => fixture.ends++,
+                    child: ValueListenableBuilder(
+                      valueListenable: backend,
+                      builder: (_, player, _) => PlayerProgressBar(
+                        player: player,
+                        isTv: tv,
+                        focusNode: fixture.focus,
+                        onSeekEnd: () => fixture.ends++,
+                      ),
                     ),
                   ),
                 ),

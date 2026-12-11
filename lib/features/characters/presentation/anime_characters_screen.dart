@@ -30,57 +30,100 @@ class AnimeCharactersScreen extends ConsumerStatefulWidget {
 }
 
 class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
-  final List<Actor> _cast = <Actor>[];
-  Object? _error;
+  List<Actor> _cast = const <Actor>[];
+  Set<String> _repeatedIds = const {};
+  bool _failed = false;
   bool _loading = true;
+  bool _pending = false;
+  int _loadGeneration = 0;
+
+  static String? _roleLabel(String? raw) {
+    final role = raw?.trim();
+    return switch (role?.toLowerCase()) {
+      null || '' => null,
+      'main' => 'Main',
+      'supporting' => 'Supporting',
+      _ => role,
+    };
+  }
 
   @override
   void initState() {
     super.initState();
+    _scheduleLoad();
+  }
+
+  void _scheduleLoad() {
+    final expected = _loadGeneration;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_load());
+      if (mounted && _loadGeneration == expected) unawaited(_load());
     });
   }
 
-  Future<void> _load() async {
-    final provider = ref.nativeProvider;
-    if (provider == null) {
-      if (mounted) {
-        setState(() {
-          _error = nativeProviderUnavailable();
-          _loading = false;
-        });
-      }
+  @override
+  void didUpdateWidget(covariant AnimeCharactersScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animeId.trim() == widget.animeId.trim() &&
+        _roleLabel(oldWidget.characterType) ==
+            _roleLabel(widget.characterType)) {
       return;
     }
+    _loadGeneration++;
+    _cast = const <Actor>[];
+    _repeatedIds = const {};
+    _pending = false;
+    _failed = false;
+    _loading = true;
+    _scheduleLoad();
+  }
+
+  Future<void> _load() async {
+    if (!mounted || _pending) return;
+    final generation = ++_loadGeneration;
+    final animeId = widget.animeId.trim();
+    final role = _roleLabel(widget.characterType);
+    bool isCurrent() => mounted && generation == _loadGeneration;
+
     setState(() {
+      _pending = true;
       _loading = true;
-      _error = null;
+      _failed = false;
     });
     try {
-      final role = widget.characterType?.trim();
-      final cast = role == null || role.isEmpty
-          ? await provider.getAnimeCharacters(widget.animeId)
-          : await provider.getAnimeCharactersByRole(widget.animeId, role);
-      if (!mounted) return;
+      final provider = ref.nativeProvider;
+      if (provider == null) throw nativeProviderUnavailable();
+      final cast = role == null
+          ? await provider.getAnimeCharacters(animeId)
+          : await provider.getAnimeCharactersByRole(animeId, role);
+      if (!isCurrent()) return;
+
+      // Preserve separately credited rows, but never offer duplicate
+      // transition tags in the same navigator route.
+      final seen = <String>{};
+      final duplicates = <String>{};
+      for (final actor in cast) {
+        final id = actor.id?.trim();
+        if (id != null && id.isNotEmpty && !seen.add(id)) duplicates.add(id);
+      }
       setState(() {
-        _cast
-          ..clear()
-          ..addAll(cast);
+        _cast = List<Actor>.unmodifiable(cast);
+        _repeatedIds = duplicates;
         _loading = false;
+        _pending = false;
       });
-    } catch (error) {
-      if (!mounted) return;
+    } catch (_) {
+      if (!isCurrent()) return;
       setState(() {
-        _error = error;
+        _failed = true;
         _loading = false;
+        _pending = false;
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final role = widget.characterType?.trim();
+    final role = _roleLabel(widget.characterType);
     final title = role == 'Main'
         ? animeWitcherMainCharactersHeader
         : role == 'Supporting'
@@ -94,7 +137,32 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
       builder: (context, topInset) => CatalogBody(
         topInset: topInset,
         isLoading: _loading,
-        errorMessage: _error != null ? 'تعذر تحميل الشخصيات' : null,
+        errorMessage: _failed ? 'تعذر تحميل الشخصيات' : null,
+        footer: _failed && _cast.isNotEmpty
+            ? CatalogFooter.retry
+            : CatalogFooter.none,
+        footerBuilder: _failed && _cast.isNotEmpty
+            ? (_, _) => Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Flexible(
+                      child: Text(
+                        'تعذر تحديث الشخصيات',
+                        textAlign: TextAlign.center,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'إعادة محاولة تحديث الشخصيات',
+                      icon: const Icon(Icons.refresh_rounded),
+                      onPressed: _load,
+                    ),
+                  ],
+                ),
+              )
+            : null,
         onRetry: _load,
         emptyMessage: animeWitcherCharactersEmptyMessage,
         onRefresh: _load,
@@ -107,6 +175,8 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
           final actor = _cast[index];
           final id = actor.id?.trim() ?? '';
           return CharacterPosterCard(
+            heroEnabled: !_repeatedIds.contains(id),
+            isInteractive: id.isNotEmpty,
             character: AnimeWitcherCharacterHit(
               id: id,
               name: actor.name,

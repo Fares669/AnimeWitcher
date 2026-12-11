@@ -118,10 +118,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _resultsScrollController.addListener(_onResultsScroll);
     _focusNode.onKeyEvent = (node, event) {
       if (event is KeyDownEvent) {
-        // Esc closes the results panel, as in Harbor.
+        // Cancel edits before closing a committed search. Escape with no
+        // outstanding draft retains the established clear-and-refocus action.
         if (event.logicalKey == LogicalKeyboardKey.escape &&
             _controller.text.isNotEmpty) {
-          _closeResultsPanel();
+          if (_hasUncommittedDraft(_controller.text)) {
+            _dismissDraftSuggestions();
+          } else {
+            _closeResultsPanel();
+          }
           return KeyEventResult.handled;
         }
         final keyboard = HardwareKeyboard.instance;
@@ -483,12 +488,41 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
   }
 
-  /// Closes the floating results: the typed text goes, the page returns.
+  bool _hasUncommittedDraft(String text) {
+    final draft = text.trim();
+    return draft.isNotEmpty && draft != ref.read(searchQueryProvider).trim();
+  }
+
+  /// Discard only the temporary preview. An existing committed catalogue
+  /// retains its query, page cursor and card widgets.
+  void _dismissDraftSuggestions({bool keepFocus = true}) {
+    final committed = ref.read(searchQueryProvider);
+    _controller.value = TextEditingValue(
+      text: committed,
+      selection: TextSelection.collapsed(offset: committed.length),
+    );
+    ref.read(searchSuggestionControllerProvider.notifier).clear();
+    if (keepFocus) {
+      _focusNode.requestFocus();
+    } else {
+      _focusNode.unfocus();
+    }
+  }
+
+  /// Closes the committed results: the typed text goes, the page returns.
   void _closeResultsPanel() {
     _controller.clear();
     ref.read(searchSuggestionControllerProvider.notifier).clear();
     ref.read(searchQueryProvider.notifier).set('');
     _focusNode.requestFocus();
+  }
+
+  void _stepBackSearchPage() {
+    if (_hasUncommittedDraft(_controller.text)) {
+      _dismissDraftSuggestions(keepFocus: false);
+    } else {
+      _backToSearchPage();
+    }
   }
 
   /// From a search's results back to the search page, keyboard down.
@@ -772,7 +806,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   key: const ValueKey<String>('search-results-back'),
                   tooltip: appText(context, english: 'Back', arabic: 'رجوع'),
                   icon: const Icon(Icons.arrow_back_rounded),
-                  onPressed: _backToSearchPage,
+                  onPressed: _stepBackSearchPage,
                 )
               else
                 const AppSideMenuButton(padding: EdgeInsets.only(right: 8)),
@@ -803,14 +837,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       body: _searchBody(topInset: barExtent + 8),
     );
 
-    // The system back gesture leaves a search's results for the search page
-    // before it leaves the tab.
-    final withBack = PopScope(
-      canPop: !searched,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _backToSearchPage();
-      },
+    // The system Back action dismisses a draft before clearing submitted
+    // results or popping Search. Keep the toolbar/body stable as text changes.
+    final withBack = ValueListenableBuilder<String>(
+      valueListenable: _fieldText,
       child: scaffold,
+      builder: (context, text, base) => PopScope(
+        canPop: !searched && !_hasUncommittedDraft(text),
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _stepBackSearchPage();
+        },
+        child: base!,
+      ),
     );
 
     // These glass controls belong to this row, not the persistent overlay.
@@ -919,7 +957,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         if (visible && !phone) ...[
           GestureDetector(
             key: const ValueKey<String>('search-results-barrier'),
-            onTap: _closeResultsPanel,
+            onTap: _dismissDraftSuggestions,
             child: const ColoredBox(color: Color(0x8C000000)),
           ),
           Padding(
@@ -1523,14 +1561,27 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return SizedBox(
         height: 160,
         child: Center(
-          child: Text(
-            appText(
-              context,
-              english: 'No results found',
-              arabic: 'لم يتم العثور على نتائج',
-            ),
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'لم يتم العثور على اقتراحات',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  key: const ValueKey<String>('search-empty-preview-see-all'),
+                  focusNode: _firstSuggestionFocusNode,
+                  onPressed: () => _submitSearch(_controller.text),
+                  child: const Text('عرض كل النتائج'),
+                ),
+              ],
             ),
           ),
         ),
@@ -1562,7 +1613,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 .push<void>(context)
           : item.openDetails(context),
       onSeeAll: () => _submitSearch(_controller.text),
-      onClose: _closeResultsPanel,
+      onClose: _dismissDraftSuggestions,
     );
   }
 

@@ -50,6 +50,12 @@ typedef _StoredLibraryCard = ({
   int updatedAt,
 });
 
+typedef LocalLibraryTitleMatches = ({
+  List<MultimediaItem> items,
+  Set<String> historyOwners,
+  bool truncated,
+});
+
 /// A last-watched date for an already known local history row.
 typedef RecentHistoryUpdate = ({
   String url,
@@ -709,18 +715,7 @@ class StorageService {
     required Map<String, int> limits,
     required bool manga,
   }) {
-    final rowsByShelf = <String, List<Map<dynamic, dynamic>>>{
-      for (final category in limits.keys)
-        _normalizeLibraryCategory(category): <Map<dynamic, dynamic>>[],
-    };
-    if (rowsByShelf.isEmpty) return {};
-    final favorites = rowsByShelf['favorite'];
-    final hasPrimary = rowsByShelf.length > (favorites == null ? 0 : 1);
-    for (final raw in _libraryBox.values) {
-      if (raw is! Map) continue;
-      if (hasPrimary) rowsByShelf[_storedLibraryCategory(raw)]?.add(raw);
-      if (favorites != null && _storedLibraryFavorite(raw)) favorites.add(raw);
-    }
+    final rowsByShelf = _localLibraryBuckets(limits.keys, _libraryBox.values);
     return {
       for (final entry in limits.entries)
         entry.key: _hydrateLocalShelf(
@@ -732,6 +727,97 @@ class StorageService {
           limit: entry.value,
         ),
     };
+  }
+
+  Map<String, List<Map<dynamic, dynamic>>> _localLibraryBuckets(
+    Iterable<String> categories,
+    Iterable<dynamic> rows,
+  ) {
+    final buckets = <String, List<Map<dynamic, dynamic>>>{
+      for (final category in categories)
+        _normalizeLibraryCategory(category): <Map<dynamic, dynamic>>[],
+    };
+    if (buckets.isEmpty) return buckets;
+    final favorites = buckets['favorite'];
+    final hasPrimary = buckets.length > (favorites == null ? 0 : 1);
+    for (final raw in rows) {
+      if (raw is! Map) continue;
+      if (hasPrimary) buckets[_storedLibraryCategory(raw)]?.add(raw);
+      if (favorites != null && _storedLibraryFavorite(raw)) favorites.add(raw);
+    }
+    return buckets;
+  }
+
+  /// Scans owned metadata without hydrating unrelated posters. Shelf and
+  /// canonical URL winners are established before matching title variants.
+  /// A bounded view can refine a large result without retaining raw Hive rows.
+  LocalLibraryTitleMatches? findLocalLibraryTitles({
+    required Iterable<String> categories,
+    required bool manga,
+    required bool Function(String title) matchesTitle,
+    required Set<String> candidateHistoryUrls,
+    required int limit,
+    int Function(String, int?, String, int?)? compare,
+  }) {
+    final box = _openedLibraryBox;
+    if (box == null || !box.isOpen || limit <= 0) return null;
+    final buckets = _localLibraryBuckets(categories, box.values);
+    final seen = <String>{};
+    final items = <MultimediaItem>[];
+    var truncated = false;
+    int rank(
+      (_StoredLibraryCard, MultimediaContentType) a,
+      (_StoredLibraryCard, MultimediaContentType) b,
+    ) {
+      final primary =
+          compare?.call(
+            a.$1.title,
+            (a.$1.row['year'] as num?)?.toInt(),
+            b.$1.title,
+            (b.$1.row['year'] as num?)?.toInt(),
+          ) ??
+          0;
+      return primary == 0 ? _compareLibraryRows(a.$1, b.$1) : primary;
+    }
+
+    try {
+      for (final rows in buckets.values) {
+        final remaining = limit - items.length;
+        final matches =
+            HeapPriorityQueue<(_StoredLibraryCard, MultimediaContentType)>(
+              (a, b) => rank(b, a),
+            );
+        for (final card in _orderedLibraryRows(null, rows: rows, sort: false)) {
+          final type = _storedLibraryContentType(card.row);
+          if ((type == MultimediaContentType.manga) != manga ||
+              !seen.add(card.url) ||
+              !matchesTitle(card.title))
+            continue;
+          final match = (card, type);
+          if (matches.length < remaining) {
+            matches.add(match);
+          } else {
+            truncated = true;
+            if (remaining > 0 && rank(match, matches.first) < 0) {
+              matches.removeFirst();
+              matches.add(match);
+            }
+          }
+        }
+        for (final (card, type) in matches.toUnorderedList()..sort(rank)) {
+          items.add(_hydrateLibraryCard(card, type));
+        }
+      }
+    } on TypeError {
+      // Older malformed storage should leave the normal loaded-only search
+      // available, rather than make the entire search route fail.
+      return null;
+    }
+    return (
+      items: items,
+      historyOwners: candidateHistoryUrls.where(seen.contains).toSet(),
+      truncated: truncated,
+    );
   }
 
   ({List<MultimediaItem> items, int total}) _hydrateLocalShelf(

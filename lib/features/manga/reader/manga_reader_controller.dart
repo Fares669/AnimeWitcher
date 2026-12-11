@@ -16,9 +16,14 @@ import 'manga_reader_settings.dart';
 
 export 'manga_reader_settings.dart' show MangaReaderMode;
 
+class MangaReaderSourceUnavailable implements Exception {
+  const MangaReaderSourceUnavailable();
+}
+
 class MangaReaderController extends ChangeNotifier {
   MangaReaderController({
-    required this.provider,
+    AnimeWitcherProvider? provider,
+    AnimeWitcherProvider? Function()? providerForRequest,
     required this.progressRepository,
     required this.manga,
     required MangaChapter chapter,
@@ -27,13 +32,14 @@ class MangaReaderController extends ChangeNotifier {
     this.localChapterDirectoryFor,
     MangaReaderPageCache? pageCache,
     MangaReaderMode? initialMode,
-  }) : _chapter = chapter,
+  }) : _providerForRequest = providerForRequest ?? (() => provider),
+       _chapter = chapter,
        chapters = mangaChaptersForReader(chapters),
        _initialLocalChapter = chapter,
        _pageCache = pageCache ?? MangaReaderPageCache(),
        _mode = initialMode ?? preferredModeFor(manga);
 
-  final AnimeWitcherProvider provider;
+  final AnimeWitcherProvider? Function() _providerForRequest;
   final MangaReadingRepository progressRepository;
   final MultimediaItem manga;
 
@@ -72,6 +78,7 @@ class MangaReaderController extends ChangeNotifier {
   (String, String, String)? _lastLoadChapter;
   int _loadGeneration = 0;
   int? _reloadPageIndex;
+  int? _reloadPageCount;
 
   static MangaReaderMode preferredModeFor(MultimediaItem item) {
     final type = (item.catalogType ?? '').trim().toLowerCase();
@@ -136,12 +143,16 @@ class MangaReaderController extends ChangeNotifier {
   /// absorbed; an explicit chapter change still supersedes the request.
   Future<void> reload() async {
     if (_disposed || _loading) return;
-    if (_pages.isNotEmpty) _reloadPageIndex = _pageIndex;
+    if (_pages.isNotEmpty) {
+      _reloadPageIndex = _pageIndex;
+      _reloadPageCount = _pages.length;
+    }
     await _load(resumePageIndex: _reloadPageIndex);
   }
 
   Future<void> load() {
     _reloadPageIndex = null;
+    _reloadPageCount = null;
     return _load();
   }
 
@@ -154,6 +165,7 @@ class MangaReaderController extends ChangeNotifier {
     final chapter = _chapter;
     final mangaId = _mangaIdFor(chapter);
     final target = (mangaId, chapter.id, chapter.url);
+    final firstLoad = _lastLoadChapter == null;
     final forceSourceReload = _lastLoadChapter == target;
     _lastLoadChapter = target;
     _loading = true;
@@ -162,7 +174,11 @@ class MangaReaderController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final localPages = await _loadLocalPages(chapter);
+      final localPages = await _loadLocalPages(
+        chapter,
+        superseded: stale,
+        preferExplicit: firstLoad,
+      );
       if (stale()) return;
       if (forceSourceReload && localPages.isEmpty) {
         _preloadedChapterPages.remove(chapter.id);
@@ -181,7 +197,7 @@ class MangaReaderController extends ChangeNotifier {
           localPages.isEmpty &&
               (forceSourceReload || (preloaded == null && cached == null))
           ? await (forceSourceReload
-                ? provider.getMangaChapterPages(manga.url, chapter)
+                ? _requestRemotePages(chapter)
                 : _fetchRemotePages(chapter))
           : null;
       if (stale()) return;
@@ -201,7 +217,11 @@ class MangaReaderController extends ChangeNotifier {
       _loading = false;
       _error = null;
       notifyListeners();
-      if (resumePageIndex != null && pages.isNotEmpty) _scheduleProgressSave();
+      if (resumePageIndex != null && pages.isNotEmpty) {
+        _reloadPageIndex = null;
+        _reloadPageCount = null;
+        _scheduleProgressSave();
+      }
       unawaited(_preloadAdjacentChapters());
     } catch (error) {
       if (stale()) return;
@@ -211,16 +231,21 @@ class MangaReaderController extends ChangeNotifier {
     }
   }
 
+  Future<List<MangaPage>> _requestRemotePages(MangaChapter chapter) {
+    final provider = _providerForRequest();
+    if (provider == null) throw const MangaReaderSourceUnavailable();
+    return provider.getMangaChapterPages(manga.url, chapter);
+  }
+
   Future<List<MangaPage>> _fetchRemotePages(MangaChapter chapter) {
     final key = (_mangaIdFor(chapter), chapter.id, chapter.url);
     return _remotePageRequests.putIfAbsent(key, () {
       // The visible request can arrive while a speculative preload is still
       // downloading. Share the fetch, not the cache/reader side effects.
-      return Future<List<MangaPage>>.sync(
-        () => provider.getMangaChapterPages(manga.url, chapter),
-      ).whenComplete(() {
-        _remotePageRequests.remove(key);
-      });
+      return Future<List<MangaPage>>.sync(() => _requestRemotePages(chapter))
+          .whenComplete(() {
+            _remotePageRequests.remove(key);
+          });
     });
   }
 
@@ -360,29 +385,54 @@ class MangaReaderController extends ChangeNotifier {
     );
   }
 
-  Future<List<MangaPage>> _loadLocalPages(MangaChapter chapter) async {
-    if (_disposed) return const <MangaPage>[];
-    String? resolvedDirectory;
-    try {
-      resolvedDirectory = await localChapterDirectoryFor?.call(chapter);
-    } catch (_) {
-      // An unavailable downloads projection must not hide the initial directory.
-    }
-    if (_disposed) return const <MangaPage>[];
+  Future<List<MangaPage>> _loadLocalPages(
+    MangaChapter chapter, {
+    bool Function()? superseded,
+    bool preferExplicit = false,
+  }) async {
+    bool shouldAbort() => _disposed || (superseded?.call() ?? false);
+    if (shouldAbort()) return const <MangaPage>[];
     final initial =
         chapter.id == _initialLocalChapter.id &&
         _mangaIdFor(chapter) == _mangaIdFor(_initialLocalChapter);
-    final rawDirectory = (resolvedDirectory?.trim().isNotEmpty ?? false)
-        ? resolvedDirectory!.trim()
-        : initial
-        ? localChapterDirectory?.trim() ?? ''
-        : '';
-    if (rawDirectory.isEmpty) return const <MangaPage>[];
+    final explicit = initial ? localChapterDirectory?.trim() ?? '' : '';
+    final triedExplicit = preferExplicit && explicit.isNotEmpty;
 
+    // A downloads-route already knows the exact directory. A complete
+    // local chapter should not wait for the full library to hydrate.
+    if (triedExplicit) {
+      final pages = await _validateLocalPath(explicit, chapter, shouldAbort);
+      if (shouldAbort() || pages.isNotEmpty) return pages;
+    }
+
+    String? resolvedDirectory;
+    try {
+      resolvedDirectory = (await localChapterDirectoryFor?.call(chapter))
+          ?.trim();
+    } catch (_) {
+      // An unavailable downloads projection must not hide the initial directory.
+    }
+    if (shouldAbort()) return const <MangaPage>[];
+    final rawDirectory = resolvedDirectory?.isNotEmpty == true
+        ? resolvedDirectory!
+        : explicit;
+    if (rawDirectory.isEmpty || (triedExplicit && rawDirectory == explicit)) {
+      return const <MangaPage>[];
+    }
+    return _validateLocalPath(rawDirectory, chapter, shouldAbort);
+  }
+
+  Future<List<MangaPage>> _validateLocalPath(
+    String rawDirectory,
+    MangaChapter chapter,
+    bool Function() shouldAbort,
+  ) async {
     final directory = await resolveMangaChapterDirectoryV2(rawDirectory);
-    if (!await directory.exists()) return const <MangaPage>[];
+    if (shouldAbort() || !await directory.exists()) return const <MangaPage>[];
+    if (shouldAbort()) return const <MangaPage>[];
     final manifest = await MangaChapterManifestV2.readFrom(directory);
-    if (manifest == null ||
+    if (shouldAbort() ||
+        manifest == null ||
         !manifest.isComplete ||
         manifest.mangaId != _mangaIdFor(chapter) ||
         manifest.chapterId != chapter.id ||
@@ -393,7 +443,7 @@ class MangaReaderController extends ChangeNotifier {
     return validateOfflineMangaReaderPages(
       directory,
       manifest,
-      shouldAbort: () => _disposed,
+      shouldAbort: shouldAbort,
     );
   }
 
@@ -427,21 +477,21 @@ class MangaReaderController extends ChangeNotifier {
     return double.tryParse((match?.group(0) ?? '').replaceAll(',', '.'));
   }
 
-  bool get _shouldMarkCurrentChapterRead =>
-      _pages.isNotEmpty && _pageIndex >= _pages.length - 1;
-
-  Future<void> _markDuplicateChaptersRead() async {
-    final currentNumber = _recognizedChapterNumber(_chapter);
+  Future<void> _markDuplicateChaptersRead(
+    String mangaId,
+    MangaChapter chapter,
+  ) async {
+    final currentNumber = _recognizedChapterNumber(chapter);
     if (currentNumber == null) return;
     for (final sibling in chapters) {
-      if (sibling.id == _chapter.id ||
+      if (sibling.id == chapter.id ||
           _recognizedChapterNumber(sibling) != currentNumber) {
         continue;
       }
-      final current = progressRepository.get(_mangaId, sibling.id);
+      final current = progressRepository.get(mangaId, sibling.id);
       if (current?.isRead == true) continue;
       await progressRepository.markRead(
-        _mangaId,
+        mangaId,
         sibling.id,
         pageCount: current?.pageCount ?? 1,
       );
@@ -449,30 +499,42 @@ class MangaReaderController extends ChangeNotifier {
   }
 
   Future<void> flushProgress() async {
-    if (_pages.isEmpty) return;
-    final previous = progressRepository.get(_mangaId, _chapter.id);
-    final isRead = (previous?.isRead ?? false) || _shouldMarkCurrentChapterRead;
+    // An explicit refresh hides the old pages while the source works. A
+    // close, background or chapter switch must still save the last page
+    // the reader actually saw, not that transient empty/loading list.
+    final pageCount = _pages.isNotEmpty ? _pages.length : _reloadPageCount ?? 0;
+    if (pageCount == 0) return;
+    final pageIndex = _pages.isNotEmpty ? _pageIndex : _reloadPageIndex!;
+    final chapter = _chapter;
+    final mangaId = _mangaIdFor(chapter);
+    final markDuplicates = _autoReadDuplicateChapters;
+    final previous = progressRepository.get(mangaId, chapter.id);
+    final isRead = (previous?.isRead ?? false) || pageIndex >= pageCount - 1;
     await progressRepository.save(
       MangaReadingProgress(
-        mangaId: _mangaId,
-        chapterId: _chapter.id,
-        pageIndex: _pageIndex,
-        pageCount: _pages.length,
+        mangaId: mangaId,
+        chapterId: chapter.id,
+        pageIndex: pageIndex,
+        pageCount: pageCount,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
         isRead: isRead,
         isBookmarked: previous?.isBookmarked ?? false,
       ),
     );
-    if (isRead && _autoReadDuplicateChapters) {
-      await _markDuplicateChaptersRead();
+    // A persistence/cloud await may complete after a different chapter
+    // has opened. Mark only editions of the chapter that was flushed.
+    if (isRead && markDuplicates) {
+      await _markDuplicateChaptersRead(mangaId, chapter);
     }
   }
 
   Future<void> toggleBookmark() async {
-    if (_pages.isEmpty) return;
+    if (_disposed || _pages.isEmpty) return;
+    final chapter = _chapter;
+    final mangaId = _mangaIdFor(chapter);
     await flushProgress();
-    await progressRepository.toggleBookmark(_mangaId, _chapter.id);
-    notifyListeners();
+    await progressRepository.toggleBookmark(mangaId, chapter.id);
+    if (!_disposed && identical(_chapter, chapter)) notifyListeners();
   }
 
   Future<void> openChapter(MangaChapter value) async {

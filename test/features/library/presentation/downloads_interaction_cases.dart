@@ -158,6 +158,29 @@ DownloadItem _mangaDownload() => DownloadItem(
   ),
 );
 
+List<DownloadItem> _longMangaArchive(int count) {
+  final first = _mangaDownload();
+  return [
+    for (var i = 1; i <= count; i++)
+      DownloadItem(
+        task: _task(taskId: 'virtual-chapter-$i', filename: '$i'),
+        status: TaskStatus.complete,
+        progress: 1,
+        timestamp: i,
+        item: first.item,
+        mediaKind: DownloadMediaKind.mangaChapter,
+        logicalId: 'virtual-archive-chapter-$i',
+        chapter: MangaChapter(
+          id: 'virtual-$i',
+          mangaId: 'virtual-manga',
+          url: 'anime://large-archive/$i',
+          name: 'الفصل $i',
+          number: i.toDouble(),
+        ),
+      ),
+  ];
+}
+
 void downloadsInteractionCases() {
   group('Local downloads journeys', () {
     setUpAll(() async {
@@ -187,6 +210,774 @@ void downloadsInteractionCases() {
         await t.pump(const Duration(milliseconds: 350));
       }
     }
+
+    Future<void> openGroupedChapters(WidgetTester t) async {
+      await openArchive(t);
+      await t.tap(find.text('كتاب الظلال'));
+      await t.pumpAndSettle();
+    }
+
+    bool focusedWithin(Element row) {
+      var focused = false;
+      FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+        if (e == row) focused = true;
+        return !focused;
+      });
+      return focused;
+    }
+
+    Future<void> focusChapterByTab(WidgetTester t, Finder chapter) async {
+      final row = t.element(chapter.hitTestable());
+      for (var i = 0; i < 35 && !focusedWithin(row); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(focusedWithin(row), isTrue, reason: 'Tab reaches the chapter');
+    }
+
+    testWidgets(
+      'UI633 reordering a small archive keeps focus on its exact chapter',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(3));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final chapter = find.byKey(const ValueKey('virtual-chapter-1'));
+        final oldY = t.getTopLeft(chapter).dy;
+        await focusChapterByTab(t, chapter);
+        final primary = FocusManager.instance.primaryFocus;
+        final scope = ProviderScope.containerOf(
+          t.element(find.byType(DownloadsTab)),
+        );
+        scope.read(episodeSortAscendingProvider.notifier).setAscending(false);
+        await t.pumpAndSettle();
+        expect(t.getTopLeft(chapter).dy, greaterThan(oldY));
+        expect(focusedWithin(t.element(chapter)), isTrue);
+        expect(FocusManager.instance.primaryFocus, same(primary));
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI634 an unrelated transfer does not steal focus from an archive row',
+      (t) async {
+        final rows = _longMangaArchive(70);
+        final transfer = running('live-near-archive');
+        final n = _JourneyDownloads([...rows, transfer]);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final chapter = find.byKey(const ValueKey('virtual-chapter-1'));
+        await focusChapterByTab(t, chapter);
+        final primary = FocusManager.instance.primaryFocus;
+        n.publish([
+          ...rows,
+          _item(
+            taskId: transfer.id,
+            timestamp: 2,
+            status: TaskStatus.paused,
+            logicalId: transfer.logicalId,
+          ),
+        ]);
+        await t.pumpAndSettle();
+        expect(chapter.hitTestable(), findsOneWidget);
+        expect(focusedWithin(t.element(chapter)), isTrue);
+        expect(FocusManager.instance.primaryFocus, same(primary));
+      },
+    );
+
+    testWidgets(
+      'UI635 manual archive selection survives collapsing its virtual group',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(70));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final chapter = find.byKey(const ValueKey('virtual-chapter-1'));
+        await t.longPress(chapter.hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(
+          find.descendant(of: dock, matching: find.text('1 محدد')),
+          findsOneWidget,
+        );
+        await t.tap(find.text('كتاب الظلال').hitTestable());
+        await t.pumpAndSettle();
+        expect(chapter, findsNothing);
+        expect(
+          find.descendant(of: dock, matching: find.text('1 محدد')),
+          findsOneWidget,
+        );
+        await t.tap(find.text('كتاب الظلال').hitTestable());
+        await t.pumpAndSettle();
+        expect(
+          t.widget<CompletedDownloadChapterCard>(chapter).selected,
+          isTrue,
+        );
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI636 selecting only a group completes its partial selection, not the archive',
+      (t) async {
+        final rows = _longMangaArchive(3);
+        final other = _item(
+          taskId: 'independent-completed',
+          timestamp: 9,
+          logicalId: 'independent-logical',
+        );
+        final n = _JourneyDownloads([...rows, other]);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final chapter = find.byKey(const ValueKey('virtual-chapter-1'));
+        await t.longPress(chapter.hitTestable());
+        await t.pumpAndSettle();
+        final group = find.ancestor(
+          of: chapter,
+          matching: find.byType(ExpansionTile),
+        );
+        final toggle = find.descendant(
+          of: group,
+          matching: find.byTooltip('تحديد المجموعة'),
+        );
+        await t.tap(toggle.hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(
+          find.descendant(of: dock, matching: find.text('3 محدد')),
+          findsOneWidget,
+        );
+        final clearGroup = find.descendant(
+          of: group,
+          matching: find.byTooltip('إلغاء تحديد المجموعة'),
+        );
+        await t.tap(clearGroup.hitTestable());
+        await t.pumpAndSettle();
+        expect(dock, findsNothing);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI637 an expanded archive stays independent of a second large group',
+      (t) async {
+        final first = _longMangaArchive(65);
+        final second = [
+          for (final row in _longMangaArchive(68))
+            DownloadItem(
+              task: _task(
+                taskId: 'other-${row.id}',
+                filename: 'other-${row.id}',
+              ),
+              status: TaskStatus.complete,
+              progress: 1,
+              timestamp: row.timestamp,
+              item: row.item.copyWith(title: 'أرشيف آخر'),
+              mediaKind: DownloadMediaKind.mangaChapter,
+              logicalId: 'other-${row.logicalId}',
+              chapter: row.chapter,
+            ),
+        ];
+        // A different canonical URL, not a title alias of the first archive.
+        final bound = [
+          for (final row in second)
+            DownloadItem(
+              task: row.task,
+              status: row.status,
+              progress: row.progress,
+              timestamp: row.timestamp,
+              item: MultimediaItem(
+                title: row.item.title,
+                url: 'anime://another-book',
+                posterUrl: '',
+                contentType: MultimediaContentType.manga,
+              ),
+              mediaKind: row.mediaKind,
+              logicalId: row.logicalId,
+              chapter: row.chapter,
+            ),
+        ];
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads([...first, ...bound]),
+          chapters: true,
+        );
+        await openArchive(t);
+        await t.tap(find.text('أرشيف آخر').hitTestable());
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('other-virtual-chapter-1')),
+          findsOneWidget,
+        );
+        await t.tap(find.text('كتاب الظلال').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byKey(const ValueKey('virtual-chapter-1')), findsOneWidget);
+        expect(
+          find.byType(CompletedDownloadChapterCard).evaluate().length,
+          lessThan(22),
+        );
+        await t.tap(find.text('كتاب الظلال').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byKey(const ValueKey('virtual-chapter-1')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('other-virtual-chapter-1')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'UI638 a fresh Downloads route does not inherit the previous archive selection',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(3));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        await t.longPress(
+          find.byKey(const ValueKey('virtual-chapter-1')).hitTestable(),
+        );
+        await t.pumpAndSettle();
+        final route = find.byType(DownloadsScreen);
+        expect(
+          find.byKey(const ValueKey('downloads-selection-bar')),
+          findsOneWidget,
+        );
+        Navigator.of(t.element(route)).pop();
+        await t.pumpAndSettle();
+        expect(route, findsNothing);
+        await t.tap(find.text('فتح التنزيلات'));
+        await t.pumpAndSettle();
+        expect(route, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('downloads-selection-bar')),
+          findsNothing,
+        );
+        await openGroupedChapters(t);
+        expect(
+          t
+              .widget<CompletedDownloadChapterCard>(
+                find.byKey(const ValueKey('virtual-chapter-1')),
+              )
+              .selecting,
+          isFalse,
+        );
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI639 a new canonical task does not inherit manual archive selection',
+      (t) async {
+        final old = _item(
+          taskId: 'old-duplicate',
+          timestamp: 1,
+          logicalId: 'one-saved-episode',
+        );
+        final replacement = _item(
+          taskId: 'replacement-duplicate',
+          timestamp: 99,
+          logicalId: 'one-saved-episode',
+        );
+        final n = _JourneyDownloads([old]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch').hitTestable());
+        await t.pumpAndSettle();
+        await t.longPress(find.byKey(ValueKey(old.id)).hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(dock, findsOneWidget);
+        n.publish([old, replacement]);
+        await t.pumpAndSettle();
+        expect(find.byKey(ValueKey(old.id)), findsNothing);
+        expect(find.byKey(ValueKey(replacement.id)), findsOneWidget);
+        expect(dock, findsNothing);
+        n.publish([old]);
+        await t.pumpAndSettle();
+        expect(
+          t
+              .widget<CompletedDownloadEpisodeCard>(
+                find.byKey(ValueKey(old.id)),
+              )
+              .selected,
+          isFalse,
+        );
+        expect(dock, findsNothing);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI640 reordering collapsed archive groups keeps keyboard focus on the same work',
+      (t) async {
+        final first = _mangaDownload();
+        final second = _item(
+          taskId: 'second-focus-group',
+          timestamp: 2,
+          logicalId: 'group-focus-second',
+        );
+        final n = _JourneyDownloads([first, second]);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openArchive(t);
+        final group = find.ancestor(
+          of: find.text('كتاب الظلال'),
+          matching: find.byType(ExpansionTile),
+        );
+        final previousY = t.getTopLeft(group).dy;
+        await focusChapterByTab(t, group);
+        final previousFocus = FocusManager.instance.primaryFocus;
+        n.publish([second, first]);
+        await t.pumpAndSettle();
+        expect(t.getTopLeft(group).dy, greaterThan(previousY));
+        expect(focusedWithin(t.element(group)), isTrue);
+        expect(FocusManager.instance.primaryFocus, same(previousFocus));
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI641 a vertical drag on an active job does not become a long-press action',
+      (t) async {
+        final rows = [for (var i = 0; i < 9; i++) running('drag-job-$i')];
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(t, n, size: const Size(390, 650));
+        final scroll = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .hitTestable()
+            .first;
+        final position = t.state<ScrollableState>(scroll).position;
+        final initial = position.pixels;
+        final first = find.byKey(ValueKey(rows.first.id)).hitTestable();
+        final gesture = await t.startGesture(t.getCenter(first));
+        // First move wins the drag arena; the second actually scrolls.
+        await gesture.moveBy(const Offset(0, -26));
+        await t.pump();
+        await gesture.moveBy(const Offset(0, -158));
+        await t.pump(const Duration(milliseconds: 600));
+        await gesture.up();
+        await t.pumpAndSettle();
+        expect(position.pixels, greaterThan(initial));
+        expect(
+          find.byKey(const ValueKey('downloads-selection-bar')),
+          findsNothing,
+        );
+        expect(n.removeCalls + n.pauseCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI642 an RTL swipe to Completed clears only active-page selection',
+      (t) async {
+        final transfer = running('rtl-swipe-active');
+        final saved = _item(
+          taskId: 'rtl-swipe-archive',
+          timestamp: 2,
+          logicalId: 'rtl-archive-canonical',
+        );
+        final n = _JourneyDownloads([transfer, saved]);
+        await _openDownloadJourney(t, n);
+        final row = find.byKey(ValueKey(transfer.id)).hitTestable();
+        await t.longPress(row);
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(dock, findsOneWidget);
+        final pager = find.byType(PageView);
+        expect(pager, findsOneWidget);
+        await t.drag(pager, const Offset(310, 0));
+        await t.pumpAndSettle();
+        expect(find.text('Black Torch').hitTestable(), findsOneWidget);
+        expect(row, findsNothing);
+        expect(dock, findsNothing);
+        expect(n.removeCalls + n.pauseCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI643 a failed row action cannot toast over the screen opened after closing Downloads',
+      (t) async {
+        final hold = Completer<void>();
+        final row = running('late-single-pause');
+        final n = _JourneyDownloads([row], pauseAction: () => hold.future);
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        await _openDownloadJourney(t, n, notifications: notifications);
+        await t.tap(
+          find.widgetWithIcon(IconButton, Icons.pause_rounded).hitTestable(),
+        );
+        await t.pump();
+        expect(n.pausedIds, [row.id]);
+        final route = find.byType(DownloadsScreen);
+        Navigator.of(t.element(route)).pop();
+        await t.pumpAndSettle();
+        expect(find.text('فتح التنزيلات').hitTestable(), findsOneWidget);
+        hold.completeError(StateError('late synthetic pause acknowledgement'));
+        await t.pumpAndSettle();
+        expect(notifications.toasts, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI644 an archived group failure cannot toast after the Download route leaves',
+      (t) async {
+        final hold = Completer<void>();
+        final group = _item(taskId: 'late-group-delete', timestamp: 1);
+        final n = _JourneyDownloads(
+          [group],
+          removeAction: () => hold.future,
+          removeResult: false,
+        );
+        final notifications = NotificationService();
+        addTearDown(() {
+          notifications.clearToasts();
+          notifications.dispose();
+        });
+        await _openDownloadJourney(t, n, notifications: notifications);
+        await openArchive(t);
+        await t.tap(find.byTooltip('حذف تنزيلات Black Torch').hitTestable());
+        await t.pumpAndSettle();
+        final copy = AppLocalizations.of(
+          t.element(find.byType(DownloadsScreen)),
+        )!;
+        await t.tap(
+          find.widgetWithText(FilledButton, copy.deleteAll).hitTestable(),
+        );
+        await t.pumpAndSettle();
+        expect(n.removedBatches, [
+          [group.id],
+        ]);
+        final route = find.byType(DownloadsScreen);
+        Navigator.of(t.element(route)).pop();
+        await t.pumpAndSettle();
+        hold.complete();
+        await t.pumpAndSettle();
+        expect(notifications.toasts, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI646 a transient refresh hides unsafe actions without dropping a confirmed surviving selection',
+      (t) async {
+        final row = running('selection-refresh-survivor');
+        final n = _JourneyDownloads([row]);
+        await _openDownloadJourney(t, n);
+        await t.longPress(find.byKey(ValueKey(row.id)).hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(dock, findsOneWidget);
+        n.startRefresh();
+        await t.pump();
+        expect(dock, findsNothing);
+        expect(
+          find.byKey(const ValueKey('downloads-delete-all')),
+          findsNothing,
+        );
+        n.publish([row]);
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(of: dock, matching: find.text('1 محدد')),
+          findsOneWidget,
+        );
+        expect(n.removeCalls + n.pauseCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI647 clearing after a rotated iOS dock restores ordinary job controls',
+      (t) async {
+        final row = running('short-dock-rotation-reset');
+        final n = _JourneyDownloads([row]);
+        await _openDownloadJourney(t, n, size: const Size(390, 720), scale: 2);
+        await t.longPress(find.byKey(ValueKey(row.id)).hitTestable());
+        await t.pumpAndSettle();
+        t.view.physicalSize = const Size(570, 275);
+        await t.pumpAndSettle();
+        final clear = find.byKey(const ValueKey('downloads-clear-selection'));
+        expect(clear.hitTestable(), findsOneWidget);
+        t.view.physicalSize = const Size(390, 720);
+        await t.pumpAndSettle();
+        await t.tap(clear.hitTestable());
+        await t.pumpAndSettle();
+        expect(clear, findsNothing);
+        final pause = find.widgetWithIcon(IconButton, Icons.pause_rounded);
+        expect(pause.hitTestable(), findsOneWidget);
+        await t.tap(pause);
+        await t.pumpAndSettle();
+        expect(n.pausedIds, [row.id]);
+        expect(n.removeCalls, 0);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
+
+    testWidgets(
+      'UI648 while one bulk command waits a fresh selection stays user-owned',
+      (t) async {
+        final first = running('batch-waiting-previous');
+        final second = running('batch-waiting-new');
+        final hold = Completer<void>();
+        final n = _JourneyDownloads([
+          first,
+          second,
+        ], pauseAction: () => hold.future);
+        await _openDownloadJourney(t, n);
+        await t.longPress(find.byKey(ValueKey(first.id)).hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        final pause = find.descendant(
+          of: dock,
+          matching: find.widgetWithText(FilledButton, 'إيقاف'),
+        );
+        await t.tap(pause.hitTestable());
+        await t.pump();
+        expect(n.pausedIds, [first.id]);
+        final target = find.byKey(ValueKey(second.id));
+        await t.ensureVisible(target);
+        await t.pumpAndSettle();
+        await t.tapAt(
+          t.getTopLeft(target.hitTestable()) + const Offset(28, 24),
+        );
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(of: dock, matching: find.text('2 محدد')),
+          findsOneWidget,
+        );
+        final disabled = t.widget<FilledButton>(pause);
+        expect(disabled.onPressed, isNull);
+        hold.complete();
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(of: dock, matching: find.text('2 محدد')),
+          findsOneWidget,
+        );
+        expect(n.pausedIds, [first.id]);
+      },
+    );
+
+    testWidgets(
+      'UI614 expanding a long archive mounts only the nearby chapter cards',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(180));
+        await _openDownloadJourney(
+          t,
+          n,
+          chapters: true,
+          size: const Size(390, 650),
+        );
+        await openGroupedChapters(t);
+        final cards = find.byType(CompletedDownloadChapterCard);
+        final count = cards.evaluate().length;
+        debugPrint('UI614_ARCHIVE_ROWS total=180 mounted=$count');
+        expect(
+          find.byKey(const ValueKey('virtual-chapter-1')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(count, inInclusiveRange(1, 24));
+      },
+    );
+
+    testWidgets(
+      'UI615 a deep archive chapter selects and deletes only its exact item',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(82));
+        await _openDownloadJourney(
+          t,
+          n,
+          chapters: true,
+          size: const Size(390, 650),
+        );
+        await openGroupedChapters(t);
+        final target = find.byKey(const ValueKey('virtual-chapter-79'));
+        final scroll = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .hitTestable()
+            .first;
+        await t.scrollUntilVisible(
+          target,
+          330,
+          scrollable: scroll,
+          maxScrolls: 85,
+        );
+        await Scrollable.ensureVisible(t.element(target), alignment: .35);
+        await t.pumpAndSettle();
+        await t.longPress(target.hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        final button = find.descendant(
+          of: dock,
+          matching: find.widgetWithText(FilledButton, 'حذف'),
+        );
+        expect(button.hitTestable(), findsOneWidget);
+        await t.tap(button);
+        await t.pumpAndSettle();
+        await t.tap(find.widgetWithText(FilledButton, 'حذف').last);
+        await t.pumpAndSettle();
+        expect(n.removedBatches, [
+          ['virtual-chapter-79'],
+        ]);
+      },
+    );
+
+    testWidgets(
+      'UI616 changing archive sort does not instantiate the entire reordered group',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(112));
+        await _openDownloadJourney(
+          t,
+          n,
+          chapters: true,
+          size: const Size(390, 650),
+        );
+        await openGroupedChapters(t);
+        final scope = ProviderScope.containerOf(
+          t.element(find.byType(DownloadsTab)),
+        );
+        scope.read(episodeSortAscendingProvider.notifier).setAscending(false);
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('virtual-chapter-112')).hitTestable(),
+          findsOneWidget,
+        );
+        final count = find
+            .byType(CompletedDownloadChapterCard)
+            .evaluate()
+            .length;
+        debugPrint('UI616_ARCHIVE_SORT_ROWS total=112 mounted=$count');
+        expect(count, inInclusiveRange(1, 24));
+      },
+    );
+
+    testWidgets(
+      'UI617 an expanded archive stays open when crossing the lazy threshold',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(64));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final first = find
+            .byKey(const ValueKey('virtual-chapter-1'))
+            .hitTestable();
+        expect(first, findsOneWidget);
+        n.publish(_longMangaArchive(65));
+        await t.pumpAndSettle();
+        expect(first, findsOneWidget);
+        n.publish(_longMangaArchive(64));
+        await t.pumpAndSettle();
+        expect(first, findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI618 archive row selection is available to a focused keyboard user',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(3));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final target = t.element(
+          find.byKey(const ValueKey('virtual-chapter-1')),
+        );
+        bool inRow() {
+          var matches = false;
+          FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
+            e,
+          ) {
+            if (e == target) matches = true;
+            return !matches;
+          });
+          return matches;
+        }
+
+        for (var i = 0; i < 30 && !inRow(); i++) {
+          await t.sendKeyEvent(LogicalKeyboardKey.tab);
+          await t.pump();
+        }
+        expect(inRow(), isTrue);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        try {
+          await t.sendKeyEvent(LogicalKeyboardKey.f10);
+        } finally {
+          await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        }
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('downloads-selection-bar')),
+          findsOneWidget,
+        );
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI627 selection controls share one row in high-text short landscape',
+      (t) async {
+        t.view.padding = const FakeViewPadding(top: 18, bottom: 13, right: 22);
+        final row = running('compact-dock-selection');
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads([row]),
+          size: const Size(568, 510),
+          scale: 2,
+        );
+        await t.longPress(find.byKey(ValueKey(row.id)).hitTestable());
+        await t.pumpAndSettle();
+        t.view.physicalSize = const Size(568, 260);
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        final clear = find.byKey(const ValueKey('downloads-clear-selection'));
+        final selectAll = find.byKey(const ValueKey('downloads-select-all'));
+        expect(t.getSize(dock).height, lessThan(95));
+        expect(t.getCenter(clear).dy, closeTo(t.getCenter(selectAll).dy, 4));
+        expect(t.getSize(clear).height, greaterThanOrEqualTo(48));
+        expect(t.getSize(selectAll).height, greaterThanOrEqualTo(48));
+        expect(t.getRect(selectAll).right, lessThan(568 - 22));
+        expect(t.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'UI628 short landscape still has a reachable second job while the dock is visible',
+      (t) async {
+        t.view.padding = const FakeViewPadding(top: 18, bottom: 14, left: 18);
+        final rows = [running('compact-first'), running('compact-second')];
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads(rows),
+          size: const Size(568, 510),
+          scale: 1.75,
+        );
+        await t.longPress(find.byKey(ValueKey(rows.first.id)).hitTestable());
+        await t.pumpAndSettle();
+        t.view.physicalSize = const Size(568, 260);
+        await t.pumpAndSettle();
+        final queue = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .hitTestable()
+            .first;
+        final scroll = t.state<ScrollableState>(queue).position;
+        expect(scroll.viewportDimension, greaterThanOrEqualTo(52));
+        final peer = find.byKey(ValueKey(rows.last.id));
+        await t.scrollUntilVisible(peer, 45, scrollable: queue);
+        await Scrollable.ensureVisible(t.element(peer), alignment: .45);
+        await t.pumpAndSettle();
+        final peerTile = find
+            .descendant(of: peer, matching: find.byType(InkWell))
+            .first;
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(peerTile.hitTestable(), findsOneWidget);
+        await t.tap(peerTile);
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(of: dock, matching: find.text('2 محدد')),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
 
     testWidgets(
       'UI586 a previous task snapshot cannot control a replacement row',

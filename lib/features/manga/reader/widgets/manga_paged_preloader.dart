@@ -20,6 +20,7 @@ class MangaPagedPreloader {
   static Future<void> _cacheFile(MangaPage page) async {
     await DefaultCacheManager().getSingleFile(
       page.imageUrl,
+      key: mangaImageCacheKey(page.imageUrl, page.headers),
       headers: mangaImageRequestHeaders(page.headers),
     );
   }

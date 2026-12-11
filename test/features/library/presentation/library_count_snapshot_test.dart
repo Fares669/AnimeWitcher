@@ -50,6 +50,8 @@ class _Storage extends StorageService {
   int shelfCategoryReads = 0;
   int batchedReads = 0;
   bool measuringShelf = false;
+  bool measuringTitleSearch = false;
+  int searchHydration = 0;
 
   void resetWork() {
     scans = 0;
@@ -59,6 +61,7 @@ class _Storage extends StorageService {
     projectionMicros = 0;
     shelfCategoryReads = 0;
     batchedReads = 0;
+    searchHydration = 0;
   }
 
   @override
@@ -151,7 +154,11 @@ class _CountedLibraryRow extends MapBase<String, dynamic> {
 
   @override
   dynamic operator [](Object? key) {
-    if (key == 'libraryCategory' && storage.measuringShelf) {
+    if (key == 'posterUrl' && storage.measuringTitleSearch) {
+      storage.searchHydration++;
+    }
+    if (key == 'libraryCategory' &&
+        (storage.measuringShelf || storage.measuringTitleSearch)) {
       storage.shelfCategoryReads++;
     }
     return valuesByKey[key];
@@ -351,6 +358,329 @@ void main() {
   const completed = LibraryCategory.completed;
   const later = LibraryCategory.continueLater;
   const uninterested = LibraryCategory.notInterested;
+
+  Future<void> mountPhone(
+    WidgetTester t, {
+    String hidden = 'recent',
+    String sort = 'added',
+    bool settle = true,
+  }) async {
+    await t.runAsync(() async {
+      await storage.setSelectedLibraryCategory(watching.storageKey);
+      await storage.setString('library_media_kind', 'anime');
+      await storage.setString('library_shelves_hidden', hidden);
+      await storage.setString('library_shelves_sort', sort);
+    });
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          locale: Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: LibraryScreen(),
+        ),
+      ),
+    );
+    if (settle) {
+      await t.pumpAndSettle();
+    } else {
+      await t.pump(const Duration(milliseconds: 200));
+      await t.pump(const Duration(milliseconds: 200));
+    }
+  }
+
+  Future<void> doSearch(
+    WidgetTester t,
+    String text, {
+    bool settle = true,
+  }) async {
+    storage.measuringTitleSearch = true;
+    try {
+      await t.enterText(
+        find.byKey(const ValueKey<String>('library-search')),
+        text,
+      );
+      await t.pump(const Duration(milliseconds: 600));
+      if (settle) {
+        await t.pumpAndSettle();
+      } else {
+        await t.pump(const Duration(milliseconds: 200));
+      }
+    } finally {
+      storage.measuringTitleSearch = false;
+    }
+  }
+
+  Future<void> putSearchRows(
+    WidgetTester t,
+    Map<String, Map<String, dynamic>> rows,
+  ) => t.runAsync(
+    () => box.putAll({
+      for (final entry in rows.entries)
+        entry.key: _CountedLibraryRow(entry.value, storage),
+    }),
+  );
+
+  List<MultimediaItem> searchRows(WidgetTester t) => t
+      .widget<LibraryItemsGrid>(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+      )
+      .items;
+
+  Map<String, Map<String, dynamic>> shelf(
+    int count, {
+    String title = 'Galaxy scroll list',
+    String category = 'watching',
+    bool favorite = false,
+  }) => {
+    for (var i = 0; i < count; i++)
+      '$category-row-$i': {
+        ..._row(
+          'https://example.test/$category/$i',
+          category: category,
+          favorite: favorite,
+          updatedAt: i,
+        ),
+        'title': '$title $i',
+        'posterUrl': '',
+        'bannerUrl': '',
+      },
+  };
+
+  final capNote = find.text(
+    'تظهر أول 120 نتيجة. ضيّق البحث للعثور على نتائج أخرى.',
+  );
+  final partialNote = find.text(
+    'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
+  );
+
+  test('UI649 signed-in native authority excludes private guest titles from full raw search', () async {
+    await box.putAll(shelf(90));
+    final lib = container.read(libraryProvider.notifier);
+    var examinedTitles = 0;
+    LocalLibraryTitleMatches? search() => lib.findCompleteLocalTitles(
+      anime,
+      [watching],
+      matchesTitle: (title) {
+        examinedTitles++;
+        return title == 'Galaxy scroll list 0';
+      },
+      candidateHistoryUrls: const {},
+      limit: 6,
+    );
+    nativeAccount.owner = 'synthetic-signed-in-read-authority';
+    expect(search(), isNull);
+    expect(examinedTitles, 0);
+    nativeAccount.owner = null;
+    expect(search()?.items.single.url, 'https://example.test/watching/0');
+    expect(examinedTitles, greaterThan(0));
+  });
+
+  test('UI650 external anime authority cannot borrow guest raw titles and does not change manga', () async {
+    await box.putAll({
+      ...shelf(90),
+      'fixture-manga': {
+        ..._row(
+          'https://example.test/independent-manga',
+          category: 'watching',
+          type: 'manga',
+        ),
+        'title': 'Manga stays local',
+        'posterUrl': '',
+      },
+    });
+    final lib = container.read(libraryProvider.notifier);
+    final active =
+        container.read(activeProviderProvider.notifier) as _ActiveCatalog;
+    active.pick(
+      WitanimeProvider(
+        (_, {cancelToken}) async => throw StateError('network forbidden'),
+      ),
+    );
+    var examinedAnime = 0;
+    final external = lib.findCompleteLocalTitles(
+      anime,
+      [watching],
+      matchesTitle: (_) {
+        examinedAnime++;
+        return true;
+      },
+      candidateHistoryUrls: const {},
+      limit: 6,
+    );
+    expect(external, isNull);
+    expect(examinedAnime, 0);
+    final localManga = lib.findCompleteLocalTitles(
+      manga,
+      [watching],
+      matchesTitle: (title) => title == 'Manga stays local',
+      candidateHistoryUrls: const {},
+      limit: 6,
+    );
+    expect(
+      localManga?.items.single.url,
+      'https://example.test/independent-manga',
+    );
+  });
+
+  testWidgets(
+    'UI619 full offline search finds a saved title beyond the first poster page',
+    (t) async {
+      final rows = shelf(90);
+      rows['watching-row-0']!['title'] = 'Beyond the saved page';
+      await putSearchRows(t, rows);
+      await mountPhone(t);
+      storage.resetWork();
+      await doSearch(t, 'Beyond the saved page');
+      expect(searchRows(t).single.url, 'https://example.test/watching/0');
+      expect(partialNote, findsNothing);
+      expect(storage.shelfCategoryReads, greaterThan(0));
+      expect(storage.searchHydration, 1);
+    },
+  );
+
+  testWidgets(
+    'UI620 broad offline search caps hydration and discloses the limit',
+    (t) async {
+      await putSearchRows(t, shelf(166));
+      await mountPhone(t);
+      storage.resetWork();
+      await doSearch(t, 'galaxy');
+      expect(searchRows(t), hasLength(120));
+      expect(searchRows(t).first.title, 'Galaxy scroll list 165');
+      expect(capNote, findsOneWidget);
+      expect(partialNote, findsNothing);
+      expect(storage.searchHydration, 120);
+    },
+  );
+
+  testWidgets(
+    'UI621 refinement of a capped result can find a previously hidden match',
+    (t) async {
+      final rows = shelf(162);
+      rows['watching-row-0']!['title'] = 'Galaxy distant satellite';
+      await putSearchRows(t, rows);
+      await mountPhone(t);
+      await doSearch(t, 'Galaxy');
+      expect(
+        searchRows(t).any((m) => m.title == 'Galaxy distant satellite'),
+        isFalse,
+      );
+      storage.resetWork();
+      await doSearch(t, 'Galaxy distant satellite');
+      expect(searchRows(t).single.title, 'Galaxy distant satellite');
+      expect(storage.shelfCategoryReads, greaterThan(0));
+      expect(storage.searchHydration, 1);
+      expect(capNote, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI622 larger offline lookup honors a hidden shelf while finding visible deep titles',
+    (t) async {
+      final rows = {
+        ...shelf(52),
+        ...shelf(52, category: 'completed', title: 'Private shelf catalogue'),
+      };
+      rows['watching-row-0']!['title'] = 'Rare saved visible';
+      rows['completed-row-0']!['title'] = 'Rare saved hidden';
+      await putSearchRows(t, rows);
+      await mountPhone(t, hidden: 'recent,completed');
+      await doSearch(t, 'Rare saved');
+      expect(searchRows(t).map((m) => m.title), ['Rare saved visible']);
+      expect(capNote, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'UI623 an older canonical shelf winner cannot be replaced by an alias matching the query',
+    (t) async {
+      await putSearchRows(t, {
+        ...shelf(52, favorite: true),
+        'earlier-owner': {
+          ..._row(
+            'http://www.animewitcher.com/watch/archival#trace',
+            category: 'watching',
+            favorite: true,
+            updatedAt: -2,
+          ),
+          'title': 'Real title for the work',
+          'posterUrl': '',
+        },
+        'later-alias': {
+          ..._row(
+            'https://animewitcher.com/watch/archival/episode-9',
+            category: 'completed',
+            updatedAt: 999,
+          ),
+          'title': 'Wrong alternative title',
+          'posterUrl': '',
+        },
+      });
+      await mountPhone(t);
+      await doSearch(t, 'Wrong alternative title');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(find.text('لا توجد نتائج'), findsOneWidget);
+      await doSearch(t, 'Real title for');
+      expect(
+        searchRows(t).single.url,
+        'https://animewitcher.com/watch/archival',
+      );
+    },
+  );
+
+  testWidgets(
+    'UI624 capped local results honor the Year setting before hydration',
+    (t) async {
+      final rows = shelf(175);
+      for (var i = 0; i < 175; i++) {
+        rows['watching-row-$i']!['year'] = 3000 - i;
+      }
+      await putSearchRows(t, rows);
+      await mountPhone(t, sort: 'year');
+      await doSearch(t, 'galaxy');
+      expect(searchRows(t), hasLength(120));
+      expect(searchRows(t).first.title, 'Galaxy scroll list 0');
+      expect(searchRows(t).last.title, 'Galaxy scroll list 119');
+    },
+  );
+
+  testWidgets(
+    'UI626 a saved local title remains authoritative over its older Recent name',
+    (t) async {
+      final rows = shelf(70);
+      rows['watching-row-0']!['title'] = 'Authoritative deep saved title';
+      await putSearchRows(t, rows);
+      await t.runAsync(
+        () => Hive.box<dynamic>(StorageService.kHistoryBox)
+            .put('https://example.test/watching/0', {
+              'url': 'https://example.test/watching/0',
+              'title': 'Incorrect old history alias',
+              'type': 'anime',
+              'posterUrl': '',
+              'position': 10,
+              'duration': 100,
+              'timestamp': 199,
+            }),
+      );
+      await mountPhone(t, hidden: '');
+      await doSearch(t, 'Incorrect old history alias');
+      expect(
+        find.byKey(const ValueKey('library-grid-anime-search')),
+        findsNothing,
+      );
+      expect(find.text('لا توجد نتائج'), findsOneWidget);
+      await doSearch(t, 'Authoritative deep saved title');
+      expect(searchRows(t).single.url, 'https://example.test/watching/0');
+    },
+  );
 
   test('Library page metadata snapshots the owner once', () async {
     final library = container.read(libraryProvider.notifier);
@@ -559,16 +889,14 @@ void main() {
           .items
           .map((item) => item.url)
           .toList(growable: false);
-      await tester.enterText(search, 'tArGeT');
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+      await doSearch(tester, 'tArGeT');
       expect(shown(), expected);
-      // Watching was already mounted. The search must not hydrate it again or
-      // traverse the box for each of the four remaining primary shelves.
+      // A full local search takes a single metadata scan. It must not hydrate
+      // unrelated posters or traverse the box for each primary shelf.
       expect(storage.shelfCategoryReads, rowCount);
       expect(storage.boundedReads, 0);
-      expect(storage.batchedReads, 1);
-      expect(storage.hydratedCards, 150);
+      expect(storage.batchedReads, 0);
+      expect(storage.searchHydration, expected.length);
 
       storage.resetWork();
       await tester.enterText(search, 'target completed');

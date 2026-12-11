@@ -8,6 +8,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/poster_plate.dart';
+import '../search_text_direction.dart';
 
 /// Which results the tabs above them show.
 enum _ResultKind { all, series, movies, animation, manga, characters }
@@ -579,9 +580,19 @@ Size? _previewCoverSize(BuildContext context, double width) {
 /// "Series • 2002 • ★ 8.4".
 String _metaLine(BuildContext context, MultimediaItem item) {
   final parts = <String>[
-    SearchInstantResults.isMovie(item)
-        ? appText(context, english: 'Movie', arabic: 'فيلم')
-        : appText(context, english: 'Series', arabic: 'مسلسل'),
+    switch (item.contentType) {
+      MultimediaContentType.movie => appText(
+        context,
+        english: 'Movie',
+        arabic: 'فيلم',
+      ),
+      MultimediaContentType.manga => appText(
+        context,
+        english: 'Manga',
+        arabic: 'مانجا',
+      ),
+      _ => appText(context, english: 'Series', arabic: 'مسلسل'),
+    },
     if (item.year != null && item.year! > 0) '${item.year}',
   ];
   return parts.join('  •  ');
@@ -654,6 +665,10 @@ class _TopMatch extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       item.title,
+                      textDirection: searchTextDirection(
+                        item.title,
+                        fallback: Directionality.of(context),
+                      ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleLarge?.copyWith(
@@ -663,7 +678,8 @@ class _TopMatch extends StatelessWidget {
                     const SizedBox(height: 6),
                     DefaultTextStyle.merge(
                       style: TextStyle(color: colors.onSurfaceVariant),
-                      child: Row(
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(_metaLine(context, item)),
                           _Score(item: item),
@@ -718,6 +734,10 @@ class _RelatedPoster extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               item.title,
+              textDirection: searchTextDirection(
+                item.title,
+                fallback: Directionality.of(context),
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -772,6 +792,10 @@ class _Section extends StatelessWidget {
                       children: [
                         Text(
                           item.title,
+                          textDirection: searchTextDirection(
+                            item.title,
+                            fallback: Directionality.of(context),
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall?.copyWith(
@@ -784,7 +808,8 @@ class _Section extends StatelessWidget {
                             fontSize: 13,
                             color: colors.onSurfaceVariant,
                           ),
-                          child: Row(
+                          child: Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(_metaLine(context, item)),
                               _Score(item: item),

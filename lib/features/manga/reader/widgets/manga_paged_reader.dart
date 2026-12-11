@@ -9,6 +9,14 @@ import 'manga_paged_preloader.dart';
 import 'manga_paged_split_layout.dart';
 import 'manga_zoomable_page.dart';
 
+/// For keyboard and edge-tap turns, use the actual split halves rather
+/// than skipping directly to the next numbered source page.
+class MangaPagedSplitNavigator {
+  _MangaPagedReaderState? _reader;
+
+  bool turn(bool forward) => _reader?._turnSplitPage(forward) ?? false;
+}
+
 class MangaPagedReader extends StatefulWidget {
   const MangaPagedReader({
     super.key,
@@ -23,6 +31,7 @@ class MangaPagedReader extends StatefulWidget {
     this.trailingPage,
     this.onTrailingAdvance,
     this.navigationController,
+    this.splitNavigator,
     this.onDoubleTap,
   });
 
@@ -37,6 +46,7 @@ class MangaPagedReader extends StatefulWidget {
   final Widget? trailingPage;
   final VoidCallback? onTrailingAdvance;
   final MangaZoomNavigationController? navigationController;
+  final MangaPagedSplitNavigator? splitNavigator;
   final VoidCallback? onDoubleTap;
 
   @override
@@ -112,14 +122,31 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
     _lastActualPage = _safeInitialPage;
     _currentSpreadIndex = _spreadForPage(_safeInitialPage);
     _controller = PageController(initialPage: _currentSpreadIndex);
+    widget.splitNavigator?._reader = this;
     _schedulePreload();
   }
 
   @override
   void dispose() {
+    _detachSplitNavigator(widget.splitNavigator);
     _preloader.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _detachSplitNavigator(MangaPagedSplitNavigator? navigator) {
+    if (identical(navigator?._reader, this)) navigator!._reader = null;
+  }
+
+  bool _turnSplitPage(bool forward) {
+    if (_widePages.isEmpty || !_controller.hasClients) return false;
+    final layout = _splitLayout;
+    if (layout == null) return false;
+    final current = _controller.page?.round() ?? _currentSpreadIndex;
+    final target = current + (forward ? 1 : -1);
+    if (target < 0 || target >= layout.length) return false;
+    _wheelTurn(forward);
+    return true;
   }
 
   void _schedulePreload() {
@@ -161,6 +188,10 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
   @override
   void didUpdateWidget(covariant MangaPagedReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.splitNavigator, widget.splitNavigator)) {
+      _detachSplitNavigator(oldWidget.splitNavigator);
+      widget.splitNavigator?._reader = this;
+    }
     if (!identical(oldWidget.pages, widget.pages) ||
         oldWidget.pageBuilder != widget.pageBuilder ||
         oldWidget.doublePage != widget.doublePage ||

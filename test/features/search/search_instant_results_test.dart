@@ -340,11 +340,12 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     Actor? character;
+    final manga = _item('Naruto (manga)', type: MultimediaContentType.manga);
     await tester.pumpWidget(
       _app(
         SearchInstantResults(
           items: items,
-          manga: [_item('Naruto (manga)', type: MultimediaContentType.manga)],
+          manga: [manga],
           characters: [Actor(id: 'c1', name: 'Uzumaki Naruto')],
           onOpenCharacter: (hit) => character = hit,
           loading: false,
@@ -362,7 +363,16 @@ void main() {
       find.byKey(const ValueKey('search-instant-tab-characters')),
       findsOneWidget,
     );
-    expect(find.text('مانجا'), findsOneWidget);
+    final mangaCard = find.byKey(ValueKey('search-instant-row-${manga.url}'));
+    expect(mangaCard, findsOneWidget);
+    final mangaLabel = find.text('مانجا');
+    final meta = find.descendant(of: mangaCard, matching: mangaLabel);
+    expect(meta, findsOneWidget);
+    // The All section heading is still present independently of its card's
+    // corrected media type. Neither occurrence satisfies the other's check.
+    final outsideCard = mangaLabel.evaluate().toSet()
+      ..removeAll(meta.evaluate());
+    expect(outsideCard, hasLength(1));
     await tester.tap(find.byKey(const ValueKey('search-instant-character-c1')));
     expect(character?.name, 'Uzumaki Naruto');
     expect(tester.takeException(), isNull);

@@ -194,6 +194,12 @@ class LibraryTitleQuery {
 
   bool sameWordsAs(LibraryTitleQuery other) => listEquals(_words, other._words);
 
+  bool matchesTitle(String title) {
+    if (_words.isEmpty) return true;
+    final key = _librarySearchKey(title);
+    return _words.every(key.contains);
+  }
+
   /// If each old word occurs inside a new word, every new match must have
   /// been an old match. Widening or replacing a term may restore other titles.
   bool narrows(LibraryTitleQuery previous) {

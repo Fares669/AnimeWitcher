@@ -27,6 +27,7 @@ import 'package:animewitcher/features/library/presentation/downloads_provider.da
 import 'package:animewitcher/features/library/presentation/download_unit_count_label.dart';
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
+import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';

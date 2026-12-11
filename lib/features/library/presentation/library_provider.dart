@@ -546,6 +546,36 @@ class Library extends _$Library {
     LibraryCategory category,
   ) => _visibleItems(kind, category);
 
+  /// Only guest/local shelves may search beyond their displayed page.
+  /// A signed-in or external catalogue keeps its provider-authoritative view.
+  LocalLibraryTitleMatches? findCompleteLocalTitles(
+    LibraryMediaKind kind,
+    List<LibraryCategory> categories, {
+    required bool Function(String) matchesTitle,
+    required Set<String> candidateHistoryUrls,
+    required int limit,
+    int Function(String, int?, String, int?)? compare,
+  }) {
+    if (_accountUid != null ||
+        _useWitanimeShelf(kind) ||
+        _useAnime3rbShelf(kind) ||
+        categories.any(
+          (category) => _page(kind, category).receivedRemotePage,
+        )) {
+      return null;
+    }
+    return ref
+        .read(storageServiceProvider)
+        .findLocalLibraryTitles(
+          categories: categories.map((category) => category.storageKey),
+          manga: kind == LibraryMediaKind.manga,
+          matchesTitle: matchesTitle,
+          candidateHistoryUrls: candidateHistoryUrls,
+          limit: limit,
+          compare: compare,
+        );
+  }
+
   /// Load only the missing search shelves. Signed-in shelves retain their
   /// existing provider/page authority; only shelves sourced from the local
   /// library participate in the shared read.

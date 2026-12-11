@@ -35,6 +35,7 @@ import 'package:animewitcher/features/manga/reader/manga_reader_cover_provider.d
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -64,10 +65,14 @@ final class _MangaProvider extends AnimeWitcherProvider {
     this.packageName = 'test.manga',
     this.referenceData,
     this.detailsGate,
+    this.cover = '',
+    this.largeCover,
   });
 
   final Map<String, String>? referenceData;
   final Future<void>? detailsGate;
+  final String cover;
+  final String? largeCover;
 
   /// Serves this many chapters instead of the single 12.5.
   final int? chapterCount;
@@ -127,7 +132,8 @@ final class _MangaProvider extends AnimeWitcherProvider {
     return MultimediaItem(
       title: 'Solo Leveling',
       url: url,
-      posterUrl: '',
+      posterUrl: cover,
+      fullPosterUrl: largeCover,
       description: description,
       contentType: MultimediaContentType.manga,
       provider: packageName,
@@ -541,6 +547,36 @@ final class _CoveringPage extends StatelessWidget {
 }
 
 void main() {
+  testWidgets(
+    'C518 the real manga hero opens its valid cover when the full-size field is blank',
+    (tester) async {
+      _usePhoneWindow(tester);
+      const cover = 'https://fixture.invalid/manga-thumbnail-only.png';
+      final source = _MangaProvider(cover: cover, largeCover: ' ');
+      await tester.pumpWidget(_app(source));
+      await _pumpUntil(tester, () => source.detailsFinished);
+      await tester.pump(const Duration(milliseconds: 220));
+      final poster = find.byKey(const ValueKey<String>('details-hero-poster'));
+      expect(poster.hitTestable(), findsOneWidget);
+      await tester.tap(poster.hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      final viewer = find.byType(InteractiveViewer);
+      expect(viewer, findsOneWidget);
+      final image = tester.widget<CachedNetworkImage>(
+        find
+            .descendant(of: viewer, matching: find.byType(CachedNetworkImage))
+            .first,
+      );
+      expect(image.imageUrl, cover);
+      await tester.tap(find.byTooltip('إغلاق الصورة').hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(viewer, findsNothing);
+      expect(poster.hitTestable(), findsOneWidget);
+    },
+  );
+
   Future<
     ({
       Completer<List<DownloadItem>> downloads,

@@ -109,6 +109,16 @@ class AnimeWitcherPlayerControlsState
   })?
   _navigationSnapshot;
 
+  ({
+    Object token,
+    PlayerController controller,
+    int sourceId,
+    int streamIndex,
+    String? activeEpisode,
+    String target,
+  })?
+  _episodeChoice;
+
   ({Episode? previous, Episode? next, Episode? story}) _chromeNavigation(
     PlayerController player,
     Episode? episode,
@@ -719,12 +729,7 @@ class AnimeWitcherPlayerControlsState
     final episode = controller.nextStoryEpisodeOrNull;
     final item = controller.multimediaItem;
     if (episode == null || item == null) return;
-
-    final selected = await ref
-        .read(playbackLauncherProvider)
-        .chooseSourceForItem(context, item, episode.url, episode: episode);
-    if (selected == null || !mounted) return;
-    await controller.loadEpisode(episode, selectedSource: selected);
+    await _chooseEpisodeSource(controller, item, episode);
   }
 
   Future<void> _playAdjacentEpisodeWithSourcePicker({
@@ -734,16 +739,76 @@ class AnimeWitcherPlayerControlsState
     final episode = next ? controller.nextEpisode : controller.previousEpisode;
     final item = controller.multimediaItem;
     if (episode == null || item == null) return;
+    await _chooseEpisodeSource(
+      controller,
+      item,
+      episode,
+      advanceNext: next,
+    );
+  }
 
-    final selected = await ref
-        .read(playbackLauncherProvider)
-        .chooseSourceForItem(context, item, episode.url, episode: episode);
-    if (selected == null || !mounted) return;
-
-    if (next) {
-      await controller.playNextEpisode(selectedSource: selected);
-    } else {
-      await controller.loadEpisode(episode, selectedSource: selected);
+  Future<void> _chooseEpisodeSource(
+    PlayerController controller,
+    MultimediaItem item,
+    Episode episode, {
+    bool advanceNext = false,
+  }) async {
+    final playback = ref.read(playerControllerProvider);
+    // Compare the published session identity, which can be null before the
+    // backend attaches. The imperative URL getter assumes an attached player.
+    final before = playback.activeEpisodeUrl;
+    final pending = _episodeChoice;
+    // The timer and transport can target the same episode in one frame,
+    // before the prompt has rebuilt and paused. Do not start a second picker.
+    if (pending != null &&
+        identical(pending.controller, controller) &&
+        pending.sourceId == playback.sourceSessionId &&
+        pending.streamIndex == playback.currentStreamIndex &&
+        pending.activeEpisode == before &&
+        pending.target == episode.url) {
+      return;
+    }
+    final choice = (
+      token: Object(),
+      controller: controller,
+      sourceId: playback.sourceSessionId,
+      streamIndex: playback.currentStreamIndex,
+      activeEpisode: before,
+      target: episode.url,
+    );
+    setState(() => _episodeChoice = choice);
+    try {
+      final selected = await ref
+          .read(playbackLauncherProvider)
+          .chooseSourceForItem(context, item, episode.url, episode: episode);
+      if (selected == null ||
+          !mounted ||
+          !identical(_episodeChoice?.token, choice.token)) {
+        return;
+      }
+      final current = ref.read(playerControllerProvider.notifier);
+      final currentPlayback = ref.read(playerControllerProvider);
+      final currentItem = current.multimediaItem;
+      if (!identical(current, controller) ||
+          currentPlayback.sourceSessionId != choice.sourceId ||
+          currentPlayback.currentStreamIndex != choice.streamIndex ||
+          currentPlayback.activeEpisodeUrl != choice.activeEpisode ||
+          currentItem?.url != item.url ||
+          currentItem?.provider != item.provider) {
+        return;
+      }
+      if (advanceNext) {
+        // Keep the controller's existing downloaded-episode/filler handling;
+        // never apply these source credentials to a newly resolved neighbor.
+        if (controller.nextEpisode?.url != choice.target) return;
+        await controller.playNextEpisode(selectedSource: selected);
+      } else {
+        await controller.loadEpisode(episode, selectedSource: selected);
+      }
+    } finally {
+      if (mounted && identical(_episodeChoice?.token, choice.token)) {
+        setState(() => _episodeChoice = null);
+      }
     }
   }
 
@@ -1625,7 +1690,10 @@ class AnimeWitcherPlayerControlsState
     final showEpisodeList = ref.watch(
       playerControllerProvider.select((s) => s.showEpisodeList),
     );
-    final chooserOwnsScreen = showEpisodeList || (_settingsOpen && !_isLocked);
+    final chooserOwnsScreen =
+        showEpisodeList ||
+        (_settingsOpen && !_isLocked) ||
+        _episodeChoice != null;
     final supportsPlaybackSpeed = ref.watch(
       playerControllerProvider.select((s) => s.supportsPlaybackSpeed),
     );

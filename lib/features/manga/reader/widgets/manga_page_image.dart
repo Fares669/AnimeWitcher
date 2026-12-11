@@ -57,6 +57,7 @@ ImageProvider<Object> _providerForMangaPage(MangaPage page, File? file) {
       : CachedNetworkImageProvider(
           page.imageUrl,
           headers: mangaImageRequestHeaders(page.headers),
+          cacheKey: mangaImageCacheKey(page.imageUrl, page.headers),
         );
 }
 
@@ -249,7 +250,11 @@ class _MangaPageImageState extends State<MangaPageImage> {
     _retryInFlight = epoch;
     try {
       if (_localFile == null) {
-        await CachedNetworkImage.evictFromCache(widget.page.imageUrl);
+        final provider = _imageProvider as CachedNetworkImageProvider;
+        await CachedNetworkImage.evictFromCache(
+          provider.url,
+          cacheKey: provider.cacheKey,
+        );
       } else if (!_useSubsampling) {
         // A live FileImage stream can still own the failed GIF codec. A
         // new widget key alone would reconnect to that failure; discard the
@@ -403,13 +408,15 @@ class _MangaPageImageState extends State<MangaPageImage> {
         image = displayGif();
       }
     } else {
+      final provider = _imageProvider as CachedNetworkImageProvider;
       image = CachedNetworkImage(
+        cacheKey: provider.cacheKey,
         key: ValueKey<String>(
           'reader-network-${widget.page.imageUrl}-$_retryEpoch',
         ),
         imageUrl: widget.page.imageUrl,
         // Match the source snapshot already used by the GIF size stream.
-        httpHeaders: (_imageProvider as CachedNetworkImageProvider).headers,
+        httpHeaders: provider.headers,
         width: double.infinity,
         height: widget.expand ? double.infinity : null,
         fit: _fit,

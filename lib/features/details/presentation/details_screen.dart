@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -25,7 +24,6 @@ import '../../characters/presentation/character_details_screen.dart';
 import 'related_anime_screen.dart';
 import '../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
-import '../../../core/utils/image_fallbacks.dart';
 import '../../../core/utils/resume_episode.dart';
 import '../../../core/theme/app_theme.dart';
 import 'details_item_merge.dart';
@@ -70,6 +68,7 @@ import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_rotating_arrow.dart';
 import 'widgets/next_airing_chip.dart';
 import 'widgets/details_comments_preview.dart';
+import 'widgets/details_artwork_viewer.dart';
 import 'widgets/details_anime_news.dart';
 import 'details_ratings.dart';
 import 'widgets/details_rating_actions.dart';
@@ -559,73 +558,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             ref.read(anime3rbAccountServiceProvider).isSignedIn);
   }
 
-  Future<void> _showPosterViewer(
-    BuildContext context,
-    MultimediaItem item,
-  ) async {
-    final posterUrl = AppImageFallbacks.poster(item.posterViewerUrl);
-    if (posterUrl == null || posterUrl.isEmpty) return;
-    final previewUrl = AppImageFallbacks.poster(item.posterUrl);
-
-    await showGeneralDialog<void>(
-      context: context,
-      useRootNavigator: true,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: Colors.black,
-      transitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (dialogContext, _, _) {
-        final size = MediaQuery.of(dialogContext).size;
-        return Material(
-          color: Colors.black,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => Navigator.of(dialogContext).pop(),
-            child: InteractiveViewer(
-              minScale: 1,
-              maxScale: 4,
-              child: SizedBox(
-                width: size.width,
-                height: size.height,
-                // Always fetch and decode the largest poster, even when the
-                // catalog high-quality setting is off.
-                child: CachedNetworkImage(
-                  imageUrl: posterUrl,
-                  fit: BoxFit.contain,
-                  filterQuality: FilterQuality.high,
-                  placeholder: (_, _) {
-                    if (previewUrl != null &&
-                        previewUrl.isNotEmpty &&
-                        previewUrl != posterUrl) {
-                      return CachedNetworkImage(
-                        imageUrl: previewUrl,
-                        fit: BoxFit.contain,
-                        filterQuality: FilterQuality.medium,
-                        placeholder: (_, _) =>
-                            const Center(child: CircularProgressIndicator()),
-                        errorWidget: (_, _, _) =>
-                            const Center(child: CircularProgressIndicator()),
-                      );
-                    }
-                    return const Center(child: CircularProgressIndicator());
-                  },
-                  errorWidget: (_, _, _) => const Center(
-                    child: Icon(
-                      Icons.broken_image_outlined,
-                      color: Colors.white54,
-                      size: 52,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-      transitionBuilder: (_, animation, _, child) =>
-          FadeTransition(opacity: animation, child: child),
-    );
-  }
+  Future<void> _showPosterViewer(BuildContext context, MultimediaItem item) =>
+      showDetailsArtworkViewer(context, item);
 
   Episode? _resumeEpisodeFrom(List<Episode> episodes) {
     return matchResumeEpisode(

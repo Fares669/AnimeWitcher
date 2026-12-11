@@ -82,6 +82,9 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
           hasMore: false,
         );
       }
+      if (page.hasMore && page.nextOffset <= offset) {
+        throw StateError('Upcoming catalogue cursor did not advance');
+      }
       return (
         items: page.items,
         nextOffset: page.nextOffset,
@@ -152,8 +155,25 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
         errorMessage: _pager.items.isEmpty && _pager.error != null
             ? 'تعذر تحميل الأعمال القادمة'
             : null,
-        onRetry: _refresh,
+        onRetry: _pager.offset == 0 ? _refresh : _loadNext,
         emptyMessage: 'لا توجد أعمال قادمة حاليًا',
+        emptyWidget:
+            _pager.items.isEmpty &&
+                !_pager.loading &&
+                _pager.error == null &&
+                _pager.hasMore
+            ? Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: TextButton.icon(
+                  onPressed: _loadNext,
+                  icon: const Icon(Icons.expand_more_rounded),
+                  label: const Text(
+                    'تحميل المزيد',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              )
+            : null,
         onRefresh: _refresh,
         scrollController: _controller,
         footer: _pager.loading

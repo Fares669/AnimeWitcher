@@ -50,6 +50,9 @@ final class _Catalog extends WitanimeProvider {
   Completer<ProviderMediaPage>? pendingPage;
   Completer<ProviderMediaPage>? pendingSortedPage;
   bool paginate = false;
+  bool emptySuggestions = false;
+  List<MultimediaItem>? suggestionItems;
+  Completer<List<MultimediaItem>>? pendingSuggestion;
   int initialCount = 30;
   bool emptyFirst = false;
   final offsets = <int>[];
@@ -105,12 +108,17 @@ final class _Catalog extends WitanimeProvider {
     CancelToken? cancelToken,
   }) async {
     suggestions.add(query);
-    return [_row];
+    final held = pendingSuggestion;
+    if (held != null) return held.future;
+    return emptySuggestions ? const [] : (suggestionItems ?? [_row]);
   }
 }
 
 class _OtherCatalogs extends AnimeWitcherNativeProvider {
-  _OtherCatalogs() : super(Dio(), SettingsRepository(MemoryStorageService()));
+  _OtherCatalogs({this.failFirstManga = true})
+    : super(Dio(), SettingsRepository(MemoryStorageService()));
+
+  final bool failFirstManga;
 
   final requests = <String>[];
 
@@ -135,7 +143,8 @@ class _OtherCatalogs extends AnimeWitcherNativeProvider {
     CancelToken? cancelToken,
   }) async {
     requests.add('manga');
-    if (requests.where((type) => type == 'manga').length == 1) {
+    if (failFirstManga &&
+        requests.where((type) => type == 'manga').length == 1) {
       throw StateError('fixture manga failure');
     }
     return ProviderMediaPage(
@@ -185,6 +194,8 @@ final class _Route {
     bool empty = false,
     List<String> recents = const [],
     bool all = false,
+    bool backStack = false,
+    SearchDomain? domain,
     AnimeWitcherProvider? extraCatalog,
   }) async {
     final fallback = artworkFallbackEnabled.value;
@@ -218,8 +229,11 @@ final class _Route {
       ],
     );
     addTearDown(container.dispose);
-    if (all)
-      container.read(searchDomainProvider.notifier).set(SearchDomain.all);
+    if (all || domain != null) {
+      container
+          .read(searchDomainProvider.notifier)
+          .set(all ? SearchDomain.all : domain!);
+    }
     final history = container.read(recentSearchesProvider.notifier);
     for (final query in recents.reversed) {
       history.record(query);
@@ -241,12 +255,30 @@ final class _Route {
                 .copyWith(textScaler: TextScaler.linear(scale)),
             child: RepaintBoundary(key: _capture, child: navigator!),
           ),
-          home: const SearchScreen(),
+          home: backStack
+              ? Builder(
+                  builder: (context) => Scaffold(
+                    body: TextButton(
+                      key: const ValueKey('open-search-lifecycle-fixture'),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const SearchScreen(),
+                        ),
+                      ),
+                      child: const Text('صفحة البداية في الاختبار'),
+                    ),
+                  ),
+                )
+              : const SearchScreen(),
         ),
       ),
     );
     await t.pump();
     await t.pump(const Duration(milliseconds: 450));
+    if (backStack) {
+      await t.tap(find.byKey(const ValueKey('open-search-lifecycle-fixture')));
+      await t.pumpAndSettle();
+    }
   }
 
   ScrollPosition resultsPosition(WidgetTester t) {
@@ -305,7 +337,434 @@ Future<void> _failSearchSort(WidgetTester t, _Route route) async {
   await t.pumpAndSettle();
 }
 
+Future<void> _commitTestQuery(WidgetTester t, String query) async {
+  await t.enterText(find.byType(TextField), query);
+  await t.testTextInput.receiveAction(TextInputAction.search);
+  await t.pumpAndSettle();
+}
+
+Future<void> _typeTestDraft(WidgetTester t, String draft) async {
+  await t.enterText(find.byType(TextField), draft);
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 450));
+  await t.pump(const Duration(milliseconds: 180));
+}
+
 void main() {
+  testWidgets(
+    '295 dismissing a desktop draft backdrop restores the existing committed results',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1200, 820),
+      );
+      await _commitTestQuery(t, 'البحث الأصلي');
+      final before = route.container.read(searchPagedResultsProvider).results;
+      await _typeTestDraft(t, 'اقتراح جديد');
+      final barrier = find.byKey(const ValueKey('search-results-barrier'));
+      expect(barrier, findsOneWidget);
+      await t.tapAt(t.getRect(barrier).bottomRight - const Offset(26, 22));
+      await t.pumpAndSettle();
+      debugPrint(
+        'DISC295 committedAfterBarrier=${route.container.read(searchQueryProvider)} calls=${route.catalog.searchPageQueries}',
+      );
+      expect(route.edit(t).controller.text, 'البحث الأصلي');
+      expect(route.container.read(searchQueryProvider), 'البحث الأصلي');
+      expect(
+        route.container.read(searchPagedResultsProvider).results,
+        same(before),
+      );
+      expect(route.catalog.searchPageQueries, ['', 'البحث الأصلي']);
+      expect(barrier, findsNothing);
+    },
+  );
+
+  testWidgets(
+    '296 Escape cancels a held draft without resetting the committed result generation',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1200, 820),
+      );
+      await _commitTestQuery(t, 'نتيجة ثابتة');
+      final pending = route.catalog.pendingSuggestion =
+          Completer<List<MultimediaItem>>();
+      await _typeTestDraft(t, 'استعلام مؤقت');
+      expect(route.catalog.suggestions.last, 'استعلام مؤقت');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      pending.complete([_row]);
+      await t.pumpAndSettle();
+      debugPrint(
+        'DISC296 committedAfterEscape=${route.container.read(searchQueryProvider)}',
+      );
+      expect(route.edit(t).controller.text, 'نتيجة ثابتة');
+      expect(route.container.read(searchQueryProvider), 'نتيجة ثابتة');
+      expect(route.catalog.searchPageQueries, ['', 'نتيجة ثابتة']);
+      expect(
+        route.container.read(searchSuggestionControllerProvider).query,
+        isEmpty,
+      );
+      expect(
+        find.byKey(const ValueKey('search-results-barrier')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    '297 empty instant desktop search still offers a pointer action for full results',
+    (t) async {
+      final route = _Route();
+      route.catalog.emptySuggestions = true;
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1200, 820),
+      );
+      await _typeTestDraft(t, 'نتيجة من البحث الكامل');
+      final more = find.byKey(const ValueKey('search-empty-preview-see-all'));
+      debugPrint('DISC297 fullSearchFromEmpty=${more.evaluate().length}');
+      await _shot(t, 'desktop-search-empty-draft');
+      expect(more.hitTestable(), findsOneWidget);
+      await t.tap(more);
+      await t.pumpAndSettle();
+      expect(route.catalog.searchPageQueries, ['', 'نتيجة من البحث الكامل']);
+      expect(
+        route.container.read(searchQueryProvider),
+        'نتيجة من البحث الكامل',
+      );
+      expect(
+        route.container
+            .read(searchPagedResultsProvider)
+            .results
+            .single
+            .results
+            .single,
+        same(_row),
+      );
+    },
+  );
+
+  testWidgets(
+    '298 desktop empty-preview recovery joins the existing arrow focus path',
+    (t) async {
+      final route = _Route();
+      route.catalog.emptySuggestions = true;
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(930, 400),
+      );
+      await _typeTestDraft(t, 'لا توجد اقتراحات');
+      expect(route.edit(t).focusNode.hasFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.pump();
+      final more = find.byKey(const ValueKey('search-empty-preview-see-all'));
+      final focused =
+          !route.edit(t).focusNode.hasFocus && more.evaluate().isNotEmpty;
+      debugPrint('DISC298 emptyPreviewKeyboardFocus=$focused');
+      expect(t.widget<FilledButton>(more).focusNode?.hasFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await t.pump();
+      expect(route.edit(t).focusNode.hasFocus, isTrue);
+      expect(route.edit(t).controller.text, 'لا توجد اقتراحات');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '299 mobile Back cancels the draft before dropping committed results under the keyboard',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        size: const Size(320, 568),
+        keyboard: 200,
+        platform: TargetPlatform.android,
+        backStack: true,
+      );
+      await _commitTestQuery(t, 'نتائج قديمة');
+      final before = route.container.read(searchPagedResultsProvider).results;
+      await _typeTestDraft(t, 'عنوان مؤقت');
+      await Navigator.of(t.element(find.byType(SearchScreen))).maybePop();
+      await t.pumpAndSettle();
+      debugPrint(
+        'DISC299 committedAfterBack=${route.container.read(searchQueryProvider)}',
+      );
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(route.edit(t).controller.text, 'نتائج قديمة');
+      expect(
+        route.container.read(searchPagedResultsProvider).results,
+        same(before),
+      );
+      expect(route.catalog.searchPageQueries, ['', 'نتائج قديمة']);
+      expect(route.edit(t).focusNode.hasFocus, isFalse);
+    },
+  );
+
+  testWidgets(
+    '300 mobile Back clears an unsubmitted draft before popping the Search route',
+    (t) async {
+      final route = _Route();
+      await route.start(t, platform: TargetPlatform.android, backStack: true);
+      await _typeTestDraft(t, 'كتابة بلا إرسال');
+      await Navigator.of(t.element(find.byType(SearchScreen))).maybePop();
+      await t.pumpAndSettle();
+      final remains = find.byType(SearchScreen).evaluate().isNotEmpty;
+      debugPrint('DISC300 searchRemainsAfterDraftBack=$remains');
+      expect(remains, isTrue);
+      expect(route.edit(t).controller.text, isEmpty);
+      expect(route.catalog.searchPageQueries, ['']);
+      await Navigator.of(t.element(find.byType(SearchScreen))).maybePop();
+      await t.pumpAndSettle();
+      expect(find.byType(SearchScreen), findsNothing);
+      expect(
+        find.byKey(const ValueKey('open-search-lifecycle-fixture')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    '301 mobile Back on a submitted query with no draft returns to the Search start first',
+    (t) async {
+      final route = _Route();
+      await route.start(t, platform: TargetPlatform.android, backStack: true);
+      await _commitTestQuery(t, 'استعلام مكتمل');
+      expect(route.container.read(searchQueryProvider), 'استعلام مكتمل');
+      await Navigator.of(t.element(find.byType(SearchScreen))).maybePop();
+      await t.pumpAndSettle();
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(route.edit(t).controller.text, isEmpty);
+      expect(route.container.read(searchQueryProvider), isEmpty);
+      expect(route.catalog.searchPageQueries, ['', 'استعلام مكتمل', '']);
+    },
+  );
+
+  testWidgets(
+    '302 a no-draft Search route still pops normally to its actual back-stack entry',
+    (t) async {
+      final route = _Route();
+      await route.start(t, platform: TargetPlatform.android, backStack: true);
+      await Navigator.of(t.element(find.byType(SearchScreen))).maybePop();
+      await t.pumpAndSettle();
+      expect(find.byType(SearchScreen), findsNothing);
+      expect(
+        find.byKey(const ValueKey('open-search-lifecycle-fixture')),
+        findsOneWidget,
+      );
+      expect(route.catalog.searchPageQueries, ['']);
+    },
+  );
+
+  testWidgets(
+    '303 rapid Clear all taps do not stack duplicate recent-history confirmations',
+    (t) async {
+      final route = _Route();
+      await route.start(t, recents: const ['عنوان محفوظ']);
+      final button = find.widgetWithText(TextButton, 'مسح الكل');
+      final where = t.getCenter(button.hitTestable());
+      await t.tapAt(where);
+      await t.tapAt(where);
+      await t.pumpAndSettle();
+      final dialogs = find.byType(AlertDialog, skipOffstage: false);
+      debugPrint(
+        'DISC303 simultaneousConfirmations=${dialogs.evaluate().length}',
+      );
+      expect(dialogs, findsOneWidget);
+      await Navigator.of(t.element(dialogs)).maybePop();
+      await t.pumpAndSettle();
+      expect(dialogs, findsNothing);
+      expect(route.container.read(recentSearchesProvider), ['عنوان محفوظ']);
+    },
+  );
+
+  testWidgets(
+    '304 system Back cancels a history confirmation and still allows a later confirmation',
+    (t) async {
+      final route = _Route();
+      await route.start(t, recents: const ['عنوان محفوظ']);
+      final button = find.widgetWithText(TextButton, 'مسح الكل');
+      await t.tap(button);
+      await t.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      await Navigator.of(t.element(dialog)).maybePop();
+      await t.pumpAndSettle();
+      expect(route.container.read(recentSearchesProvider), ['عنوان محفوظ']);
+      await t.tap(button);
+      await t.pumpAndSettle();
+      expect(dialog, findsOneWidget);
+      final delete = find.descendant(
+        of: dialog,
+        matching: find.text('مسح الكل'),
+      );
+      await t.tap(delete);
+      await t.pumpAndSettle();
+      expect(route.container.read(recentSearchesProvider), isEmpty);
+      expect(dialog, findsNothing);
+    },
+  );
+
+  testWidgets(
+    '305 an active Search chip glyph fits below the narrow iOS toolbar at enlarged text',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        size: const Size(320, 568),
+        scale: 3,
+        keyboard: 200,
+        filters: const ProviderSearchFilters(studios: {'MAPPA'}),
+      );
+      final name = find.text('MAPPA');
+      expect(name, findsOneWidget);
+      final scroll = find
+          .ancestor(of: name, matching: find.byType(SingleChildScrollView))
+          .first;
+      final paragraph = t.renderObject<RenderParagraph>(name);
+      final glyph = paragraph
+          .getBoxesForSelection(
+            const TextSelection(baseOffset: 0, extentOffset: 5),
+          )
+          .first;
+      final top = paragraph.localToGlobal(Offset(glyph.left, glyph.top)).dy;
+      final bottom = paragraph
+          .localToGlobal(Offset(glyph.right, glyph.bottom))
+          .dy;
+      final viewport = t.getRect(scroll);
+      debugPrint(
+        'DISC305 glyph=$top..$bottom clip=${viewport.top}..${viewport.bottom} error=${t.takeException()}',
+      );
+      await _shot(t, 'narrow-search-chip');
+      expect(top, greaterThanOrEqualTo(viewport.top));
+      expect(bottom, lessThanOrEqualTo(viewport.bottom));
+      expect(
+        find.byTooltip('إزالة الفلتر: MAPPA').hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    '306 desktop Manga suggestion identifies its content as Manga, not an anime series',
+    (t) async {
+      final route = _Route();
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1200, 820),
+        domain: SearchDomain.manga,
+        extraCatalog: _OtherCatalogs(failFirstManga: false),
+      );
+      await _typeTestDraft(t, 'مانجا أسماء');
+      final card = find.byKey(const ValueKey('search-instant-top'));
+      expect(card, findsOneWidget);
+      final manga = find.descendant(of: card, matching: find.text('مانجا'));
+      final series = find.descendant(of: card, matching: find.text('مسلسل'));
+      debugPrint(
+        'DISC306 mangaMeta=${manga.evaluate().length} wrongSeries=${series.evaluate().length}',
+      );
+      expect(manga.hitTestable(), findsOneWidget);
+      expect(series, findsNothing);
+    },
+  );
+
+  testWidgets(
+    '307 the desktop best match preserves a punctuated Latin name in the Arabic interface',
+    (t) async {
+      final route = _Route();
+      const title = '٢٠٢٤ Élan (2)';
+      route.catalog.suggestionItems = [
+        MultimediaItem(title: title, url: '/mixed', posterUrl: ''),
+      ];
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(1200, 820),
+      );
+      await _typeTestDraft(t, 'عنوان لاتيني');
+      final card = find.byKey(const ValueKey('search-instant-top'));
+      final label = find.descendant(of: card, matching: find.text(title));
+      expect(label, findsOneWidget);
+      final direction = t.renderObject<RenderParagraph>(label).textDirection;
+      debugPrint('DISC307 desktopTitleDirection=$direction');
+      expect(direction, TextDirection.ltr);
+    },
+  );
+
+  testWidgets(
+    '308 compact desktop preview keeps both year and rating readable at accessibility text size',
+    (t) async {
+      final route = _Route();
+      route.catalog.suggestionItems = [
+        MultimediaItem(
+          title: 'اسم عمل الرسوم المتحركة',
+          url: '/accessibility',
+          posterUrl: '',
+          contentType: MultimediaContentType.anime,
+          year: 2026,
+          score: 9.5,
+        ),
+      ];
+      await route.start(
+        t,
+        platform: TargetPlatform.linux,
+        size: const Size(600, 350),
+        scale: 2.5,
+      );
+      await _typeTestDraft(t, 'عنوان ذو تقييم');
+      final card = find.byKey(const ValueKey('search-instant-top'));
+      expect(card, findsOneWidget);
+      final failure = t.takeException();
+      debugPrint('DISC308 detailLayoutError=$failure');
+      expect(failure, isNull);
+      final year = find.descendant(
+        of: card,
+        matching: find.text('مسلسل  •  2026'),
+      );
+      final score = find.descendant(of: card, matching: find.text('9.5'));
+      await t.ensureVisible(score);
+      await t.pumpAndSettle();
+      final cardRect = t.getRect(card);
+      expect(cardRect.contains(t.getCenter(year)), isTrue);
+      expect(cardRect.contains(t.getCenter(score)), isTrue);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '309 the visible mobile Search Back button discards the draft before its committed page',
+    (t) async {
+      final route = _Route();
+      await route.start(t, size: const Size(390, 844));
+      await _commitTestQuery(t, 'صفحة ثابتة');
+      final before = route.container.read(searchPagedResultsProvider).results;
+      await _typeTestDraft(t, 'تعديل حالي');
+      final back = find.byKey(const ValueKey('search-results-back'));
+      expect(back.hitTestable(), findsOneWidget);
+      await t.tap(back);
+      await t.pumpAndSettle();
+      debugPrint(
+        'DISC309 committedAfterVisibleBack=${route.container.read(searchQueryProvider)}',
+      );
+      expect(route.edit(t).controller.text, 'صفحة ثابتة');
+      expect(
+        route.container.read(searchPagedResultsProvider).results,
+        same(before),
+      );
+      expect(route.catalog.searchPageQueries, ['', 'صفحة ثابتة']);
+      expect(route.edit(t).focusNode.hasFocus, isFalse);
+      await t.tap(back);
+      await t.pumpAndSettle();
+      expect(route.container.read(searchQueryProvider), isEmpty);
+    },
+  );
+
   testWidgets(
     '279 Search All labels a partial category failure without hiding good results',
     (t) async {

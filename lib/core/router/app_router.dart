@@ -455,6 +455,16 @@ class MangaReaderRoute extends _AppGoRouteData with $MangaReaderRoute {
   @override
   Widget build(BuildContext context, GoRouterState state) {
     return MangaReaderScreen(
+      // A replacement may reuse /manga-reader's page element. Its reader
+      // state owns progress and pending image/catalogue work for one entry.
+      key: ValueKey((
+        $extra.manga.provider?.trim(),
+        $extra.manga.url,
+        $extra.chapter.mangaId,
+        $extra.chapter.id,
+        $extra.chapter.url,
+        $extra.localChapterDirectory,
+      )),
       manga: $extra.manga,
       chapter: $extra.chapter,
       chapters: $extra.chapters,

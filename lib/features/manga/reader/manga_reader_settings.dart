@@ -341,6 +341,12 @@ class MangaReaderSettings {
     );
   }
 
+  MangaReaderSettings withoutMangaDoublePage(String mangaId) {
+    final id = mangaId.trim();
+    if (!personalDoublePage.containsKey(id)) return this;
+    return copyWith(personalDoublePage: {...personalDoublePage}..remove(id));
+  }
+
   MangaReaderSettings withMangaAutoScroll(
     String mangaId, {
     required bool enabled,
@@ -838,11 +844,13 @@ bool shouldUseMangaDoublePage({
   required Size viewport,
   required MangaReaderMode mode,
   bool forceDoublePage = false,
+  bool? titleOverride,
 }) {
   final horizontalContinuous =
       mode == MangaReaderMode.horizontalContinuous ||
       mode == MangaReaderMode.horizontalContinuousRtl;
   if (horizontalContinuous) return false;
+  if (titleOverride != null) return titleOverride;
   if (forceDoublePage) return true;
   return settings.doublePageAuto && viewport.width > viewport.height;
 }

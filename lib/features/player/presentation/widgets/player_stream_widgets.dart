@@ -124,6 +124,32 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     _watchStreamChanges();
   }
 
+  @override
+  void didUpdateWidget(covariant PlayerProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final useNative = ref.read(playerControllerProvider).useExoPlayer;
+    final oldBackend = (useNative ? oldWidget.videoViewController : null) ??
+        oldWidget.player;
+    final newBackend = (useNative ? widget.videoViewController : null) ??
+        widget.player;
+    // The parent can swap its playback objects without a new provider session.
+    // The clock adapts, but an in-flight seek still belongs to the old object.
+    if (!identical(oldBackend, newBackend)) _invalidateScrubAfterLayout();
+  }
+
+  void _invalidateScrubAfterLayout() {
+    if (_dragValue == null) return;
+    _dragValue = null;
+    final revision = ++_gestureRevision;
+    // The enclosing player may own a hide/defer timer. Notify after layout,
+    // and only if a newer gesture has not taken ownership.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _dragValue == null && _gestureRevision == revision) {
+        widget.onSeekEnd?.call();
+      }
+    });
+  }
+
   void _watchStreamChanges() {
     _sourceSub = ref.listenManual(
       playerControllerProvider.select(
@@ -285,11 +311,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           // Duration can vanish without a new source ID (live recovery, for
           // example). This builder is already laying out the new clock; do
           // not keep rendering the previous preview or commit its old target.
-          _dragValue = null;
-          _gestureRevision++;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && _dragValue == null) widget.onSeekEnd?.call();
-          });
+          _invalidateScrubAfterLayout();
         }
         final fixedPosition = _dragValue == null
             ? null
@@ -439,9 +461,10 @@ class _TimelineTimeState extends State<_TimelineTime> {
   @override
   Widget build(BuildContext context) => Text(
     _labels.at(_position, showRemaining: widget.showRemaining),
-    maxLines: 1,
-    softWrap: false,
-    overflow: TextOverflow.clip,
+    // Keep the familiar single line when it fits, but don't lose the end
+    // of a long timestamp when the system's large-text setting is enabled.
+    maxLines: 2,
+    overflow: TextOverflow.ellipsis,
     style: const TextStyle(
       color: HotstarPlayerStyle.primaryText,
       fontSize: 13,

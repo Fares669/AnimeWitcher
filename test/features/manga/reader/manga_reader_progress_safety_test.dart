@@ -1,0 +1,233 @@
+import 'dart:async';
+
+import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/storage/manga_reading_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_controller.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_page_cache.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _book = 'reader-progress-book';
+const _a = MangaChapter(
+  id: 'a',
+  mangaId: _book,
+  url: 'fixture:a',
+  name: 'A',
+  number: 1,
+);
+const _aAlt = MangaChapter(
+  id: 'a-alt',
+  mangaId: _book,
+  url: 'fixture:a-alt',
+  name: 'A alt',
+  number: 1,
+);
+const _b = MangaChapter(
+  id: 'b',
+  mangaId: _book,
+  url: 'fixture:b',
+  name: 'B',
+  number: 2,
+);
+const _bAlt = MangaChapter(
+  id: 'b-alt',
+  mangaId: _book,
+  url: 'fixture:b-alt',
+  name: 'B alt',
+  number: 2,
+);
+
+class _MemoryStore extends StorageService {
+  final values = <String, String>{};
+  @override
+  String? getString(String key) => values[key];
+  @override
+  Future<void> setString(String key, String? value) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+  }
+}
+
+class _Progress extends MangaReadingRepository {
+  _Progress() : super(_MemoryStore());
+
+  Completer<void>? nextSave;
+
+  @override
+  Future<void> save(MangaReadingProgress progress) async {
+    final gate = nextSave;
+    nextSave = null;
+    if (gate != null) await gate.future;
+    await super.save(progress);
+  }
+}
+
+class _Source extends Fake implements AnimeWitcherProvider {
+  final requests = <String>[];
+  Future<List<MangaPage>> Function(MangaChapter)? onRequest;
+
+  @override
+  Future<List<MangaPage>> getMangaChapterPages(
+    String url,
+    MangaChapter chapter,
+  ) async {
+    requests.add(chapter.id);
+    return onRequest?.call(chapter) ?? pages(chapter);
+  }
+
+  static Future<List<MangaPage>> pages(MangaChapter chapter) async => [
+    for (var i = 0; i < 3; i++)
+      MangaPage(index: i, imageUrl: '${chapter.url}:page:$i'),
+  ];
+}
+
+class _Cache extends MangaReaderPageCache {
+  @override
+  Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async =>
+      null;
+  @override
+  Future<void> remove(String mangaId, MangaChapter chapter) async {}
+  @override
+  Future<void> put(
+    String mangaId,
+    MangaChapter chapter,
+    List<MangaPage> pages,
+  ) async {}
+}
+
+Future<MangaReaderController> _reader(
+  _Progress progress,
+  _Source source, {
+  List<MangaChapter> chapters = const [_a, _b],
+}) async {
+  final controller = MangaReaderController(
+    provider: source,
+    progressRepository: progress,
+    manga: MultimediaItem(
+      title: 'Scope test',
+      url: 'fixture:book',
+      posterUrl: '',
+    ),
+    chapter: _a,
+    chapters: chapters,
+    pageCache: _Cache(),
+  );
+  addTearDown(controller.close);
+  await controller.load();
+  expect(controller.currentChapter, _a);
+  expect(controller.pages, hasLength(3));
+  return controller;
+}
+
+void main() {
+  test('reader C776: failed refresh and explicit Retry restore the minimum useful saved position', () async {
+    final progress = _Progress();
+    final source = _Source();
+    final controller = await _reader(progress, source, chapters: const [_a]);
+    controller.setPageIndex(1);
+    expect(progress.get(_book, _a.id), isNull);
+
+    source.onRequest = (_) async =>
+        throw StateError('temporary fixture source failure');
+    await controller.reload();
+    expect(controller.error, isA<StateError>());
+    expect(controller.pages, isEmpty);
+    source.onRequest = (_) async => const [
+      MangaPage(index: 0, imageUrl: 'fixture:new:0'),
+      MangaPage(index: 1, imageUrl: 'fixture:new:1'),
+    ];
+    await controller.reload();
+    expect(controller.error, isNull);
+    expect(controller.pages, hasLength(2));
+    expect(controller.pageIndex, 1);
+    expect(source.requests, [_a.id, _a.id, _a.id]);
+  });
+
+  test(
+    'reader C760: bookmark requested on A never changes B after navigation',
+    () async {
+      final progress = _Progress();
+      final controller = await _reader(progress, _Source());
+      final storage = progress.nextSave = Completer<void>();
+      final bookmark = controller.toggleBookmark();
+      expect(
+        progress.nextSave,
+        isNull,
+        reason: 'bookmark flush must be parked before moving',
+      );
+      await controller.openChapter(_b);
+      expect(controller.currentChapter, _b);
+      storage.complete();
+      await bookmark;
+      expect(progress.get(_book, _a.id)?.isBookmarked, isTrue);
+      expect(progress.get(_book, _b.id)?.isBookmarked ?? false, isFalse);
+    },
+  );
+
+  test('reader C761: pending bookmark may finish storage after close without notifying a dead reader', () async {
+    final progress = _Progress();
+    final controller = await _reader(progress, _Source(), chapters: const [_a]);
+    final storage = progress.nextSave = Completer<void>();
+    final bookmark = controller.toggleBookmark();
+    expect(progress.nextSave, isNull);
+    await controller.close();
+    storage.complete();
+    await expectLater(bookmark, completes);
+    expect(progress.get(_book, _a.id)?.isBookmarked, isTrue);
+  });
+
+  test('reader C762: delayed read completion only marks duplicates of its original chapter', () async {
+    final progress = _Progress();
+    final controller = await _reader(
+      progress,
+      _Source(),
+      chapters: const [_a, _aAlt, _b, _bAlt],
+    );
+    controller.setPageIndex(2, autoReadDuplicateChapters: true);
+    final storage = progress.nextSave = Completer<void>();
+    final flush = controller.flushProgress();
+    expect(progress.nextSave, isNull);
+    await controller.openChapter(_b);
+    expect(controller.pageIndex, 0);
+    expect(progress.get(_book, _aAlt.id)?.isRead, isTrue);
+    expect(progress.get(_book, _bAlt.id)?.isRead ?? false, isFalse);
+
+    storage.complete();
+    await flush;
+    expect(controller.currentChapter, _b);
+    expect(progress.get(_book, _bAlt.id)?.isRead ?? false, isFalse);
+  });
+
+  test(
+    'reader C763: closing during a pending refresh preserves an unsaved page',
+    () async {
+      final progress = _Progress();
+      final source = _Source();
+      final controller = await _reader(progress, source, chapters: const [_a]);
+      controller.setPageIndex(1);
+      expect(progress.get(_book, _a.id), isNull);
+
+      final requested = Completer<void>();
+      final response = Completer<List<MangaPage>>();
+      source.onRequest = (_) {
+        requested.complete();
+        return response.future;
+      };
+      final reload = controller.reload();
+      await requested.future.timeout(const Duration(seconds: 2));
+      expect(controller.isLoading, isTrue);
+      await controller.close().timeout(const Duration(seconds: 2));
+      final saved = progress.get(_book, _a.id);
+      response.complete([]);
+      await reload;
+      expect(saved?.pageIndex, 1);
+      expect(saved?.pageCount, 3);
+      expect(saved?.isRead, isFalse);
+    },
+  );
+}

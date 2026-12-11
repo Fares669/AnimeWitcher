@@ -81,6 +81,33 @@ void main() {
   });
 
   testWidgets(
+    'a11y C772: the immersive page badge keeps text contrast atop white artwork',
+    (tester) async {
+      await _pump(
+        tester,
+        const MangaReaderPageIndicator(
+          visible: true,
+          currentPage: 87,
+          totalPages: 124,
+        ),
+      );
+      final badge = find.byType(MangaReaderPageIndicator);
+      final text = tester.widget<Text>(
+        find.descendant(of: badge, matching: find.text('87/124')),
+      );
+      final backing = tester.widget<Container>(
+        find.descendant(of: badge, matching: find.byType(Container)),
+      );
+      final color = (backing.decoration! as BoxDecoration).color!;
+      final overArt = Color.alphaBlend(color, Colors.white);
+      final ratio =
+          (text.style!.color!.computeLuminance() + .05) /
+          (overArt.computeLuminance() + .05);
+      expect(ratio, greaterThanOrEqualTo(4.5));
+    },
+  );
+
+  testWidgets(
     'page badge clears the home indicator while preserving number order',
     (tester) async {
       await _pump(

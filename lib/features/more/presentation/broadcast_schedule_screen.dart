@@ -15,6 +15,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import 'more_catalog_card.dart';
@@ -36,6 +37,7 @@ class _BroadcastScheduleDayState {
     this.loading = false,
     this.loaded = false,
     this.error,
+    this.retryRefresh = false,
   });
 
   final List<MultimediaItem> items;
@@ -44,6 +46,7 @@ class _BroadcastScheduleDayState {
   final bool loading;
   final bool loaded;
   final Object? error;
+  final bool retryRefresh;
 }
 
 typedef _NativeScheduleInputs = ({
@@ -159,10 +162,19 @@ class _BroadcastScheduleScreenState
     _resetSchedule();
   }
 
-  Future<void> _loadDay(String day, {required bool refresh}) async {
+  Future<void> _loadDay(
+    String day, {
+    required bool refresh,
+    bool retry = false,
+  }) async {
     final state = _dayStates[day]!;
     final previous = state.value;
-    if (!refresh && (previous.loading || !previous.hasMore)) return;
+    if (!refresh &&
+        (previous.loading ||
+            !previous.hasMore ||
+            (previous.error != null && !retry))) {
+      return;
+    }
     final provider = _readCatalogProvider();
     _rememberInputs(provider);
     if (provider == null) {
@@ -171,7 +183,9 @@ class _BroadcastScheduleScreenState
         items: previous.items,
         nextOffset: previous.nextOffset,
         hasMore: previous.hasMore,
+        loaded: previous.loaded,
         error: StateError('Broadcast schedule provider is unavailable'),
+        retryRefresh: refresh,
       );
       return;
     }
@@ -190,6 +204,17 @@ class _BroadcastScheduleScreenState
       );
     }
 
+    void recordFailure(Object error) {
+      state.value = _BroadcastScheduleDayState(
+        items: previous.items,
+        nextOffset: previous.nextOffset,
+        hasMore: previous.hasMore,
+        loaded: previous.loaded,
+        error: error,
+        retryRefresh: refresh,
+      );
+    }
+
     try {
       final page = await provider.getBroadcastSchedulePage(
         day,
@@ -199,12 +224,15 @@ class _BroadcastScheduleScreenState
         cancelToken: token,
       );
       if (!mounted || !identical(_requestTokens[day], token)) return;
-      // The map preserves each URL's first position and final payload.
+      if (page.hasMore && page.nextOffset <= offset) {
+        throw StateError('Broadcast schedule cursor did not advance');
+      }
+      // The map preserves each item's first position and final payload.
       // Feed the two pages directly, without copying a combined input list.
       final deduped = <String, MultimediaItem>{
         if (!refresh)
-          for (final item in previous.items) item.url: item,
-        for (final item in page.items) item.url: item,
+          for (final item in previous.items) multimediaItemPageKey(item): item,
+        for (final item in page.items) multimediaItemPageKey(item): item,
       }.values.toList(growable: false);
       state.value = _BroadcastScheduleDayState(
         items: deduped,
@@ -218,22 +246,10 @@ class _BroadcastScheduleScreenState
           !identical(_requestTokens[day], token)) {
         return;
       }
-      state.value = _BroadcastScheduleDayState(
-        items: previous.items,
-        nextOffset: previous.nextOffset,
-        hasMore: previous.hasMore,
-        loaded: previous.loaded,
-        error: error,
-      );
+      recordFailure(error);
     } catch (error) {
       if (!mounted || !identical(_requestTokens[day], token)) return;
-      state.value = _BroadcastScheduleDayState(
-        items: previous.items,
-        nextOffset: previous.nextOffset,
-        hasMore: previous.hasMore,
-        loaded: previous.loaded,
-        error: error,
-      );
+      recordFailure(error);
     } finally {
       if (identical(_requestTokens[day], token)) {
         _requestTokens.remove(day);
@@ -283,6 +299,7 @@ class _BroadcastScheduleScreenState
               state: state,
               onRefresh: () => _loadDay(day, refresh: true),
               onLoadMore: () => _loadDay(day, refresh: false),
+              onRetryAppend: () => _loadDay(day, refresh: false, retry: true),
             ),
           ),
       ],
@@ -296,6 +313,7 @@ class _ScheduleDayBody extends StatelessWidget {
     required this.state,
     required this.onRefresh,
     required this.onLoadMore,
+    required this.onRetryAppend,
   });
 
   final String day;
@@ -303,6 +321,7 @@ class _ScheduleDayBody extends StatelessWidget {
 
   final Future<void> Function() onRefresh;
   final Future<void> Function() onLoadMore;
+  final Future<void> Function() onRetryAppend;
 
   @override
   Widget build(BuildContext context) {
@@ -313,7 +332,7 @@ class _ScheduleDayBody extends StatelessWidget {
     }
     if (state.error != null && state.items.isEmpty) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -323,7 +342,7 @@ class _ScheduleDayBody extends StatelessWidget {
               Text('تعذر تحميل جدول البث', textAlign: TextAlign.center),
               const SizedBox(height: 12),
               FilledButton.tonalIcon(
-                onPressed: () => unawaited(onRefresh()),
+                onPressed: state.retryRefresh ? onRefresh : onRetryAppend,
                 icon: const Icon(Icons.refresh_rounded),
                 label: Text('إعادة المحاولة'),
               ),
@@ -339,20 +358,66 @@ class _ScheduleDayBody extends StatelessWidget {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(24, 120, 24, 110),
           children: [
-            Text('لا يوجد بث مجدول لهذا اليوم', textAlign: TextAlign.center),
+            if (state.hasMore)
+              Center(
+                child: TextButton.icon(
+                  onPressed: onLoadMore,
+                  icon: const Icon(Icons.expand_more_rounded),
+                  label: const Text(
+                    'تحميل المزيد',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              )
+            else
+              const Text(
+                'لا يوجد بث مجدول لهذا اليوم',
+                textAlign: TextAlign.center,
+              ),
           ],
         ),
       );
     }
-    return MouseDragRefreshIndicator(
-      onRefresh: onRefresh,
-      child: _ScheduleGrid(
-        items: state.items,
-        day: day,
-        isLoadingMore: state.loading,
-        hasMore: state.hasMore,
-        onLoadMore: onLoadMore,
-      ),
+    return Column(
+      children: [
+        Expanded(
+          child: MouseDragRefreshIndicator(
+            onRefresh: onRefresh,
+            child: _ScheduleGrid(
+              items: state.items,
+              day: day,
+              isLoadingMore: state.loading,
+              hasMore: state.hasMore && state.error == null,
+              onLoadMore: onLoadMore,
+            ),
+          ),
+        ),
+        if (state.error != null)
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    state.retryRefresh
+                        ? 'تعذر تحديث الجدول، يتم عرض النتائج السابقة'
+                        : 'تعذر تحميل المزيد من الجدول',
+                    textAlign: TextAlign.center,
+                  ),
+                  IconButton(
+                    tooltip: 'إعادة المحاولة',
+                    onPressed: state.retryRefresh ? onRefresh : onRetryAppend,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -402,7 +467,7 @@ class _ScheduleGrid extends StatelessWidget {
             }
             final item = items[index];
             return MoreCatalogCard(
-              key: ValueKey((day, item.url)),
+              key: ValueKey((day, multimediaItemPageKey(item))),
               scope: 'broadcast-$day',
               item: item,
               index: index,

@@ -5,12 +5,14 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/adaptive_line_source.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
+import 'package:animewitcher/features/player/presentation/widgets/next_episode_overlay.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_metadata_scrim.dart';
@@ -160,6 +162,83 @@ class _Controller extends PlayerController {
   Future<void> seekTo(Duration position, {bool fast = false}) async {
     seeks.add(position);
     await performSeek?.call(position);
+  }
+}
+
+final _sampleEpisodes = [
+  for (var n = 1; n <= 6; n++)
+    Episode(
+      url: 'local:nav:$n',
+      name: 'Journey $n',
+      serverName: 'Journey $n',
+      episode: n,
+      season: 1,
+      isFiller: n == 4,
+    ),
+];
+
+class _NavigationController extends _Controller {
+  _NavigationController()
+      : super(
+          multimediaItem: MultimediaItem(
+            title: 'Source choice journey',
+            url: 'offline:choice-fixture',
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+            episodes: _sampleEpisodes,
+          ),
+          currentEpisode: _sampleEpisodes[2],
+        );
+
+  final opened = <(String, String?)>[];
+  int get _index => _sampleEpisodes.indexOf(currentEpisode!);
+
+  @override
+  bool get hasEpisodePicker => false;
+
+  @override
+  Episode? get previousEpisode => _index > 0 ? _sampleEpisodes[_index - 1] : null;
+
+  @override
+  Episode? get nextEpisode =>
+      _index < _sampleEpisodes.length - 1 ? _sampleEpisodes[_index + 1] : null;
+
+  @override
+  Episode? get nextStoryEpisodeOrNull =>
+      _sampleEpisodes.skip(_index + 1).firstWhere((episode) => !episode.isFiller);
+
+  void renewSource() =>
+      state = state.copyWith(sourceSessionId: state.sourceSessionId + 1);
+
+  @override
+  Future<void> loadEpisode(Episode ep, {StreamResult? selectedSource}) async {
+    opened.add((ep.url, selectedSource?.url));
+  }
+
+  @override
+  Future<void> playNextEpisode({StreamResult? selectedSource}) async {
+    final episode = nextEpisode!;
+    opened.add((episode.url, selectedSource?.url));
+  }
+}
+
+class _ChoiceLauncher extends PlaybackLauncher {
+  _ChoiceLauncher(Ref ref) : super(ref);
+
+  final episodes = <String>[];
+  final returns = <Completer<StreamResult?>>[];
+
+  @override
+  Future<StreamResult?> chooseSourceForItem(
+    BuildContext context,
+    MultimediaItem item,
+    String episodeDataUrl, {
+    Episode? episode,
+  }) {
+    episodes.add(episodeDataUrl);
+    final completion = Completer<StreamResult?>();
+    returns.add(completion);
+    return completion.future;
   }
 }
 
@@ -418,6 +497,7 @@ Future<void> _mount(
   PlayerPlatformService? platformService,
   LocalizationsDelegate<AppLocalizations>? translations,
   ValueNotifier<Color>? previewAccent,
+  PlaybackLauncher Function(Ref)? routeLauncher,
 }) async {
   _mockVolume(tester);
   final controls = PlayerLtr(
@@ -454,6 +534,8 @@ Future<void> _mount(
       overrides: [
         playerControllerProvider.overrideWith(() => controller),
         playerSettingsProvider.overrideWith(_Settings.new),
+        if (routeLauncher != null)
+          playbackLauncherProvider.overrideWith(routeLauncher),
         if (tv)
           deviceProfileProvider.overrideWithValue(
             const AsyncData(DeviceProfile(isTv: true)),
@@ -521,6 +603,98 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  for (final (caseId, action, change) in [
+    (949, 'previous', 'episode'),
+    (950, 'next', 'episode'),
+    (951, 'story', 'episode'),
+    (952, 'next', 'source'),
+    (953, 'next', 'cosmetic'),
+    (954, 'next', 'autoplay'),
+    (955, 'next', 'duplicate tap'),
+    (956, 'previous', 'canceled pick retry'),
+  ]) {
+    testWidgets('$caseId $action choice respects $change events', (tester) async {
+      final source = _FixtureMediaKit()..setPlaying(true);
+      final player = mk.Player(platformPlayer: source);
+      final controller = _NavigationController();
+      late _ChoiceLauncher launcher;
+      const selection = StreamResult(url: 'picked:original', source: 'fixture');
+      try {
+        await _mount(
+          tester,
+          player,
+          controller,
+          tv: true,
+          routeLauncher: (ref) => launcher = _ChoiceLauncher(ref),
+        );
+        tester.state<AnimeWitcherPlayerControlsState>(
+          find.byType(AnimeWitcherPlayerControls),
+        ).showControls();
+        await tester.pumpAndSettle();
+        if (action == 'story' || change == 'autoplay') {
+          controller.publishNextEpisode(true, 4);
+          await tester.pumpAndSettle();
+        }
+        final l10n = AppLocalizations.of(
+          tester.element(find.byType(AnimeWitcherPlayerControls)),
+        )!;
+        final button = switch (action) {
+          'previous' => find.byTooltip('السابق'),
+          'next' => find.byTooltip(l10n.next),
+          _ => find.descendant(
+              of: find.byType(NextEpisodeOverlay),
+              matching: find.textContaining('Journey 5'),
+            ),
+        };
+        expect(button.hitTestable(), findsOneWidget);
+        await tester.tap(button);
+        await tester.pump();
+        final requested = switch (action) {
+          'previous' => _sampleEpisodes[1].url,
+          'next' => _sampleEpisodes[3].url,
+          _ => _sampleEpisodes[4].url,
+        };
+        expect(launcher.episodes, [requested]);
+        switch (change) {
+          case 'episode':
+            controller.changeEpisode(_sampleEpisodes[4]);
+          case 'source':
+            controller.renewSource();
+          case 'cosmetic':
+            controller.publishTitle('Fresh heading only');
+          case 'autoplay':
+            await tester.pump(const Duration(seconds: 16));
+            expect(launcher.episodes, [requested]);
+          case 'duplicate tap':
+            await tester.tap(button);
+            expect(launcher.episodes, [requested]);
+          case 'canceled pick retry':
+            launcher.returns.first.complete(null);
+            await tester.pumpAndSettle();
+            expect(controller.opened, isEmpty);
+            await tester.tap(button);
+            expect(launcher.episodes, [requested, requested]);
+            launcher.returns.last.complete(selection);
+            await tester.pumpAndSettle();
+            expect(controller.opened, [(requested, selection.url)]);
+            return;
+        }
+        launcher.returns.first.complete(
+          change == 'autoplay' || change == 'duplicate tap' ? null : selection,
+        );
+        await tester.pumpAndSettle();
+        if (change == 'cosmetic') {
+          expect(controller.opened, [(requested, selection.url)]);
+        } else {
+          expect(controller.opened, isEmpty);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      }
+    });
+  }
+
 
   for (final (caseId, playing, cancel, behavior) in [
     (936, true, false, 'release restores auto-hide while playing'),

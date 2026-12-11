@@ -9,6 +9,7 @@ import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
@@ -16,6 +17,8 @@ import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_i
 import 'package:animewitcher/features/manga/reader/subsampling/ffi_image_decoder.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_zoom_surface.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_image_actions_sheet.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_settings_panel.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_navigation_overlay.dart';
@@ -30,8 +33,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 final class _Provider extends AnimeWitcherProvider {
+  _Provider({this.id = 'test.reader.gestures', this.onRequest});
+  final String id;
+  final VoidCallback? onRequest;
+
   @override
-  String get packageName => 'test.reader.gestures';
+  String get packageName => id;
+
+  @override
+  Future<List<MangaPage>> getMangaChapterPages(
+    String url,
+    MangaChapter chapter,
+  ) async {
+    onRequest?.call();
+    return const [];
+  }
+
   @override
   String get name => 'Gesture reader';
   @override
@@ -59,8 +76,12 @@ final class _Provider extends AnimeWitcherProvider {
 }
 
 final class _Manager extends ExtensionManager {
+  _Manager(this.sources);
+  final List<AnimeWitcherProvider>? sources;
+
   @override
-  List<AnimeWitcherProvider> build() => <AnimeWitcherProvider>[_Provider()];
+  List<AnimeWitcherProvider> build() =>
+      sources ?? <AnimeWitcherProvider>[_Provider()];
 }
 
 final class _Storage extends StorageService {
@@ -103,7 +124,10 @@ Future<ProviderContainer> _pumpReader(
   MangaReaderMode mode, {
   bool usePageTapZones = true,
   int navigationLayout = 0,
-  bool doublePage = false,
+  bool? doublePage,
+  bool splitWide = false,
+  bool wideFirst = false,
+  List<AnimeWitcherProvider>? providers,
   bool doublePageAuto = false,
   bool navigateToPan = true,
   bool showActionsOnLongTap = true,
@@ -116,6 +140,8 @@ Future<ProviderContainer> _pumpReader(
   int pageCount = 4,
   double textScale = 1,
   StorageService? progressStorage,
+  MangaReaderMode? personalMode,
+  ThemeData? theme,
 }) async {
   // Real local static pages exercise the nested image, zoom, and scroll
   // recognizers. An empty-page screen would miss their gesture competition.
@@ -123,24 +149,24 @@ Future<ProviderContainer> _pumpReader(
   _fixtureDirectories.add(directory);
   await tester.runAsync(() async {
     // BMP is supported by the native decoder on every test platform.
-    const width = 40;
-    const height = 40;
-    final data = Uint8List(54 + width * height * 4);
-    final header = ByteData.sublistView(data)
-      ..setUint8(0, 0x42)
-      ..setUint8(1, 0x4d)
-      ..setUint32(2, data.length, Endian.little)
-      ..setUint32(10, 54, Endian.little)
-      ..setUint32(14, 40, Endian.little)
-      ..setInt32(18, width, Endian.little)
-      ..setInt32(22, height, Endian.little)
-      ..setUint16(26, 1, Endian.little)
-      ..setUint16(28, 32, Endian.little)
-      ..setUint32(34, width * height * 4, Endian.little);
-    for (var offset = 54; offset < data.length; offset += 4) {
-      header.setUint32(offset, 0xff326496, Endian.little);
-    }
     for (var i = 0; i < pageCount; i++) {
+      final width = i == 0 && wideFirst ? 100 : 40;
+      const height = 40;
+      final data = Uint8List(54 + width * height * 4);
+      final header = ByteData.sublistView(data)
+        ..setUint8(0, 0x42)
+        ..setUint8(1, 0x4d)
+        ..setUint32(2, data.length, Endian.little)
+        ..setUint32(10, 54, Endian.little)
+        ..setUint32(14, 40, Endian.little)
+        ..setInt32(18, width, Endian.little)
+        ..setInt32(22, height, Endian.little)
+        ..setUint16(26, 1, Endian.little)
+        ..setUint16(28, 32, Endian.little)
+        ..setUint32(34, width * height * 4, Endian.little);
+      for (var offset = 54; offset < data.length; offset += 4) {
+        header.setUint32(offset, 0xff326496, Endian.little);
+      }
       File('${directory.path}/${(i + 1).toString().padLeft(4, '0')}.bmp')
           .writeAsBytesSync(data);
     }
@@ -155,7 +181,11 @@ Future<ProviderContainer> _pumpReader(
   });
   final settings = MangaReaderSettings(
     defaultMode: mode,
+    personalReaderModes: {
+      if (personalMode != null) 'gesture-manga': personalMode,
+    },
     doublePageAuto: doublePageAuto,
+    splitWidePages: splitWide,
     showReadingMode: false,
     keepScreenOn: false,
     fullScreen: false,
@@ -167,7 +197,9 @@ Future<ProviderContainer> _pumpReader(
 
     navigationLayout: navigationLayout,
     navigateToPan: navigateToPan,
-    personalDoublePage: <String, bool>{'gesture-manga': doublePage},
+    personalDoublePage: <String, bool>{
+      if (doublePage != null) 'gesture-manga': doublePage,
+    },
     showActionsOnLongTap: showActionsOnLongTap,
     webtoonDoubleTapZoomEnabled: webtoonDoubleTapZoomEnabled,
     verticalBarModes: verticalBar ? <MangaReaderMode>{mode} : const {},
@@ -193,16 +225,18 @@ Future<ProviderContainer> _pumpReader(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        extensionManagerProvider.overrideWith(_Manager.new),
+        extensionManagerProvider.overrideWith(() => _Manager(providers)),
         mangaReadingRepositoryProvider.overrideWithValue(
           MangaReadingRepository(progressStorage ?? _Storage()),
         ),
         mangaReaderSettingsProvider.overrideWith(() => _Settings(settings)),
       ],
       child: MaterialApp(
-        theme: textScale == 1
-            ? null
-            : ThemeData(fontFamily: 'ReaderFixtureFont'),
+        theme:
+            theme ??
+            (textScale == 1
+                ? null
+                : ThemeData(fontFamily: 'ReaderFixtureFont')),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(textScale),
@@ -261,8 +295,36 @@ Future<void> _settleTap(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 1000));
 }
 
+Future<void> _openQuickSettings(WidgetTester tester) async {
+  final trigger = find.byKey(const ValueKey('manga-reader-settings-button'));
+  if (trigger.hitTestable().evaluate().isEmpty) {
+    await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
+    await _settleTap(tester);
+  }
+  expect(trigger.hitTestable(), findsOneWidget);
+  await tester.tap(trigger);
+  await _settleTap(tester);
+  expect(find.byType(MangaReaderSettingsPanel), findsOneWidget);
+}
+
+Future<void> _activatePanelControl(WidgetTester tester, String key) async {
+  final target = find.byKey(ValueKey('manga-reader-$key'));
+  expect(target, findsOneWidget);
+  await Scrollable.ensureVisible(tester.element(target), alignment: .5);
+  await _settleTap(tester);
+  expect(target.hitTestable(), findsOneWidget);
+  await tester.tap(target);
+  await _settleTap(tester);
+}
+
 Finder get _slider =>
     find.descendant(of: find.byKey(_bottomBar), matching: find.byType(Slider));
+
+double _contrast(Color a, Color b) {
+  final x = a.computeLuminance();
+  final y = b.computeLuminance();
+  return x > y ? (x + .05) / (y + .05) : (y + .05) / (x + .05);
+}
 
 double _page(WidgetTester tester) => tester.widget<Slider>(_slider).value;
 
@@ -759,6 +821,455 @@ void main() {
             'rotation hid page ${reading + 1}; dock is now at ${_page(tester) + 1}',
       );
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C746: keyboard and edge touch visit both halves of a wide page',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        wideFirst: true,
+        splitWide: true,
+      );
+      for (var i = 0; i < 50; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 4)),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+        final view = tester.widget<PageView>(find.byType(PageView));
+        if (view.childrenDelegate.estimatedChildCount == 6) break;
+      }
+      PageView view() => tester.widget<PageView>(find.byType(PageView));
+      expect(view().childrenDelegate.estimatedChildCount, 6);
+      expect(view().controller!.page, 0);
+      expect(_page(tester), 0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(
+        _page(tester),
+        0,
+        reason: 'we are on the second half of the same original',
+      );
+      expect(view().controller!.page, 1);
+
+      await tester.tapAt(const Offset(20, 420));
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      expect(view().controller!.page, 2);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      expect(
+        view().controller!.page,
+        1,
+        reason: 'backward enters the near half first',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C747: disabling landscape automatic pairs for this book survives resize',
+    (tester) async {
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final settings = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        doublePageAuto: true,
+      );
+      expect(tester.widget<Slider>(_slider).label, '1-2');
+      await tester.tap(
+        find.byKey(const ValueKey('manga-reader-settings-button')),
+      );
+      await _settleTap(tester);
+      final control = find.byKey(
+        const ValueKey('manga-reader-switch-double-page'),
+      );
+      await Scrollable.ensureVisible(tester.element(control), alignment: .5);
+      await _settleTap(tester);
+      expect(control.hitTestable(), findsOneWidget);
+      await tester.tap(control);
+      await _settleTap(tester);
+      expect(
+        settings
+            .read(mangaReaderSettingsProvider)
+            .personalDoublePage['gesture-manga'],
+        isFalse,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settleTap(tester);
+      expect(tester.widget<Slider>(_slider).label, '1');
+      tester.view.physicalSize = const Size(390, 844);
+      await _settleTap(tester);
+      tester.view.physicalSize = const Size(844, 390);
+      await _settleTap(tester);
+      expect(tester.widget<Slider>(_slider).label, '1');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C748: a downloaded book opens when its only source has been disabled',
+    (tester) async {
+      await _pumpReader(tester, MangaReaderMode.pagedRtl, providers: const []);
+      expect(find.byType(SubsamplingImageRenderWidget), findsWidgets);
+      expect(_page(tester), 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'next C749: changing split preference keeps the current artwork anchored',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        wideFirst: true,
+        splitWide: true,
+      );
+      for (var i = 0; i < 50; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 4)),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+        final view = tester.widget<PageView>(find.byType(PageView));
+        if (view.childrenDelegate.estimatedChildCount == 6) break;
+      }
+      await tester.dragFrom(const Offset(35, 400), const Offset(310, 0));
+      await _settleTap(tester);
+      await tester.dragFrom(const Offset(35, 400), const Offset(310, 0));
+      await _settleTap(tester);
+      PageView view() => tester.widget<PageView>(find.byType(PageView));
+      expect(_page(tester), 1);
+      expect(view().controller!.page, 2);
+      final settings = find.byKey(
+        const ValueKey('manga-reader-settings-button'),
+      );
+      if (settings.hitTestable().evaluate().isEmpty) {
+        await tester.tapAt(const Offset(195, 400));
+        await _settleTap(tester);
+      }
+      await tester.tap(settings.hitTestable());
+      await _settleTap(tester);
+      final split = find.byKey(
+        const ValueKey('manga-reader-switch-split-wide'),
+      );
+      await Scrollable.ensureVisible(tester.element(split), alignment: .5);
+      await _settleTap(tester);
+      expect(split.hitTestable(), findsOneWidget);
+      await tester.tap(split);
+      await _settleTap(tester);
+      expect(tester.widget<CheckboxListTile>(split).value, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      expect(
+        view().controller!.page,
+        1,
+        reason: 'after removing the extra split half, page 2 has index 1',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C751: an explicit page pairing override can return to the shared default',
+    (tester) async {
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final settings = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        doublePage: false,
+        doublePageAuto: true,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      expect(tester.widget<Slider>(_slider).label, '2');
+      await settings
+          .read(mangaReaderSettingsProvider.notifier)
+          .update((value) => value.withMangaDoublePage('another-book', false));
+      await _openQuickSettings(tester);
+      await _activatePanelControl(tester, 'double-page-global');
+      final overrides = settings
+          .read(mangaReaderSettingsProvider)
+          .personalDoublePage;
+      expect(overrides, {'another-book': false});
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      expect(tester.widget<Slider>(_slider).label, '1-2');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C752: changing reading direction retains focused navigation and saved progress on reopen',
+    (tester) async {
+      final storage = _MemoryProgress();
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        progressStorage: storage,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await _openQuickSettings(tester);
+      await _activatePanelControl(tester, 'choice-mode-pagedLtr');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settleTap(tester);
+      expect(find.byType(MangaReaderSettingsPanel), findsNothing);
+      expect(_page(tester), 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await _settleTap(tester);
+      expect(_page(tester), 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedLtr,
+        progressStorage: storage,
+      );
+      expect(_page(tester), 2);
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).controller!.page,
+        2,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C753: full settings changes the effective default without losing the open page',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final container = await _pumpReader(tester, MangaReaderMode.pagedRtl);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await _openQuickSettings(tester);
+      await _activatePanelControl(tester, 'panel-tab-general');
+      await _activatePanelControl(tester, 'all-settings');
+      expect(find.byType(MangaReaderSettingsScreen), findsOneWidget);
+      final choice = find.widgetWithText(ListTile, 'وضع القراءة');
+      expect(choice.hitTestable(), findsOneWidget);
+      await tester.tap(choice);
+      await _settleTap(tester);
+      await tester.tap(find.text('من اليسار لليمين').hitTestable());
+      await _settleTap(tester);
+      expect(
+        container.read(mangaReaderSettingsProvider).defaultMode,
+        MangaReaderMode.pagedLtr,
+      );
+      await tester.binding.handlePopRoute();
+      await _settleTap(tester);
+
+      expect(_page(tester), 1);
+      expect(
+        tester.widget<MangaPagedReader>(find.byType(MangaPagedReader)).rtl,
+        isFalse,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await _settleTap(tester);
+      expect(_page(tester), 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C754: choosing the same mode as the global default keeps a zoomed page mounted',
+    (tester) async {
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        personalMode: MangaReaderMode.pagedRtl,
+      );
+      final center = tester.getCenter(find.byType(MangaReaderScreen));
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(center);
+      await _settleTap(tester);
+      final before = _zoom(tester, MangaReaderMode.pagedRtl);
+      expect(before, greaterThan(1.5));
+      final tree = tester.state(find.byType(PageView));
+      await _openQuickSettings(tester);
+      await _activatePanelControl(tester, 'choice-mode-default');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settleTap(tester);
+      expect(tester.state(find.byType(PageView)), same(tree));
+      expect(_zoom(tester, MangaReaderMode.pagedRtl), closeTo(before, .001));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C756: a global reading mode change must not replace an explicit book mode',
+    (tester) async {
+      final container = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        personalMode: MangaReaderMode.pagedRtl,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      final tree = tester.state(find.byType(PageView));
+      expect(_page(tester), 1);
+      await container
+          .read(mangaReaderSettingsProvider.notifier)
+          .update(
+            (value) => value.copyWith(defaultMode: MangaReaderMode.vertical),
+          );
+      await _settleTap(tester);
+      expect(tester.state(find.byType(PageView)), same(tree));
+      expect(_page(tester), 1);
+      expect(
+        tester.widget<MangaPagedReader>(find.byType(MangaPagedReader)).rtl,
+        isTrue,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C757: backgrounding flushes the current downloaded page before the debounce',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final storage = _MemoryProgress();
+      final container = await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        progressStorage: storage,
+      );
+      final repo = container.read(mangaReadingRepositoryProvider);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 45));
+      expect(_page(tester), 1);
+      expect(repo.get('gesture-manga', 'gesture-chapter'), isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(repo.get('gesture-manga', 'gesture-chapter')?.pageIndex, 1);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'next C758: resizing without changing grouping does not rebuild or unzoom the picture',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pumpReader(tester, MangaReaderMode.pagedRtl, doublePageAuto: true);
+      final center = tester.getCenter(find.byType(MangaReaderScreen));
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(center);
+      await _settleTap(tester);
+      final zoom = _zoom(tester, MangaReaderMode.pagedRtl);
+      expect(zoom, greaterThan(1.5));
+      final tree = tester.state(find.byType(PageView));
+      tester.view.physicalSize = const Size(420, 876);
+      await _settleTap(tester);
+      expect(tester.state(find.byType(PageView)), same(tree));
+      expect(_zoom(tester, MangaReaderMode.pagedRtl), closeTo(zoom, .001));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'a11y C769: inactive reader slider rail stays distinguishable on artwork',
+    (tester) async {
+      for (final (name, theme) in [
+        ('light', AppTheme.createLightTheme(null)),
+        ('dark', AppTheme.createDarkTheme(null)),
+      ]) {
+        await _pumpReader(tester, MangaReaderMode.pagedRtl, theme: theme);
+        final track = SliderTheme.of(tester.element(_slider))
+            .inactiveTrackColor!;
+        final bar = tester.widget<Material>(find.byKey(_bottomBar)).color!;
+        for (final art in [Colors.black, Colors.white]) {
+          final dock = Color.alphaBlend(bar, art);
+          final paint = Color.alphaBlend(track, dock);
+          final ratio = _contrast(dock, paint);
+          debugPrint('READER_RAIL ${name} art=${art.toARGB32()} ratio=$ratio');
+          expect(
+            ratio,
+            greaterThanOrEqualTo(3),
+            reason: 'unenhanced rail should remain discernible in $name',
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
+  testWidgets(
+    'a11y C770: the startup touch guide accepts keyboard activation and keeps reader focus',
+    (tester) async {
+      await _pumpReader(
+        tester,
+        MangaReaderMode.pagedRtl,
+        showNavigationOverlayOnStart: true,
+      );
+      final overlay = find.byType(MangaReaderNavigationOverlay);
+      expect(overlay, findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _settleTap(tester);
+      expect(overlay, findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'a11y C773: reader slider indicator text contrasts with its accent surface',
+    (tester) async {
+      for (final theme in [
+        AppTheme.createLightTheme(null),
+        AppTheme.createDarkTheme(null),
+      ]) {
+        await _pumpReader(tester, MangaReaderMode.pagedRtl, theme: theme);
+        final style = SliderTheme.of(tester.element(_slider));
+        final ratio = _contrast(
+          style.valueIndicatorColor!,
+          style.valueIndicatorTextStyle!.color!,
+        );
+        expect(ratio, greaterThanOrEqualTo(4.5));
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
     },
   );
 

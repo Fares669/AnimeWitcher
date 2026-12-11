@@ -18,6 +18,7 @@ class MangaReaderSettingsPanel extends StatefulWidget {
     required this.doublePage,
     required this.onMode,
     required this.onDoublePage,
+    this.onUseDefaultDoublePage,
     required this.onUpdate,
     required this.onOpenAllSettings,
     this.initialTab = MangaReaderPanelTab.mode,
@@ -42,6 +43,7 @@ class MangaReaderSettingsPanel extends StatefulWidget {
 
   final ValueChanged<MangaReaderMode> onMode;
   final ValueChanged<bool> onDoublePage;
+  final VoidCallback? onUseDefaultDoublePage;
   final void Function(MangaReaderSettings Function(MangaReaderSettings))
   onUpdate;
   final VoidCallback onOpenAllSettings;
@@ -614,6 +616,16 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       value: widget.doublePage,
       onChanged: widget.onDoublePage,
     ),
+    if (widget.onUseDefaultDoublePage != null)
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton(
+          key: const ValueKey<String>('manga-reader-double-page-global'),
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          onPressed: widget.onUseDefaultDoublePage,
+          child: const Text('استخدام إعداد الصفحتين العام'),
+        ),
+      ),
     _check(
       keyName: 'split-wide',
       label: _t('Split wide pages', 'تقسيم الصفحات العريضة'),
