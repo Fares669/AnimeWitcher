@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -29,6 +30,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+part 'player_quality_surface_cases.dart';
 part 'player_source_journey_cases.dart';
 
 void main() {
@@ -238,6 +240,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1080p · PD'), findsOneWidget);
   });
+  group('compact gear', _registerQualitySurfaces);
 }
 
 final class _CountedChoices extends ListBase<PlayerPanelChoice> {
@@ -594,8 +597,12 @@ Future<void> _openPlayerQuality(
   WidgetTester tester,
   _RouteController controller, {
   bool openChoices = true,
+  Size? viewport,
+  ThemeData? theme,
+  TransitionBuilder? overlay,
+  ValueChanged<BoxFit>? onResize,
 }) async {
-  await tester.binding.setSurfaceSize(const Size(1280, 800));
+  await tester.binding.setSurfaceSize(viewport ?? const Size(1280, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final messenger = tester.binding.defaultBinaryMessenger;
   for (final channel in const [
@@ -614,7 +621,8 @@ Future<void> _openPlayerQuality(
         playerSettingsProvider.overrideWith(_RouteSettings.new),
       ],
       child: MaterialApp(
-        theme: ThemeData.dark(),
+        theme: theme ?? ThemeData.dark(),
+        builder: overlay,
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -625,6 +633,7 @@ Future<void> _openPlayerQuality(
               platformService: PlayerPlatformService(nativePip: false),
               title: 'اختبار المشغّل',
               onBackPointer: () {},
+              onResize: onResize,
             ),
           ),
         ),
@@ -632,7 +641,9 @@ Future<void> _openPlayerQuality(
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tapAt(const Offset(250, 350));
+  await tester.tapAt(
+    viewport == null ? const Offset(250, 350) : viewport.center(Offset.zero),
+  );
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('playerSettingsButton')));
   await tester.pumpAndSettle();

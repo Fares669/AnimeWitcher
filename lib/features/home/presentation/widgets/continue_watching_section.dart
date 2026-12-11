@@ -16,6 +16,8 @@ import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
+import 'resume_history_owner.dart';
+
 class ContinueWatchingSection extends ConsumerStatefulWidget {
   final String title;
   final List<HistoryItem> items;
@@ -57,8 +59,9 @@ class _ContinueWatchingSectionState
     // A replacement history should begin at the newest entry, not inherit
     // an unrelated scroll position. Ordinary removals and updates stay put.
     final previous = oldWidget.items.map(_identity).toSet();
-    if (widget.items.any((entry) => previous.contains(_identity(entry))))
+    if (widget.items.any((entry) => previous.contains(_identity(entry)))) {
       return;
+    }
     final feed = widget.items;
     final priorOffset = _scrollController.offset;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -76,6 +79,8 @@ class _ContinueWatchingSectionState
     final l10n = AppLocalizations.of(context)!;
     final route = ModalRoute.of(context);
     final source = ref.read(activeProviderProvider)?.packageName;
+    final owner = ResumeHistoryOwner(ref);
+    final works = widget.items.map(_identity).toSet();
     setState(() => _clearing = true);
     try {
       final confirmed = await showConfirmDialog(
@@ -86,23 +91,34 @@ class _ContinueWatchingSectionState
         confirmLabel: l10n.clearAll,
         cancelLabel: l10n.cancel,
       );
-      if (!confirmed || !mounted) return;
+      if (!confirmed || !mounted || !owner.current) return;
+      final notifications = ref.read(notificationServiceProvider);
+      // The clear command acts on all current works. An intervening history
+      // sync may have added entries that weren't included in this approval.
+      if (widget.items.any((entry) => !works.contains(_identity(entry)))) {
+        if (route?.isCurrent ?? true) {
+          notifications.showError(
+            'تغيّرت قائمة مواصلة المشاهدة. راجعها ثم أعد المحاولة.',
+          );
+        }
+        return;
+      }
       setState(() => _saving = true);
       final notifier = ref.read(continueWatchingProvider.notifier);
-      final notifications = ref.read(notificationServiceProvider);
       try {
         await notifier.clearAllFor(source);
-        if (route?.isCurrent ?? mounted) {
+        if (mounted && owner.current && (route?.isCurrent ?? true)) {
           notifications.showSuccess('تم مسح قائمة مواصلة المشاهدة');
         }
       } catch (_) {
-        if (route?.isCurrent ?? mounted) {
+        if (mounted && owner.current && (route?.isCurrent ?? true)) {
           notifications.showError(
             'تعذّر مسح قائمة مواصلة المشاهدة. حاول مجددًا.',
           );
         }
       }
     } finally {
+      owner.close();
       if (mounted) {
         setState(() {
           _clearing = false;

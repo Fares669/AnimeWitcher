@@ -340,10 +340,25 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   void _returnToMain() {
     final origin = _returnFocus;
+    final row = _sub == _Sub.quality ? _qualityFocus : _sizeFocus;
     _returnFocus = null;
     _sub = _Sub.none;
     _qualityRows = null;
-    if (origin != null) _scheduleFocus(origin, _Sub.none);
+    if (origin != null) {
+      _scheduleFocus(origin, _Sub.none);
+      return;
+    }
+    // A short submenu can collapse the enclosing scroll extent. Restore
+    // the initiating row to the viewport without stealing touch focus.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _sub != _Sub.none) return;
+      final target = row.context;
+      if (target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
   }
 
   void _back() => setState(_returnToMain);
@@ -520,7 +535,13 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                               english: 'Quality',
                               arabic: 'الجودة',
                             ),
-                            value: widget.qualityLabel!,
+                            value: widget.qualityLabel!.isNotEmpty
+                                ? widget.qualityLabel!
+                                : appText(
+                                    context,
+                                    english: 'Unknown',
+                                    arabic: 'غير معروف',
+                                  ),
                             focusNode: _qualityFocus,
                             onTap: () => _openSub(_Sub.quality, _qualityFocus),
                           ),
@@ -673,13 +694,19 @@ extension on _PlayerSettingsPanelState {
               if (loaded == null || loaded.isEmpty) {
                 return Padding(
                   padding: const EdgeInsets.all(12),
-                  child: Text(
-                    appText(
-                      context,
-                      english: 'No other sources for this episode',
-                      arabic: 'لا توجد مصادر أخرى لهذه الحلقة',
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'No other sources for this episode',
+                        arabic: 'لا توجد مصادر أخرى لهذه الحلقة',
+                      ),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
                     ),
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 );
               }
@@ -746,7 +773,8 @@ extension on _PlayerSettingsPanelState {
                     ChoiceChip(
                       key: ValueKey('player-source-mode-${option.name}'),
                       label: Text(option.label),
-                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                      visualDensity: VisualDensity.standard,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 1),
                       selected: option == mode,
                       onSelected: (selected) {
@@ -791,6 +819,46 @@ extension on _PlayerSettingsPanelState {
     bool isSelected(PlayerPanelChoice item) =>
         item.selectionKey == null ? item.selected : identical(selection, item);
 
+    // Distinguish mirrors that would otherwise have identical names in a
+    // resolution group. Do this only when rebuilding a visible inventory.
+    List<int>? ordinals;
+    if (retainQualityRows && list.length > 1) {
+      final seen = <(String?, String), ({int first, int count})>{};
+      for (var i = 0; i < list.length; i++) {
+        final item = list[i];
+        if (item.label.isEmpty) continue;
+        final key = (item.sectionLabel, item.label);
+        final prior = seen[key];
+        if (prior == null) {
+          seen[key] = (first: i, count: 1);
+          continue;
+        }
+        ordinals ??= List<int>.filled(list.length, 0);
+        ordinals[prior.first] = 1;
+        ordinals[i] = prior.count + 1;
+        seen[key] = (first: prior.first, count: prior.count + 1);
+      }
+    }
+
+    late final unnamed = appText(context, english: 'Source', arabic: 'المصدر');
+    String name(int index) =>
+        list[index].label.isEmpty ? '$unnamed ${index + 1}' : list[index].label;
+
+    String? spokenName(int index) {
+      final item = list[index];
+      if (!retainQualityRows) return null;
+      final number = ordinals?[index] ?? 0;
+      return [
+        name(index),
+        if (number > 0) '$number',
+        ?item.sectionLabel,
+        if (item.language != null &&
+            item.language != StreamSourceLanguage.unknown)
+          item.language!.label,
+        ?item.audioType?.label,
+      ].join(', ');
+    }
+
     final listBody = ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(
@@ -805,12 +873,15 @@ extension on _PlayerSettingsPanelState {
                       list[index - 1].sectionLabel != list[index].sectionLabel))
                 Padding(
                   padding: EdgeInsets.only(top: index == 0 ? 2 : 12, bottom: 4),
-                  child: Text(
-                    list[index].sectionLabel!,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      list[index].sectionLabel!,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ),
@@ -850,22 +921,51 @@ extension on _PlayerSettingsPanelState {
                           const SizedBox(width: 10),
                         ],
                         Expanded(
-                          child: Text(
-                            list[index].label,
-                            textDirection: Bidi.startsWithRtl(list[index].label)
-                                ? TextDirection.rtl
-                                : TextDirection.ltr,
-                            style: TextStyle(
-                              color: isSelected(list[index])
-                                  ? accent
-                                  : Colors.white,
-                              fontSize: 13,
-                              fontWeight: isSelected(list[index])
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
+                          child: Semantics(
+                            label: spokenName(index),
+                            excludeSemantics: retainQualityRows,
+                            child: Text(
+                              name(index),
+                              textDirection: Bidi.startsWithRtl(name(index))
+                                  ? TextDirection.rtl
+                                  : TextDirection.ltr,
+                              style: TextStyle(
+                                color: isSelected(list[index])
+                                    ? accent
+                                    : Colors.white,
+                                fontSize: 13,
+                                fontWeight: isSelected(list[index])
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
                             ),
                           ),
                         ),
+                        if (ordinals?[index] case final int number
+                            when number > 0)
+                          ExcludeSemantics(
+                            child: Container(
+                              margin: const EdgeInsetsDirectional.only(
+                                start: 6,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white12,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '$number',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
                         if (isSelected(list[index]))
                           Padding(
                             padding: const EdgeInsetsDirectional.only(start: 6),
@@ -922,47 +1022,75 @@ class _ValueRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      focusNode: focusNode,
-      onTap: onTap,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 48),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                value,
-                textAlign: TextAlign.end,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+    final wrap =
+        MediaQuery.sizeOf(context).shortestSide < 600 ||
+        MediaQuery.textScalerOf(context).scale(13) >= 17;
+    final title = Text(
+      label,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+    final summary = Text(
+      value,
+      textDirection: Bidi.detectRtlDirectionality(value)
+          ? TextDirection.rtl
+          : TextDirection.ltr,
+      textAlign: Directionality.of(context) == TextDirection.rtl
+          ? TextAlign.left
+          : TextAlign.right,
+      maxLines: wrap ? 3 : 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: Colors.white.withValues(alpha: 0.8),
+        fontSize: 13,
+      ),
+    );
+
+    return Semantics(
+      button: true,
+      label: label,
+      value: value,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        focusNode: focusNode,
+        onTap: onTap,
+        child: ExcludeSemantics(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                if (wrap)
+                  Expanded(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [title, summary],
+                    ),
+                  )
+                else ...[
+                  title,
+                  const SizedBox(width: 8),
+                  Expanded(child: summary),
+                ],
+                const SizedBox(width: 2),
+                Icon(
+                  Directionality.of(context) == TextDirection.rtl
+                      ? Icons.chevron_left_rounded
+                      : Icons.chevron_right_rounded,
+                  // Direction was resolved above; do not mirror the icon again.
+                  textDirection: TextDirection.ltr,
                   color: Colors.white.withValues(alpha: 0.65),
-                  fontSize: 13,
+                  size: 18,
                 ),
-              ),
+              ],
             ),
-            const SizedBox(width: 2),
-            Icon(
-              Directionality.of(context) == TextDirection.rtl
-                  ? Icons.chevron_left_rounded
-                  : Icons.chevron_right_rounded,
-              // Direction was resolved above; do not mirror the icon again.
-              textDirection: TextDirection.ltr,
-              color: Colors.white.withValues(alpha: 0.65),
-              size: 18,
-            ),
-          ],
+          ),
         ),
       ),
     );

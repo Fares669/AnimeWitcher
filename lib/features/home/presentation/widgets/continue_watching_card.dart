@@ -26,6 +26,8 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 
+import 'resume_history_owner.dart';
+
 class ContinueWatchingCard extends ConsumerStatefulWidget {
   final HistoryItem historyItem;
   final double width;
@@ -191,6 +193,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     _showingActions = true;
     final title = _displayTitle(item);
     final route = ModalRoute.of(context);
+    final owner = ResumeHistoryOwner(ref);
     try {
       final action = await showModalOverTaskbar<_ContinueWatchingAction>(
         context: context,
@@ -251,7 +254,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
           ),
         ),
       );
-      if (!mounted || action == null) return;
+      if (!mounted || !owner.current || action == null) return;
       if (action == _ContinueWatchingAction.details) {
         await item.openDetails(context);
         return;
@@ -260,17 +263,18 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
       final notifications = ref.read(notificationServiceProvider);
       try {
         await notifier.removeForItem(item);
-        if (route?.isCurrent ?? mounted) {
+        if (mounted && owner.current && (route?.isCurrent ?? true)) {
           notifications.showSuccess('تمت إزالة $title من مواصلة المشاهدة');
         }
       } catch (_) {
-        if (route?.isCurrent ?? mounted) {
+        if (mounted && owner.current && (route?.isCurrent ?? true)) {
           notifications.showError(
             'تعذّرت الإزالة من مواصلة المشاهدة. حاول مجددًا.',
           );
         }
       }
     } finally {
+      owner.close();
       _showingActions = false;
     }
   }
@@ -343,7 +347,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
               .read(playbackLauncherProvider)
               .playFromContinueWatching(context, widget.historyItem);
         } catch (_) {
-          if (mounted && (route?.isCurrent ?? true)) {
+          if (context.mounted && (route?.isCurrent ?? true)) {
             ref
                 .read(notificationServiceProvider)
                 .showError(
@@ -491,8 +495,8 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: const Color(0xD6FFFFFF),
+                                style: const TextStyle(
+                                  color: Color(0xD6FFFFFF),
                                   fontSize: 12,
                                   fontWeight: FontWeight.w500,
                                 ),

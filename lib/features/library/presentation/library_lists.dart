@@ -2,7 +2,9 @@
 /// navigation is configured, shared by desktop and phone.
 library;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
@@ -242,19 +244,48 @@ class LibraryTitleQuery {
   }
 }
 
-/// The phone shelves' settings from the filter sheet, kept between visits.
+enum LibraryFilterStatus { idle, saving, failed }
+
+/// One independently persisted filter key. A second choice made while saving
+/// replaces only the desired value, not the last acknowledged value.
+class _ShelfOption<T> {
+  _ShelfOption(this.key, this.value, this.encode) : saved = value;
+  final String key;
+  final String Function(T) encode;
+  T value;
+  T saved;
+  bool pending = false;
+  bool failed = false;
+}
+
+/// The filter is shared by the phone sheet and the wide Library dialog.
 class LibraryShelfPrefs extends ChangeNotifier {
   LibraryShelfPrefs(this._storage) {
-    final hidden = _storage.getString(_hiddenKey);
-    _hidden = hidden == null
-        ? <String>{}
-        : hidden.split(',').where((key) => key.isNotEmpty).toSet();
-    final storedSort = _storage.getString(_sortKey);
-    _sort = LibrarySort.values.firstWhere(
-      (value) => value.name == storedSort,
-      orElse: () => LibrarySort.added,
+    final hidden = _read(_hiddenKey);
+    _hidden = _ShelfOption<Set<String>>(
+      _hiddenKey,
+      hidden
+              ?.split(',')
+              .map((item) => item.trim())
+              .where((item) => item.isNotEmpty)
+              .toSet() ??
+          <String>{},
+      (keys) => keys.join(','),
     );
-    _hideEmpty = _storage.getString(_hideEmptyKey) == 'true';
+    final storedSort = _read(_sortKey);
+    _sort = _ShelfOption<LibrarySort>(
+      _sortKey,
+      LibrarySort.values.firstWhere(
+        (value) => value.name == storedSort,
+        orElse: () => LibrarySort.added,
+      ),
+      (order) => order.name,
+    );
+    _hideEmpty = _ShelfOption<bool>(
+      _hideEmptyKey,
+      _read(_hideEmptyKey) == 'true',
+      (hide) => hide.toString(),
+    );
   }
 
   static const String recentKey = 'recent';
@@ -263,32 +294,85 @@ class LibraryShelfPrefs extends ChangeNotifier {
   static const String _hideEmptyKey = 'library_shelves_hide_empty';
 
   final StorageService _storage;
-  late Set<String> _hidden;
-  late LibrarySort _sort;
-  late bool _hideEmpty;
+  late final _ShelfOption<Set<String>> _hidden;
+  late final _ShelfOption<LibrarySort> _sort;
+  late final _ShelfOption<bool> _hideEmpty;
+  final _status = ValueNotifier(LibraryFilterStatus.idle);
+  bool _disposed = false;
 
-  LibrarySort get sort => _sort;
-  bool get hideEmpty => _hideEmpty;
+  // A malformed restored key must not hide the rest of the library, overwrite
+  // the box, or reset the other two valid preferences.
+  String? _read(String key) {
+    try {
+      return _storage.getString(key);
+    } on TypeError {
+      return null;
+    }
+  }
 
-  bool showsRecent() => !_hidden.contains(recentKey);
+  ValueListenable<LibraryFilterStatus> get status => _status;
+  LibrarySort get sort => _sort.value;
+  bool get hideEmpty => _hideEmpty.value;
+  bool showsRecent() => !_hidden.value.contains(recentKey);
   bool shows(LibraryCategory category) =>
-      !_hidden.contains(category.storageKey);
+      !_hidden.value.contains(category.storageKey);
 
   void setShown(String key, bool shown) {
-    shown ? _hidden.remove(key) : _hidden.add(key);
-    _storage.setString(_hiddenKey, _hidden.join(','));
-    notifyListeners();
+    final isShown = !_hidden.value.contains(key);
+    if (shown == isShown) return;
+    final next = Set<String>.of(_hidden.value);
+    shown ? next.remove(key) : next.add(key);
+    _change(_hidden, next);
   }
 
-  set sort(LibrarySort value) {
-    _sort = value;
-    _storage.setString(_sortKey, value.name);
-    notifyListeners();
+  set sort(LibrarySort value) => _change(_sort, value);
+  set hideEmpty(bool value) => _change(_hideEmpty, value);
+
+  void _report() {
+    if (_disposed) return;
+    _status.value = _hidden.failed || _sort.failed || _hideEmpty.failed
+        ? LibraryFilterStatus.failed
+        : _hidden.pending || _sort.pending || _hideEmpty.pending
+        ? LibraryFilterStatus.saving
+        : LibraryFilterStatus.idle;
   }
 
-  set hideEmpty(bool value) {
-    _hideEmpty = value;
-    _storage.setString(_hideEmptyKey, '$value');
+  void _change<T>(_ShelfOption<T> option, T value) {
+    if (_disposed || option.value == value) return;
+    final writing = option.pending;
+    option
+      ..value = value
+      ..failed = false
+      ..pending = true;
+    _report();
     notifyListeners();
+    if (!writing) unawaited(_flush(option));
+  }
+
+  // Keep the UI instant while serializing each key separately. Only the
+  // feedback changes on success, so no search/index rebuild is needed.
+  Future<void> _flush<T>(_ShelfOption<T> option) async {
+    while (option.value != option.saved) {
+      final submitted = option.value;
+      try {
+        await _storage.setString(option.key, option.encode(submitted));
+        option.saved = submitted;
+      } catch (_) {
+        if (option.value != submitted) continue;
+        option
+          ..value = option.saved
+          ..failed = true;
+        if (!_disposed) notifyListeners();
+      }
+    }
+    option.pending = false;
+    _report();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _status.dispose();
+    super.dispose();
   }
 }

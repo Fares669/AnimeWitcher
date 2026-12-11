@@ -1593,13 +1593,12 @@ class AnimeWitcherPlayerControlsState
       if ((current.quality ?? '').trim().isNotEmpty) quality,
       if (metadata.serverName.isNotEmpty) metadata.serverName,
     ].join(' · ');
-    final display = label.isEmpty ? '—' : label;
     _qualityDisplay = (
       stream: current,
-      label: display,
+      label: label,
       selection: _qualityKey(current, metadata, quality),
     );
-    return display;
+    return label;
   }
 
   /// Keep the inventory independent of current playback. Marking the active
@@ -1618,7 +1617,8 @@ class AnimeWitcherPlayerControlsState
     return [
       for (final group in groupStreamSourcesByQuality(sources))
         for (final source in group.sources)
-          _qualityChoice(identity, visit, source, group.qualityLabel),
+          if (source.url.trim().isNotEmpty)
+            _qualityChoice(identity, visit, source, group.qualityLabel),
     ];
   }
 
@@ -1630,7 +1630,7 @@ class AnimeWitcherPlayerControlsState
   ) {
     final metadata = streamSourceAudioMetadata(source);
     return PlayerPanelChoice(
-      label: metadata.serverName.isEmpty ? '—' : metadata.serverName,
+      label: metadata.serverName,
       sectionLabel: qualityLabel,
       language: metadata.language,
       audioType: metadata.audioType,
@@ -2178,9 +2178,17 @@ class AnimeWitcherPlayerControlsState
                 // at its right end. A click anywhere else closes it.
                 if (_settingsOpen && !_isLocked) ...[
                   Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: closeSettingsPanel,
+                    child: Semantics(
+                      button: true,
+                      label: appText(
+                        context,
+                        english: 'Close player settings',
+                        arabic: 'إغلاق إعدادات المشغّل',
+                      ),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: closeSettingsPanel,
+                      ),
                     ),
                   ),
                   Positioned(

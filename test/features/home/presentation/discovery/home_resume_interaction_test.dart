@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:ui' show SemanticsAction;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
+import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/home/presentation/widgets/continue_watching_card.dart';
@@ -99,6 +99,7 @@ class _Launcher extends PlaybackLauncher {
 
 class _Alerts extends NotificationService {
   final errors = <String>[];
+  final successes = <String>[];
   @override
   void showError(
     String message, {
@@ -112,7 +113,7 @@ class _Alerts extends NotificationService {
     String? title,
     IconData? icon,
     Duration duration = NotificationService.defaultDuration,
-  }) {}
+  }) => successes.add(message);
 }
 
 final _cards = find.byType(ContinueWatchingCard);
@@ -616,6 +617,157 @@ void main() {
       await h.start(t, width: 320);
       expect(h.scroll(t).position.maxScrollExtent, 0);
       expect(t.getSize(_firstCard).width, 280);
+    },
+  );
+  void bump(WidgetTester t, {bool profile = false}) {
+    final context = t.element(find.byType(ContinueWatchingSection));
+    ProviderScope.containerOf(context, listen: false)
+        .read(accountDataRevisionProvider.notifier)
+        .bump(fromProfileUpdate: profile);
+  }
+
+  Future<void> startClear(WidgetTester t) async {
+    await t.tap(find.text(_clear).hitTestable());
+    await _pump(t);
+    expect(_confirmClear(), findsOneWidget);
+  }
+
+  Future<void> confirm(WidgetTester t) async {
+    await t.tap(_confirmClear());
+    await _pump(t);
+  }
+
+  testWidgets(
+    'Resume ownership: An old confirmation cannot erase the newly active history',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      await startClear(t);
+      bump(t);
+      h.feed.value = _series(2, source: 'mock-B');
+      await _pump(t);
+      await confirm(t);
+      expect(h.queue.clears, 0);
+      expect(h.alerts.successes, isEmpty);
+      await startClear(t);
+      await confirm(t);
+      expect(h.queue.clears, 1);
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: A stale sheet cannot remove a matching URL from another account',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      await h.actions(t);
+      bump(t);
+      await _pump(t);
+      await t.tap(_removeTile());
+      await _pump(t);
+      expect(h.queue.removed, isEmpty);
+      await h.actions(t);
+      await t.tap(_removeTile());
+      await _pump(t);
+      expect(h.queue.removed.single.url, '/series/1');
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: A successful delayed deletion cannot disclose a previous profile title',
+    (t) async {
+      const title = 'العنوان الخاص';
+      final h = _Rail([_history(name: title)]);
+      await h.start(t);
+      await h.removing(t);
+      bump(t);
+      h.feed.value = [_history(name: 'عمل آخر')];
+      await _pump(t);
+      h.queue.removal!.complete();
+      await _pump(t);
+      expect(h.alerts.successes, isEmpty);
+      expect(h.alerts.errors, isEmpty);
+      expect(_label('عمل آخر').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: A rejected clear cannot send a misleading failure to the next account',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      h.queue.clear = Completer<void>();
+      await startClear(t);
+      await confirm(t);
+      expect(h.queue.clears, 1);
+      bump(t);
+      h.queue.clear!.completeError(StateError('mock previous account'));
+      await _pump(t);
+      expect(h.alerts.errors, isEmpty);
+      expect(find.text(_clear).hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: Clearing an old queue requires a new confirmation after more works arrive',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      await startClear(t);
+      h.feed.value = _series(3);
+      await _pump(t);
+      await confirm(t);
+      expect(h.queue.clears, 0);
+      expect(h.alerts.errors.single, isNotEmpty);
+      await startClear(t);
+      await confirm(t);
+      expect(h.queue.clears, 1);
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: A freshened episode for the same work does not break clear approval',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      await startClear(t);
+      h.feed.value = [
+        _history(name: 'مسلسل 2', url: '/series/2', number: 25),
+        _history(name: 'مسلسل 1'),
+      ];
+      await _pump(t);
+      await confirm(t);
+      expect(h.queue.clears, 1);
+      expect(h.alerts.errors, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: A profile image refresh need not discard a valid removal',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      await h.actions(t);
+      bump(t, profile: true);
+      await t.tap(_removeTile());
+      await _pump(t);
+      expect(h.queue.removed.single.url, '/series/1');
+      expect(h.alerts.successes.single, contains('مسلسل 1'));
+    },
+  );
+
+  testWidgets(
+    'Resume ownership: A second profile edit cannot reauthorize an already invalidated action',
+    (t) async {
+      final h = _Rail(_series(2));
+      await h.start(t);
+      await h.actions(t);
+      bump(t);
+      bump(t, profile: true);
+      await t.tap(_removeTile());
+      await _pump(t);
+      expect(h.queue.removed, isEmpty);
     },
   );
 }

@@ -1,0 +1,538 @@
+import 'dart:async';
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_lists.dart';
+import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
+import 'package:animewitcher/features/library/presentation/library_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_screen.dart';
+import 'package:animewitcher/features/library/presentation/library_state.dart';
+import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+// Match the application's Material compatibility import.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/arabic_surface_capture.dart';
+import '../../../support/memory_storage_service.dart';
+
+const _sort = 'library_shelves_sort';
+const _hidden = 'library_shelves_hidden';
+const _hideEmpty = 'library_shelves_hide_empty';
+const _error = 'تعذّر حفظ التصفية. أعد اختيار الإعداد للمحاولة مجددًا.';
+const _saving = 'جارٍ حفظ التصفية…';
+const _frame = ValueKey('filter-preview');
+const _phone = Size(390, 844);
+const _wide = Size(1120, 830);
+
+// Drive the real phone and wide Library filters with a controlled local box.
+// No account, external catalog, media, or network operation is involved.
+class _Store extends MemoryStorageService {
+  final writes = <(String, String?)>[];
+  final waits = <String, Completer<void>>{};
+  final fail = <String>{};
+  Completer<void> hold(String key) {
+    final gate = Completer<void>();
+    waits[key] = gate;
+    return gate;
+  }
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    writes.add((key, value));
+    final gate = waits.remove(key);
+    if (gate != null) await gate.future;
+    if (fail.remove(key)) throw StateError('fixture-store-unavailable');
+    await super.setString(key, value);
+  }
+
+  LibraryShelfPrefs readBack() {
+    final prefs = LibraryShelfPrefs(this);
+    addTearDown(prefs.dispose);
+    return prefs;
+  }
+}
+
+class _Guest extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+class _LocalAccount extends Fake implements AnimeWitcherAccountService {
+  @override
+  bool get isSignedIn => false;
+  @override
+  String? get accountUid => null;
+  @override
+  bool get hasRestorableSession => false;
+  @override
+  Future<AnimeWitcherAccountSnapshot> restoreCachedSession() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+class _History extends WatchHistory {
+  @override
+  List<HistoryItem> build() => const [];
+  @override
+  Future<void> refreshFromServer() async {}
+}
+
+class _Shelves extends Library {
+  @override
+  LibraryState build() =>
+      const LibraryEmpty(LibraryCategory.watching, LibraryMediaKind.anime);
+  @override
+  Future<void> refreshVisibleFromServer({
+    LibraryCategory? category,
+    LibraryMediaKind? mediaKind,
+  }) async {}
+  @override
+  Future<void> select(
+    LibraryMediaKind mediaKind,
+    LibraryCategory category,
+  ) async {
+    state = LibraryEmpty(category, mediaKind);
+  }
+
+  @override
+  Future<void> selectMediaKind(LibraryMediaKind mediaKind) =>
+      select(mediaKind, state.category);
+  @override
+  List<MultimediaItem> itemsForCategory(
+    LibraryMediaKind kind,
+    LibraryCategory category,
+  ) => const [];
+  @override
+  Map<LibraryCategory, int?> categoryCountsFor(
+    LibraryMediaKind kind,
+    Iterable<LibraryCategory> categories,
+  ) => {
+    for (final category in categories)
+      category: category == LibraryCategory.watching ? 1 : 0,
+  };
+  @override
+  Map<LibraryMediaKind, Map<LibraryCategory, int?>> categoryCounts({
+    required bool witanimeAnime,
+  }) => {
+    for (final kind in LibraryMediaKind.values)
+      kind: categoryCountsFor(kind, LibraryCategory.values),
+  };
+  @override
+  LibraryShelfPageInfo pageInfo(
+    LibraryMediaKind kind,
+    LibraryCategory category, {
+    int? loadedLocalCount,
+  }) => const LibraryShelfPageInfo(
+    loaded: 0,
+    hasMore: false,
+    loading: false,
+    total: 0,
+  );
+}
+
+final _panel = find.byType(LibraryFilterPanel);
+final _empty = find.byKey(const ValueKey('library-filter-hide-empty'));
+final _favorites = find.byKey(const ValueKey('library-filter-favorite'));
+final _recent = find.byKey(const ValueKey('library-filter-recent'));
+final _done = find.byKey(const ValueKey('library-filter-completed'));
+Finder _choice(String name) => find.widgetWithText(ChoiceChip, name);
+Future<void> _tap(WidgetTester t, Finder finder) async {
+  await t.ensureVisible(finder);
+  await t.pumpAndSettle();
+  await t.tap(finder.hitTestable());
+  await t.pumpAndSettle();
+}
+
+Future<void> _open(WidgetTester t, {bool wide = false}) async {
+  await _tap(
+    t,
+    find.byKey(ValueKey(wide ? 'library-side-filter' : 'library-filter')),
+  );
+  expect(_panel, findsOneWidget);
+}
+
+Future<void> _close(WidgetTester t) async {
+  Navigator.of(t.element(_panel)).pop();
+  await t.pumpAndSettle();
+}
+
+Future<_Store> _route(
+  WidgetTester t, {
+  _Store? store,
+  Size size = _phone,
+  double scale = 1,
+}) async {
+  final box = store ?? _Store();
+  t.view.physicalSize = size;
+  t.view.devicePixelRatio = 1;
+  t.platformDispatcher.textScaleFactorTestValue = scale;
+  addTearDown(t.view.reset);
+  addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+  final theme = AppTheme.createDarkTheme(null);
+  await t.pumpWidget(
+    ProviderScope(
+      overrides: [
+        animeWitcherAccountServiceProvider.overrideWithValue(_LocalAccount()),
+        animeWitcherAccountControllerProvider.overrideWith(_Guest.new),
+        storageServiceProvider.overrideWithValue(box),
+        activeProviderProvider.overrideWithValue(null),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+        libraryProvider.overrideWith(_Shelves.new),
+        watchHistoryProvider.overrideWith(_History.new),
+      ],
+      child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        debugShowCheckedModeBanner: false,
+        theme: theme.copyWith(
+          platform: TargetPlatform.iOS,
+          chipTheme: theme.chipTheme.copyWith(
+            labelStyle: theme.chipTheme.labelStyle?.copyWith(
+              fontFamily: AppTheme.appFontFamily,
+            ),
+            secondaryLabelStyle: theme.chipTheme.secondaryLabelStyle?.copyWith(
+              fontFamily: AppTheme.appFontFamily,
+            ),
+          ),
+        ),
+        builder: (_, child) => RepaintBoundary(key: _frame, child: child!),
+        home: const LibraryScreen(),
+      ),
+    ),
+  );
+  await t.pumpAndSettle();
+  await _open(t, wide: size == _wide);
+  return box;
+}
+
+void main() {
+  setUpAll(loadArabicSurfaceFonts);
+  group('Local shelf filter', () {
+    testWidgets('A late Name save cannot replace a newer Year on restart', (
+      t,
+    ) async {
+      final box = await _route(t);
+      final gate = box.hold(_sort);
+      await _tap(t, _choice('الاسم'));
+      await _tap(t, _choice('السنة'));
+      expect(t.widget<ChoiceChip>(_choice('السنة')).selected, isTrue);
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(box.readBack().sort, LibrarySort.year);
+      expect(box.writes, [(_sort, 'name'), (_sort, 'year')]);
+    });
+    testWidgets(
+      'Three reversals during one write collapse into the latest hide-empty choice',
+      (t) async {
+        final box = await _route(t);
+        final gate = box.hold(_hideEmpty);
+        for (var i = 0; i < 3; i++) {
+          await _tap(t, _empty);
+        }
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(box.readBack().hideEmpty, isTrue);
+        expect(box.writes, [(_hideEmpty, 'true')]);
+      },
+    );
+    testWidgets(
+      'A slow visibility write cannot resurrect the last two hidden categories',
+      (t) async {
+        final box = await _route(
+          t,
+          store: _Store()..settings[_hidden] = 'unlisted',
+        );
+        final gate = box.hold(_hidden);
+        await _tap(t, _favorites);
+        await _tap(t, _done);
+        await _tap(t, _recent);
+        gate.complete();
+        await t.pumpAndSettle();
+        final prefs = box.readBack();
+        expect(prefs.shows(LibraryCategory.completed), isFalse);
+        expect(prefs.shows(LibraryCategory.favorite), isFalse);
+        expect(prefs.showsRecent(), isFalse);
+        expect(box.getString(_hidden)!.split(','), contains('unlisted'));
+        expect(box.writes, hasLength(2));
+      },
+    );
+    testWidgets(
+      'A blocked sort key does not delay a visibility or hide-empty write',
+      (t) async {
+        final box = await _route(t);
+        final gate = box.hold(_sort);
+        await _tap(t, _choice('الاسم'));
+        await _tap(t, _favorites);
+        await _tap(t, _empty);
+        expect(box.getString(_sort), isNull);
+        expect(box.getString(_hidden), 'favorite');
+        expect(box.getString(_hideEmpty), 'true');
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(box.readBack().sort, LibrarySort.name);
+      },
+    );
+    testWidgets(
+      'An old sort failure is silent once a newer desired sort succeeds',
+      (t) async {
+        final box = await _route(t);
+        final gate = box.hold(_sort);
+        await _tap(t, _choice('السنة'));
+        await _tap(t, _choice('الاسم'));
+        gate.completeError(StateError('fixture interrupted'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(box.readBack().sort, LibrarySort.name);
+        expect(t.widget<ChoiceChip>(_choice('الاسم')).selected, isTrue);
+        expect(find.text(_error), findsNothing);
+      },
+    );
+    testWidgets(
+      'A failed sort reverts to the last acknowledged value and can be retried',
+      (t) async {
+        final box = await _route(t);
+        await _tap(t, _choice('الاسم'));
+        box.fail.add(_sort);
+        await _tap(t, _choice('السنة'));
+        expect(t.takeException(), isNull);
+        expect(t.widget<ChoiceChip>(_choice('الاسم')).selected, isTrue);
+        expect(box.readBack().sort, LibrarySort.name);
+        expect(find.text(_error), findsOneWidget);
+        await _tap(t, _choice('السنة'));
+        expect(find.text(_error), findsNothing);
+        expect(box.readBack().sort, LibrarySort.year);
+      },
+    );
+    testWidgets(
+      'An unsuccessful Favorites toggle returns its shelf and a retry removes it',
+      (t) async {
+        final box = await _route(t);
+        box.fail.add(_hidden);
+        await _tap(t, _favorites);
+        expect(t.takeException(), isNull);
+        expect(t.widget<FilterChip>(_favorites).selected, isTrue);
+        expect(find.text(_error), findsOneWidget);
+        expect(box.readBack().shows(LibraryCategory.favorite), isTrue);
+        await _tap(t, _favorites);
+        await _close(t);
+        await _open(t);
+        expect(t.widget<FilterChip>(_favorites).selected, isFalse);
+        expect(box.readBack().shows(LibraryCategory.favorite), isFalse);
+      },
+    );
+    testWidgets(
+      'A corrupt saved list field does not prevent other valid preferences from loading',
+      (t) async {
+        final box = _Store()
+          ..settings.addAll({
+            _hidden: {'damaged': true},
+            _sort: 'year',
+            _hideEmpty: 'true',
+          });
+        await _route(t, store: box);
+        expect(t.takeException(), isNull);
+        expect(t.widget<ChoiceChip>(_choice('السنة')).selected, isTrue);
+        expect(t.widget<SwitchListTile>(_empty).value, isTrue);
+        expect(t.widget<FilterChip>(_favorites).selected, isTrue);
+        expect(box.writes, isEmpty);
+      },
+    );
+    testWidgets(
+      'Restored comma-separated visibility ignores delimiter whitespace without rewriting storage',
+      (t) async {
+        final box = await _route(
+          t,
+          store: _Store()
+            ..settings[_hidden] = ' recent, ,favorite , completed ',
+        );
+        expect(t.widget<FilterChip>(_favorites).selected, isFalse);
+        expect(t.widget<FilterChip>(_done).selected, isFalse);
+        expect(t.widget<FilterChip>(_recent).selected, isFalse);
+        expect(box.writes, isEmpty);
+      },
+    );
+    testWidgets(
+      'Redundant semantic confirmations cause no storage writes or shelf rebuilds',
+      (t) async {
+        final box = await _route(t);
+        final prefs = t.widget<LibraryFilterPanel>(_panel).prefs;
+        var changes = 0;
+        prefs.addListener(() => changes++);
+        t.widget<FilterChip>(_favorites).onSelected!(true);
+        t.widget<SwitchListTile>(_empty).onChanged!(false);
+        t.widget<ChoiceChip>(_choice('آخر إضافة')).onSelected!(true);
+        await t.pumpAndSettle();
+        expect(box.writes, isEmpty);
+        expect(changes, 0);
+      },
+    );
+    testWidgets(
+      'An outgoing mobile chip is inert during the close transition',
+      (t) async {
+        final box = await _route(t);
+        final old = t.widget<ChoiceChip>(_choice('السنة')).onSelected!;
+        Navigator.of(t.element(_panel)).pop();
+        old(true);
+        await t.pumpAndSettle();
+        expect(box.writes, isEmpty);
+        expect(box.readBack().sort, LibrarySort.added);
+      },
+    );
+    testWidgets(
+      'A phone visibility command expires when the wide filter takes ownership',
+      (t) async {
+        final box = await _route(t);
+        final old = t.widget<FilterChip>(_favorites).onSelected!;
+        t.view.physicalSize = _wide;
+        await t.pumpAndSettle();
+        await _open(t, wide: true);
+        old(false);
+        await t.pumpAndSettle();
+        expect(box.writes, isEmpty);
+        expect(t.widget<FilterChip>(_favorites).selected, isTrue);
+      },
+    );
+    testWidgets('A covered wide filter cannot silently enable Hide Empty', (
+      t,
+    ) async {
+      final box = await _route(t, size: _wide);
+      final old = t.widget<SwitchListTile>(_empty).onChanged!;
+      final nav = Navigator.of(t.element(_panel));
+      unawaited(
+        nav.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('صفحة أخرى')),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      old(true);
+      await t.pumpAndSettle();
+      expect(box.writes, isEmpty);
+      nav.pop();
+      await t.pumpAndSettle();
+      expect(t.widget<SwitchListTile>(_empty).value, isFalse);
+    });
+    testWidgets(
+      'A pending save is announced once without blocking the other controls',
+      (t) async {
+        final box = await _route(t);
+        final gate = box.hold(_sort);
+        await _tap(t, _choice('السنة'));
+        await captureArabicSurface(t, _frame, 'shelf-filter-saving');
+        final pending = find.text(_saving).evaluate().length;
+        final live = find
+            .ancestor(
+              of: find.text(_saving),
+              matching: find.byWidgetPredicate(
+                (w) => w is Semantics && w.properties.liveRegion == true,
+              ),
+            )
+            .evaluate()
+            .length;
+        expect(t.widget<FilterChip>(_favorites).onSelected, isNotNull);
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(pending, 1);
+        expect(live, greaterThan(0));
+        expect(find.text(_saving), findsNothing);
+      },
+    );
+    testWidgets(
+      'A failure arriving after dismissal is visible when the filter reopens',
+      (t) async {
+        final box = await _route(t);
+        final gate = box.hold(_hideEmpty);
+        await _tap(t, _empty);
+        await _close(t);
+        gate.completeError(StateError('fixture write interrupted'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.text(_error), findsNothing);
+        await _open(t);
+        expect(find.text(_error), findsOneWidget);
+        expect(t.widget<SwitchListTile>(_empty).value, isFalse);
+        await _tap(t, _empty);
+        expect(find.text(_error), findsNothing);
+        expect(box.readBack().hideEmpty, isTrue);
+      },
+    );
+    testWidgets(
+      'An accepted visibility edit survives a full Library teardown while saving',
+      (t) async {
+        final box = await _route(t);
+        final gate = box.hold(_hidden);
+        await _tap(t, _recent);
+        await _tap(t, _done);
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pumpAndSettle();
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        final prefs = box.readBack();
+        expect(prefs.showsRecent(), isFalse);
+        expect(prefs.shows(LibraryCategory.completed), isFalse);
+      },
+    );
+    testWidgets(
+      'A successful independent field cannot erase a different unsaved setting',
+      (t) async {
+        final box = await _route(t);
+        box.fail.add(_hidden);
+        await _tap(t, _favorites);
+        await _tap(t, _choice('السنة'));
+        expect(t.takeException(), isNull);
+        expect(find.text(_error), findsOneWidget);
+        expect(box.readBack().sort, LibrarySort.year);
+        expect(t.widget<FilterChip>(_favorites).selected, isTrue);
+        await _tap(t, _favorites);
+        expect(find.text(_error), findsNothing);
+      },
+    );
+    testWidgets(
+      'Wide Hide Empty failure restores the switch and its empty sidebar destinations',
+      (t) async {
+        final box = await _route(t, size: _wide);
+        box.fail.add(_hideEmpty);
+        await _tap(t, _empty);
+        expect(t.takeException(), isNull);
+        expect(t.widget<SwitchListTile>(_empty).value, isFalse);
+        expect(find.text(_error), findsOneWidget);
+        await _close(t);
+        expect(
+          find.byKey(const ValueKey('library-side-anime-favorite')),
+          findsOneWidget,
+        );
+        expect(box.readBack().hideEmpty, isFalse);
+      },
+    );
+    testWidgets(
+      'A narrow enlarged phone keeps the active visibility control reachable while saving',
+      (t) async {
+        final box = await _route(t, size: const Size(320, 530), scale: 2);
+        final gate = box.hold(_hideEmpty);
+        await _tap(t, _empty);
+        await t.ensureVisible(_empty);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(_empty.hitTestable(), findsOneWidget);
+        expect(t.widget<SwitchListTile>(_empty).value, isTrue);
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(box.readBack().hideEmpty, isTrue);
+      },
+    );
+  });
+}

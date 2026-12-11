@@ -182,8 +182,9 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
       // The old handset filter never gets to mutate an unmounted section.
       // Remove only its exact route, without popping a newer overlay.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (staleFilter.isActive)
+        if (staleFilter.isActive) {
           staleFilter.navigator?.removeRoute(staleFilter);
+        }
       });
     }
     super.dispose();
@@ -969,6 +970,11 @@ class LibraryFilterPanel extends ConsumerWidget {
             ? LibraryMediaKind.anime
             : kind;
 
+        bool canEdit() =>
+            context.mounted &&
+            (ModalRoute.isCurrentOf(context) ?? true) &&
+            TickerMode.valuesOf(context).enabled;
+
         Widget heading(String text) => Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
           child: Semantics(
@@ -997,11 +1003,11 @@ class LibraryFilterPanel extends ConsumerWidget {
           selected: value == current,
           showCheckmark: false,
           onSelected: (selected) {
-            if (selected) on(value);
+            if (selected && canEdit()) on(value);
           },
         );
 
-        return SingleChildScrollView(
+        final controls = SingleChildScrollView(
           padding: const EdgeInsets.only(bottom: 12),
           child: Column(
             key: const ValueKey<String>('library-filter-sheet'),
@@ -1040,8 +1046,11 @@ class LibraryFilterPanel extends ConsumerWidget {
                       label: Text(libraryRecentLabel(context)),
                       selected: prefs.showsRecent(),
                       showCheckmark: true,
-                      onSelected: (on) =>
-                          prefs.setShown(LibraryShelfPrefs.recentKey, on),
+                      onSelected: (on) {
+                        if (canEdit()) {
+                          prefs.setShown(LibraryShelfPrefs.recentKey, on);
+                        }
+                      },
                     ),
                   for (final category in LibraryCategory.valuesForCatalog(
                     witanimeAnime:
@@ -1056,8 +1065,9 @@ class LibraryFilterPanel extends ConsumerWidget {
                       ),
                       selected: prefs.shows(category),
                       showCheckmark: true,
-                      onSelected: (on) =>
-                          prefs.setShown(category.storageKey, on),
+                      onSelected: (on) {
+                        if (canEdit()) prefs.setShown(category.storageKey, on);
+                      },
                     ),
                 ]),
               if (activeKind != null) ...[
@@ -1088,11 +1098,74 @@ class LibraryFilterPanel extends ConsumerWidget {
                     _t(context, 'Hide empty lists', 'إخفاء القوائم الفارغة'),
                   ),
                   value: prefs.hideEmpty,
-                  onChanged: (on) => prefs.hideEmpty = on,
+                  onChanged: (on) {
+                    if (canEdit()) prefs.hideEmpty = on;
+                  },
                 ),
               ],
             ],
           ),
+        );
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(child: controls),
+            ValueListenableBuilder<LibraryFilterStatus>(
+              valueListenable: prefs.status,
+              builder: (context, state, _) {
+                if (state == LibraryFilterStatus.idle) {
+                  return const SizedBox.shrink();
+                }
+                final failed = state == LibraryFilterStatus.failed;
+                final tint = failed
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.primary;
+                return Semantics(
+                  liveRegion: true,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .27,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                      child: Row(
+                        children: [
+                          Icon(
+                            failed
+                                ? Icons.error_outline_rounded
+                                : Icons.save_outlined,
+                            color: tint,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              failed
+                                  ? _t(
+                                      context,
+                                      'Could not save this filter. Choose the setting again to retry.',
+                                      'تعذّر حفظ التصفية. أعد اختيار الإعداد للمحاولة مجددًا.',
+                                    )
+                                  : _t(
+                                      context,
+                                      'Saving filter…',
+                                      'جارٍ حفظ التصفية…',
+                                    ),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: tint,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
         );
       },
     );
