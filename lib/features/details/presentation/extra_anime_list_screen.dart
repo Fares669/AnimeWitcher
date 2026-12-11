@@ -8,6 +8,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/utils/catalog_request_window.dart';
 import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import 'widgets/details_poster_grid.dart';
@@ -40,7 +41,7 @@ class ExtraAnimeListScreen extends ConsumerStatefulWidget {
       showRelationBadge: true,
       load: (provider) async {
         final page = await provider.getRelatedPage(
-          source.url,
+          source.url.trim(),
           includeAll: true,
         );
         return page.items;
@@ -60,7 +61,7 @@ class ExtraAnimeListScreen extends ConsumerStatefulWidget {
       keyPrefix: 'similar-all',
       load: (provider) async {
         final page = await provider.getRecommendationsPage(
-          source.url,
+          source.url.trim(),
           includeAll: true,
         );
         return page.items;
@@ -109,7 +110,8 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
   bool _requestPending = false;
   int _generation = 0;
   bool _openingTitle = false;
-  String? _loadedProvider;
+  final _pageWindow = CatalogRequestWindow();
+  ({String id, String name})? _loadedProvider;
 
   @override
   void initState() {
@@ -127,23 +129,35 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
   @override
   void didUpdateWidget(covariant ExtraAnimeListScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.source.url != widget.source.url ||
-        oldWidget.source.provider != widget.source.provider ||
+    if (oldWidget.source.url.trim() != widget.source.url.trim() ||
+        oldWidget.source.provider?.trim() != widget.source.provider?.trim() ||
         oldWidget.keyPrefix != widget.keyPrefix) {
-      ++_generation;
-      _items.clear();
-      _failed = false;
-      _loading = true;
-      _requestPending = false;
-      _scheduleLoad();
+      _resetSource();
     }
+  }
+
+  void _resetSource() {
+    ++_generation;
+    _pageWindow.cancel();
+    _items.clear();
+    _loadedProvider = null;
+    _failed = false;
+    _loading = true;
+    _requestPending = false;
+    _scheduleLoad();
+  }
+
+  @override
+  void dispose() {
+    _pageWindow.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
     if (!mounted || _requestPending) return;
     final generation = ++_generation;
     final provider = ref.read(itemSourceProvider(widget.source.provider));
-    if (provider == null) {
+    if (provider == null || widget.source.url.trim().isEmpty) {
       setState(() {
         _failed = true;
         _loading = false;
@@ -156,16 +170,17 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
       _failed = false;
     });
     try {
-      final items = await widget.load(provider);
+      final items = await _pageWindow.run(() => widget.load(provider));
       if (!mounted || generation != _generation) return;
-      final declared = widget.source.provider?.trim() ?? '';
-      final catalogue = declared.isEmpty
-          ? provider.packageName.trim()
-          : declared;
+      final package = provider.packageName.trim();
+      final catalogue = (
+        id: package.isNotEmpty ? package : provider.name.trim(),
+        name: provider.name.trim(),
+      );
 
       // The list is a set of navigable works, not raw search records. Keep
       // distinct provider identities and the first credit of a repeated URL.
-      final seen = <(String, String)>{(catalogue, widget.source.url.trim())};
+      final seen = <(String, String)>{(catalogue.id, widget.source.url.trim())};
       final unique = <MultimediaItem>[
         for (final item in items)
           if (item.url.trim().isNotEmpty &&
@@ -190,15 +205,24 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
     }
   }
 
-  static String _recordProvider(MultimediaItem item, String catalogue) {
+  // itemSourceProvider accepts both the display name and the package ID.
+  // The typed details route, however, recognizes resume metadata by ID.
+  static String _recordProvider(
+    MultimediaItem item,
+    ({String id, String name}) catalogue,
+  ) {
     final provider = item.provider?.trim() ?? '';
-    return provider.isEmpty ? catalogue : provider;
+    return provider.isEmpty || provider == catalogue.name
+        ? catalogue.id
+        : provider;
   }
 
   Future<void> _open(MultimediaItem item) async {
     if (_openingTitle || ModalRoute.of(context)?.isCurrent == false) return;
+    final catalogue = _loadedProvider;
+    if (catalogue == null) return;
     _openingTitle = true;
-    final provider = _recordProvider(item, _loadedProvider ?? '');
+    final provider = _recordProvider(item, catalogue);
     final url = item.url.trim();
     final target = url == item.url && provider == item.provider
         ? item
@@ -212,8 +236,14 @@ class _ExtraAnimeListScreenState extends ConsumerState<ExtraAnimeListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(itemSourceProvider(widget.source.provider), (previous, next) {
+      // Rotation of a resolved instance invalidates even a matching package
+      // ID. Changing an unrelated active catalogue does not affect a pin.
+      if (!identical(previous, next)) setState(_resetSource);
+    });
     return CatalogPage(
       title: widget.title,
+      adaptiveHeader: true,
       onBack: () => Navigator.of(context).pop(),
       builder: (context, topInset) => CatalogBody(
         topInset: topInset,

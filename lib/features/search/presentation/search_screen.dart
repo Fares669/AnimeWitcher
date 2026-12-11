@@ -1242,30 +1242,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     required Widget status,
   }) => Padding(
     padding: EdgeInsets.only(top: topInset),
-    child: LayoutBuilder(
-      builder: (context, slot) {
-        // Leave the normal page's scroll ownership unchanged. Very short
-        // keyboard viewports can't fit a fixed recent-history header plus
-        // the search state, so let that header and state scroll together.
-        if (slot.maxHeight < 180) {
-          return SingleChildScrollView(
-            primary: false,
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-            child: Column(
-              children: [
-                ...leading,
-                SizedBox(height: 180, child: status),
-              ],
+    // Measure the real header, including wrapped history and filter chips.
+    // Only a short viewport needs to scroll these rows out of the way. Keep
+    // the status bounded so its shimmer or retry panel can lay itself out.
+    child: CustomScrollView(
+      primary: false,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+      slivers: [
+        for (final row in leading) SliverToBoxAdapter(child: row),
+        SliverLayoutBuilder(
+          builder: (context, slot) => SliverToBoxAdapter(
+            child: SizedBox(
+              height: math.max(
+                180.0,
+                slot.viewportMainAxisExtent - slot.precedingScrollExtent,
+              ),
+              child: status,
             ),
-          );
-        }
-        return Column(
-          children: [
-            ...leading,
-            Expanded(child: status),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     ),
   );
 

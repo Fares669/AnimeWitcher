@@ -45,7 +45,9 @@ class DownloadsScreen extends ConsumerWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Container(
-                  height: LayoutConstants.dashboardHeaderHeight,
+                  constraints: const BoxConstraints(
+                    minHeight: LayoutConstants.dashboardHeaderHeight,
+                  ),
                   // Clear of the window's caption buttons, which are painted
                   // over the same corner the title sits in.
                   padding: EdgeInsets.only(
@@ -57,10 +59,13 @@ class DownloadsScreen extends ConsumerWidget {
                   alignment: titleAlignment,
                   child: Directionality(
                     textDirection: titleDirection,
-                    child: Text(
-                      title,
-                      style: Theme.of(context).textTheme.titleLarge
-                          ?.copyWith(fontWeight: FontWeight.bold),
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ),

@@ -35,6 +35,7 @@ import '../../../details/presentation/playback_launcher.dart';
 import '../download_progress_v2_provider.dart';
 import '../download_delete_confirmation.dart';
 import '../downloads_provider.dart';
+import '../library_lists.dart' show libraryTabStrip;
 import '../download_playback_catalog.dart';
 import '../../../../core/services/download_v2/download_v2_identity.dart';
 import '../download_episode_artwork.dart';
@@ -124,6 +125,7 @@ class DownloadsTab extends ConsumerStatefulWidget {
 class _DownloadsTabState extends ConsumerState<DownloadsTab>
     with AutomaticKeepAliveClientMixin, TickerProviderStateMixin {
   late final TabController _tabs;
+  late final _tabStrip = _DownloadTabs(controller: _tabs);
   final _selectionOverlay = OverlayPortalController();
   final _selectionFocus = FocusNode(debugLabel: 'Download selection');
   final _selection = <String, _DownloadTarget>{};
@@ -373,6 +375,35 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       _tabIndex = _tabs.index;
       _selection.clear();
     });
+  }
+
+  Widget _loadFailure(
+    AsyncValue<List<DownloadItem>> failed,
+    AppLocalizations l10n, {
+    required bool archive,
+  }) {
+    final pane = archive ? 1 : 0;
+    return _DownloadsEmptyState(
+      icon: Icons.error_outline_rounded,
+      message: archive
+          ? 'تعذر عرض التنزيلات المكتملة'
+          : 'تعذر عرض قائمة التنزيلات',
+      announce: _tabIndex == pane && _inForeground,
+      action: FilledButton.tonalIcon(
+        icon: const Icon(Icons.refresh_rounded),
+        label: Text(l10n.retry),
+        // Re-read the failed listing, never a different pane, a newer
+        // operation or an individual transfer.
+        onPressed: () {
+          if (!_inForeground ||
+              _tabIndex != pane ||
+              !identical(ref.read(downloadsProvider), failed)) {
+            return;
+          }
+          ref.invalidate(downloadsProvider);
+        },
+      ),
+    );
   }
 
   Widget _buildSelectionBar({
@@ -629,16 +660,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
               textDirection: TextDirection.rtl,
               child: Row(
                 children: [
-                  Expanded(
-                    child: FilterStyleTabBar(
-                      controller: _tabs,
-                      isScrollable: false,
-                      tabs: [
-                        FilterStyleTab(label: l10n.downloads),
-                        FilterStyleTab(label: l10n.downloadsTabCompleted),
-                      ],
-                    ),
-                  ),
+                  Expanded(child: _tabStrip),
                   // The side menu's button, in the corner it comes from.
                   const AppSideMenuButton(
                     padding: EdgeInsetsDirectional.only(start: 4, end: 12),
@@ -747,16 +769,10 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                             ),
                             loading: () =>
                                 const Center(child: AppLoadingIndicator()),
-                            error: (_, _) => _DownloadsEmptyState(
-                              icon: Icons.error_outline_rounded,
-                              message: 'تعذر عرض قائمة التنزيلات',
-                              action: FilledButton.tonalIcon(
-                                icon: const Icon(Icons.refresh_rounded),
-                                label: Text(l10n.retry),
-                                // Refresh the list, not the individual jobs.
-                                onPressed: () =>
-                                    ref.invalidate(downloadsProvider),
-                              ),
+                            error: (_, _) => _loadFailure(
+                              downloadsAsync,
+                              l10n,
+                              archive: false,
                             ),
                           ),
                         ),
@@ -772,16 +788,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                             ),
                           )
                         : completed.isEmpty && downloadsAsync.hasError
-                        ? _DownloadsEmptyState(
-                            icon: Icons.error_outline_rounded,
-                            message: 'تعذر عرض التنزيلات المكتملة',
-                            action: FilledButton.tonalIcon(
-                              icon: const Icon(Icons.refresh_rounded),
-                              label: Text(l10n.retry),
-                              onPressed: () =>
-                                  ref.invalidate(downloadsProvider),
-                            ),
-                          )
+                        ? _loadFailure(downloadsAsync, l10n, archive: true)
                         : _CompletedDownloadsList(
                             items: completed,
                             emptyMessage: l10n.noCompletedDownloadsYet,
@@ -822,6 +829,69 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         },
         child: portal,
       ),
+    );
+  }
+}
+
+/// Keep the normal two equal-width tabs until larger text needs tighter
+/// spacing or a taller line. Even with oversized fallback glyphs, both
+/// actions must stay reachable without first discovering a horizontal scroll.
+/// The header is independent of transfer updates.
+class _DownloadTabs extends StatelessWidget {
+  const _DownloadTabs({required this.controller});
+
+  final TabController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context)!;
+    final scaler = MediaQuery.textScalerOf(context);
+    final style = theme.tabBarTheme.labelStyle ?? theme.textTheme.titleSmall;
+    final labels = [l10n.downloads, l10n.downloadsTabCompleted];
+    var width = 0.0;
+    var height = 0.0;
+    for (final label in labels) {
+      final text = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: TextDirection.rtl,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      if (text.width > width) width = text.width;
+      if (text.height > height) height = text.height;
+      text.dispose();
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cell = constraints.maxWidth / labels.length;
+        final compact = cell < width + 32;
+        return libraryTabStrip(
+          context,
+          FilterStyleTabBar(
+            controller: controller,
+            isScrollable: false,
+            labelPadding: compact
+                ? const EdgeInsets.symmetric(horizontal: 4)
+                : null,
+            tabs: height <= 46 && cell >= width + 8
+                ? [
+                    FilterStyleTab(label: l10n.downloads),
+                    FilterStyleTab(label: l10n.downloadsTabCompleted),
+                  ]
+                : [
+                    for (final label in labels)
+                      Tab(
+                        height: height > 46 ? height + 6 : null,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(label, maxLines: 1),
+                        ),
+                      ),
+                  ],
+          ),
+        );
+      },
     );
   }
 }
@@ -886,11 +956,13 @@ class _DownloadsEmptyState extends StatelessWidget {
   const _DownloadsEmptyState({
     required this.message,
     this.icon = Icons.download_for_offline_outlined,
+    this.announce = false,
     this.action,
   });
 
   final String message;
   final IconData icon;
+  final bool announce;
   final Widget? action;
 
   @override
@@ -907,10 +979,14 @@ class _DownloadsEmptyState extends StatelessWidget {
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 16),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyLarge,
+            Semantics(
+              liveRegion: announce,
+              child: Text(
+                message,
+                textDirection: action != null ? TextDirection.rtl : null,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
             ),
             if (action != null) ...[const SizedBox(height: 12), action!],
           ],

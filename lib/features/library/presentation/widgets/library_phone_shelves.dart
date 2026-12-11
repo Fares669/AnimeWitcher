@@ -812,7 +812,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 ],
                 bottom: tabs.isEmpty
                     ? null
-                    : _libraryTabs(
+                    : libraryTabStrip(
                         context,
                         FilterStyleTabBar(
                           controller: controller,
@@ -844,28 +844,6 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             );
           },
         ),
-      ),
-    );
-  }
-
-  // Only the shelf strip needs a darker selected foreground. Keep the
-  // original gold for filled components and the rest of the app bar.
-  PreferredSizeWidget _libraryTabs(
-    BuildContext context,
-    FilterStyleTabBar tabs,
-  ) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    if (colors.brightness != Brightness.light) return tabs;
-    return PreferredSize(
-      preferredSize: tabs.preferredSize,
-      child: Theme(
-        data: theme.copyWith(
-          colorScheme: colors.copyWith(
-            primary: libraryForegroundAccent(colors),
-          ),
-        ),
-        child: tabs,
       ),
     );
   }

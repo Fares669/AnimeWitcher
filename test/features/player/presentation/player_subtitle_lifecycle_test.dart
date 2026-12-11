@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart' as media;
+import 'package:video_view/video_view.dart' as vv;
 
 part 'player_rate_lifecycle_cases.dart';
 
@@ -226,6 +227,7 @@ void main() {
     );
     container = ProviderContainer(
       overrides: [
+        playerControllerProvider.overrideWith(_RateController.new),
         playerSettingsProvider.overrideWith(_RateSettings.new),
         historyRepositoryProvider.overrideWithValue(_History()),
       ],

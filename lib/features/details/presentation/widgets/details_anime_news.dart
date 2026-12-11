@@ -9,6 +9,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
+import '../../../../core/utils/catalog_request_window.dart';
 import '../../../../shared/widgets/taskbar_visibility.dart';
 import '../../../home/presentation/widgets/news_section.dart';
 import '../../../news/presentation/news_list_screen.dart';
@@ -59,13 +60,18 @@ class DetailsAnimeNewsSection extends StatefulWidget {
 
 class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
   static const _previewLimit = 10;
+  // A filtered feed can legitimately have sparse pages. Probe far enough
+  // for even one story per page, but never let a broken source poll forever.
+  static const _lookupBudget = 12;
+  final _pageWindow = CatalogRequestWindow();
   final _articleOpener = NewsArticleOpener();
 
   ScrollPosition? _position;
   ProviderNewsPage? _preview;
   NewsSection? _visibleRail;
   Object? _request;
-  int? _failedLookahead;
+  ({int offset, bool failed})? _remaining;
+  bool _openingList = false;
   bool _checkScheduled = false;
 
   @override
@@ -84,7 +90,8 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     if (oldWidget.animeId != widget.animeId) {
       final needsListener = _request != null;
       _request = null;
-      _failedLookahead = null;
+      _pageWindow.cancel();
+      _remaining = null;
       _preview = null;
       _visibleRail = null;
       if (needsListener) _position?.addListener(_scheduleVisibilityCheck);
@@ -93,6 +100,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
 
   @override
   void dispose() {
+    _pageWindow.cancel();
     _position?.removeListener(_scheduleVisibilityCheck);
     super.dispose();
   }
@@ -132,16 +140,16 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           article.id: article,
     };
 
-    while (true) {
+    for (var reads = 1; ; reads++) {
       ProviderNewsPage page;
       try {
-        page = await load(offset);
+        page = await _pageWindow.run(() => load(offset));
       } catch (_) {
         if (!mounted || !identical(_request, token)) return;
         // A missing preview rail stays quiet, but failure to finish a
         // visible rail must not pretend that its continuation is exhausted.
-        if (articles.isNotEmpty) {
-          setState(() => _failedLookahead = offset);
+        if (articles.isNotEmpty || _preview?.items.isNotEmpty == true) {
+          setState(() => _remaining = (offset: offset, failed: true));
           return;
         }
         page = ProviderNewsPage(
@@ -161,54 +169,73 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
         // repeated equivalent records did not force the visible rail to build.
         articles[article.id] = article;
       }
-      final canContinue = page.hasMore && page.nextOffset > offset;
+      final broken = page.hasMore && page.nextOffset <= offset;
+      final cursor = broken ? offset : page.nextOffset;
       // This loop only continues while View All is still hidden. Empty
       // pages or equivalent copies can advance the cursor without republishing.
-      if (_preview == null || visibleChanged) {
+      if (_preview == null || visibleChanged || offset == 0) {
         setState(() {
           _visibleRail = null;
           _preview = ProviderNewsPage(
             items: articles.values.toList(growable: false),
-            nextOffset: page.nextOffset,
-            hasMore: canContinue,
+            nextOffset: cursor,
+            hasMore: page.hasMore,
           );
         });
       }
       // A full page (or a server continuation hint) is not proof of an
       // eleventh distinct story. Keep the first page visible while checking,
       // then reuse every checked article and its cursor in the full list.
-      if (articles.length > _previewLimit || !canContinue) return;
-      offset = page.nextOffset;
+      if (articles.length > _previewLimit || !page.hasMore) return;
+      if (broken || reads >= _lookupBudget) {
+        // A stuck cursor retries the exact failing page. A valid but long
+        // chain resumes at the first unread page, on explicit request only.
+        if (articles.isNotEmpty) {
+          setState(() => _remaining = (offset: cursor, failed: broken));
+        }
+        return;
+      }
+      offset = cursor;
     }
   }
 
-  void _retryLookahead() {
-    final offset = _failedLookahead;
-    if (offset == null) return;
-    setState(() => _failedLookahead = null);
-    unawaited(_loadPreview(offset: offset));
+  void _resumeLookup() {
+    final remaining = _remaining;
+    if (remaining == null) return;
+    setState(() => _remaining = null);
+    unawaited(_loadPreview(offset: remaining.offset));
   }
 
   void _openArticle(NewsItem item) {
     unawaited(_articleOpener.open(context, item));
   }
 
-  void _openList(ProviderNewsPage preview) {
+  Future<void> _openList(ProviderNewsPage preview) async {
+    if (!mounted ||
+        _openingList ||
+        !identical(preview, _preview) ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
     final load = widget.loadPage;
     final title = widget.animeTitle.trim();
-    pushOverTaskbar<void>(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => NewsListScreen(
-          title: title.isEmpty ? 'أخبار الأنمي' : 'أخبار $title',
-          initialItems: preview.items,
-          initialNextOffset: preview.nextOffset,
-          initialHasMore: preview.hasMore,
-          refreshReplacesPagination: true,
-          loadPage: (offset, _) => load(offset),
-        ),
-      ),
+    final list = NewsListScreen(
+      title: title.isEmpty ? 'أخبار الأنمي' : 'أخبار $title',
+      initialItems: preview.items,
+      initialNextOffset: preview.nextOffset,
+      initialHasMore: preview.hasMore,
+      refreshReplacesPagination: true,
+      loadPage: (offset, _) => load(offset),
     );
+    _openingList = true;
+    try {
+      await pushOverTaskbar<void>(
+        context,
+        MaterialPageRoute<void>(builder: (_) => list),
+      );
+    } finally {
+      _openingList = false;
+    }
   }
 
   @override
@@ -232,21 +259,25 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           : preview.items,
       onOpen: _openArticle,
       canOpen: (item) => newsArticleUri(item) != null,
-      onViewAll: hasOverflow ? () => _openList(preview) : null,
+      onViewAll: hasOverflow ? () => unawaited(_openList(preview)) : null,
     );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         rail,
-        if (_failedLookahead != null)
+        if (_remaining case final remaining?)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton.icon(
-              onPressed: _retryLookahead,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text(
-                'إعادة محاولة تحميل بقية الأخبار',
+              onPressed: _resumeLookup,
+              icon: Icon(
+                remaining.failed ? Icons.refresh_rounded : Icons.feed_outlined,
+              ),
+              label: Text(
+                remaining.failed
+                    ? 'إعادة محاولة تحميل بقية الأخبار'
+                    : 'متابعة تحميل الأخبار',
                 textAlign: TextAlign.center,
               ),
             ),

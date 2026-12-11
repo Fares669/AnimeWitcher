@@ -1,6 +1,62 @@
 part of 'player_subtitle_lifecycle_test.dart';
 
+// Linux does not enter the native video_view branch. Simulate just the
+// selected renderer state; commands, listeners and VOD opens stay real.
+class _RateController extends PlayerController {
+  void selectVideoView({bool live = false}) {
+    state = state.copyWith(useExoPlayer: true, isLive: live);
+  }
+}
+
+class _TestValue<T> extends vv.VideoControllerProperty<T> {
+  _TestValue(super.value);
+  void emit(T next) => value = next;
+}
+
+class _RateView extends Fake implements vv.VideoController {
+  final writes = <double>[];
+  bool accepts = true;
+
+  @override
+  final loading = _TestValue(false);
+  @override
+  final position = _TestValue(0);
+  @override
+  final finishedTimes = _TestValue(0);
+  @override
+  final error = _TestValue<String?>(null);
+  @override
+  final _TestValue<vv.VideoControllerMediaInfo?> mediaInfo =
+      _TestValue<vv.VideoControllerMediaInfo?>(null);
+  @override
+  final playbackState = _TestValue(vv.VideoControllerPlaybackState.closed);
+
+  void metadata({bool live = false}) => mediaInfo.emit(
+    vv.VideoControllerMediaInfo(
+      live ? 0 : 720000,
+      const {},
+      const {},
+      'fake-vod',
+      isLive: live,
+      isSeekable: !live,
+    ),
+  );
+
+  @override
+  bool setSpeed(double speed) {
+    writes.add(speed);
+    return accepts;
+  }
+
+  @override
+  void close() {}
+}
+
 class _RateSettings extends _Settings {
+  void prime(double speed) {
+    state = AsyncData(state.requireValue.copyWith(defaultPlaybackSpeed: speed));
+  }
+
   final writes = <double>[];
   bool reject = false;
   Completer<void>? pending;
@@ -54,13 +110,18 @@ void _registerRateCases(
   Future<void> rate(double value, {bool save = false}) =>
       driver().setPlaybackSpeed(value, persist: save);
 
-  Future<_RatePlayer> start({bool live = false, _RatePlayer? reuse}) async {
+  Future<_RatePlayer> start({
+    bool live = false,
+    _RatePlayer? reuse,
+    _RateView? video,
+  }) async {
     final player = reuse ?? _RatePlayer();
     if (reuse == null) players.add(player);
     final name = 'saved-rate-${players.length}';
     final url = 'https://video.test/$name.mp4';
     await driver().init(
       player: player,
+      videoViewController: video,
       item: MultimediaItem(
         title: 'Saved lesson',
         url: name,
@@ -327,7 +388,7 @@ void _registerRateCases(
     final p = await start();
     await rate(8);
     await rate(0.25);
-    expect(p.rateWrites, [3, 0.5]);
+    expect(p.rateWrites, [3, 0.25]);
   });
   testWidgets('P364 independent fractional rate update survives the queue', (
     t,
@@ -425,7 +486,7 @@ void _registerRateCases(
       p.value = p.value.copyWith(position: Duration.zero);
       expect(
         await driver().switchToSource(
-          StreamResult(
+          const StreamResult(
             url: 'https://video.test/alternate.mp4',
             source: 'Alternate',
           ),
@@ -452,7 +513,7 @@ void _registerRateCases(
       p.value = p.value.copyWith(position: Duration.zero);
       expect(
         await driver().switchToSource(
-          StreamResult(
+          const StreamResult(
             url: 'https://video.test/live/fixture.mp4',
             source: 'Alternate',
           ),
@@ -464,6 +525,207 @@ void _registerRateCases(
       await choice;
       expect(settings().writes, isEmpty);
       expect(current(), 1);
+      expect(p.state.rate, 1);
     },
   );
+  void selectNative({bool live = false}) =>
+      (driver() as _RateController).selectVideoView(live: live);
+
+  Future<void> openAlternate(_RatePlayer p, {bool live = false}) async {
+    p.value = p.value.copyWith(position: Duration.zero);
+    final result = await driver().switchToSource(
+      StreamResult(
+        url: live
+            ? 'https://video.test/live/fixture.mp4'
+            : 'https://video.test/other.mp4',
+        source: live ? 'Live' : 'Alternate',
+      ),
+    );
+    expect(result, isTrue);
+    expect(owner().read(playerControllerProvider).isLive, live);
+    expect(owner().read(playerControllerProvider).useExoPlayer, isFalse);
+  }
+
+  testWidgets('P372 a 0.35 picker choice persists exactly on MediaKit', (
+    t,
+  ) async {
+    final p = await start();
+    await rate(0.35, save: true);
+    await t.pump();
+    expect(p.rateWrites, [0.35]);
+    expect(settings().writes, [0.35]);
+    expect(current(), 0.35);
+  });
+  testWidgets('P373 reopening honors a previously stored quarter speed', (
+    t,
+  ) async {
+    await owner().read(playerSettingsProvider.future);
+    settings().prime(0.25);
+    final p = await start();
+    expect(current(), 0.25);
+    expect(p.state.rate, 0.25);
+    expect(settings().writes, isEmpty);
+  });
+  testWidgets('P374 legitimate slow engine telemetry updates the clock', (
+    t,
+  ) async {
+    final p = await start();
+    p.rates.add(0.4);
+    expect(current(), 0.4);
+    expect(settings().writes, isEmpty);
+  });
+  testWidgets('P375 subminimum backend values still cannot distort speed', (
+    t,
+  ) async {
+    final p = await start();
+    p.rates.add(0.2);
+    expect(current(), 1);
+  });
+  testWidgets('P376 video view retains its half-speed floor', (t) async {
+    final video = _RateView();
+    final p = await start(video: video);
+    selectNative();
+    await rate(0.25);
+    expect(video.writes, [0.5]);
+    expect(p.rateWrites, isEmpty);
+    expect(current(), 0.5);
+  });
+  testWidgets('P377 refused video view rate is never stored or announced', (
+    t,
+  ) async {
+    final video = _RateView()..accepts = false;
+    await start(video: video);
+    selectNative();
+    await rate(1.75, save: true);
+    expect(video.writes, [1.75]);
+    expect(settings().writes, isEmpty);
+    expect(current(), 1);
+  });
+  testWidgets('P378 a retiring MediaKit command cannot claim native playback', (
+    t,
+  ) async {
+    final video = _RateView();
+    final p = await start(video: video);
+    final gate = p.pauseWrite = Completer<void>();
+    final slow = rate(3, save: true);
+    selectNative();
+    final manual = rate(1.5, save: true);
+    await t.pump();
+    final writesBeforeRelease = video.writes.toList();
+    gate.complete();
+    await Future.wait([slow, manual]);
+    expect(writesBeforeRelease, [1.5]);
+    expect(current(), 1.5);
+    expect(settings().writes, [1.5]);
+  });
+  testWidgets('P379 a late wide backend result cannot publish native 3x', (
+    t,
+  ) async {
+    final video = _RateView();
+    final p = await start(video: video);
+    final gate = p.pauseWrite = Completer<void>();
+    final slow = rate(3, save: true);
+    selectNative();
+    gate.complete();
+    await slow;
+    expect(current(), 1);
+    expect(settings().writes, isEmpty);
+  });
+  testWidgets('P380 native VOD detection restores a supported ceiling', (
+    t,
+  ) async {
+    final video = _RateView();
+    await start(video: video);
+    await rate(3, save: true);
+    selectNative(live: true);
+    video.metadata();
+    await t.pump();
+    expect(owner().read(playerControllerProvider).isLive, isFalse);
+    expect(video.writes, [2]);
+    expect(current(), 2);
+    expect(settings().writes, [3]);
+  });
+  testWidgets(
+    'P381 the native floor cannot replace the media preference on return',
+    (t) async {
+      final video = _RateView();
+      final p = await start(video: video);
+      await rate(0.35, save: true);
+      selectNative(live: true);
+      video.metadata();
+      await t.pump();
+      p.rateWrites.clear();
+      p.value = p.value.copyWith(rate: 1);
+      await openAlternate(p);
+      await t.pump();
+      expect(video.writes, [0.5]);
+      expect(p.state.rate, 0.35);
+      expect(current(), 0.35);
+      expect(settings().writes, [0.35]);
+    },
+  );
+  testWidgets('P382 changing native speed overrides the old media choice', (
+    t,
+  ) async {
+    final video = _RateView();
+    final p = await start(video: video);
+    await rate(1.5, save: true);
+    selectNative();
+    await rate(0.75, save: true);
+    await openAlternate(p);
+    await t.pump();
+    expect(p.state.rate, 0.75);
+    expect(current(), 0.75);
+    expect(settings().writes, [1.5, 0.75]);
+  });
+  testWidgets('P383 live playback resets a VOD engine without saving unity', (
+    t,
+  ) async {
+    final p = await start();
+    await rate(1.5, save: true);
+    await openAlternate(p, live: true);
+    await t.pump();
+    expect(p.state.rate, 1);
+    expect(current(), 1);
+    expect(settings().writes, [1.5]);
+  });
+  testWidgets('P384 VOD restores the chosen speed after a live interlude', (
+    t,
+  ) async {
+    final p = await start();
+    await rate(1.75, save: true);
+    await openAlternate(p, live: true);
+    p.value = p.value.copyWith(rate: 1);
+    await openAlternate(p);
+    await t.pump();
+    expect(p.state.rate, 1.75);
+    expect(current(), 1.75);
+    expect(settings().writes, [1.75]);
+  });
+  testWidgets(
+    'P385 standby native metadata cannot disable a VOD speed picker',
+    (t) async {
+      final video = _RateView();
+      final p = await start(video: video);
+      video.metadata(live: true);
+      await rate(1.25, save: true);
+      expect(
+        owner().read(playerControllerProvider).supportsPlaybackSpeed,
+        isTrue,
+      );
+      expect(p.state.rate, 1.25);
+      expect(video.writes, isEmpty);
+    },
+  );
+  testWidgets('P386 stale MediaKit telemetry cannot change a native choice', (
+    t,
+  ) async {
+    final video = _RateView();
+    final p = await start(video: video);
+    selectNative();
+    await rate(0.75);
+    p.rates.add(2);
+    expect(current(), 0.75);
+    expect(video.writes, [0.75]);
+  });
 }

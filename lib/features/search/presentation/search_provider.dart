@@ -11,6 +11,7 @@ import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/utils/catalog_request_window.dart';
 import 'search_domain.dart';
 import 'search_page_index.dart';
 
@@ -233,6 +234,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   ProviderSearchFilters _filters = const ProviderSearchFilters();
   Future<void>? _scheduledReload;
   CancelToken? _nativePage;
+  final _pageWindow = CatalogRequestWindow();
   WeakReference<AnimeWitcherProvider>? _settledCommittedProvider;
   _AllAnimeHandoff? _visibleAllAnime;
   _AllAnimeHandoff? _nextAnimeHandoff;
@@ -270,7 +272,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
   SearchAggregateState build() {
     ref.onDispose(() {
       _generation++;
-      _cancelNativePage();
+      _cancelCommittedPage();
       _scheduledReload = null;
       _visibleAllAnime = null;
       _nextAnimeHandoff = null;
@@ -378,23 +380,28 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     int offset,
     SearchDomain domain,
   ) async {
-    // The committed Manga filter path shares pending catalog requests only
-    // without a token. Leave it and other providers alone in the single-domain path.
-    if (provider is! AnimeWitcherNativeProvider ||
-        (domain != SearchDomain.anime && domain != SearchDomain.animation)) {
-      return _loadPage(provider, offset, domain);
-    }
-
-    final token = CancelToken();
+    // Only these transports own the underlying request. Manga can share a
+    // pending fetch and third parties aren't required to accept cancellation.
+    final canCancel =
+        provider is AnimeWitcherNativeProvider &&
+        (domain == SearchDomain.anime || domain == SearchDomain.animation);
+    final token = canCancel ? CancelToken() : null;
     _nativePage = token;
+
     try {
-      return await _loadPage(provider, offset, domain, cancelToken: token);
+      return await _pageWindow.run(
+        () => _loadPage(provider, offset, domain, cancelToken: token),
+      );
+    } on TimeoutException {
+      token?.cancel('Search page timed out');
+      rethrow;
     } finally {
       if (identical(_nativePage, token)) _nativePage = null;
     }
   }
 
-  void _cancelNativePage() {
+  void _cancelCommittedPage() {
+    _pageWindow.cancel();
     final token = _nativePage;
     _nativePage = null;
     token?.cancel('Committed search superseded');
@@ -559,7 +566,7 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     final generation = ++_generation;
     _visibleAllAnime = null;
     _settledCommittedProvider = null;
-    _cancelNativePage();
+    _cancelCommittedPage();
     _mediaIndex.reset();
     _characterIndex.reset();
     final reload = Future<void>.microtask(() async {
@@ -770,7 +777,11 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
 
   Future<void> retry() {
     _nextAnimeHandoff = null;
-    _provider()?.prepareForNetworkRetry();
+    try {
+      _provider()?.prepareForNetworkRetry();
+    } catch (_) {
+      // A provider's optional connection reset must not block the retry.
+    }
     return _scheduleReload();
   }
 }

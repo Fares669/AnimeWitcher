@@ -21,6 +21,25 @@ Color libraryForegroundAccent(ColorScheme colors) =>
     ? colors.onPrimaryFixedVariant
     : colors.primary;
 
+/// Darken selected labels on cream, never the surrounding filled controls.
+PreferredSizeWidget libraryTabStrip(
+  BuildContext context,
+  PreferredSizeWidget tabs,
+) {
+  final theme = Theme.of(context);
+  final colors = theme.colorScheme;
+  if (colors.brightness != Brightness.light) return tabs;
+  return PreferredSize(
+    preferredSize: tabs.preferredSize,
+    child: Theme(
+      data: theme.copyWith(
+        colorScheme: colors.copyWith(primary: libraryForegroundAccent(colors)),
+      ),
+      child: tabs,
+    ),
+  );
+}
+
 /// A previous shelf can remain mounted under a dialog, shell branch or
 /// replaced layout. Only its foreground controls may navigate or edit.
 bool libraryControlsActive(BuildContext context) =>

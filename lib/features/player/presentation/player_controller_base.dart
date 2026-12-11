@@ -54,6 +54,7 @@ import '../../../core/storage/settings_repository.dart';
 import 'playback_recovery_policy.dart';
 import 'playback_resume.dart';
 import 'player_platform_service.dart';
+import 'player_shortcuts.dart' show minPlaybackSpeed;
 import 'skip_duration_wait.dart';
 import '../data/anime4k.dart';
 import '../data/anime4k_mpv_audit.dart';
@@ -231,6 +232,7 @@ class PlayerState {
 
   bool get canSeek => !useExoPlayer || isSeekable;
   bool get supportsPlaybackSpeed => !isLive;
+  double get minSupportedPlaybackSpeed => useExoPlayer ? 0.5 : minPlaybackSpeed;
   double get maxPlaybackSpeed => useExoPlayer ? 2.0 : 3.0;
   // Device media volume has the same 0–100% range on both engines.
   bool get supportsVolumeBoost => false;
@@ -347,9 +349,19 @@ class _PendingContinueCheckpoint {
 // One engine write at a time. A picker choice followed by a temporary
 // hold needs both values; intermediate slider positions never need a queue.
 final class _PlaybackRateBatch {
-  _PlaybackRateBatch(this.sourceSession);
+  _PlaybackRateBatch(PlayerState state)
+    : sourceSession = state.sourceSessionId,
+      native = state.useExoPlayer,
+      live = state.isLive;
 
   final int sourceSession;
+  final bool native;
+  final bool live;
+
+  bool matches(PlayerState state) =>
+      sourceSession == state.sourceSessionId &&
+      native == state.useExoPlayer &&
+      live == state.isLive;
   final settled = Completer<void>();
   double? choice;
   double? temporary;
@@ -489,6 +501,8 @@ class PlayerController extends Notifier<PlayerState> {
   StreamSubscription<dynamic>? _completedSub;
   StreamSubscription<dynamic>? _rateSub;
   _PlaybackRateBatch? _rateBatch;
+  double? _preferredVodSpeed;
+  bool _rateSourceWasLive = false;
   double? _pendingSpeedPreference;
   bool _savingSpeedPreference = false;
   StreamSubscription<dynamic>? _logSub;
@@ -934,6 +948,9 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     if (_isInitialized && !_isDisposed) releaseOptionalUpscaling();
     _isDisposed = false;
+    _preferredVodSpeed = null;
+    _rateSourceWasLive = false;
+    _rateBatch = null;
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
@@ -1059,8 +1076,11 @@ class PlayerController extends Notifier<PlayerState> {
     // changes on a live source are usually ignored / fight back).
     final settings = ref.read(playerSettingsProvider).asData?.value;
     final defaultSpeed = settings?.defaultPlaybackSpeed ?? 1.0;
-    if (defaultSpeed != 1.0 && !state.isLive) {
-      await setPlaybackSpeed(defaultSpeed);
+    if (_preferredVodSpeed == null && defaultSpeed.isFinite) {
+      _preferredVodSpeed = defaultSpeed;
+      if (defaultSpeed != 1.0 && !state.isLive) {
+        await setPlaybackSpeed(defaultSpeed);
+      }
     }
   }
 
@@ -1678,16 +1698,25 @@ class PlayerController extends Notifier<PlayerState> {
     listen(controller.mediaInfo, () {
       final info = controller.mediaInfo.value;
       if (info != null) {
+        // A secondary renderer can confirm a provisional live URL as VOD,
+        // but metadata for its previous channel has no authority here.
+        if (!state.useExoPlayer &&
+            (info.source.isEmpty || info.source != state.currentStream?.url)) {
+          return;
+        }
         final detectedIsLive =
             _item.contentType == MultimediaContentType.livestream
             ? true
             : info.isLive;
-        if (info.isSeekable != state.isSeekable ||
-            detectedIsLive != state.isLive) {
+        final changedKind = detectedIsLive != state.isLive;
+        if (info.isSeekable != state.isSeekable || changedKind) {
           state = state.copyWith(
             isSeekable: info.isSeekable,
             isLive: detectedIsLive,
           );
+          if (changedKind) {
+            _syncPlaybackRate(rendererChanged: state.useExoPlayer);
+          }
         }
 
         if (!_hasConfirmedPlaybackFrame &&
@@ -1971,9 +2000,9 @@ class PlayerController extends Notifier<PlayerState> {
             !identical(_player, player) ||
             !state.supportsPlaybackSpeed ||
             state.useExoPlayer ||
-            _rateBatch?.sourceSession == _sourceSessionSerial ||
+            (_rateBatch?.matches(state) ?? false) ||
             !rate.isFinite ||
-            rate < 0.5 ||
+            rate < state.minSupportedPlaybackSpeed ||
             rate > state.maxPlaybackSpeed) {
           return;
         }
@@ -3085,6 +3114,7 @@ class PlayerController extends Notifier<PlayerState> {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
     final player = _player;
+    final rendererChanged = state.useExoPlayer != useVideoView;
     bool shouldPlay() =>
         play &&
         !_shouldPauseLocalStartup(playUrl) &&
@@ -3158,6 +3188,7 @@ class PlayerController extends Notifier<PlayerState> {
       // This backend dispatches open; position is the later readiness signal.
       final isLivePlayback = state.isLive || _detectResolvedLiveState(playUrl);
       state = state.copyWith(useExoPlayer: true, isSeekable: !isLivePlayback);
+      _syncPlaybackRate(rendererChanged: rendererChanged);
       upscalingPlaybackOpened();
       _scheduleAutoSubtitleSelection();
       return;
@@ -3247,6 +3278,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     }
     state = state.copyWith(useExoPlayer: false, isSeekable: true);
+    _syncPlaybackRate(rendererChanged: rendererChanged);
     upscalingPlaybackOpened();
     unawaited(applyAnime4kShaders());
     _scheduleAutoSubtitleSelection();
@@ -5546,13 +5578,41 @@ class PlayerController extends Notifier<PlayerState> {
         !state.supportsPlaybackSpeed) {
       return Future<void>.value();
     }
-    final applied = rate.clamp(0.5, state.maxPlaybackSpeed);
+    return _requestRate(rate, persist: persist);
+  }
+
+  // A live feed must not inherit a VOD boost. A temporary renderer limit
+  // must likewise not become the saved default when returning to MediaKit.
+  void _syncPlaybackRate({required bool rendererChanged}) {
+    final live = state.isLive;
+    if (!rendererChanged && _rateSourceWasLive == live) return;
+    _rateSourceWasLive = live;
+    _rateBatch = null;
+    if (live) {
+      if (state.useExoPlayer) {
+        _publishPlaybackSpeed(1);
+      } else if (state.playbackSpeed != 1) {
+        unawaited(_requestRate(1));
+      }
+      return;
+    }
+    final desired = _preferredVodSpeed ?? 1.0;
+    if (rendererChanged || desired != 1 || state.playbackSpeed != 1) {
+      unawaited(_requestRate(desired));
+    }
+  }
+
+  Future<void> _requestRate(double rate, {bool persist = false}) {
+    final applied = rate.clamp(
+      state.minSupportedPlaybackSpeed,
+      state.maxPlaybackSpeed,
+    );
     final current = _rateBatch;
-    if (current != null && current.sourceSession == _sourceSessionSerial) {
+    if (current != null && current.matches(state)) {
       current.request(applied, persist);
       return current.settled.future;
     }
-    final batch = _rateBatch = _PlaybackRateBatch(_sourceSessionSerial);
+    final batch = _rateBatch = _PlaybackRateBatch(state);
     batch.request(applied, persist);
     unawaited(_drainPlaybackRates(batch));
     return batch.settled.future;
@@ -5562,8 +5622,9 @@ class PlayerController extends Notifier<PlayerState> {
     double? accepted;
     double? preference;
     bool ownsSource() =>
+        identical(_rateBatch, batch) &&
         _isCurrentSourceSession(batch.sourceSession) &&
-        state.supportsPlaybackSpeed;
+        batch.matches(state);
     try {
       while (ownsSource()) {
         final requested = batch.choice ?? batch.temporary;
@@ -5590,9 +5651,25 @@ class PlayerController extends Notifier<PlayerState> {
         }
         if (persist) preference = requested;
       }
-      if (!ownsSource() || accepted == null) return;
+      if (accepted == null) return;
+      if (!ownsSource()) {
+        // A same-player VOD acknowledgement may arrive after a live handoff.
+        if (!batch.native &&
+            !batch.live &&
+            accepted != 1 &&
+            _isCurrentSourceSession(batch.sourceSession) &&
+            state.isLive &&
+            !state.useExoPlayer &&
+            _rateBatch == null) {
+          unawaited(_requestRate(1));
+        }
+        return;
+      }
       _rateBatch = null;
-      if (preference != null) unawaited(_saveSpeedPreference(preference));
+      if (preference != null) {
+        _preferredVodSpeed = preference;
+        unawaited(_saveSpeedPreference(preference));
+      }
       _publishPlaybackSpeed(accepted);
     } finally {
       if (identical(_rateBatch, batch)) _rateBatch = null;
