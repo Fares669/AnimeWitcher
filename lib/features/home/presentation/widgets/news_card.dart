@@ -41,6 +41,7 @@ class NewsCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final compact = this.compact;
     final publishedAt = item.publishedAt;
+    final headline = item.title.trim().isEmpty ? 'خبر بلا عنوان' : item.title;
     final expandToFill = this.expandToFill;
     final width = compact ? _compactWidth : double.infinity;
     final imageHeight = compact ? _compactImageHeight : fullImageHeight;
@@ -76,7 +77,7 @@ class NewsCard extends StatelessWidget {
                 _NewsActionIcon(
                   icon: Icons.link_rounded,
                   label: 'فتح الأنمي',
-                  articleTitle: item.title,
+                  articleTitle: headline,
                   onTap: onAnimeTap,
                   size: compact ? 20 : 28,
                 ),
@@ -84,7 +85,7 @@ class NewsCard extends StatelessWidget {
               _NewsActionIcon(
                 icon: Icons.chat_bubble_outline_rounded,
                 label: 'تعليقات الخبر',
-                articleTitle: item.title,
+                articleTitle: headline,
                 onTap: () {
                   final target = animeWitcherNewsCommentTarget(item);
                   pushOverTaskbar<void>(
@@ -106,6 +107,9 @@ class NewsCard extends StatelessWidget {
     return SizedBox(
       width: width,
       child: Card(
+        // A refresh may reuse an ID with a different story or anime URL.
+        // Never complete a gesture against a destination the user didn't tap.
+        key: ValueKey((item.id, item.newsUrl, item.docRef, item.animeId)),
         margin: EdgeInsets.zero,
         elevation: 3,
         color: colors.surfaceContainerHighest,
@@ -114,6 +118,9 @@ class NewsCard extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          // The headline exposes the article separately from the two
+          // thumbnail actions so assistive activation has one clear target.
+          excludeFromSemantics: true,
           onTap: onOpen,
           child: Column(
             mainAxisSize: expandToFill ? MainAxisSize.max : MainAxisSize.min,
@@ -130,22 +137,27 @@ class NewsCard extends StatelessWidget {
                   compact ? 10 : 12,
                   publishedAt == null ? (compact ? 8 : 10) : (compact ? 3 : 5),
                 ),
-                child: Text(
-                  item.title,
-                  textDirection: catalogTextDirection(
-                    item.title,
-                    fallback: TextDirection.rtl,
-                  ),
-                  maxLines: compact ? 2 : 3,
-                  overflow: TextOverflow.ellipsis,
-                  // Keep the text block aligned with the rest of the Arabic
-                  // card even when its catalogue title is in another script.
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: colors.onSurface,
-                    fontSize: compact ? 12 : 15,
-                    height: 1.25,
-                    fontWeight: FontWeight.bold,
+                child: Semantics(
+                  container: true,
+                  link: onOpen != null,
+                  onTap: onOpen,
+                  child: Text(
+                    headline,
+                    textDirection: catalogTextDirection(
+                      headline,
+                      fallback: TextDirection.rtl,
+                    ),
+                    maxLines: compact ? 2 : 3,
+                    overflow: TextOverflow.ellipsis,
+                    // Keep the text block aligned with the rest of the Arabic
+                    // card even when its catalogue title is in another script.
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontSize: compact ? 12 : 15,
+                      height: 1.25,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ),
@@ -160,7 +172,7 @@ class NewsCard extends StatelessWidget {
                   child: Directionality(
                     textDirection: TextDirection.rtl,
                     child: Text(
-                      _newsTimeAgo(publishedAt),
+                      _newsTimeAgo(context, publishedAt),
                       semanticsLabel:
                           'تاريخ النشر: ${MaterialLocalizations.of(context).formatFullDate(publishedAt.toLocal())}',
                       maxLines: 1,
@@ -331,8 +343,11 @@ class _NewsActionIcon extends StatelessWidget {
   }
 }
 
-String _newsTimeAgo(DateTime date) {
+String _newsTimeAgo(BuildContext context, DateTime date) {
   final elapsed = DateTime.now().difference(date);
+  if (elapsed < const Duration(minutes: -1)) {
+    return MaterialLocalizations.of(context).formatShortDate(date.toLocal());
+  }
   if (elapsed.inMinutes < 1) return 'الآن';
   final (n, one, two, few) = elapsed.inHours < 1
       ? (elapsed.inMinutes, 'دقيقة', 'دقيقتين', 'دقائق')

@@ -796,7 +796,10 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 leading: IconButton(
                   key: const ValueKey<String>('library-filter'),
                   tooltip: _t(context, 'Filter', 'تصفية'),
-                  icon: Icon(Icons.tune_rounded, color: colors.primary),
+                  icon: Icon(
+                    Icons.tune_rounded,
+                    color: libraryForegroundAccent(colors),
+                  ),
                   onPressed: () => _openFilterSheet(context),
                 ),
                 actions: const [
@@ -807,32 +810,60 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 ],
                 bottom: tabs.isEmpty
                     ? null
-                    : FilterStyleTabBar(
-                        controller: controller,
-                        tabs: [
-                          for (final tab in tabs)
-                            FilterStyleTab(
-                              key: ValueKey<String>(
-                                'library-list-tab-${tab.key}',
+                    : _libraryTabs(
+                        context,
+                        FilterStyleTabBar(
+                          controller: controller,
+                          tabs: [
+                            for (final tab in tabs)
+                              FilterStyleTab(
+                                key: ValueKey<String>(
+                                  'library-list-tab-${tab.key}',
+                                ),
+                                label: tab.count == null
+                                    ? tab.label
+                                    : '${tab.label} ${tab.count}',
                               ),
-                              label: tab.count == null
-                                  ? tab.label
-                                  : '${tab.label} ${tab.count}',
-                            ),
-                        ],
-                        onTap: kind == null
-                            ? null
-                            : (index) {
-                                FocusScope.of(context).unfocus();
-                                _clearSearch();
-                                _selectList(kind, tabs[index]);
-                              },
+                          ],
+                          onTap: kind == null
+                              ? null
+                              : (index) {
+                                  if (!libraryControlsActive(tabContext)) {
+                                    return;
+                                  }
+                                  FocusScope.of(context).unfocus();
+                                  _clearSearch();
+                                  _selectList(kind, tabs[index]);
+                                },
+                        ),
                       ),
               ),
               body: body,
             );
           },
         ),
+      ),
+    );
+  }
+
+  // Only the shelf strip needs a darker selected foreground. Keep the
+  // original gold for filled components and the rest of the app bar.
+  PreferredSizeWidget _libraryTabs(
+    BuildContext context,
+    FilterStyleTabBar tabs,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    if (colors.brightness != Brightness.light) return tabs;
+    return PreferredSize(
+      preferredSize: tabs.preferredSize,
+      child: Theme(
+        data: theme.copyWith(
+          colorScheme: colors.copyWith(
+            primary: libraryForegroundAccent(colors),
+          ),
+        ),
+        child: tabs,
       ),
     );
   }
@@ -845,7 +876,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   }
 
   Future<void> _openFilterSheet(BuildContext context) async {
-    if (_filterOpen) return;
+    if (_filterOpen || !libraryControlsActive(context)) return;
     _filterOpen = true;
     FocusManager.instance.primaryFocus?.unfocus();
     var section = _section;
@@ -970,10 +1001,8 @@ class LibraryFilterPanel extends ConsumerWidget {
             ? LibraryMediaKind.anime
             : kind;
 
-        bool canEdit() =>
-            context.mounted &&
-            (ModalRoute.isCurrentOf(context) ?? true) &&
-            TickerMode.valuesOf(context).enabled;
+        final accent = libraryForegroundAccent(theme.colorScheme);
+        bool canEdit() => libraryControlsActive(context);
 
         Widget heading(String text) => Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
@@ -1110,7 +1139,20 @@ class LibraryFilterPanel extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Flexible(child: controls),
+            Flexible(
+              child: theme.brightness == Brightness.light
+                  ? ChipTheme(
+                      data: theme.chipTheme.copyWith(
+                        secondaryLabelStyle:
+                            (theme.chipTheme.secondaryLabelStyle ??
+                                    const TextStyle())
+                                .copyWith(color: accent),
+                        checkmarkColor: accent,
+                      ),
+                      child: controls,
+                    )
+                  : controls,
+            ),
             ValueListenableBuilder<LibraryFilterStatus>(
               valueListenable: prefs.status,
               builder: (context, state, _) {
@@ -1118,9 +1160,7 @@ class LibraryFilterPanel extends ConsumerWidget {
                   return const SizedBox.shrink();
                 }
                 final failed = state == LibraryFilterStatus.failed;
-                final tint = failed
-                    ? theme.colorScheme.error
-                    : theme.colorScheme.primary;
+                final tint = failed ? theme.colorScheme.error : accent;
                 return Semantics(
                   liveRegion: true,
                   child: ConstrainedBox(

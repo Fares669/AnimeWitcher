@@ -83,8 +83,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   @override
   void dispose() {
+    // Switching shell branches can remove this page without removing
+    // showDialog's root overlay. Never pop a newer page to close it.
+    _dismissWideFilter();
     _prefs.dispose();
     super.dispose();
+  }
+
+  void _dismissWideFilter() {
+    final oldFilter = _wideFilterRoute;
+    if (oldFilter == null) return;
+    _wideFilterRoute = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (oldFilter.isActive) oldFilter.navigator?.removeRoute(oldFilter);
+    });
   }
 
   Future<void> _openFilter(LibraryMediaKind kind) async {
@@ -124,13 +136,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         context.isTv;
     final isWidescreen = isTv || context.isTabletOrLarger;
     if (isWidescreen) return _buildWide(context);
-    final oldFilter = _wideFilterRoute;
-    if (oldFilter != null) {
-      _wideFilterRoute = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (oldFilter.isActive) oldFilter.navigator?.removeRoute(oldFilter);
-      });
-    }
+    _dismissWideFilter();
 
     final phone = LibraryPhoneShelves(prefs: _prefs);
     if (!appleUsesPersistentLiquidGlassHeader) return phone;
@@ -194,21 +200,30 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           witanimeAnime: witanimeActive,
                           recentSelected: _recent,
                           charactersSelected: _characters,
-                          onCharacters: () => setState(() {
-                            _recent = false;
-                            _characters = true;
-                          }),
+                          onCharacters: () {
+                            if (!libraryControlsActive(context)) return;
+                            setState(() {
+                              _recent = false;
+                              _characters = true;
+                            });
+                          },
                           counts: counts,
                           recentCount: recentCount,
                           prefs: _prefs,
-                          onFilter: () => _openFilter(kind),
+                          onFilter: () {
+                            if (libraryControlsActive(context)) {
+                              unawaited(_openFilter(kind));
+                            }
+                          },
                           onRecent: () {
+                            if (!libraryControlsActive(context)) return;
                             setState(() {
                               _recent = true;
                               _characters = false;
                             });
                           },
                           onSelect: (listKind, listCategory) {
+                            if (!libraryControlsActive(context)) return;
                             setState(() {
                               _recent = false;
                               _characters = false;
@@ -228,7 +243,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Container(
-                          height: LayoutConstants.dashboardHeaderHeight,
+                          constraints: BoxConstraints(
+                            minHeight: LayoutConstants.dashboardHeaderHeight,
+                            maxHeight: (MediaQuery.sizeOf(context).height * .45)
+                                .clamp(
+                                  LayoutConstants.dashboardHeaderHeight,
+                                  360.0,
+                                ),
+                          ),
                           padding: EdgeInsets.only(
                             top: 8,
                             left: showPageMenu
@@ -237,13 +259,22 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             right: LayoutConstants.dashboardContentPadding,
                           ),
                           alignment: AlignmentDirectional.centerStart,
-                          child: Text(
-                            _recent || _characters
-                                ? title
-                                : '${libraryKindLabel(context, kind)} · $title',
-                            key: const ValueKey<String>('library-pane-title'),
-                            style: theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
+                          child: SingleChildScrollView(
+                            key: ValueKey(title),
+                            primary: false,
+                            child: Semantics(
+                              header: true,
+                              child: Text(
+                                _recent || _characters
+                                    ? title
+                                    : '${libraryKindLabel(context, kind)} · $title',
+                                key: const ValueKey<String>(
+                                  'library-pane-title',
+                                ),
+                                style: theme.textTheme.titleLarge?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
                         ),

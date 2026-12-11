@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
@@ -20,6 +21,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 // Match the application's Material compatibility import.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -114,6 +116,11 @@ class _Shelves extends Library {
     LibraryCategory category,
   ) => const [];
   @override
+  Map<LibraryCategory, List<MultimediaItem>> itemsForSearchShelves(
+    LibraryMediaKind kind,
+    Iterable<LibraryCategory> categories,
+  ) => {for (final category in categories) category: const []};
+  @override
   Map<LibraryCategory, int?> categoryCountsFor(
     LibraryMediaKind kind,
     Iterable<LibraryCategory> categories,
@@ -172,6 +179,10 @@ Future<_Store> _route(
   _Store? store,
   Size size = _phone,
   double scale = 1,
+  bool open = true,
+  bool reduced = false,
+  bool light = false,
+  ValueNotifier<bool>? branch,
 }) async {
   final box = store ?? _Store();
   t.view.physicalSize = size;
@@ -179,7 +190,9 @@ Future<_Store> _route(
   t.platformDispatcher.textScaleFactorTestValue = scale;
   addTearDown(t.view.reset);
   addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
-  final theme = AppTheme.createDarkTheme(null);
+  final theme = light
+      ? AppTheme.createLightTheme(null)
+      : AppTheme.createDarkTheme(null);
   await t.pumpWidget(
     ProviderScope(
       overrides: [
@@ -207,13 +220,29 @@ Future<_Store> _route(
             ),
           ),
         ),
-        builder: (_, child) => RepaintBoundary(key: _frame, child: child!),
-        home: const LibraryScreen(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: reduced),
+          child: RepaintBoundary(
+            key: _frame,
+            child: ColoredBox(
+              color: theme.scaffoldBackgroundColor,
+              child: child!,
+            ),
+          ),
+        ),
+        home: branch == null
+            ? const LibraryScreen()
+            : ValueListenableBuilder<bool>(
+                valueListenable: branch,
+                builder: (_, shown, _) => shown
+                    ? const LibraryScreen()
+                    : const Scaffold(body: Text('وجهة جديدة')),
+              ),
       ),
     ),
   );
   await t.pumpAndSettle();
-  await _open(t, wide: size == _wide);
+  if (open) await _open(t, wide: size == _wide);
   return box;
 }
 
@@ -532,6 +561,383 @@ void main() {
         gate.complete();
         await t.pumpAndSettle();
         expect(box.readBack().hideEmpty, isTrue);
+      },
+    );
+  });
+  group('Library shelf navigation', () {
+    final side = find.byKey(const ValueKey('library-side-list'));
+    final current = find.byKey(const ValueKey('library-side-anime-watching'));
+    final saved = find.byKey(const ValueKey('library-side-anime-pinned'));
+    final fav = find.byKey(const ValueKey('library-side-anime-favorite'));
+    final pane = find.byKey(const ValueKey('library-pane-title'));
+    final filter = find.byKey(const ValueKey('library-side-filter'));
+    final phoneFilter = find.byKey(const ValueKey('library-filter'));
+    final title = find.text('أرغب بمشاهدته');
+    Finder inRow(Finder row, String label) =>
+        find.descendant(of: row, matching: find.text(label));
+    Finder action(Finder row) =>
+        find.descendant(of: row, matching: find.byType(InkWell));
+    Color foreground(WidgetTester t, Finder text) =>
+        t.renderObject<RenderParagraph>(text).text.style!.color!;
+    double ratio(Color fg, Color bg) {
+      final a = Color.alphaBlend(fg, bg).computeLuminance();
+      final b = bg.computeLuminance();
+      return a > b ? (a + .05) / (b + .05) : (b + .05) / (a + .05);
+    }
+
+    Color surface(WidgetTester t) =>
+        Theme.of(t.element(find.byType(LibraryScreen))).colorScheme.surface;
+    Future<NavigatorState> cover(WidgetTester t) async {
+      final nav = Navigator.of(t.element(find.byType(LibraryScreen)));
+      unawaited(
+        nav.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('صفحة أخرى')),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      return nav;
+    }
+
+    testWidgets(
+      'A full Arabic name remains visible alongside the count in the enlarged wide list',
+      (t) async {
+        await _route(t, size: const Size(760, 830), scale: 2, open: false);
+        await t.ensureVisible(saved);
+        await t.pumpAndSettle();
+        await captureArabicSurface(t, _frame, 'shelf-wide-enlarged');
+        final label = t.renderObject<RenderParagraph>(title);
+        expect(label.didExceedMaxLines, isFalse);
+        final count = inRow(saved, '0');
+        expect(t.getRect(title).overlaps(t.getRect(count)), isFalse);
+        await _tap(t, saved);
+        expect(t.widget<Text>(pane).data, 'أنمي · أرغب بمشاهدته');
+      },
+    );
+    testWidgets(
+      'The hit area for a shelf reaches 48 points and its outer corner changes destination',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        final hit = t.getRect(action(saved));
+        expect(hit.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+        await t.tapAt(hit.topRight + const Offset(-5, 5));
+        await t.pumpAndSettle();
+        expect(t.widget<Text>(pane).data, 'أنمي · أرغب بمشاهدته');
+      },
+    );
+    testWidgets(
+      'Voice navigation announces a shelf and count once without losing selection',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        final row = t.getSemantics(action(current));
+        expect('أشاهده حاليًا'.allMatches(row.label), hasLength(1));
+        expect('1'.allMatches(row.label), hasLength(1));
+        expect(row.flagsCollection.isSelected, ui.Tristate.isTrue);
+        expect(
+          row.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+          isTrue,
+        );
+      },
+    );
+    testWidgets(
+      'Reduced motion disables both wide selection effects and preserves the shelf switch',
+      (t) async {
+        await _route(t, size: _wide, open: false, reduced: true);
+        final effects = t.widgetList<AnimatedContainer>(
+          find.descendant(
+            of: current,
+            matching: find.byType(AnimatedContainer),
+          ),
+        );
+        expect(effects.map((e) => e.duration), [Duration.zero, Duration.zero]);
+        await _tap(t, fav);
+        expect(t.widget<Text>(pane).data, 'أنمي · المفضلة');
+      },
+    );
+    testWidgets(
+      'Enlarged narrow tablet pane gives the wrapped title its entire line box',
+      (t) async {
+        await _route(t, size: const Size(630, 800), scale: 2, open: false);
+        await _tap(t, saved);
+        await captureArabicSurface(t, _frame, 'shelf-tablet-heading');
+        final heading = t.renderObject<RenderParagraph>(pane);
+        expect(
+          heading.size.height,
+          greaterThanOrEqualTo(
+            heading.getMaxIntrinsicHeight(heading.size.width) - .5,
+          ),
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+    testWidgets(
+      'Switching shelves gives the selected content pane a navigable spoken heading',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        await _tap(t, saved);
+        final selected = t.getSemantics(pane);
+        expect(selected.flagsCollection.isHeader, isTrue);
+        expect(selected.label, 'أنمي · أرغب بمشاهدته');
+      },
+    );
+    testWidgets(
+      'Light sidebar selected badge remains readable on top of its actual active tint',
+      (t) async {
+        await _route(t, size: _wide, open: false, light: true);
+        final box = t.widget<AnimatedContainer>(
+          find
+              .descendant(of: current, matching: find.byType(AnimatedContainer))
+              .first,
+        );
+        final bg = Color.alphaBlend(
+          (box.decoration! as BoxDecoration).color!,
+          surface(t),
+        );
+        final fg = foreground(t, inRow(current, '1'));
+        expect(ratio(fg, bg), greaterThanOrEqualTo(4.5));
+      },
+    );
+    testWidgets(
+      'Small light section names reach text contrast even after their alpha is composited',
+      (t) async {
+        await _route(t, size: _wide, open: false, light: true);
+        final selector = inRow(side, 'أنمي');
+        expect(
+          ratio(foreground(t, selector), surface(t)),
+          greaterThanOrEqualTo(4.5),
+        );
+      },
+    );
+    testWidgets(
+      'The light wide filter glyph is distinguishable and opens the dialog',
+      (t) async {
+        await _route(t, size: _wide, open: false, light: true);
+        final glyph = t.widget<Icon>(
+          find.descendant(of: filter, matching: find.byType(Icon)),
+        );
+        expect(ratio(glyph.color!, surface(t)), greaterThanOrEqualTo(3.0));
+        await _open(t, wide: true);
+      },
+    );
+    testWidgets(
+      'On a phone the selected light shelf label and underline stand apart from the app bar',
+      (t) async {
+        await _route(t, open: false, light: true);
+        final tabs = t.widget<TabBar>(find.byType(TabBar));
+        expect(ratio(tabs.labelColor!, surface(t)), greaterThanOrEqualTo(4.5));
+        expect(
+          ratio(tabs.indicatorColor!, surface(t)),
+          greaterThanOrEqualTo(3),
+        );
+        await _tap(t, find.byKey(const ValueKey('library-list-tab-favorite')));
+        expect(t.widget<TabBar>(find.byType(TabBar)).controller!.index, 1);
+      },
+    );
+    testWidgets(
+      'The phone light filter affordance is visible without relying on its tooltip',
+      (t) async {
+        await _route(t, open: false, light: true);
+        final glyph = t.widget<Icon>(
+          find.descendant(of: phoneFilter, matching: find.byType(Icon)),
+        );
+        expect(ratio(glyph.color!, surface(t)), greaterThanOrEqualTo(3.0));
+        await _open(t);
+      },
+    );
+    testWidgets(
+      'Selected light filter choices are readable after moving from Anime to Manga',
+      (t) async {
+        await _route(t, light: true);
+        await _tap(t, _choice('مانجا'));
+        await captureArabicSurface(t, _frame, 'shelf-light-choices');
+        final choice = _choice('مانجا');
+        final theme = ChipTheme.of(t.element(choice));
+        final bg = Color.alphaBlend(theme.secondarySelectedColor!, surface(t));
+        final fg = foreground(t, inRow(choice, 'مانجا'));
+        expect(ratio(fg, bg), greaterThanOrEqualTo(4.5));
+        expect(_recent, findsNothing);
+      },
+    );
+    testWidgets(
+      'The visible light archived shelf checkmark contrasts against the selected chip',
+      (t) async {
+        await _route(t, light: true);
+        final chip = t.widget<FilterChip>(_done);
+        final theme = ChipTheme.of(t.element(_done));
+        final bg = Color.alphaBlend(
+          chip.selectedColor ?? theme.selectedColor!,
+          surface(t),
+        );
+        final fg = chip.checkmarkColor ?? theme.checkmarkColor!;
+        expect(ratio(fg, bg), greaterThanOrEqualTo(3));
+        await _tap(t, _done);
+        expect(t.widget<FilterChip>(_done).selected, isFalse);
+      },
+    );
+    testWidgets(
+      'Light pending feedback remains legible while the settings write is held',
+      (t) async {
+        final box = await _route(t, light: true);
+        final gate = box.hold(_sort);
+        await _tap(t, _choice('السنة'));
+        final value = ratio(foreground(t, find.text(_saving)), surface(t));
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(value, greaterThanOrEqualTo(4.5));
+      },
+    );
+    testWidgets(
+      'Dark mode retains its original brand accent and animated wide selection',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        expect(foreground(t, inRow(current, '1')), AppTheme.animeWitcherAccent);
+        final effects = t.widgetList<AnimatedContainer>(
+          find.descendant(
+            of: current,
+            matching: find.byType(AnimatedContainer),
+          ),
+        );
+        expect(effects.map((e) => e.duration), [
+          const Duration(milliseconds: 130),
+          const Duration(milliseconds: 130),
+        ]);
+        await _tap(t, saved);
+        expect(t.widget<Text>(pane).data, 'أنمي · أرغب بمشاهدته');
+      },
+    );
+    testWidgets(
+      'A covered sidebar cannot navigate to another shelf in the background',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        final stale = t.widget<InkWell>(action(saved)).onTap!;
+        final nav = await cover(t);
+        stale();
+        await t.pumpAndSettle();
+        nav.pop();
+        await t.pumpAndSettle();
+        expect(t.widget<Text>(pane).data, 'أنمي · أشاهده حاليًا');
+        await _tap(t, saved);
+        expect(t.widget<Text>(pane).data, 'أنمي · أرغب بمشاهدته');
+      },
+    );
+    testWidgets(
+      'The outgoing wide filter button cannot put a dialog over a new route',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        final stale = t.widget<IconButton>(filter).onPressed!;
+        final nav = await cover(t);
+        stale();
+        await t.pumpAndSettle();
+        expect(_panel, findsNothing);
+        nav.pop();
+        await t.pumpAndSettle();
+        await _open(t, wide: true);
+      },
+    );
+    testWidgets(
+      'The old handset filter cannot unfocus a foreground page or open over it',
+      (t) async {
+        await _route(t, open: false);
+        final stale = t.widget<IconButton>(phoneFilter).onPressed!;
+        final nav = await cover(t);
+        stale();
+        await t.pumpAndSettle();
+        expect(_panel, findsNothing);
+        nav.pop();
+        await t.pumpAndSettle();
+        await _open(t);
+      },
+    );
+    testWidgets(
+      'A tablet filter cannot reopen from a replaced wide layout after resize',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        final stale = t.widget<IconButton>(filter).onPressed!;
+        t.view.physicalSize = _phone;
+        await t.pumpAndSettle();
+        stale();
+        await t.pumpAndSettle();
+        expect(_panel, findsNothing);
+        await _open(t);
+      },
+    );
+    testWidgets(
+      'A title and its numeric count have a gap on the compact rail',
+      (t) async {
+        await _route(t, size: _wide, open: false);
+        final label = t.getRect(title);
+        final number = t.getRect(inRow(saved, '0'));
+        expect(label.left - number.right, greaterThanOrEqualTo(8));
+      },
+    );
+    testWidgets(
+      'A covered phone shelf cannot discard a pending search by selecting an old tab',
+      (t) async {
+        await _route(t, open: false);
+        final input = find.byKey(const ValueKey('library-search'));
+        await t.enterText(input, 'ناروتو');
+        await t.pump();
+        final stale = t.widget<TabBar>(find.byType(TabBar)).onTap!;
+        final nav = await cover(t);
+        stale(1);
+        await t.pumpAndSettle();
+        nav.pop();
+        await t.pumpAndSettle();
+        expect(find.text('ناروتو'), findsOneWidget);
+        await _tap(t, find.byTooltip('مسح'));
+        expect(find.text('ناروتو'), findsNothing);
+      },
+    );
+    testWidgets(
+      'Replacing the Library branch removes only its orphaned wide dialog',
+      (t) async {
+        final branch = ValueNotifier(true);
+        addTearDown(branch.dispose);
+        await _route(t, size: _wide, branch: branch);
+        branch.value = false;
+        await t.pumpAndSettle();
+        expect(_panel, findsNothing);
+        expect(find.text('وجهة جديدة'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+    testWidgets(
+      'Replacing a Library branch under another route preserves the new route and removes the old dialog',
+      (t) async {
+        final branch = ValueNotifier(true);
+        addTearDown(branch.dispose);
+        await _route(t, size: _wide, branch: branch);
+        final nav = Navigator.of(t.element(_panel));
+        unawaited(
+          nav.push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('صفحة أخرى')),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        branch.value = false;
+        await t.pumpAndSettle();
+        expect(find.text('صفحة أخرى'), findsOneWidget);
+        nav.pop();
+        await t.pumpAndSettle();
+        expect(_panel, findsNothing);
+        expect(find.text('وجهة جديدة'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+    testWidgets(
+      'Dismissing the phone filter on branch replacement leaves the destination intact',
+      (t) async {
+        final branch = ValueNotifier(true);
+        addTearDown(branch.dispose);
+        await _route(t, branch: branch);
+        branch.value = false;
+        await t.pumpAndSettle();
+        expect(_panel, findsNothing);
+        expect(find.text('وجهة جديدة'), findsOneWidget);
+        expect(t.takeException(), isNull);
       },
     );
   });

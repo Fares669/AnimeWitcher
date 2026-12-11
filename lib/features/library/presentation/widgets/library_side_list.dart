@@ -69,7 +69,7 @@ class LibrarySideList extends StatelessWidget {
               child: Text(
                 text,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                  color: colors.onSurfaceVariant,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.8,
                 ),
@@ -95,7 +95,10 @@ class LibrarySideList extends StatelessWidget {
                 ? IconButton(
                     key: const ValueKey<String>('library-side-filter'),
                     tooltip: 'تصفية',
-                    icon: Icon(Icons.tune_rounded, color: colors.primary),
+                    icon: Icon(
+                      Icons.tune_rounded,
+                      color: libraryForegroundAccent(colors),
+                    ),
                     onPressed: onFilter,
                   )
                 : null,
@@ -175,25 +178,28 @@ class _LibrarySideRowState extends DesktopSidebarRowState<LibrarySideRow> {
     final count = widget.count;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final accent = libraryForegroundAccent(colors);
     return buildRow(
+      accessibleSizing: true,
       icon: widget.icon,
       label: widget.label,
       selected: widget.selected,
       onTap: widget.onTap,
       verticalPadding: 10,
-      accent: colors.primary,
+      accent: accent,
       onSurface: colors.onSurface,
       onSurfaceVariant: colors.onSurfaceVariant,
       labelStyle: theme.textTheme.titleSmall,
       trailing: count == null
           ? null
-          : Text(
-              '$count',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: widget.selected
-                    ? colors.primary
-                    : colors.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
+          : Padding(
+              padding: const EdgeInsetsDirectional.only(start: 8),
+              child: Text(
+                '$count',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: widget.selected ? accent : colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
     );

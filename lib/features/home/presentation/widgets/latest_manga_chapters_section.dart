@@ -4,9 +4,9 @@ import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/relative_time.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
-import '../../../../shared/widgets/paged_rail.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
+import 'home_shelf_rail.dart';
 
 /// Keep the relative month/year captions on older entries and use the same
 /// Arabic grammar as the anime catalogue for recent releases.
@@ -83,7 +83,7 @@ class LatestMangaChapterCard extends StatelessWidget {
   }
 }
 
-class LatestMangaChaptersSection extends StatefulWidget {
+class LatestMangaChaptersSection extends StatelessWidget {
   const LatestMangaChaptersSection({
     super.key,
     required this.title,
@@ -100,23 +100,8 @@ class LatestMangaChaptersSection extends StatefulWidget {
   final VoidCallback? onViewAll;
 
   @override
-  State<LatestMangaChaptersSection> createState() =>
-      _LatestMangaChaptersSectionState();
-}
-
-class _LatestMangaChaptersSectionState
-    extends State<LatestMangaChaptersSection> {
-  final ScrollController _scrollController = ScrollController();
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    if (widget.items.isEmpty) return const SizedBox.shrink();
+    if (items.isEmpty) return const SizedBox.shrink();
 
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: true);
@@ -127,24 +112,27 @@ class _LatestMangaChaptersSectionState
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           HomeSectionHeader(
-            title: widget.title,
-            action: widget.onViewAll == null
+            title: title,
+            action: onViewAll == null
                 ? null
-                : HomeViewAllButton(
-                    onTap: widget.onViewAll!,
-                    section: widget.title,
-                  ),
+                : HomeViewAllButton(onTap: onViewAll!, section: title),
           ),
           SizedBox(
             height: listHeight,
-            child: PagedRail(
-              controller: _scrollController,
-              itemExtent: cardWidth + spacing,
+            child: HomeShelfRail<MangaLatestChapter>(
+              items: items,
+              identity: (entry) => (
+                entry.manga.provider,
+                entry.manga.url,
+                entry.chapter.id,
+                entry.chapter.url,
+              ),
+              stride: cardWidth + spacing,
+              gap: spacing,
               clipBehavior: Clip.none,
-              padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
-              itemCount: widget.items.length,
+              inset: horizontalPadding,
               itemBuilder: (context, index) {
-                final entry = widget.items[index];
+                final entry = items[index];
                 return Padding(
                   key: ValueKey('latest-manga-rail-$index'),
                   padding: EdgeInsetsDirectional.only(end: spacing),
@@ -158,7 +146,7 @@ class _LatestMangaChaptersSectionState
                     entry: entry,
                     heroTag:
                         'latest_manga_${entry.manga.url}_${entry.chapter.id}_$index',
-                    onTap: () => widget.onTap(entry),
+                    onTap: () => onTap(entry),
                   ),
                 );
               },

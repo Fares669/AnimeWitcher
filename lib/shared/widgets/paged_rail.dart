@@ -116,6 +116,9 @@ class _PagedRailState extends State<PagedRail> {
 
     final position = _controller.position;
     final px = position.pixels;
+    // The final page is often shorter than one stride. Rounding a completed
+    // drag back to the prior card would clip the trailing item's controls.
+    if (position.extentAfter < 0.5) return;
 
     final stride = widget.itemExtent;
     final rawPx = (px / stride).roundToDouble() * stride;

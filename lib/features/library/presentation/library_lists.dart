@@ -14,6 +14,20 @@ import 'history_provider.dart';
 import 'library_media_kind.dart';
 import 'library_title_sort.dart';
 
+/// The brand gold is a fill in the light palette. Use the darker tone
+/// of the same swatch when painting foreground text or glyphs on cream.
+Color libraryForegroundAccent(ColorScheme colors) =>
+    colors.brightness == Brightness.light
+    ? colors.onPrimaryFixedVariant
+    : colors.primary;
+
+/// A previous shelf can remain mounted under a dialog, shell branch or
+/// replaced layout. Only its foreground controls may navigate or edit.
+bool libraryControlsActive(BuildContext context) =>
+    context.mounted &&
+    (ModalRoute.isCurrentOf(context) ?? true) &&
+    TickerMode.valuesOf(context).enabled;
+
 /// The name of [category] as the [kind] half of the library says it.
 String libraryCategoryLabel(
   BuildContext context,

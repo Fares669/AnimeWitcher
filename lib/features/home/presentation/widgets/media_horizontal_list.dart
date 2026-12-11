@@ -1,23 +1,19 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/router/app_router.dart';
-import '../../../../shared/widgets/paged_rail.dart';
 
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../view_all_screen.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
-import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/image_utils.dart';
-import '../../../../core/utils/responsive_breakpoints.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_section_header.dart';
+import 'home_shelf_rail.dart';
 
 class MediaHorizontalList extends StatefulWidget {
   final String title;
@@ -54,7 +50,6 @@ class MediaHorizontalList extends StatefulWidget {
 }
 
 class _MediaHorizontalListState extends State<MediaHorizontalList> {
-  late ScrollController _scrollController;
   bool _isPortrait = true;
   String? _aspectProbeUrl;
   int _aspectProbeGeneration = 0;
@@ -91,7 +86,6 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
     _updateAspectProbe();
     _schedulePosterWarm();
   }
@@ -151,12 +145,6 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
   }
 
   @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     if (widget.mediaList.isEmpty && !widget.showWhenEmpty) {
       return const SizedBox.shrink();
@@ -164,24 +152,6 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
     final isPortrait = widget.forcePortrait || _isPortrait;
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
-    // Warmed poster rails already fetch ahead. A low-RAM handset need not
-    // also mount and decode a full 1200 logical pixels on each side.
-    final cacheExtent =
-        !kIsWeb &&
-            defaultTargetPlatform == TargetPlatform.android &&
-            artworkUsesLowRamAndroid &&
-            context.isHandset &&
-            widget.warmProviderPosters &&
-            isPortrait
-        ? math.min(
-            1200.0,
-            math.max(
-              600.0,
-              MediaQuery.sizeOf(context).width + cardWidth + spacing,
-            ),
-          )
-        : 1200.0;
-
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Column(
@@ -215,13 +185,13 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
           if (widget.mediaList.isNotEmpty)
             SizedBox(
               height: listHeight,
-              child: PagedRail(
-                controller: _scrollController,
-                itemExtent: cardWidth + spacing,
-                cacheExtent: cacheExtent,
+              child: HomeShelfRail<MultimediaItem>(
+                items: widget.mediaList,
+                identity: (item) => (item.provider, item.url, item.contentType),
+                stride: cardWidth + spacing,
+                gap: spacing,
                 clipBehavior: Clip.none,
-                padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
-                itemCount: widget.mediaList.length,
+                inset: horizontalPadding,
                 itemBuilder: (context, index) {
                   final item = widget.mediaList[index];
                   final itemTitle = item.title;

@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
-import '../../../../shared/widgets/paged_rail.dart';
 import 'home_section_header.dart';
+import 'home_shelf_rail.dart';
 import 'news_card.dart';
 
 class NewsSection extends StatelessWidget {
@@ -56,16 +56,15 @@ class NewsSection extends StatelessWidget {
             ),
             SizedBox(
               height: railHeight,
-              child: PagedRail(
-                // 200 (compact card intrinsic width from NewsCard) + 10
-                // (inter-card gap) = 210 stride so snaps land on card edges.
-                itemExtent: 210,
-                itemCount: items.length,
-                padding: EdgeInsets.symmetric(
-                  horizontal: isDesktop
-                      ? LayoutConstants.dashboardContentPadding
-                      : LayoutConstants.spacingMd,
-                ),
+              child: HomeShelfRail<NewsItem>(
+                items: items,
+                identity: (item) => (item.id, item.newsUrl, item.docRef),
+                // 200 content + a ten-point gap inside each fixed stride.
+                stride: 210,
+                gap: 10,
+                inset: isDesktop
+                    ? LayoutConstants.dashboardContentPadding
+                    : LayoutConstants.spacingMd,
                 itemBuilder: (context, index) {
                   final item = items[index];
                   // itemExtent hands children TIGHT width constraints, so the
