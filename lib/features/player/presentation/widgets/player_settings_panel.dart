@@ -67,9 +67,8 @@ class PlayerSettingsPanel extends StatefulWidget {
   /// Episode identity: the prior episode's list must never live on.
   final Object? qualityContext;
 
-  /// Active source in the current episode. Reopening marks the new choice
-  /// without losing the episode's completed source inventory.
-  final Object? qualitySelection;
+  /// Current playback, independent of the episode's cached inventory.
+  final PlayerQualityKey? qualitySelection;
 
   /// Whether the panel has anything to show; the ⚙ button is left out
   /// when it would open an empty panel.
@@ -112,6 +111,15 @@ enum _Tab { picture, speed }
 /// A sub-list the picture tab opens from one of its rows.
 enum _Sub { none, size, quality }
 
+/// A server link may resolve to a different playback URL. Keep both opaque
+/// identities private to the picker; use the displayed rendition only as a
+/// fallback when there is no exact link. Never expose a signed URL in a key.
+typedef PlayerQualityKey = ({
+  String url,
+  String? refreshUrl,
+  (String, StreamSourceLanguage, StreamSourceAudioType?, String) rendition,
+});
+
 /// One entry in a list the panel opens: a label, whether it is the current
 /// one, and what choosing it does.
 class PlayerPanelChoice {
@@ -131,13 +139,13 @@ class PlayerPanelChoice {
   final String? sectionLabel;
   final StreamSourceLanguage? language;
   final StreamSourceAudioType? audioType;
-  final Object? selectionKey;
+  final PlayerQualityKey? selectionKey;
 }
 
 /// The picker owns one completed source snapshot. Group it once instead of
 /// re-scanning all rows on every playback update or language/audio toggle.
 class _QualitySources {
-  const _QualitySources(
+  _QualitySources(
     this.ungrouped,
     this.groups,
     this.languages,
@@ -150,6 +158,43 @@ class _QualitySources {
   final StreamSourceLanguage? defaultLanguage;
 
   bool get isEmpty => languages.isEmpty && ungrouped.isEmpty;
+
+  PlayerQualityKey? _resolvedKey;
+  PlayerPanelChoice? _resolvedChoice;
+
+  // Switching the active stream must not refetch the inventory or rescan
+  // on every position, title, focus or chip update. A tie is not a match:
+  // two identically labelled mirrors cannot both be the active one.
+  PlayerPanelChoice? current(PlayerQualityKey? active) {
+    if (active == null) return null;
+    if (_resolvedKey == active) return _resolvedChoice;
+    _resolvedKey = active;
+    _resolvedChoice = null;
+    var best = 0;
+    for (final group in groups.values) {
+      for (final choices in group.choicesByMode.values) {
+        for (final choice in choices) {
+          final key = choice.selectionKey;
+          if (key == null) continue;
+          final direct = key.url.isNotEmpty && key.url == active.url;
+          final refresh = active.refreshUrl;
+          final server =
+              refresh != null &&
+              refresh.isNotEmpty &&
+              (refresh == key.url || refresh == key.refreshUrl);
+          final link = direct ? 4 : (server ? 2 : 0);
+          final score = link + (key.rendition == active.rendition ? 1 : 0);
+          if (score > best) {
+            _resolvedChoice = choice;
+            best = score;
+          } else if (score == best) {
+            _resolvedChoice = null;
+          }
+        }
+      }
+    }
+    return _resolvedChoice;
+  }
 
   factory _QualitySources.fromChoices(List<PlayerPanelChoice> choices) {
     final groups = <StreamSourceLanguage, _LanguageSources>{};
@@ -225,12 +270,12 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   /// The source projection, shared for this opening unless the user retries.
   Future<_QualitySources>? _qualityFuture;
-  Object? _visibleQualitySelection;
+  PlayerQualityKey? _filterOrigin;
   ({
     List<PlayerPanelChoice> choices,
     Color accent,
     double maxHeight,
-    Object? selection,
+    PlayerPanelChoice? selection,
     Widget body,
   })?
   _qualityRows;
@@ -257,13 +302,21 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   void _selectSourceLanguage(StreamSourceLanguage language) {
     setState(() {
+      _qualityRows = null;
       _sourceLanguage = language;
       _sourceAudioType = null;
     });
   }
 
-  void _selectSourceAudioType(StreamSourceAudioType audioType) {
-    setState(() => _sourceAudioType = audioType);
+  void _selectSourceAudioType(
+    StreamSourceLanguage language,
+    StreamSourceAudioType audioType,
+  ) {
+    setState(() {
+      _qualityRows = null;
+      _sourceLanguage = language;
+      _sourceAudioType = audioType;
+    });
   }
 
   Future<_QualitySources> _loadQuality() =>
@@ -300,8 +353,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     setState(() {
       _returnFocus = keyboardOwnsTrigger ? trigger : null;
       _sub = target;
-      if (target == _Sub.quality) {
-        _visibleQualitySelection = widget.qualitySelection;
+      if (target == _Sub.quality && _filterOrigin != widget.qualitySelection) {
+        // Back retains a deliberate filter unless playback changed.
+        _filterOrigin = widget.qualitySelection;
+        _sourceLanguage = null;
+        _sourceAudioType = null;
       }
     });
     if (keyboardOwnsTrigger) _scheduleFocus(_subBackFocus, target);
@@ -333,7 +389,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     if (widget.qualityContext != oldWidget.qualityContext) {
       _qualityFuture = null;
       _qualityRows = null;
-      _visibleQualitySelection = null;
+      _filterOrigin = null;
       _sourceLanguage = null;
       _sourceAudioType = null;
       if (_sub == _Sub.quality) _returnToMain();
@@ -640,13 +696,17 @@ extension on _PlayerSettingsPanelState {
       return _choiceItems(sources.ungrouped, accent, retainQualityRows: true);
     }
 
+    final active = sources.current(widget.qualitySelection);
     final language = languages.contains(_sourceLanguage)
         ? _sourceLanguage!
-        : sources.defaultLanguage!;
+        : active?.language ?? sources.defaultLanguage!;
     final group = sources.groups[language]!;
     final modes = group.modes;
-    final mode = modes.contains(_sourceAudioType)
-        ? _sourceAudioType
+    final preferredMode =
+        _sourceAudioType ??
+        (active?.language == language ? active?.audioType : null);
+    final mode = modes.contains(preferredMode)
+        ? preferredMode
         : group.defaultMode;
     final visible = group.choicesByMode[mode]!;
     return Column(
@@ -666,7 +726,9 @@ extension on _PlayerSettingsPanelState {
                     key: ValueKey('player-source-language-${option.name}'),
                     label: Text(option.label),
                     selected: option == language,
-                    onSelected: (_) => _selectSourceLanguage(option),
+                    onSelected: (selected) {
+                      if (selected) _selectSourceLanguage(option);
+                    },
                   ),
               ],
             ),
@@ -687,13 +749,20 @@ extension on _PlayerSettingsPanelState {
                       visualDensity: VisualDensity.compact,
                       labelPadding: const EdgeInsets.symmetric(horizontal: 1),
                       selected: option == mode,
-                      onSelected: (_) => _selectSourceAudioType(option),
+                      onSelected: (selected) {
+                        if (selected) _selectSourceAudioType(language, option);
+                      },
                     ),
                 ],
               ),
             ),
           ),
-        _choiceItems(visible, accent, retainQualityRows: true),
+        _choiceItems(
+          visible,
+          accent,
+          retainQualityRows: true,
+          selection: active,
+        ),
       ],
     );
   }
@@ -702,6 +771,7 @@ extension on _PlayerSettingsPanelState {
     List<PlayerPanelChoice> list,
     Color accent, {
     bool retainQualityRows = false,
+    PlayerPanelChoice? selection,
   }) {
     // A phone on its side is short: the list scrolls within it.
     final maxHeight = (MediaQuery.sizeOf(context).height * 0.4)
@@ -710,7 +780,6 @@ extension on _PlayerSettingsPanelState {
     // Only the grouped, app-owned completed snapshot is reused. Keep one
     // current list with the same focusable rows and callbacks.
     final previous = retainQualityRows ? _qualityRows : null;
-    final selection = retainQualityRows ? _visibleQualitySelection : null;
     if (previous != null &&
         previous.selection == selection &&
         identical(previous.choices, list) &&
@@ -720,9 +789,7 @@ extension on _PlayerSettingsPanelState {
     }
 
     bool isSelected(PlayerPanelChoice item) =>
-        selection == null || item.selectionKey == null
-        ? item.selected
-        : selection == item.selectionKey;
+        item.selectionKey == null ? item.selected : identical(selection, item);
 
     final listBody = ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
@@ -754,8 +821,15 @@ extension on _PlayerSettingsPanelState {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(8),
                   onTap: () {
-                    list[index].onTap();
+                    if (!mounted ||
+                        _sub !=
+                            (retainQualityRows ? _Sub.quality : _Sub.size) ||
+                        (retainQualityRows &&
+                            !identical(_qualityRows?.choices, list))) {
+                      return;
+                    }
                     _back();
+                    list[index].onTap();
                   },
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 48),

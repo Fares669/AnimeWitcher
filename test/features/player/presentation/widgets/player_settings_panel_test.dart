@@ -10,6 +10,7 @@ import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/details/presentation/stream_source_prefetch.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/player_gesture_handler.dart';
 import 'package:animewitcher/features/player/presentation/player_platform_service.dart';
 import 'package:animewitcher/features/player/presentation/widgets/animewitcher_player_controls.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
@@ -28,7 +29,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+part 'player_source_journey_cases.dart';
+
 void main() {
+  group('quality journey', _registerQualityJourneys);
   _addSourceProjectionTest();
   _addPlayerRouteTest();
   _addNativeQualityTests();
@@ -763,7 +767,9 @@ void _addPlayerRouteTest() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
-    expect(sourceReads, 2);
+    // Matching reuses the parsed label rather than reading the raw
+    // provider name again for every candidate.
+    expect(sourceReads, 1);
   });
 
   testWidgets('885 late quality responses cannot populate a new episode', (
@@ -1081,7 +1087,9 @@ void _addPlayerRouteTest() {
     expect(controller.reads, 1);
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
-    expect(count, (1, 1));
+    // The menu already derived its active key when showing the gear.
+    // Completing a new inventory must not re-read even one active label.
+    expect(count, (0, 0));
   });
 }
 

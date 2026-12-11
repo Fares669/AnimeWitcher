@@ -248,6 +248,8 @@ class AnimeWitcherPlayerControlsState
 
   /// Whether the desktop ⚙ panel (picture and speed) is open.
   bool _settingsOpen = false;
+  int _qualityVisit = 0;
+  int _qualityRequest = 0;
   bool _anime4kSheetOpen = false;
   bool _blockingSurfaceActive = false;
   // Separate queues: a pending base-mode write must never block darkening.
@@ -1309,6 +1311,7 @@ class AnimeWitcherPlayerControlsState
 
   /// Opens or closes the desktop ⚙ panel — its button, and the S key.
   void toggleSettingsPanel() {
+    _qualityVisit++;
     setState(() => _settingsOpen = !_settingsOpen);
     if (_settingsOpen) {
       _cancelPictureGestures();
@@ -1355,7 +1358,11 @@ class AnimeWitcherPlayerControlsState
     );
     final showEnhancement =
         playerSettings.showAnime4kButton && _anime4kSupported();
-    final playback = ref.read(playerControllerProvider);
+    // A provider can reuse its episode URL across seasons or editions.
+    // Recheck identity when a session changes without resetting inventory
+    // just because a backend reconnects to the same episode.
+    ref.watch(playerControllerProvider.select((s) => s.sourceSessionId));
+    final qualityContext = _qualityContext();
     return PlayerSettingsPanel(
       showAnime4k: showEnhancement,
       anime4kMode: playerSettings.anime4kEnabled
@@ -1375,8 +1382,8 @@ class AnimeWitcherPlayerControlsState
           .read(playerControllerProvider.notifier)
           .setPlaybackSpeed(speed, persist: true),
       qualityLabel: _currentQualityLabel(),
-      loadQualityChoices: _loadQualityChoices,
-      qualityContext: playback.activeEpisodeUrl,
+      loadQualityChoices: () => _loadQualityChoices(qualityContext),
+      qualityContext: qualityContext,
       qualitySelection: _qualityDisplay?.selection,
     );
   }
@@ -1536,20 +1543,36 @@ class AnimeWitcherPlayerControlsState
     ];
   }
 
-  /// "1080p · PD": a source's quality and server, as the picker names them.
-  static String _sourceLabel(StreamResult stream) => [
-    if ((stream.quality ?? '').trim().isNotEmpty)
-      streamSourceQualityLabel(stream),
-    if (stream.source.trim().isNotEmpty) streamSourceDisplayName(stream),
-  ].join(' · ');
+  Object _qualityContext() {
+    final controller = ref.read(playerControllerProvider.notifier);
+    final episode = controller.currentEpisode;
+    final item = controller.multimediaItem;
+    return (
+      controller,
+      ref.read(playerControllerProvider).activeEpisodeUrl,
+      item?.provider,
+      item?.url,
+      episode,
+      episode?.dubStatus,
+    );
+  }
 
-  /// The quality number alone ("1080" from "1080p"), for telling which
-  /// listed source is the one playing: the list holds server links, the
-  /// player the stream each resolved to, so their URLs never match.
-  static String _qualityDigits(String? quality) =>
-      (quality ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+  static PlayerQualityKey _qualityKey(
+    StreamResult source,
+    StreamSourceAudioMetadata metadata,
+    String qualityLabel,
+  ) => (
+    url: source.url,
+    refreshUrl: source.refreshUrl,
+    rendition: (
+      metadata.serverName,
+      metadata.language,
+      metadata.audioType,
+      qualityLabel.toLowerCase(),
+    ),
+  );
 
-  ({StreamResult stream, String label, (String, String) selection})?
+  ({StreamResult stream, String label, PlayerQualityKey selection})?
   _qualityDisplay;
 
   String? _currentQualityLabel() {
@@ -1564,71 +1587,106 @@ class AnimeWitcherPlayerControlsState
     if (previous != null && identical(previous.stream, current)) {
       return previous.label;
     }
-    final label = _sourceLabel(current);
+    final metadata = streamSourceAudioMetadata(current);
+    final quality = streamSourceQualityLabel(current);
+    final label = [
+      if ((current.quality ?? '').trim().isNotEmpty) quality,
+      if (metadata.serverName.isNotEmpty) metadata.serverName,
+    ].join(' · ');
     final display = label.isEmpty ? '—' : label;
     _qualityDisplay = (
       stream: current,
       label: display,
-      selection: (current.source.trim(), _qualityDigits(current.quality)),
+      selection: _qualityKey(current, metadata, quality),
     );
     return display;
   }
 
-  /// Every source the episode has, fetched when the quality list opens —
-  /// each quality from each server, as the picker before playback lists
-  /// them. Choosing one switches to it and keeps the position.
-  Future<List<PlayerPanelChoice>> _loadQualityChoices() async {
-    final controller = ref.read(playerControllerProvider.notifier);
-    final current = ref.read(playerControllerProvider).currentStream;
-    final sources = await controller.episodeSources();
-    late final currentSource = current?.source.trim();
-    late final currentQuality = _qualityDigits(current?.quality);
+  /// Keep the inventory independent of current playback. Marking the active
+  /// stream belongs to the panel, including if playback changes during a fetch.
+  Future<List<PlayerPanelChoice>> _loadQualityChoices(Object identity) async {
+    final visit = _qualityVisit;
+    final sources = await ref
+        .read(playerControllerProvider.notifier)
+        .episodeSources();
+    if (!mounted ||
+        !_settingsOpen ||
+        visit != _qualityVisit ||
+        identity != _qualityContext()) {
+      return const [];
+    }
     return [
       for (final group in groupStreamSourcesByQuality(sources))
         for (final source in group.sources)
-          _qualityChoice(
-            controller,
-            source,
-            group.qualityLabel,
-            selection: (source.source.trim(), _qualityDigits(source.quality)),
-            activeSelection: currentSource == null
-                ? null
-                : (currentSource, currentQuality),
-          ),
+          _qualityChoice(identity, visit, source, group.qualityLabel),
     ];
   }
 
   PlayerPanelChoice _qualityChoice(
-    PlayerController controller,
+    Object identity,
+    int visit,
     StreamResult source,
-    String qualityLabel, {
-    required (String, String) selection,
-    required (String, String)? activeSelection,
-  }) {
+    String qualityLabel,
+  ) {
     final metadata = streamSourceAudioMetadata(source);
     return PlayerPanelChoice(
       label: metadata.serverName.isEmpty ? '—' : metadata.serverName,
       sectionLabel: qualityLabel,
       language: metadata.language,
       audioType: metadata.audioType,
-      selected: activeSelection == selection,
-      selectionKey: selection,
-      onTap: () async {
-        final ok = await controller.switchToSource(source);
-        if (!ok && mounted) {
-          ref
-              .read(playerGestureHandlerProvider.notifier)
-              .showToast(
-                appText(
-                  context,
-                  english: 'This source could not be played',
-                  arabic: 'تعذر تشغيل هذا المصدر',
-                ),
-                LucideIcons200.circleAlert,
-              );
-        }
-      },
+      selected: false,
+      selectionKey: _qualityKey(source, metadata, qualityLabel),
+      onTap: () => unawaited(_switchQualitySource(identity, visit, source)),
     );
+  }
+
+  Future<void> _switchQualitySource(
+    Object identity,
+    int visit,
+    StreamResult source,
+  ) async {
+    if (!mounted ||
+        !_settingsOpen ||
+        visit != _qualityVisit ||
+        identity != _qualityContext()) {
+      return;
+    }
+    final request = ++_qualityRequest;
+    final initial = ref.read(playerControllerProvider);
+    final message = appText(
+      context,
+      english: 'This source could not be played',
+      arabic: 'تعذر تشغيل هذا المصدر',
+    );
+    final gesture = ref.read(playerGestureHandlerProvider);
+    if (gesture.showOSD &&
+        gesture.osdLabel == message &&
+        gesture.osdIcon == LucideIcons200.circleAlert) {
+      ref.read(playerGestureHandlerProvider.notifier).dismissOSD();
+    }
+    try {
+      if (await ref
+          .read(playerControllerProvider.notifier)
+          .switchToSource(source)) {
+        return;
+      }
+    } catch (_) {
+      // A transport failure may throw or return false. Never surface a
+      // provider error (which may contain a signed URL) in the video.
+    }
+    if (!mounted ||
+        request != _qualityRequest ||
+        identity != _qualityContext()) {
+      return;
+    }
+    final current = ref.read(playerControllerProvider);
+    if (current.sourceSessionId != initial.sourceSessionId ||
+        !identical(current.currentStream, initial.currentStream)) {
+      return;
+    }
+    ref
+        .read(playerGestureHandlerProvider.notifier)
+        .showToast(message, LucideIcons200.circleAlert);
   }
 
   bool _anime4kSupported() => anime4kAvailableOn(

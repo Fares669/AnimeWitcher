@@ -252,9 +252,18 @@ void main() {
           initial.keys,
           mirrors.map((source) => source.source.split(' ').first),
         );
-        // Stock represents the source captured at fetch start.
-        expect(initial['Mirror-01']!.style!.fontWeight, FontWeight.w700);
-        expect(initial['Mirror-02']!.style!.fontWeight, FontWeight.w500);
+        // The active source changed while fetching. Only playback now,
+        // not the old fetch-start value, owns the selected marker.
+        final scope = ProviderScope.containerOf(
+          tester.element(_panel),
+          listen: false,
+        );
+        expect(
+          scope.read(playerControllerProvider).currentStream,
+          same(mirrors[1]),
+        );
+        expect(initial['Mirror-01']!.style!.fontWeight, FontWeight.w500);
+        expect(initial['Mirror-02']!.style!.fontWeight, FontWeight.w700);
         final firstSemantics = tester
             .getSemantics(_row('Mirror-01'))
             .getSemanticsData();
