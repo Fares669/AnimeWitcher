@@ -7,6 +7,7 @@ import 'package:animewitcher/features/details/presentation/playback_launcher.dar
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/utils/catalog_text_direction.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:animewitcher/core/router/app_router.dart';
@@ -176,9 +177,19 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     return null;
   }
 
+  String _displayTitle(MultimediaItem item) {
+    final name = item.title.trim();
+    if (name.isNotEmpty) return name;
+    final alternate = item.artworkLookupTitle.trim();
+    return alternate.isEmpty
+        ? AppLocalizations.of(context)!.unknown
+        : alternate;
+  }
+
   Future<void> _openActions(MultimediaItem item) async {
     if (_showingActions || _isOpening) return;
     _showingActions = true;
+    final title = _displayTitle(item);
     final route = ModalRoute.of(context);
     try {
       final action = await showModalOverTaskbar<_ContinueWatchingAction>(
@@ -192,10 +203,17 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  item.title,
-                  textAlign: TextAlign.start,
-                  style: Theme.of(sheetContext).textTheme.titleLarge,
+                Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    textDirection: catalogTextDirection(
+                      title,
+                      fallback: Directionality.of(sheetContext),
+                    ),
+                    textAlign: TextAlign.start,
+                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  ),
                 ),
                 const SizedBox(height: 8),
                 ListTile(
@@ -213,6 +231,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                   title: Text(
                     'إزالة من مواصلة المشاهدة',
+                    semanticsLabel: 'إزالة $title من مواصلة المشاهدة',
                     style: TextStyle(
                       color: Theme.of(sheetContext).colorScheme.error,
                     ),
@@ -242,9 +261,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
       try {
         await notifier.removeForItem(item);
         if (route?.isCurrent ?? mounted) {
-          notifications.showSuccess(
-            'تمت إزالة ${item.title} من مواصلة المشاهدة',
-          );
+          notifications.showSuccess('تمت إزالة $title من مواصلة المشاهدة');
         }
       } catch (_) {
         if (route?.isCurrent ?? mounted) {
@@ -273,15 +290,20 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
 
     final artwork = _artworkFor(history, hasEpisodes: hasEpisodes);
 
-    final labels = _labelsFor(history);
-    final primaryLabel = labels.primary;
-    final secondaryTitle = labels.secondary;
+    final title = _displayTitle(item);
+    final direction = Directionality.of(context);
+    // Stale episode fields on a migrated movie entry are not a film name.
+    final labels = hasEpisodes ? _labelsFor(history) : null;
+    final primaryLabel = labels?.primary ?? '';
+    final secondaryTitle = labels?.secondary ?? '';
     final hasPrimaryLabel = primaryLabel.trim().isNotEmpty;
-    final hasSecondaryTitle = secondaryTitle.trim().isNotEmpty;
+    final hasSecondaryTitle =
+        secondaryTitle.trim().isNotEmpty && secondaryTitle.trim() != title;
     final hasEpisodeLabel = hasPrimaryLabel || hasSecondaryTitle;
-    return CardsWrapper(
+    final card = CardsWrapper(
       onTap: () async {
-        if (_isOpening) return;
+        if (_isOpening || _showingActions) return;
+        final route = ModalRoute.of(context);
         _isOpening = true;
         try {
           if (isLivestream) {
@@ -320,6 +342,18 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
           await ref
               .read(playbackLauncherProvider)
               .playFromContinueWatching(context, widget.historyItem);
+        } catch (_) {
+          if (mounted && (route?.isCurrent ?? true)) {
+            ref
+                .read(notificationServiceProvider)
+                .showError(
+                  appText(
+                    context,
+                    english: 'Unable to resume playback. Try again.',
+                    arabic: 'تعذّر استئناف المشاهدة. حاول مرة أخرى.',
+                  ),
+                );
+          }
         } finally {
           _isOpening = false;
         }
@@ -343,7 +377,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                 ),
 
-                // Dark overlay (full card) — 40% at rest, 60% on hover
+                // Dark overlay (full card): 20% at rest, 40% on hover.
                 Positioned.fill(
                   child: IgnorePointer(
                     child: AnimatedContainer(
@@ -356,25 +390,135 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                 ),
 
-                // Bottom scrim gradient (from-black/80 to transparent)
+                // Size the scrim with the text, not with a fixed 64dp band.
+                // Keep the bottom 4dp clear for determinate progress.
                 Positioned(
                   bottom: 0,
                   left: 0,
                   right: 0,
-                  height: 64,
-                  child: IgnorePointer(
-                    child: Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [Colors.black87, Colors.transparent],
-                        ),
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Color(0xAE000000),
+                          Colors.black87,
+                        ],
+                        stops: [0, 0.25, 1],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        24,
+                        12,
+                        hasSecondaryTitle ? 10 : 12,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (isLivestream ||
+                              (hasEpisodes && hasEpisodeLabel)) ...[
+                            Text(
+                              title,
+                              textDirection: catalogTextDirection(
+                                title,
+                                fallback: direction,
+                              ),
+                              textAlign: TextAlign.start,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xD6FFFFFF),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            SizedBox(height: hasSecondaryTitle ? 2 : 4),
+                          ],
+                          if (isLivestream)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFB91C1C),
+                                borderRadius: BorderRadius.circular(
+                                  LayoutConstants.radiusSm,
+                                ),
+                              ),
+                              child: Text(
+                                appText(
+                                  context,
+                                  english: 'LIVE',
+                                  arabic: 'مباشر',
+                                ),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            )
+                          else if (hasEpisodeLabel) ...[
+                            if (hasPrimaryLabel)
+                              Text(
+                                primaryLabel,
+                                textDirection: catalogTextDirection(
+                                  primaryLabel,
+                                  fallback: direction,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            if (hasSecondaryTitle) ...[
+                              if (hasPrimaryLabel) const SizedBox(height: 2),
+                              Text(
+                                secondaryTitle,
+                                textDirection: catalogTextDirection(
+                                  secondaryTitle,
+                                  fallback: direction,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: const Color(0xD6FFFFFF),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ] else
+                            Text(
+                              title,
+                              textDirection: catalogTextDirection(
+                                title,
+                                fallback: direction,
+                              ),
+                              textAlign: TextAlign.start,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-
                 // Progress is only determinate when a duration or percentage
                 // is available. A known zero still belongs in the semantics.
                 if (hasProgress)
@@ -398,112 +542,12 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                       ),
                     ),
                   ),
-
-                // Bottom info column
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      24,
-                      12,
-                      hasSecondaryTitle ? 10 : 12,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isLivestream ||
-                            (hasEpisodes && hasEpisodeLabel)) ...[
-                          Text(
-                            item.title,
-                            textDirection: TextDirection.ltr,
-                            textAlign: TextAlign.start,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white60,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          SizedBox(height: hasSecondaryTitle ? 2 : 4),
-                        ],
-                        if (isLivestream)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.red.withValues(alpha: 0.20),
-                              borderRadius: BorderRadius.circular(
-                                LayoutConstants.radiusSm,
-                              ),
-                            ),
-                            child: Text(
-                              appText(
-                                context,
-                                english: 'LIVE',
-                                arabic: 'مباشر',
-                              ),
-                              style: const TextStyle(
-                                color: Colors.red,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                          )
-                        else if (hasEpisodeLabel) ...[
-                          if (hasPrimaryLabel)
-                            Text(
-                              primaryLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          if (hasSecondaryTitle) ...[
-                            if (hasPrimaryLabel) const SizedBox(height: 2),
-                            Text(
-                              secondaryTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.62),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ] else
-                          Text(
-                            item.title,
-                            textDirection: TextDirection.ltr,
-                            textAlign: TextAlign.start,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
         ),
       ),
     );
+    return Semantics(button: true, child: card);
   }
 }

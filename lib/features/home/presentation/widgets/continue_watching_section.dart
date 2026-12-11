@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -35,6 +37,39 @@ class _ContinueWatchingSectionState
     extends ConsumerState<ContinueWatchingSection> {
   final ScrollController _scrollController = ScrollController();
   bool _clearing = false;
+  bool _saving = false;
+
+  static Object _identity(HistoryItem history) {
+    final work = history.item;
+    return (work.provider, work.contentType, work.url);
+  }
+
+  @override
+  void didUpdateWidget(covariant ContinueWatchingSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_scrollController.hasClients ||
+        _scrollController.offset <= 0 ||
+        oldWidget.items.isEmpty ||
+        widget.items.isEmpty ||
+        _identity(oldWidget.items.first) == _identity(widget.items.first)) {
+      return;
+    }
+    // A replacement history should begin at the newest entry, not inherit
+    // an unrelated scroll position. Ordinary removals and updates stay put.
+    final previous = oldWidget.items.map(_identity).toSet();
+    if (widget.items.any((entry) => previous.contains(_identity(entry))))
+      return;
+    final feed = widget.items;
+    final priorOffset = _scrollController.offset;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          identical(widget.items, feed) &&
+          _scrollController.hasClients &&
+          _scrollController.offset == priorOffset) {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
 
   Future<void> _clearContinueWatching() async {
     if (_clearing) return;
@@ -52,6 +87,7 @@ class _ContinueWatchingSectionState
         cancelLabel: l10n.cancel,
       );
       if (!confirmed || !mounted) return;
+      setState(() => _saving = true);
       final notifier = ref.read(continueWatchingProvider.notifier);
       final notifications = ref.read(notificationServiceProvider);
       try {
@@ -67,7 +103,12 @@ class _ContinueWatchingSectionState
         }
       }
     } finally {
-      if (mounted) setState(() => _clearing = false);
+      if (mounted) {
+        setState(() {
+          _clearing = false;
+          _saving = false;
+        });
+      }
     }
   }
 
@@ -83,8 +124,15 @@ class _ContinueWatchingSectionState
 
     final isLarge = context.isTabletOrLarger;
 
-    final double width = isLarge ? 360.0 : 280.0;
-    final double listHeight = isLarge ? 200.0 : 150.0;
+    final preferredWidth = isLarge ? 360.0 : 280.0;
+    final scaler = MediaQuery.textScalerOf(context);
+    // Reserve room for the series, episode and subtitle, including Readex
+    // Pro's Arabic line metrics and a clear margin above the progress bar.
+    final listHeight = math.max(
+      isLarge ? 200.0 : 150.0,
+      (2 * scaler.scale(12) + scaler.scale(14)) * 1.6 + 46,
+    );
+    final clear = AppLocalizations.of(context)!.clearAll;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -101,32 +149,52 @@ class _ContinueWatchingSectionState
                 minimumSize: const Size(48, 48),
               ),
               onPressed: _clearing ? null : _clearContinueWatching,
-              icon: const Icon(Icons.delete_outline, size: 16),
-              label: Text(AppLocalizations.of(context)!.clearAll),
+              icon: Icon(
+                _saving ? Icons.hourglass_top_rounded : Icons.delete_outline,
+                size: 16,
+              ),
+              label: Semantics(
+                liveRegion: _saving,
+                child: Text(
+                  _saving ? 'جارٍ المسح…' : clear,
+                  semanticsLabel: _saving
+                      ? 'جارٍ مسح قائمة ${widget.title}'
+                      : '$clear، ${widget.title}',
+                ),
+              ),
             ),
           ),
           SizedBox(
             height: listHeight,
-            child: DesktopScrollWrapper(
-              controller: _scrollController,
-              showButtons: isLarge, // Show nav buttons on desktop and TV
-              // Stride-aligned (one card per click) so the rail's snap
-              // logic doesn't re-animate after a button click.
-              scrollAmount: width + 16,
-              child: Builder(
-                builder: (context) {
-                  const double spacing = 16.0;
-                  return PagedRail(
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final inset = isLarge
+                    ? LayoutConstants.dashboardContentPadding
+                    : 16.0;
+                const spacing = 16.0;
+                final width = (bounds.maxWidth - inset * 2)
+                    .clamp(0.0, preferredWidth)
+                    .toDouble();
+                final stride = width + spacing;
+                return DesktopScrollWrapper(
+                  controller: _scrollController,
+                  showButtons: isLarge, // Show nav buttons on desktop and TV
+                  // Stride-aligned (one card per click) so the rail's snap
+                  // logic doesn't re-animate after a button click.
+                  scrollAmount: stride,
+                  child: PagedRail(
                     controller: _scrollController,
-                    itemExtent: width + spacing,
+                    itemExtent: stride,
+                    cacheExtent: isLarge ? 1200 : stride * 2,
                     physics: const BouncingScrollPhysics(
                       parent: AlwaysScrollableScrollPhysics(),
                     ),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isLarge
-                          ? LayoutConstants.dashboardContentPadding
-                          : 16,
-                      vertical: 8,
+                    // Each RTL card already includes a trailing gap.
+                    padding: EdgeInsets.only(
+                      right: inset,
+                      left: math.max(0.0, inset - spacing),
+                      top: 8,
+                      bottom: 8,
                     ),
                     itemCount: widget.items.length,
                     itemBuilder: (context, index) {
@@ -138,16 +206,16 @@ class _ContinueWatchingSectionState
                       return Padding(
                         padding: const EdgeInsetsDirectional.only(end: spacing),
                         child: ContinueWatchingCard(
-                          key: ValueKey(historyItem.item.url),
+                          key: ValueKey(_identity(historyItem)),
                           historyItem: historyItem,
                           width: width,
                           isLarge: isLarge,
                         ),
                       );
                     },
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
           ),
         ],
