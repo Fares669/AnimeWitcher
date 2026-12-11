@@ -46,6 +46,7 @@ class DownloadedFiles extends _$DownloadedFiles {
       episode?.url ?? item.url,
       logicalId: logicalId,
       providerId: item.provider,
+      implicitWork: logicalId == null ? item : null,
     );
   }
 
@@ -58,6 +59,7 @@ class DownloadedFiles extends _$DownloadedFiles {
     return _resolveFileForKey(
       key.isNotEmpty ? key : (episode?.url ?? item.url),
       providerId: item.provider,
+      implicitWork: item,
     );
   }
 
@@ -65,6 +67,7 @@ class DownloadedFiles extends _$DownloadedFiles {
     String key, {
     String? logicalId,
     String? providerId,
+    MultimediaItem? implicitWork,
     List<LogicalDownloadRecordV2>? sharedRecords,
   }) async {
     final selected = logicalId?.trim();
@@ -118,16 +121,30 @@ class DownloadedFiles extends _$DownloadedFiles {
       return result.isValid ? file : null;
     }
 
-    final newest = _uniqueNewestFileIndex(matching);
-    if (newest != null) {
-      final file = await verifiedFile(matching[newest]);
-      if (file != null || matching.length == 1) return file;
+    Future<File?> firstVerified(List<LogicalDownloadRecordV2> eligible) async {
+      if (eligible.isEmpty) return null;
+      final newest = _uniqueNewestFileIndex(eligible);
+      if (newest != null) {
+        final file = await verifiedFile(eligible[newest]);
+        if (file != null || eligible.length == 1) return file;
+      }
+      // A tie or invalid newest file falls back to the exact previous order.
+      // In the latter case the unique newest record occupies index zero.
+      eligible.sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+      for (
+        var index = newest == null ? 0 : 1;
+        index < eligible.length;
+        index++
+      ) {
+        final file = await verifiedFile(eligible[index]);
+        if (file != null) return file;
+      }
+      return null;
     }
-    // A tie or invalid newest file falls back to the exact previous order.
-    // In the latter case the unique newest record occupies index zero.
-    matching.sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
-    for (var index = newest == null ? 0 : 1; index < matching.length; index++) {
-      final file = await verifiedFile(matching[index]);
+
+    if (implicitWork == null) return firstVerified(matching);
+    for (final eligible in _resumeWorkGroups(matching, implicitWork)) {
+      final file = await firstVerified(eligible);
       if (file != null) return file;
     }
     return null;
@@ -208,6 +225,45 @@ class DownloadedFiles extends _$DownloadedFiles {
   void removeFile(String key) {
     _generation++;
     if (state[key] != null) state = {...state, key: null};
+  }
+}
+
+Iterable<List<LogicalDownloadRecordV2>> _resumeWorkGroups(
+  List<LogicalDownloadRecordV2> matches,
+  MultimediaItem item,
+) sync* {
+  final tmdb = item.tmdbId?.toString();
+  final imdb = item.imdbId?.trim() ?? '';
+  final workUrl = item.url.trim();
+  final exact = <LogicalDownloadRecordV2>[];
+  final secondary = <LogicalDownloadRecordV2>[];
+  final legacy = <LogicalDownloadRecordV2>[];
+  final otherWorkIds = <String>{};
+  for (final row in matches) {
+    final key = row.mediaId.trim();
+    if (key == tmdb) {
+      exact.add(row);
+    } else if (imdb.isNotEmpty && key == imdb) {
+      secondary.add(row);
+    } else if (workUrl.isNotEmpty && key == workUrl) {
+      legacy.add(row);
+    } else {
+      otherWorkIds.add(key);
+    }
+  }
+  // A reused tracking key in the same source does not identify a work by
+  // itself. Check bytes only within compatible records, strongest first.
+  if (exact.isNotEmpty) yield exact;
+  if (secondary.isNotEmpty) yield secondary;
+  final hasExplicitId = tmdb != null || imdb.isNotEmpty;
+  if (legacy.isNotEmpty &&
+      (hasExplicitId ? otherWorkIds.isEmpty : otherWorkIds.length <= 1)) {
+    yield legacy;
+  }
+  if (!hasExplicitId && legacy.isEmpty && otherWorkIds.length == 1) {
+    // Older history can lack a newer model ID. A single coherent saved work
+    // is still usable even if it has several quality variants.
+    yield matches;
   }
 }
 

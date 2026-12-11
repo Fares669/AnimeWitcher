@@ -1138,6 +1138,80 @@ void downloadsInteractionCases() {
     );
 
     testWidgets(
+      'UI693 removing the last selected archive row returns keyboard control to the surviving row',
+      (t) async {
+        final rows = _longMangaArchive(2);
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final lost = find.byKey(const ValueKey('virtual-chapter-1'));
+        final remaining = find.byKey(const ValueKey('virtual-chapter-2'));
+        await focusChapterByTab(t, lost);
+        await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        expect(dock, findsOneWidget);
+        n.publish([rows.last]);
+        await t.pumpAndSettle();
+        expect(lost, findsNothing);
+        expect(dock, findsNothing);
+        await focusChapterByTab(t, remaining);
+        await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+        await t.pumpAndSettle();
+        expect(
+          t.widget<CompletedDownloadChapterCard>(remaining).selected,
+          isTrue,
+        );
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI694 a canceled transfer remains removable but cannot be resumed or retried',
+      (t) async {
+        final canceled = _item(
+          taskId: 'canceled-uncommitted-transfer',
+          timestamp: 1,
+          status: TaskStatus.canceled,
+          logicalId: 'canceled-logical',
+        );
+        final n = _JourneyDownloads([canceled]);
+        await _openDownloadJourney(t, n);
+        final row = find.byKey(ValueKey(canceled.id));
+        expect(row.hitTestable(), findsOneWidget);
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.widgetWithIcon(IconButton, Icons.play_arrow_rounded),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.widgetWithIcon(IconButton, Icons.refresh_rounded),
+          ),
+          findsNothing,
+        );
+        final remove = find.descendant(
+          of: row,
+          matching: find.widgetWithIcon(
+            IconButton,
+            Icons.delete_outline_rounded,
+          ),
+        );
+        await t.tap(remove.hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await t.tap(find.text('إلغاء').hitTestable());
+        await t.pumpAndSettle();
+        expect(n.removeCalls + n.pauseCalls, 0);
+        expect(n.resumedIds, isEmpty);
+        expect(n.retriedIds, isEmpty);
+      },
+    );
+
+    testWidgets(
       'UI614 expanding a long archive mounts only the nearby chapter cards',
       (t) async {
         final n = _JourneyDownloads(_longMangaArchive(180));

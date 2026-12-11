@@ -1,6 +1,8 @@
 // Adapted from Mangayomi's image-actions path (Apache-2.0).
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -85,13 +87,28 @@ class MangaReaderImageActions {
   Future<File> saveCover({
     required MangaPage page,
     required String mangaTitle,
+    String? mangaIdentity,
   }) async {
-    String name(String extension) => mangaReaderImageFileName(
-      mangaTitle: mangaTitle,
-      chapterName: 'cover',
-      pageIndex: 0,
-      extension: extension,
-    );
+    final identity = mangaIdentity?.trim() ?? '';
+    // A display title is neither unique nor a safe filename. Include the
+    // selected artwork's identity so changing pages also refreshes consumers
+    // that key the displayed cover by its local URI.
+    final key = identity.isEmpty
+        ? null
+        : sha256
+              .convert(
+                utf8.encode(jsonEncode([identity, page.imageUrl, page.index])),
+              )
+              .toString()
+              .substring(0, 24);
+    String name(String extension) => key == null
+        ? mangaReaderImageFileName(
+            mangaTitle: mangaTitle,
+            chapterName: 'cover',
+            pageIndex: 0,
+            extension: extension,
+          )
+        : 'reader-cover-$key$extension';
     Future<Directory> covers() async => Directory(
       p.join((await getApplicationDocumentsDirectory()).path, 'MangaCovers'),
     );
@@ -136,6 +153,7 @@ String mangaReaderImageExtension(Uint8List bytes) {
   if (hasJpegSignature(bytes)) return '.jpg';
   if (hasWebPSignature(bytes)) return '.webp';
   if (hasGifSignature(bytes)) return '.gif';
+  if (hasAvifSignature(bytes)) return '.avif';
   return '.jpg';
 }
 
@@ -143,6 +161,7 @@ String mangaReaderImageMimeType(String extension) => switch (extension) {
   '.png' => 'image/png',
   '.webp' => 'image/webp',
   '.gif' => 'image/gif',
+  '.avif' => 'image/avif',
   _ => 'image/jpeg',
 };
 
@@ -152,10 +171,9 @@ String mangaReaderImageFileName({
   required int pageIndex,
   required String extension,
 }) {
-  final stem = '$mangaTitle $chapterName - $pageIndex'.replaceAll(
-    RegExp(r'[^a-zA-Z0-9 .()\-\s]'),
-    '_',
-  );
+  final stem = '$mangaTitle $chapterName - $pageIndex'
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(RegExp(r'[^a-zA-Z0-9 .()\-]'), '_');
   return '$stem$extension';
 }
 

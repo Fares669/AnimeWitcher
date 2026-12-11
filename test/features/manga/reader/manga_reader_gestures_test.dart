@@ -131,6 +131,11 @@ Future<ProviderContainer> _pumpReader(
   bool wideFirst = false,
   bool readWithVolumeKeys = false,
   bool readWithVolumeKeysInverted = false,
+  bool showPageNumber = true,
+  bool customBrightness = false,
+  int brightness = 0,
+  bool colorFilter = false,
+  int colorFilterValue = 0x40FF9800,
   List<AnimeWitcherProvider>? providers,
   bool doublePageAuto = false,
   bool navigateToPan = true,
@@ -192,6 +197,11 @@ Future<ProviderContainer> _pumpReader(
     splitWidePages: splitWide,
     readWithVolumeKeys: readWithVolumeKeys,
     readWithVolumeKeysInverted: readWithVolumeKeysInverted,
+    showPageNumber: showPageNumber,
+    customBrightness: customBrightness,
+    brightness: brightness,
+    colorFilter: colorFilter,
+    colorFilterValue: colorFilterValue,
     showReadingMode: false,
     keepScreenOn: false,
     fullScreen: false,
@@ -1518,6 +1528,178 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
     },
     variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  final settingsButton = find.byKey(
+    const ValueKey('manga-reader-settings-button'),
+  );
+  final panel = find.byType(MangaReaderSettingsPanel);
+  final dim = find.byKey(const ValueKey('manga-reader-dim'));
+  final hidePanel = find.byKey(const ValueKey('manga-reader-settings-scrim'));
+  Future<void> openFilter(WidgetTester t) async {
+    await t.tap(settingsButton);
+    await _settleTap(t);
+    await t.tap(find.byKey(const ValueKey('manga-reader-panel-tab-filter')));
+    await _settleTap(t);
+  }
+
+  testWidgets(
+    'reader C844: a real darkening layer lets the physical forward tap reach the page',
+    (t) async {
+      await _pumpReader(
+        t,
+        MangaReaderMode.pagedRtl,
+        navigationLayout: 3,
+        customBrightness: true,
+        brightness: -55,
+      );
+      expect(dim, findsOneWidget);
+      final rect = t.getRect(find.byType(MangaReaderScreen));
+      await t.tapAt(Offset(rect.left + 20, rect.center.dy));
+      await _settleTap(t);
+      expect(_page(t), 1);
+      expect(dim, findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C845: adding a grayscale preview preserves the current zoomed PageView and position',
+    (t) async {
+      final scope = await _pumpReader(t, MangaReaderMode.pagedRtl);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(t);
+      final middle = t.getCenter(find.byType(MangaReaderScreen));
+      await t.tapAt(middle);
+      await t.pump(const Duration(milliseconds: 60));
+      await t.tapAt(middle);
+      await _settleTap(t);
+      final before = _zoom(t, MangaReaderMode.pagedRtl);
+      expect(before, greaterThan(1.5));
+      final pager = find.byType(PageView);
+      final mounted = t.state(pager);
+      await scope
+          .read(mangaReaderSettingsProvider.notifier)
+          .update((s) => s.copyWith(grayscale: true));
+      await _settleTap(t);
+      expect(
+        find.ancestor(of: pager, matching: find.byType(ColorFiltered)),
+        findsOneWidget,
+      );
+      expect(t.state(pager), same(mounted));
+      expect(_page(t), 1);
+      expect(_zoom(t, MangaReaderMode.pagedRtl), closeTo(before, .001));
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C847: toggling custom brightness off and back on preserves the last actual dim level',
+    (t) async {
+      final scope = await _pumpReader(
+        t,
+        MangaReaderMode.pagedRtl,
+        customBrightness: true,
+        brightness: -42,
+      );
+      await openFilter(t);
+      final toggle = find.byKey(
+        const ValueKey('manga-reader-switch-custom-brightness'),
+      );
+      await t.ensureVisible(toggle);
+      await _settleTap(t);
+      final before = t.widget<ColoredBox>(dim).color;
+      await t.tap(toggle);
+      await _settleTap(t);
+      expect(dim, findsNothing);
+      expect(scope.read(mangaReaderSettingsProvider).brightness, -42);
+      await t.tap(toggle);
+      await _settleTap(t);
+      expect(t.widget<ColoredBox>(dim).color, before);
+      expect(scope.read(mangaReaderSettingsProvider).brightness, -42);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C848: disabled page-number preference suppresses the immersive spoken badge without blocking reading',
+    (t) async {
+      await _pumpReader(t, MangaReaderMode.pagedRtl, showPageNumber: false);
+      final rect = t.getRect(find.byType(MangaReaderScreen));
+      await t.tapAt(rect.center);
+      await _settleTap(t);
+      expect(find.bySemanticsLabel(RegExp(r'^الصفحة \d من 4$')), findsNothing);
+      expect(find.byKey(_bottomBar).hitTestable(), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(t);
+      expect(_page(t), 1);
+      expect(find.bySemanticsLabel('الصفحة 2 من 4'), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C849: reopening the dismissed settings panel starts at its opening section, not stale scroll focus',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 590);
+      addTearDown(t.view.reset);
+      await _pumpReader(t, MangaReaderMode.pagedRtl);
+      await t.tap(settingsButton);
+      await _settleTap(t);
+      Finder verticalPane() => find.descendant(
+        of: panel,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is SingleChildScrollView && w.scrollDirection == Axis.vertical,
+        ),
+      );
+      double offset() => t
+          .state<ScrollableState>(
+            find.descendant(
+              of: verticalPane(),
+              matching: find.byType(Scrollable),
+            ),
+          )
+          .position
+          .pixels;
+      await t.drag(verticalPane(), const Offset(0, -420));
+      await _settleTap(t);
+      expect(offset(), greaterThan(120));
+      expect(hidePanel, findsOneWidget);
+      await t.tapAt(const Offset(14, 14));
+      await _settleTap(t);
+      expect(panel, findsNothing);
+      await t.tap(settingsButton);
+      await _settleTap(t);
+      expect(offset(), 0);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C850: choosing a tint blend in the actual panel preserves all four saved color components',
+    (t) async {
+      const original = 0x5c123456;
+      final scope = await _pumpReader(
+        t,
+        MangaReaderMode.pagedRtl,
+        colorFilter: true,
+        colorFilterValue: original,
+      );
+      await openFilter(t);
+      final screen = find.byKey(const ValueKey('manga-reader-blend-screen'));
+      await t.ensureVisible(screen);
+      await _settleTap(t);
+      await t.tap(screen);
+      await _settleTap(t);
+      final selected = scope.read(mangaReaderSettingsProvider);
+      expect(selected.colorFilterMode, MangaReaderColorBlend.screen);
+      expect(selected.colorFilterValue, original);
+      expect(selected.colorFilter, isTrue);
+      expect(t.widget<FilterChip>(screen).selected, isTrue);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
   );
 
   group('reader adaptive controls', () {

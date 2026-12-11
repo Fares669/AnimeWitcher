@@ -27,3 +27,15 @@ bool hasGifSignature(Uint8List bytes) =>
     bytes[3] == 0x38 &&
     (bytes[4] == 0x37 || bytes[4] == 0x39) &&
     bytes[5] == 0x61;
+
+/// AVIF and AVIF sequences have an ISO-BMFF ftyp box and a matching brand.
+bool hasAvifSignature(Uint8List bytes) =>
+    bytes.length >= 12 &&
+    bytes[4] == 0x66 &&
+    bytes[5] == 0x74 &&
+    bytes[6] == 0x79 &&
+    bytes[7] == 0x70 &&
+    bytes[8] == 0x61 &&
+    bytes[9] == 0x76 &&
+    bytes[10] == 0x69 &&
+    (bytes[11] == 0x66 || bytes[11] == 0x73);

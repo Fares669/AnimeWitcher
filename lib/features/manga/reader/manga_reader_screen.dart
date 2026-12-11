@@ -1380,6 +1380,17 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         .clamp(0, _controller.pages.length - 1)
         .toInt();
     final page = _controller.pages[index];
+    final render = _readerBodyKey.currentContext?.findRenderObject();
+    final box = render is RenderBox && render.attached && render.hasSize
+        ? render
+        : null;
+    final shareOrigin = box == null || box.size.isEmpty
+        ? null
+        : Rect.fromCenter(
+            center: box.localToGlobal(box.size.center(Offset.zero)),
+            width: 1,
+            height: 1,
+          );
 
     await showModalBottomSheet<void>(
       context: context,
@@ -1391,7 +1402,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         },
         onShare: () {
           Navigator.of(sheetContext).pop();
-          unawaited(_shareReaderPage(page));
+          unawaited(_shareReaderPage(page, shareOrigin));
         },
         onSave: () {
           Navigator.of(sheetContext).pop();
@@ -1421,12 +1432,19 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (confirmed != true || !mounted) return;
 
     try {
+      // Resolve the explicitly chosen book and its app-scoped settings before
+      // I/O. Leaving the reader after confirmation must not abandon the cover
+      // or accidentally apply it to a different route.
+      final manga = widget.manga;
+      final covers = ref.read(mangaReaderCustomCoversProvider.notifier);
       final file = await ref
           .read(mangaReaderImageActionsProvider)
-          .saveCover(page: page, mangaTitle: widget.manga.title);
-      await ref
-          .read(mangaReaderCustomCoversProvider.notifier)
-          .setCover(widget.manga.url, file.uri.toString());
+          .saveCover(
+            page: page,
+            mangaTitle: manga.title,
+            mangaIdentity: manga.url,
+          );
+      await covers.setCover(manga.url, file.uri.toString());
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('تم تحديث الغلاف')));
@@ -1437,7 +1455,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     }
   }
 
-  Future<void> _shareReaderPage(MangaPage page) async {
+  Future<void> _shareReaderPage(MangaPage page, Rect? shareOrigin) async {
     try {
       await ref
           .read(mangaReaderImageActionsProvider)
@@ -1445,6 +1463,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             page: page,
             mangaTitle: widget.manga.title,
             chapterName: _controller.currentChapter.name,
+            sharePositionOrigin: shareOrigin,
           );
     } catch (_) {
       if (!mounted) return;

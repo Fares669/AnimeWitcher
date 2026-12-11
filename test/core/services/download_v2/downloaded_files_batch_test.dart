@@ -16,6 +16,141 @@ Episode _episode(int number) =>
     Episode(name: '$number', url: 'episode://$number');
 
 void main() {
+  Future<Directory> scopedFiles() async {
+    final directory = await Directory.systemTemp.createTemp(
+      'aw-resume-trust-fixture-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    return directory;
+  }
+
+  LogicalDownloadRecordV2 scopedRecord(
+    File file,
+    String id,
+    String work,
+    int updated,
+  ) => LogicalDownloadRecordV2(
+    schemaVersion: kLogicalDownloadSchemaVersionV2,
+    logicalId: DownloadLogicalId(id),
+    mediaId: work,
+    unitKey: 'chapter://same-tracking-key',
+    variantKey: 'fixture',
+    generation: 1,
+    taskId: 'task-$id',
+    intent: DownloadUserIntent.active,
+    destinationPath: file.path,
+    sourceDescriptor: const {},
+    updatedAtMillis: updated,
+    completedAtMillis: 1,
+    expectedBytes: 2,
+  );
+
+  Future<DownloadedFiles> resolverWith(
+    List<LogicalDownloadRecordV2> rows,
+  ) async {
+    final store = _CountingStore();
+    for (final row in rows) {
+      await store.put(row);
+    }
+    final container = ProviderContainer(
+      overrides: [logicalDownloadStoreV2Provider.overrideWithValue(store)],
+    );
+    addTearDown(container.dispose);
+    return container.read(downloadedFilesProvider.notifier);
+  }
+
+  Future<File?> resume(DownloadedFiles resolver, MultimediaItem item) =>
+      resolver.resolveFileForTrackingUrl(
+        'chapter://same-tracking-key',
+        item: item,
+      );
+
+  test('UI684 a verified local resume prefers its exact durable work over a newer other title', () async {
+    final root = await scopedFiles();
+    final mine = await File('${root.path}/matching.mp4').writeAsBytes([1, 2]);
+    final other = await File('${root.path}/wrong.mp4').writeAsBytes([3, 4]);
+    final files = await resolverWith([
+      scopedRecord(other, 'other-newer', '1084', 9),
+      scopedRecord(mine, 'exact-known', '1082', 4),
+    ]);
+    expect(
+      (await resume(files, _item.copyWith(tmdbId: 1082)))?.path,
+      mine.path,
+    );
+  });
+
+  test('UI685 a single same-tracking file of a different identified work is not offered for resume', () async {
+    final root = await scopedFiles();
+    final other = await File('${root.path}/competing.mp4').writeAsBytes([1, 2]);
+    final files = await resolverWith([
+      scopedRecord(other, 'single-other', '1184', 9),
+    ]);
+    final known = _item.copyWith(tmdbId: 1182);
+    expect(await resume(files, known), isNull);
+    // Playback's ordinary fallback may recheck the episode after a rejected
+    // tracking lookup. It must not reintroduce the incompatible bytes.
+    expect(
+      await files.resolveFile(
+        known,
+        episode: Episode(
+          name: 'Same saved URL',
+          url: 'chapter://same-tracking-key',
+        ),
+      ),
+      isNull,
+    );
+  });
+
+  test('UI686 damaged exact bytes cannot fall back to ambiguous URL-keyed bytes when another work shares the key', () async {
+    final root = await scopedFiles();
+    final broken = await File('${root.path}/broken.mp4').writeAsBytes([1]);
+    final previous = await File('${root.path}/trusted-legacy.mp4')
+        .writeAsBytes([2, 3]);
+    final other = await File('${root.path}/other-newest.mp4')
+        .writeAsBytes([4, 5]);
+    final files = await resolverWith([
+      scopedRecord(other, 'wrong-newest', '1284', 90),
+      scopedRecord(broken, 'matching-bytes-damaged', '1282', 20),
+      scopedRecord(previous, 'compatible-url-save', _item.url, 5),
+    ]);
+    expect(await resume(files, _item.copyWith(tmdbId: 1282)), isNull);
+  });
+
+  test('UI687 two unrelated durable work IDs do not authorize an arbitrary weak-history local file', () async {
+    final root = await scopedFiles();
+    final first = await File('${root.path}/same-key-a.mp4')
+        .writeAsBytes([1, 2]);
+    final second = await File('${root.path}/same-key-b.mp4')
+        .writeAsBytes([3, 4]);
+    final files = await resolverWith([
+      scopedRecord(first, 'ambiguous-first', '1382', 4),
+      scopedRecord(second, 'ambiguous-second', '1384', 9),
+    ]);
+    expect(await resume(files, _item), isNull);
+    expect(
+      await files.resolveFile(
+        _item,
+        episode: Episode(
+          name: 'Same saved URL',
+          url: 'chapter://same-tracking-key',
+        ),
+      ),
+      isNull,
+    );
+  });
+
+  test('UI688 weak history still resolves a coherent single-enriched-work set of saved variants', () async {
+    final root = await scopedFiles();
+    final first = await File('${root.path}/older-cut.mp4').writeAsBytes([1, 2]);
+    final second = await File('${root.path}/newer-cut.mp4')
+        .writeAsBytes([3, 4]);
+    final files = await resolverWith([
+      scopedRecord(first, 'same-work-first-quality', '1482', 4),
+      scopedRecord(second, 'same-work-second-quality', '1482', 9),
+    ]);
+    expect((await resume(files, _item))?.path, second.path);
+  });
+
   test('a full card batch reads its completed files once', () async {
     const count = 128;
     final root = await Directory.systemTemp.createTemp('aw-file-owned-batch-');

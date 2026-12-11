@@ -65,7 +65,13 @@ class _History extends WatchHistory {
 }
 
 class _Files extends DownloadedFiles {
-  _Files(this.pending, {this.requireEpisode = false});
+  _Files(
+    this.pending, {
+    this.requireEpisode = false,
+    this.requireArchiveLookup,
+  });
+  final String? requireArchiveLookup;
+  final archiveLookupUrls = <String?>[];
   final bool requireEpisode;
   int sourceLookups = 0;
   final Future<File?> pending;
@@ -79,6 +85,10 @@ class _Files extends DownloadedFiles {
     String? logicalId,
   }) {
     calls++;
+    if (requireArchiveLookup != null) {
+      archiveLookupUrls.add(episode?.url);
+      if (episode?.url != requireArchiveLookup) return Future.value(null);
+    }
     if (requireEpisode && episode == null) return Future.value(null);
     return pending;
   }
@@ -229,12 +239,14 @@ class _Harness {
     List<DownloadItem>? rows,
     Future<List<DownloadItem>>? pendingRows,
     bool requireEpisode = false,
+    String? requireArchiveLookup,
     AnimeWitcherProvider? provider,
     bool auto = true,
   }) {
     files = _Files(
       file ?? Future.value(File('/tmp/saved.mp4')),
       requireEpisode: requireEpisode,
+      requireArchiveLookup: requireArchiveLookup,
     );
     watchHistory = _History(history ?? Future.value());
     container = ProviderContainer(
@@ -1126,6 +1138,7 @@ void main() {
       duration: 100,
       lastEpisodeUrl: episode.url,
       episode: episode.episode,
+      episodeTitle: episode.name,
       season: 1,
     );
     final app = _Harness(
@@ -1225,8 +1238,10 @@ void main() {
 
   Future<_Harness> mountArchiveFiles(
     WidgetTester t,
-    Future<File?> result,
-  ) async {
+    Future<File?> result, {
+    List<DownloadItem>? rows,
+    String? requireArchiveLookup,
+  }) async {
     t.view.physicalSize = const Size(1000, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -1241,10 +1256,13 @@ void main() {
     });
     final app = _Harness(
       file: result,
-      rows: [
-        catalogueRow('missing-saved-item', _item, _episode(1)),
-        catalogueRow('separate-saved-item', _item, _episode(2)),
-      ],
+      rows:
+          rows ??
+          [
+            catalogueRow('missing-saved-item', _item, _episode(1)),
+            catalogueRow('separate-saved-item', _item, _episode(2)),
+          ],
+      requireArchiveLookup: requireArchiveLookup,
       home: const DownloadsTab(),
     );
     await app.mount(t);
@@ -1309,6 +1327,230 @@ void main() {
       app.router.pop();
       await t.pumpAndSettle();
       await app.dispose(t);
+    },
+  );
+
+  testWidgets(
+    'UI681 an earlier weak saved entry cannot override a verified exact work match',
+    (t) async {
+      final old = _item.copyWith(
+        contentType: MultimediaContentType.series,
+        title: 'Old draft title',
+      );
+      final current = old.copyWith(tmdbId: 188, title: 'Verified exact title');
+      final episode = _episode(2).copyWith(name: 'Real saved episode');
+      final app = await launchLocalFromHistory(t, current, episode, [
+        catalogueRow(
+          'weak-early-hint',
+          old,
+          episode.copyWith(name: 'Old episode label'),
+        ),
+        catalogueRow('strong-later-hint', current, episode),
+      ]);
+      expect(app.opened?.item.title, 'Verified exact title');
+      expect(app.opened?.episode?.name, 'Real saved episode');
+      await closeLocalFromHistory(t, app);
+    },
+  );
+
+  testWidgets(
+    'UI682 an ID-less history does not pick arbitrary metadata from an ambiguous reused work URL',
+    (t) async {
+      final old = _item.copyWith(
+        contentType: MultimediaContentType.series,
+        title: 'Saved before IDs',
+      );
+      final first = old.copyWith(tmdbId: 811, title: 'Other work one');
+      final second = old.copyWith(tmdbId: 822, title: 'Other work two');
+      final episode = _episode(2).copyWith(name: 'Archived history label');
+      final app = await launchLocalFromHistory(t, old, episode, [
+        catalogueRow(
+          'old-collision-one',
+          first,
+          episode.copyWith(name: 'Foreign one'),
+        ),
+        catalogueRow(
+          'old-collision-two',
+          second,
+          episode.copyWith(name: 'Foreign two'),
+        ),
+        catalogueRow('wrong-other-work', first, _episode(7)),
+      ]);
+      expect(app.opened?.item.title, old.title);
+      expect(app.opened?.episode?.name, episode.name);
+      expect(app.opened?.item.episodes?.single.url, episode.url);
+      await closeLocalFromHistory(t, app);
+    },
+  );
+
+  testWidgets(
+    'UI683 an explicit conflicting work keeps an ambiguous legacy sibling out of the known playlist',
+    (t) async {
+      final legacy = _item.copyWith(contentType: MultimediaContentType.series);
+      final current = legacy.copyWith(tmdbId: 781);
+      final other = legacy.copyWith(tmdbId: 771);
+      final episode = _episode(2);
+      final app = await launchLocalFromHistory(t, current, episode, [
+        catalogueRow('known-exact-picked', current, episode),
+        catalogueRow('legacy-ambiguous-sibling', legacy, _episode(1)),
+        catalogueRow('explicit-other-work', other, _episode(7)),
+      ]);
+      expect(app.opened?.item.episodes?.single.url, episode.url);
+      await closeLocalFromHistory(t, app);
+    },
+  );
+
+  testWidgets(
+    'UI689 a temporarily unreadable archive file reports failure without deleting its record',
+    (t) async {
+      final pending = Completer<File?>();
+      final app = await mountArchiveFiles(t, pending.future);
+      await t.tap(archivePlayableItem(t, 'missing-saved-item'));
+      await t.pump();
+      expect(app.files.calls, 1);
+      pending.completeError(
+        const FileSystemException('synthetic temporarily unmounted volume'),
+      );
+      await t.pumpAndSettle();
+      final unexpected = t.takeException();
+      final downloads =
+          app.container.read(downloadsProvider.notifier) as _Downloads;
+      expect(unexpected, isNull);
+      expect(
+        app.notifications.messages.single,
+        'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+      );
+      expect(downloads.removedIds, isEmpty);
+      expect(app.pushes.count, 0);
+      expect(archivePlayableItem(t, 'missing-saved-item'), findsOneWidget);
+      await app.dispose(t);
+    },
+  );
+
+  testWidgets(
+    'UI690 a rejected archive file lookup after leaving remains silent and keeps the record',
+    (t) async {
+      final pending = Completer<File?>();
+      final app = await mountArchiveFiles(t, pending.future);
+      await t.tap(archivePlayableItem(t, 'missing-saved-item'));
+      await t.pump();
+      unawaited(app.router.push('/other'));
+      await t.pumpAndSettle();
+      pending.completeError(
+        const FileSystemException('synthetic read interruption'),
+      );
+      await t.pumpAndSettle();
+      final unexpected = t.takeException();
+      final downloads =
+          app.container.read(downloadsProvider.notifier) as _Downloads;
+      expect(unexpected, isNull);
+      expect(app.notifications.messages, isEmpty);
+      expect(downloads.removedIds, isEmpty);
+      expect(app.pushes.count, 0);
+      expect(find.text('Other page').hitTestable(), findsOneWidget);
+      app.router.pop();
+      await t.pumpAndSettle();
+      await app.dispose(t);
+    },
+  );
+
+  DownloadItem archiveIdentityRow(
+    String id,
+    Episode? episode,
+    String tracking, {
+    MultimediaItem? work,
+  }) => DownloadItem(
+    task: DownloadTask(taskId: id, url: 'https://cdn.test/$id.mp4'),
+    status: TaskStatus.complete,
+    progress: 1,
+    item: work ?? _item,
+    episode: episode,
+    logicalId: 'owned-$id',
+    trackingUrl: tracking,
+    timestamp: 1,
+  );
+
+  testWidgets(
+    'UI645 an archive episode without any unit key is not treated as a confirmed missing file',
+    (t) async {
+      final app = await mountArchiveFiles(
+        t,
+        Future.value(null),
+        rows: [
+          archiveIdentityRow(
+            'archive-key-not-persisted',
+            null,
+            '',
+            work: _item.copyWith(contentType: MultimediaContentType.series),
+          ),
+        ],
+      );
+      await t.tap(archivePlayableItem(t, 'archive-key-not-persisted'));
+      await t.pumpAndSettle();
+      final downloads =
+          app.container.read(downloadsProvider.notifier) as _Downloads;
+      expect(app.files.calls, 0);
+      expect(app.pushes.count, 0);
+      expect(downloads.removedIds, isEmpty);
+      expect(
+        app.notifications.messages.single,
+        'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+      );
+      expect(
+        archivePlayableItem(t, 'archive-key-not-persisted'),
+        findsOneWidget,
+      );
+      await app.dispose(t);
+    },
+  );
+
+  testWidgets(
+    'UI691 a stored episode without optional display metadata still resolves its durable file key',
+    (t) async {
+      const tracking = 'episode://durable-save-1';
+      final app = await mountArchiveFiles(
+        t,
+        Future.value(File('/tmp/archive-fixture.mp4')),
+        rows: [archiveIdentityRow('archive-no-episode-info', null, tracking)],
+        requireArchiveLookup: tracking,
+      );
+      await t.tap(archivePlayableItem(t, 'archive-no-episode-info'));
+      await t.pumpAndSettle();
+      expect(app.files.archiveLookupUrls, [tracking]);
+      expect(
+        Uri.parse(app.opened!.videoUrl).toFilePath(),
+        '/tmp/archive-fixture.mp4',
+      );
+      expect(app.opened?.episode, isNull);
+      final downloads =
+          app.container.read(downloadsProvider.notifier) as _Downloads;
+      expect(downloads.removedIds, isEmpty);
+      expect(app.notifications.errors, 0);
+      await closeLocalFromHistory(t, app);
+    },
+  );
+
+  testWidgets(
+    'UI692 a migrated episode verifies the durable archive key without replacing its display details',
+    (t) async {
+      final actualEpisode = _episode(2)
+          .copyWith(name: 'Saved metadata is unchanged');
+      const tracking = 'episode://pre-migration-record';
+      final app = await mountArchiveFiles(
+        t,
+        Future.value(File('/tmp/archive-fixture.mp4')),
+        rows: [
+          archiveIdentityRow('archive-migrated-key', actualEpisode, tracking),
+        ],
+        requireArchiveLookup: tracking,
+      );
+      await t.tap(archivePlayableItem(t, 'archive-migrated-key'));
+      await t.pumpAndSettle();
+      expect(app.files.archiveLookupUrls, [tracking]);
+      expect(app.opened?.episode?.name, actualEpisode.name);
+      expect(app.opened?.progressUrl, actualEpisode.url);
+      expect(app.notifications.errors, 0);
+      await closeLocalFromHistory(t, app);
     },
   );
 

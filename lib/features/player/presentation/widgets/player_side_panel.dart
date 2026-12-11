@@ -187,6 +187,13 @@ class PlayerSidePanel extends StatefulWidget {
 
 class _PlayerSidePanelState extends State<PlayerSidePanel> {
   late bool _hasOpened = widget.isVisible;
+  final _drawerScope = FocusScopeNode(debugLabel: 'player_side_panel');
+
+  @override
+  void dispose() {
+    _drawerScope.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(covariant PlayerSidePanel oldWidget) {
@@ -261,9 +268,12 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
                         maxWidth: panelWidth,
                         child: _hasOpened
                             ? _PanelSurface(
-                                child: FocusTraversalGroup(
-                                  policy: WidgetOrderTraversalPolicy(),
-                                  child: child,
+                                child: FocusScope(
+                                  node: _drawerScope,
+                                  child: FocusTraversalGroup(
+                                    policy: WidgetOrderTraversalPolicy(),
+                                    child: child,
+                                  ),
                                 ),
                               )
                             : null,
@@ -431,9 +441,12 @@ class PlayerEpisodesPanel extends ConsumerStatefulWidget {
 
 class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   final FocusNode _anchorNode = FocusNode(debugLabel: 'episodes_panel_anchor');
+  final FocusNode _jumpNode = FocusNode(debugLabel: 'episodes_panel_jump');
+  final FocusNode _closeNode = FocusNode(debugLabel: 'episodes_panel_close');
   int? _jumpCenter;
   String? _jumpEpisode;
   int _jumpRevision = 0;
+  Object? _pendingEpisodeChoice;
 
   ({
     List<Episode> catalogue,
@@ -510,34 +523,45 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
   @override
   void initState() {
     super.initState();
-    if (ref.read(playerControllerProvider).showEpisodeList) {
+    if (widget.isVisible &&
+        ref.read(playerControllerProvider).showEpisodeList) {
       _focusAnchor();
     }
   }
 
   @override
+  void didUpdateWidget(covariant PlayerEpisodesPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isVisible && widget.isVisible) _focusAnchor();
+  }
+
+  @override
   void dispose() {
     _anchorNode.dispose();
+    _jumpNode.dispose();
+    _closeNode.dispose();
     super.dispose();
   }
 
   void _focusAnchor() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !ref.read(playerControllerProvider).showEpisodeList) {
+      if (!mounted || !widget.isVisible) return;
+      final ctx = _anchorNode.context;
+      if (ctx == null) {
+        // A lazy list may not have attached the selected row yet. Keep
+        // controls local to the drawer instead of activating the video below.
+        (_jumpNode.context != null ? _jumpNode : _closeNode).requestFocus();
         return;
       }
-      final ctx = _anchorNode.context;
-      if (ctx != null) {
-        _anchorNode.requestFocus();
-        Scrollable.ensureVisible(
-          ctx,
-          alignment: 0.5,
-          duration: MediaQuery.disableAnimationsOf(ctx)
-              ? Duration.zero
-              : const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
-      }
+      _anchorNode.requestFocus();
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.5,
+        duration: MediaQuery.disableAnimationsOf(ctx)
+            ? Duration.zero
+            : const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
     });
   }
 
@@ -550,15 +574,56 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
     _focusAnchor();
   }
 
+  Future<void> _selectEpisode(BuildContext context, Episode episode) async {
+    final active = ref.read(playerControllerProvider);
+    final controller = ref.read(playerControllerProvider.notifier);
+    final item = widget.item;
+    final route = ModalRoute.of(context);
+    final token = _pendingEpisodeChoice = Object();
+    widget.onClose();
+
+    bool stillOwnsChoice() {
+      if (!mounted ||
+          !context.mounted ||
+          route?.isCurrent == false ||
+          !identical(_pendingEpisodeChoice, token)) {
+        return false;
+      }
+      final now = ref.read(playerControllerProvider);
+      return identical(
+            ref.read(playerControllerProvider.notifier),
+            controller,
+          ) &&
+          now.activeEpisodeUrl == active.activeEpisodeUrl &&
+          now.sourceSessionId == active.sourceSessionId &&
+          now.currentStreamIndex == active.currentStreamIndex &&
+          widget.item.url == item.url &&
+          widget.item.provider == item.provider &&
+          (identical(widget.item.episodes, item.episodes) ||
+              (widget.item.episodes?.any((row) => row.url == episode.url) ??
+                  false));
+    }
+
+    try {
+      final selected = await ref
+          .read(playbackLauncherProvider)
+          .chooseSourceForItem(context, item, episode.url, episode: episode);
+      // The launcher arbitrates overlapping choices on this route. The
+      // drawer also owns the episode/source snapshot during that wait.
+      if (selected == null || !stillOwnsChoice()) return;
+      await controller.loadEpisode(episode, selectedSource: selected);
+    } catch (_) {
+      if (!stillOwnsChoice()) return;
+      ref
+          .read(notificationServiceProvider)
+          .showError(AppLocalizations.of(context)!.playbackError);
+    } finally {
+      if (identical(_pendingEpisodeChoice, token)) _pendingEpisodeChoice = null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    ref.listen(playerControllerProvider.select((s) => s.showEpisodeList), (
-      prev,
-      next,
-    ) {
-      if (next == true && prev != true && mounted) _focusAnchor();
-    });
-
     final l10n = AppLocalizations.of(context)!;
 
     const panelDirection = TextDirection.rtl;
@@ -610,16 +675,7 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
         progress: progress,
         isTv: widget.isTv,
         focusNode: index == anchorIndex ? _anchorNode : null,
-        onTap: () async {
-          widget.onClose();
-          final selected = await ref
-              .read(playbackLauncherProvider)
-              .chooseSourceForItem(context, widget.item, ep.url, episode: ep);
-          if (selected == null || !mounted) return;
-          await ref
-              .read(playerControllerProvider.notifier)
-              .loadEpisode(ep, selectedSource: selected);
-        },
+        onTap: () => unawaited(_selectEpisode(context, ep)),
       );
     }
 
@@ -657,12 +713,14 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
                   ),
                   if (anchorIndex > 20)
                     IconButton(
+                      focusNode: _jumpNode,
                       onPressed: () => _jumpToCurrent(anchorIndex, currentUrl),
                       tooltip: 'انتقل إلى الحلقة الحالية',
                       icon: const Icon(Icons.my_location_rounded),
                       color: HotstarPlayerStyle.secondaryText,
                     ),
                   IconButton(
+                    focusNode: _closeNode,
                     onPressed: widget.onClose,
                     tooltip: MaterialLocalizations.of(context)
                         .closeButtonTooltip,

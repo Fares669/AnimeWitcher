@@ -331,6 +331,21 @@ class _LoadUnderfilledPage extends StatefulWidget {
 
 class _LoadUnderfilledPageState extends State<_LoadUnderfilledPage> {
   int? _requestedForCount;
+  bool _underfilled = false;
+
+  bool get _eligible =>
+      _underfilled &&
+      widget.hasMore &&
+      !widget.loading &&
+      !widget.failed &&
+      widget.onLoadMore != null &&
+      TickerMode.valuesOf(context).enabled;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _requestIfVisible();
+  }
 
   @override
   void didUpdateWidget(covariant _LoadUnderfilledPage oldWidget) {
@@ -340,22 +355,28 @@ class _LoadUnderfilledPageState extends State<_LoadUnderfilledPage> {
     }
   }
 
+  void _requestIfVisible() {
+    final count = widget.loadedCount;
+    if (!_eligible || _requestedForCount == count) return;
+    _requestedForCount = count;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.loadedCount != count) return;
+      if (!_eligible) {
+        _requestedForCount = null;
+        return;
+      }
+      widget.onLoadMore?.call();
+    });
+  }
+
   @override
   Widget build(BuildContext context) =>
       NotificationListener<ScrollMetricsNotification>(
         onNotification: (notification) {
           final metrics = notification.metrics;
-          if (metrics.axis == Axis.vertical &&
-              metrics.maxScrollExtent <= 0 &&
-              widget.hasMore &&
-              !widget.loading &&
-              !widget.failed &&
-              widget.onLoadMore != null &&
-              _requestedForCount != widget.loadedCount) {
-            _requestedForCount = widget.loadedCount;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) widget.onLoadMore?.call();
-            });
+          if (metrics.axis == Axis.vertical) {
+            _underfilled = metrics.maxScrollExtent <= 0;
+            _requestIfVisible();
           }
           return false;
         },

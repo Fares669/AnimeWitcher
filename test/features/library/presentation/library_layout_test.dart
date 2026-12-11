@@ -662,6 +662,53 @@ void main() {
     },
   );
 
+  testWidgets(
+    'UI699 Library switches between two separately retained shelf scroll positions',
+    (t) async {
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        kind: 'anime',
+        extraAnime: 75,
+        extraLists: {
+          'pinned': [
+            for (var index = 0; index < 70; index++)
+              _item('Pinned fixture $index'),
+          ],
+        },
+      );
+      final watching = find.byKey(const ValueKey('library-list-tab-watching'));
+      final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+      Finder grid(String shelf) =>
+          find.byKey(ValueKey('library-grid-anime-$shelf'));
+      ScrollPosition position(String shelf) => t
+          .state<ScrollableState>(
+            find.descendant(of: grid(shelf), matching: find.byType(Scrollable)),
+          )
+          .position;
+      await t.drag(grid('watching').hitTestable(), const Offset(0, -420));
+      await t.pumpAndSettle();
+      final first = position('watching').pixels;
+      expect(first, greaterThan(250));
+      await t.ensureVisible(pinned);
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(position('pinned').pixels, 0);
+      await t.drag(grid('pinned').hitTestable(), const Offset(0, -650));
+      await t.pumpAndSettle();
+      final second = position('pinned').pixels;
+      expect(second, greaterThan(first));
+      await t.ensureVisible(watching);
+      await t.tap(watching.hitTestable());
+      await t.pumpAndSettle();
+      expect(position('watching').pixels, closeTo(first, 1));
+      await t.ensureVisible(pinned);
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(position('pinned').pixels, closeTo(second, 1));
+    },
+  );
+
   testWidgets('UI595 first activation loads a prebuilt hidden Library once', (
     t,
   ) async {

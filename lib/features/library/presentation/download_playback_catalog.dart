@@ -1,5 +1,4 @@
 import 'package:background_downloader/background_downloader.dart';
-import 'package:collection/collection.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
@@ -14,21 +13,52 @@ String? downloadTmdbIdentity(MultimediaItem item) {
   return id == null ? null : 'tmdb:${_isMovie(item) ? 'movie' : 'series'}:$id';
 }
 
-bool _sameSavedCatalogWork(MultimediaItem a, MultimediaItem b) {
-  if (_isMovie(a) != _isMovie(b) || !sameDownloadProvider(a, b)) {
-    return false;
-  }
+enum _WorkMatch { different, weakUrl, explicitId }
+
+bool _sameVideoScope(MultimediaItem a, MultimediaItem b) =>
+    _isMovie(a) == _isMovie(b) && sameDownloadProvider(a, b);
+
+_WorkMatch _savedCatalogMatch(MultimediaItem a, MultimediaItem b) {
+  if (!_sameVideoScope(a, b)) return _WorkMatch.different;
   final aTmdb = a.tmdbId;
   final bTmdb = b.tmdbId;
-  if (aTmdb != null && bTmdb != null) return aTmdb == bTmdb;
+  if (aTmdb != null && bTmdb != null) {
+    return aTmdb == bTmdb ? _WorkMatch.explicitId : _WorkMatch.different;
+  }
   final aImdb = a.imdbId?.trim() ?? '';
   final bImdb = b.imdbId?.trim() ?? '';
-  if (aImdb.isNotEmpty && bImdb.isNotEmpty) return aImdb == bImdb;
-
-  // Older saves can have been written before identifiers were enriched.
-  // Reuse an exact provider-scoped URL only when comparable IDs do not clash.
+  if (aImdb.isNotEmpty && bImdb.isNotEmpty) {
+    return aImdb == bImdb ? _WorkMatch.explicitId : _WorkMatch.different;
+  }
   final url = a.url.trim();
-  return url.isNotEmpty && url == b.url.trim();
+  return url.isNotEmpty && url == b.url.trim()
+      ? _WorkMatch.weakUrl
+      : _WorkMatch.different;
+}
+
+bool _isReusedSavedWorkUrl(MultimediaItem item, Iterable<DownloadItem> rows) {
+  final url = item.url.trim();
+  if (url.isEmpty) return false;
+  var tmdb = item.tmdbId;
+  var imdb = item.imdbId?.trim() ?? '';
+  for (final row in rows) {
+    final other = row.item;
+    if (!_isCompletedVideo(row) ||
+        other.url.trim() != url ||
+        !_sameVideoScope(item, other)) {
+      continue;
+    }
+    final nextTmdb = other.tmdbId;
+    final nextImdb = other.imdbId?.trim() ?? '';
+    if (tmdb != null && nextTmdb != null) {
+      if (tmdb != nextTmdb) return true;
+    } else if (imdb.isNotEmpty && nextImdb.isNotEmpty && imdb != nextImdb) {
+      return true;
+    }
+    tmdb ??= nextTmdb;
+    if (imdb.isEmpty) imdb = nextImdb;
+  }
+  return false;
 }
 
 bool _isCompletedVideo(DownloadItem row) =>
@@ -41,13 +71,19 @@ DownloadItem? savedDownloadForResume(
   String trackingUrl,
   Iterable<DownloadItem> downloads,
 ) {
-  return downloads.firstWhereOrNull(
-    (row) =>
-        _isCompletedVideo(row) &&
-        _sameSavedCatalogWork(row.item, item) &&
-        (row.trackingUrl.trim() == trackingUrl ||
-            row.episode?.url.trim() == trackingUrl),
-  );
+  DownloadItem? weak;
+  for (final row in downloads) {
+    if (!_isCompletedVideo(row) ||
+        (row.trackingUrl.trim() != trackingUrl &&
+            row.episode?.url.trim() != trackingUrl)) {
+      continue;
+    }
+    final match = _savedCatalogMatch(row.item, item);
+    if (match == _WorkMatch.explicitId) return row;
+    if (match == _WorkMatch.weakUrl) weak ??= row;
+  }
+  // Prefer existing playback metadata to inventing a winner for a recycled URL.
+  return weak != null && !_isReusedSavedWorkUrl(item, downloads) ? weak : null;
 }
 
 /// Shared episode list for launching a downloaded video from either screen.
@@ -60,13 +96,17 @@ MultimediaItem savedDownloadPlaybackItem(
     for (final episode in item.episodes ?? const <Episode>[])
       if (episode.url.trim().isNotEmpty) episode.url.trim(): episode,
   };
+  bool? reusedUrl;
   for (final download in downloads) {
     final episode = download.episode;
-    if (_isCompletedVideo(download) &&
-        _sameSavedCatalogWork(download.item, item) &&
-        episode != null &&
-        episode.url.trim().isNotEmpty) {
-      episodes[episode.url.trim()] = episode;
+    if (!_isCompletedVideo(download) || episode == null) continue;
+    final episodeUrl = episode.url.trim();
+    if (episodeUrl.isEmpty) continue;
+    final match = _savedCatalogMatch(download.item, item);
+    if (match == _WorkMatch.explicitId ||
+        (match == _WorkMatch.weakUrl &&
+            !(reusedUrl ??= _isReusedSavedWorkUrl(item, downloads)))) {
+      episodes[episodeUrl] = episode;
     }
   }
   if (current != null && current.url.trim().isNotEmpty) {

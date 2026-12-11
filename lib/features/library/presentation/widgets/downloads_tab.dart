@@ -19,6 +19,8 @@ import 'package:animewitcher/core/utils/episode_order.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 
 import '../../../../core/domain/entity/manga.dart';
+import '../../../../core/domain/entity/multimedia_item.dart'
+    show Episode, MultimediaContentType;
 import '../../../../core/utils/download_progress_data.dart'
     show visibleDownloadFraction;
 import '../../../../core/services/download_v2/download_continued_processing_v2.dart';
@@ -1635,9 +1637,39 @@ class _ArchiveDownloadRow extends ConsumerWidget {
       ).push<void>(context);
       return;
     }
+    unawaited(_openVideo(context, ref));
+  }
+
+  Future<String?> _resolveArchivedVideo(WidgetRef ref) async {
+    final tracked = item.trackingUrl.trim();
+    final episode = item.episode;
+    final savedId = item.logicalId?.trim() ?? '';
+    if (savedId.isEmpty || tracked == episode?.url.trim()) {
+      return _resolveLocalPlaybackUrl(ref, item);
+    }
+    if (tracked.isEmpty) {
+      if (item.item.contentType != MultimediaContentType.movie &&
+          (episode?.url.trim().isNotEmpty != true)) {
+        // Missing identity is not evidence that the stored file is missing.
+        throw const FormatException('Archive unit key unavailable');
+      }
+      return _resolveLocalPlaybackUrl(ref, item);
+    }
+    // The durable tracking key is authoritative for byte lookup. Keep the
+    // optional episode metadata and its progress identity intact in the player.
+    final lookup =
+        episode?.copyWith(url: tracked) ?? Episode(name: '', url: tracked);
+    final file = await ref
+        .read(downloadedFilesProvider.notifier)
+        .resolveFile(item.item, episode: lookup, logicalId: savedId);
+    return file?.path;
+  }
+
+  Future<void> _openVideo(BuildContext context, WidgetRef ref) async {
     final l10n = AppLocalizations.of(context)!;
-    unawaited(
-      ref
+    final origin = ModalRoute.of(context);
+    try {
+      await ref
           .read(playbackLauncherProvider)
           .playDownloaded(
             context,
@@ -1648,11 +1680,23 @@ class _ArchiveDownloadRow extends ConsumerWidget {
               current: item.episode,
             ),
             episode: item.episode,
-            resolveUrl: () => _resolveLocalPlaybackUrl(ref, item),
+            resolveUrl: () => _resolveArchivedVideo(ref),
             onMissingFile: () =>
                 _removeMissingDownload(context, ref, item, l10n),
-          ),
-    );
+          );
+    } catch (_) {
+      if (_canShowDownloadFeedback(context, origin)) {
+        ref
+            .read(notificationServiceProvider)
+            .showError(
+              appText(
+                context,
+                english: 'Could not open the saved file. Try again.',
+                arabic: 'تعذّر فتح الملف المحفوظ. حاول مجددًا.',
+              ),
+            );
+      }
+    }
   }
 
   Future<void> _remove(BuildContext context, WidgetRef ref) async {

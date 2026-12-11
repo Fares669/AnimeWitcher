@@ -8,21 +8,28 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_image_actions.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_screen.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_image_actions_sheet.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_reader_settings_panel.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_provider.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_paged_reader.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_chapter_transition_page.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_webtoon_reader.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image/image.dart' as img;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _Storage extends StorageService {
   final values = <String, String>{};
@@ -133,12 +140,28 @@ Future<GoRouter> _pumpRoute(
   WidgetTester t,
   MangaReadingRepository repo, {
   _RouteSource? source,
+  MangaReaderRouteExtra? launch,
+  MangaReaderImageActions? imageActions,
+  SettingsRepository? coverSettings,
   MangaReaderMode mode = MangaReaderMode.pagedRtl,
   Map<String, MangaReaderMode> personalModes = const {},
 }) async {
   final router = GoRouter(
     routes: [
-      GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
+      GoRoute(
+        path: '/',
+        builder: (context, _) => launch == null
+            ? const SizedBox.shrink()
+            : Scaffold(
+                body: Center(
+                  child: TextButton(
+                    onPressed: () =>
+                        context.push<void>('/manga-reader', extra: launch),
+                    child: const Text('افتح الكتاب'),
+                  ),
+                ),
+              ),
+      ),
       GoRoute(
         path: '/manga-reader',
         builder: (context, state) =>
@@ -153,6 +176,10 @@ Future<GoRouter> _pumpRoute(
       overrides: [
         extensionManagerProvider.overrideWith(() => _Catalogue(source)),
         downloadsProvider.overrideWith(_Downloads.new),
+        if (imageActions != null)
+          mangaReaderImageActionsProvider.overrideWithValue(imageActions),
+        if (coverSettings != null)
+          settingsRepositoryProvider.overrideWithValue(coverSettings),
         mangaReadingRepositoryProvider.overrideWithValue(repo),
         mangaReaderSettingsProvider.overrideWith(
           () => _Settings(mode, personalModes),
@@ -216,7 +243,504 @@ Future<void> _openPicker(WidgetTester t) async {
   await t.pump(const Duration(milliseconds: 450));
 }
 
+final class _RecordingCoverRepo extends SettingsRepository {
+  _RecordingCoverRepo() : super(_Storage());
+  Map<String, String> covers = {};
+  int writes = 0;
+  @override
+  Map<String, String> getMangaReaderCustomCovers() => Map.of(covers);
+  @override
+  Future<void> saveMangaReaderCustomCovers(Map<String, String> values) async {
+    covers = Map.of(values);
+    writes++;
+  }
+}
+
+final class _ActionPaths extends PathProviderPlatform {
+  _ActionPaths(this.root);
+  final String root;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
+
+final class _RecordingActions extends MangaReaderImageActions {
+  _RecordingActions(this.root) : super(Dio());
+  final Directory root;
+  final shares = <({MangaPage page, Rect? origin})>[];
+  final saves = <MangaPage>[];
+  final covers = <MangaPage>[];
+  Completer<File>? coverGate;
+
+  @override
+  Future<void> sharePage({
+    required MangaPage page,
+    required String mangaTitle,
+    required String chapterName,
+    Rect? sharePositionOrigin,
+  }) async => shares.add((page: page, origin: sharePositionOrigin));
+
+  @override
+  Future<File> savePage({
+    required MangaPage page,
+    required String mangaTitle,
+    required String chapterName,
+  }) async {
+    saves.add(page);
+    return File('${root.path}/export.gif');
+  }
+
+  @override
+  Future<File> saveCover({
+    required MangaPage page,
+    required String mangaTitle,
+    String? mangaIdentity,
+  }) async {
+    covers.add(page);
+    return coverGate?.future ?? File('${root.path}/published.gif');
+  }
+}
+
+Directory _actionRoot() {
+  final root = Directory.systemTemp.createTempSync('aw-reader-actions-route-');
+  addTearDown(() => root.deleteSync(recursive: true));
+  return root;
+}
+
+Future<void> _openActions(WidgetTester t) async {
+  final area = t.getRect(find.byType(MangaReaderScreen));
+  await t.pump(const Duration(milliseconds: 350));
+  await t.tapAt(
+    area.center,
+    kind: PointerDeviceKind.mouse,
+    buttons: kSecondaryMouseButton,
+  );
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 450));
+  expect(find.byType(MangaReaderImageActionsSheet), findsOneWidget);
+}
+
+Future<void> _openCoverConfirmation(WidgetTester t) async {
+  await _openActions(t);
+  await t.tap(find.text('تعيين كغلاف'));
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 450));
+  expect(find.byType(AlertDialog), findsOneWidget);
+}
+
+Future<void> _confirmCover(WidgetTester t) async {
+  await _openCoverConfirmation(t);
+  await t.tap(find.text('موافق'));
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 450));
+}
+
 void main() {
+  testWidgets(
+    'reader C832: returning before the first image list exists leaves the book unread even after the retired reply arrives',
+    (t) async {
+      final folder = _actionRoot();
+      final pending = Completer<List<MangaPage>>();
+      final loaded = _onDisk(
+        (await t.runAsync(() => _makeBook(folder, 'first')))!,
+      );
+      final chapter = _streamChapter('initial-cancelled', 1);
+      final source = _RouteSource((_) => pending.future);
+      final entry = _streamEntry(source, chapter, [chapter]);
+      final store = _Storage();
+      final progress = MangaReadingRepository(store);
+      await _pumpRoute(t, progress, source: source, launch: entry);
+      await t.tap(find.text('افتح الكتاب'));
+      await _until(t, () => source.calls.isNotEmpty);
+      expect(find.bySemanticsLabel('جارٍ تحميل صفحات الفصل'), findsOneWidget);
+      expect(store.values, isEmpty);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 450));
+      expect(find.text('افتح الكتاب'), findsOneWidget);
+      expect(find.byType(MangaReaderScreen), findsNothing);
+      pending.complete(loaded);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 600));
+      expect(store.values, isEmpty);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C833: dismissing an inline settings panel is not cancellation of the first chapter load',
+    (t) async {
+      final folder = _actionRoot();
+      final pending = Completer<List<MangaPage>>();
+      final pages = _onDisk(
+        (await t.runAsync(() => _makeBook(folder, 'first')))!,
+      );
+      final chapter = _streamChapter('initial-still-active', 1);
+      final source = _RouteSource((_) => pending.future);
+      final progress = MangaReadingRepository(_Storage());
+      final router = await _pumpRoute(t, progress, source: source);
+      router.go(_stream, extra: _streamEntry(source, chapter, [chapter]));
+      await _until(t, () => source.calls.isNotEmpty);
+      await t.pump(const Duration(milliseconds: 370));
+      await t.tap(find.byKey(const ValueKey('manga-reader-settings-button')));
+      await t.pump();
+      final panel = find.byType(MangaReaderSettingsPanel);
+      expect(panel, findsOneWidget);
+      await t.tapAt(const Offset(16, 16));
+      await t.pump();
+      expect(panel, findsNothing);
+      expect(find.bySemanticsLabel('جارٍ تحميل صفحات الفصل'), findsOneWidget);
+      pending.complete(pages);
+      final pager = find.byType(MangaPagedReader);
+      await _until(t, () => pager.evaluate().isNotEmpty);
+      expect(
+        t.widget<MangaPagedReader>(pager).pages.first.imageUrl,
+        pages.first.imageUrl,
+      );
+      expect(source.calls, [chapter.url]);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C834: an older larger page count resumes on the last available artwork rather than the continuation card',
+    (t) async {
+      final folder = _actionRoot();
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final progress = MangaReadingRepository(_Storage());
+      await progress.save(
+        MangaReadingProgress(
+          mangaId: entry.chapter.mangaId,
+          chapterId: entry.chapter.id,
+          pageIndex: 28,
+          pageCount: 34,
+          updatedAt: 1,
+        ),
+      );
+      final router = await _pumpRoute(t, progress);
+      router.go(_stream, extra: entry);
+      final page = find.byType(PageView);
+      await _until(t, () => page.evaluate().isNotEmpty);
+      expect(t.widget<PageView>(page).controller!.page, 3);
+      final pager = find.byType(MangaPagedReader);
+      expect(
+        t.widget<MangaPagedReader>(pager).pages.last.imageUrl,
+        _onDisk(entry).last.imageUrl,
+      );
+      expect(
+        find.byType(MangaReaderChapterTransitionPage).hitTestable(),
+        findsNothing,
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C835: explicit unread state reopens the actual chapter route at its first painted page',
+    (t) async {
+      final folder = _actionRoot();
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final progress = MangaReadingRepository(_Storage());
+      await progress.save(
+        MangaReadingProgress(
+          mangaId: entry.chapter.mangaId,
+          chapterId: entry.chapter.id,
+          pageIndex: 3,
+          pageCount: 4,
+          updatedAt: 1,
+          isRead: true,
+        ),
+      );
+      await _pumpRoute(t, progress, launch: entry);
+      await progress.setReadStates(entry.chapter.mangaId, [
+        entry.chapter.id,
+      ], read: false);
+      await t.tap(find.text('افتح الكتاب'));
+      final page = find.byType(PageView);
+      await _until(t, () => page.evaluate().isNotEmpty);
+      expect(t.widget<PageView>(page).controller!.page, 0);
+      expect(
+        progress.get(entry.chapter.mangaId, entry.chapter.id)?.isRead,
+        isFalse,
+      );
+      expect(
+        t
+            .widget<MangaPagedReader>(find.byType(MangaPagedReader))
+            .pages
+            .first
+            .imageUrl,
+        _onDisk(entry).first.imageUrl,
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C812: the real tablet share action supplies a visible popover origin and the chosen page',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1024, 768);
+      addTearDown(t.view.reset);
+      final folder = _actionRoot();
+      final actions = _RecordingActions(folder);
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: actions,
+      );
+      router.go(_stream, extra: entry);
+      final pager = find.byType(MangaPagedReader);
+      await _until(t, () => pager.evaluate().isNotEmpty);
+      await _openActions(t);
+      await t.tap(find.text('مشاركة'));
+      await t.pump();
+      expect(actions.shares, hasLength(1));
+      expect(
+        actions.shares.single.page.imageUrl,
+        _onDisk(entry).first.imageUrl,
+      );
+      final origin = actions.shares.single.origin;
+      expect(origin, isNotNull);
+      expect(origin!.isEmpty, isFalse);
+      expect(
+        t.getRect(find.byType(MangaReaderScreen)).contains(origin.center),
+        isTrue,
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'reader C813: dismissing the image-action sheet performs no action and returns keyboard reading to the open page',
+    (t) async {
+      final folder = _actionRoot();
+      final actions = _RecordingActions(folder);
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: actions,
+      );
+      router.go(_stream, extra: entry);
+      final pager = find.byType(PageView);
+      await _until(t, () => pager.evaluate().isNotEmpty);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(t.widget<PageView>(pager).controller!.page, 1);
+      await _openActions(t);
+      await t.binding.handlePopRoute();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 450));
+      expect(find.byType(MangaReaderImageActionsSheet), findsNothing);
+      expect(
+        (actions.saves.length, actions.shares.length, actions.covers.length),
+        (0, 0, 0),
+      );
+      expect(t.widget<PageView>(pager).controller!.page, 1);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(t.widget<PageView>(pager).controller!.page, 2);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C814: cancelling the cover confirmation leaves the previous cover untouched',
+    (t) async {
+      final folder = _actionRoot();
+      final actions = _RecordingActions(folder);
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final coverRepo = _RecordingCoverRepo()
+        ..covers[entry.manga.url] = 'file:///fixture-prior.png';
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: actions,
+        coverSettings: coverRepo,
+      );
+      router.go(_stream, extra: entry);
+      await _until(
+        t,
+        () => find.byType(MangaPagedReader).evaluate().isNotEmpty,
+      );
+      await _openCoverConfirmation(t);
+      await t.tap(find.text('إلغاء'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 450));
+      expect(actions.covers, isEmpty);
+      expect(coverRepo.writes, 0);
+      expect(coverRepo.covers[entry.manga.url], 'file:///fixture-prior.png');
+      expect(find.byType(AlertDialog), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C815: saving from the real sheet captures the visible non-first page and reports the result',
+    (t) async {
+      final folder = _actionRoot();
+      final actions = _RecordingActions(folder);
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: actions,
+      );
+      router.go(_stream, extra: entry);
+      await _until(t, () => find.byType(PageView).evaluate().isNotEmpty);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pump(const Duration(milliseconds: 120));
+      await _openActions(t);
+      await t.tap(find.text('حفظ'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      expect(actions.saves.single.imageUrl, _onDisk(entry)[1].imageUrl);
+      expect(find.textContaining('تم حفظ الصورة'), findsOneWidget);
+      expect(actions.shares, isEmpty);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C816: a previously confirmed cover commits only to its original book after closing the reader',
+    (t) async {
+      final folder = _actionRoot();
+      final actions = _RecordingActions(folder)..coverGate = Completer<File>();
+      final coverRepo = _RecordingCoverRepo();
+      final books = (await t.runAsync(
+        () async => [
+          await _makeBook(folder, 'first'),
+          await _makeBook(folder, 'second'),
+        ],
+      ))!;
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: actions,
+        coverSettings: coverRepo,
+      );
+      router.go(_stream, extra: books.first);
+      await _until(t, () => find.byType(PageView).evaluate().isNotEmpty);
+      await _confirmCover(t);
+      expect(actions.covers, hasLength(1));
+      expect(coverRepo.writes, 0);
+      router.go('/');
+      await t.pumpAndSettle();
+      expect(find.byType(MangaReaderScreen), findsNothing);
+      router.go(_stream, extra: books.last);
+      await _until(
+        t,
+        () => find.text(books.last.manga.title).evaluate().isNotEmpty,
+      );
+      final result = File('${folder.path}/confirmed-cover.png');
+      actions.coverGate!.complete(result);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 650));
+      expect(coverRepo.covers[books.first.manga.url], result.uri.toString());
+      expect(coverRepo.covers[books.last.manga.url], isNull);
+      expect(coverRepo.writes, 1);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C817: different books with identical visible titles cannot overwrite their real cover images',
+    (t) async {
+      final folder = _actionRoot();
+      final previous = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _ActionPaths(folder.path);
+      addTearDown(() => PathProviderPlatform.instance = previous);
+      final coverRepo = _RecordingCoverRepo();
+      final raw = (await t.runAsync(
+        () async => [
+          await _makeBook(folder, 'first'),
+          await _makeBook(folder, 'second'),
+        ],
+      ))!;
+      final books = [
+        for (final item in raw)
+          MangaReaderRouteExtra(
+            manga: item.manga.copyWith(title: 'العنوان العربي نفسه'),
+            chapter: item.chapter,
+            chapters: item.chapters,
+            localChapterDirectory: item.localChapterDirectory,
+          ),
+      ];
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: MangaReaderImageActions(Dio()),
+        coverSettings: coverRepo,
+      );
+      for (final entry in books) {
+        router.go(_stream, extra: entry);
+        await _until(t, () {
+          final pager = find.byType(MangaPagedReader);
+          return pager.evaluate().isNotEmpty &&
+              t.widget<MangaPagedReader>(pager).pages.first.imageUrl ==
+                  _onDisk(entry).first.imageUrl;
+        });
+        await _confirmCover(t);
+        await _until(t, () => coverRepo.covers.containsKey(entry.manga.url));
+      }
+      final firstUri = coverRepo.covers[books.first.manga.url]!;
+      final secondUri = coverRepo.covers[books.last.manga.url]!;
+      expect(firstUri, isNot(secondUri));
+      final first = File.fromUri(Uri.parse(firstUri));
+      final second = File.fromUri(Uri.parse(secondUri));
+      expect(
+        first.readAsBytesSync(),
+        File.fromUri(Uri.parse(_onDisk(books.first).first.imageUrl))
+            .readAsBytesSync(),
+      );
+      expect(
+        second.readAsBytesSync(),
+        File.fromUri(Uri.parse(_onDisk(books.last).first.imageUrl))
+            .readAsBytesSync(),
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C831: choosing a different cover page gives the cover UI an updated file identity',
+    (t) async {
+      final folder = _actionRoot();
+      final previous = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _ActionPaths(folder.path);
+      addTearDown(() => PathProviderPlatform.instance = previous);
+      final coverRepo = _RecordingCoverRepo();
+      final entry = (await t.runAsync(() => _makeBook(folder, 'first')))!;
+      final router = await _pumpRoute(
+        t,
+        MangaReadingRepository(_Storage()),
+        imageActions: MangaReaderImageActions(Dio()),
+        coverSettings: coverRepo,
+      );
+      router.go(_stream, extra: entry);
+      await _until(t, () => find.byType(PageView).evaluate().isNotEmpty);
+      await _confirmCover(t);
+      await _until(t, () => coverRepo.writes == 1);
+      final before = coverRepo.covers[entry.manga.url];
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pump(const Duration(milliseconds: 120));
+      await _confirmCover(t);
+      await _until(t, () => coverRepo.writes == 2);
+      final after = coverRepo.covers[entry.manga.url];
+      expect(after, isNot(before));
+      expect(
+        File.fromUri(Uri.parse(after!)).readAsBytesSync(),
+        File.fromUri(Uri.parse(_onDisk(entry)[1].imageUrl)).readAsBytesSync(),
+      );
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'reader C810: switching books on the same route does not copy a saved vertical mode into the other book',
     (t) async {
