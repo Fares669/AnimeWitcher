@@ -31,6 +31,8 @@ class AnimeWitcherNotificationsScreen extends ConsumerStatefulWidget {
       _NotificationsState();
 }
 
+enum _InboxFailure { refresh, append }
+
 class _NotificationsState
     extends ConsumerState<AnimeWitcherNotificationsScreen> {
   final _scroll = ScrollController();
@@ -43,10 +45,23 @@ class _NotificationsState
   bool _initialLoadScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = false;
-  Object? _error;
+  _InboxFailure? _error;
+  Future<void>? _refresh;
 
-  String? get _accountId =>
-      ref.read(animeWitcherAccountServiceProvider).snapshot.profile?.documentId;
+  String? get _accountId {
+    // The local session may be available before the controller publishes its
+    // owner. Do not fetch a page for an unconfirmed or superseded login.
+    final selected = ref.read(_inboxAccount);
+    if (selected == null) return null;
+    final profile = ref
+        .read(animeWitcherAccountServiceProvider)
+        .snapshot
+        .profile;
+    return profile?.uid == selected.uid &&
+            profile?.documentId == selected.documentId
+        ? selected.documentId
+        : null;
+  }
 
   @override
   void initState() {
@@ -93,7 +108,20 @@ class _NotificationsState
     }
   }
 
-  Future<void> _load({bool more = false}) async {
+  Future<void> _load({bool more = false}) {
+    if (more) return _loadPage(more: true);
+    // A pull and the toolbar can arrive before the first busy frame.
+    // Share that read, but let a new owner retire it immediately.
+    final active = _refresh;
+    if (active != null && _loading) return active;
+    late final Future<void> refresh;
+    refresh = _loadPage(more: false).whenComplete(() {
+      if (identical(_refresh, refresh)) _refresh = null;
+    });
+    return _refresh = refresh;
+  }
+
+  Future<void> _loadPage({required bool more}) async {
     if (!mounted ||
         _pending.isNotEmpty ||
         (more && (_loading || _loadingMore || !_hasMore))) {
@@ -109,10 +137,6 @@ class _NotificationsState
       } else {
         _loading = true;
         _loadingMore = false;
-        _cursor = null;
-        _hasMore = false;
-        _items = [];
-        _pending.clear();
       }
     });
     if (accountId == null) {
@@ -134,11 +158,16 @@ class _NotificationsState
         if (identical(_pageRead, request)) _pageRead = null;
       }
       if (!_current(generation, accountId)) return;
+      // Keep the old page and its reading position until a replacement
+      // actually succeeds. A full reload starts at the newest notification.
+      if (!more && _scroll.hasClients && _scroll.offset > 0) {
+        _scroll.jumpTo(0);
+      }
       setState(() {
         if (more) {
           _appendItems(page.items);
         } else {
-          _items.addAll(page.items);
+          _items = List.of(page.items);
         }
         _cursor = page.cursor;
         _hasMore = page.hasMore;
@@ -152,12 +181,12 @@ class _NotificationsState
           await _markSeen(generation, accountId);
         }
       }
-    } catch (error) {
+    } catch (_) {
       if (!_current(generation, accountId)) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
-        _error = error;
+        _error = more ? _InboxFailure.append : _InboxFailure.refresh;
       });
     }
   }
@@ -186,7 +215,7 @@ class _NotificationsState
         ref.invalidate(accountNotificationCountProvider);
       }
     } catch (_) {
-      if (!_current(generation, accountId)) return;
+      if (!_current(generation, accountId) || !_inFront) return;
       ref
           .read(notificationServiceProvider)
           .showToast(
@@ -199,10 +228,19 @@ class _NotificationsState
     }
   }
 
+  bool get _inFront => mounted && ModalRoute.isCurrentOf(context) != false;
+
   Future<void> _act(AnimeWitcherNotification item, String action) async {
-    if (_pending.contains(item.path)) return;
+    // Menu callbacks can outlive a refresh or an account switch, even when
+    // the replacement has the same document path.
+    if (!_inFront ||
+        _loading ||
+        _pending.contains(item.path) ||
+        !_items.contains(item))
+      return;
     final generation = _generation.current;
     final accountId = _accountId;
+    if (accountId == null) return;
     setState(() => _pending.add(item.path));
     final navigator = Navigator.of(context);
     try {
@@ -219,24 +257,25 @@ class _NotificationsState
         final target = action == 'open'
             ? await service.loadNotificationTarget(item)
             : null;
-        if (!_current(generation, accountId)) return;
+        if (!_current(generation, accountId) || !_inFront) return;
         if (action == 'open' && target == null) {
           _showError('المحتوى غير متاح أو تم حذفه');
           return;
         }
-        await service.markNotificationClicked(item.path);
-        if (!_current(generation, accountId)) return;
-        setState(() {
-          // This growable list belongs to the current inbox route. Update
-          // matching rows without copying every notification on each click.
-          for (var index = 0; index < _items.length; index++) {
-            final value = _items[index];
-            if (value.path == item.path && !value.clicked) {
-              _items[index] = value.copyWith(clicked: true);
+        if (!item.clicked) {
+          await service.markNotificationClicked(item.path);
+          if (!_current(generation, accountId)) return;
+          setState(() {
+            // Update in place without copying the entire paged feed.
+            for (var index = 0; index < _items.length; index++) {
+              final value = _items[index];
+              if (value.path == item.path && !value.clicked) {
+                _items[index] = value.copyWith(clicked: true);
+              }
             }
-          }
-        });
-        if (target != null) {
+          });
+        }
+        if (target != null && _inFront) {
           await navigator.push<void>(
             MaterialPageRoute<void>(
               builder: (_) => AnimeWitcherRepliesScreen(
@@ -267,7 +306,7 @@ class _NotificationsState
   }
 
   void _showError(String message) {
-    ref.read(notificationServiceProvider).showError(message);
+    if (_inFront) ref.read(notificationServiceProvider).showError(message);
   }
 
   @override
@@ -278,6 +317,11 @@ class _NotificationsState
         // Clear private rows immediately; fetch the replacement account next frame.
         _generation.begin();
         _cancelPageRead();
+        _refresh = null;
+        _cursor = null;
+        _hasMore = false;
+        _loadingMore = false;
+        _error = null;
         _pending.clear();
         _items = [];
         _loading = true;
@@ -286,25 +330,59 @@ class _NotificationsState
     });
     // A filled, completed inbox only needs its trailing space. Leave status
     // and paging rows in the delegate when they can display actual content.
+    final stale = _error == _InboxFailure.refresh && _items.isNotEmpty;
     final hasStatusRow =
         account == null ||
         _items.isEmpty ||
-        _loading ||
-        _loadingMore ||
-        _error != null ||
-        _hasMore;
+        (!_loading && !stale && (_loadingMore || _error != null || _hasMore));
+    final insets = MediaQuery.paddingOf(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar(
+      appBar: AppPageAppBar.adaptive(
+        context,
         title: 'الإشعارات',
+        titleActionClearance: 56,
         actions: [
           IconButton(
             tooltip: 'تحديث',
             onPressed: _loading || _pending.isNotEmpty ? null : () => _load(),
-            icon: const Icon(Icons.refresh_rounded),
+            icon: _loading && _items.isNotEmpty
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      semanticsLabel: 'جارٍ التحديث',
+                    ),
+                  )
+                : const Icon(Icons.refresh_rounded),
           ),
         ],
       ),
+      bottomNavigationBar: stale
+          ? SafeArea(
+              top: false,
+              child: Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceEvenly,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('تعذّر تحديث الإشعارات'),
+                      TextButton(
+                        onPressed: _pending.isEmpty ? () => _load() : null,
+                        child: const Text('إعادة المحاولة'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          : null,
       body: Directionality(
         textDirection: TextDirection.rtl,
         child: MouseDragRefreshIndicator(
@@ -313,10 +391,10 @@ class _NotificationsState
             controller: _scroll,
             physics: const AlwaysScrollableScrollPhysics(),
             padding: EdgeInsets.fromLTRB(
-              16,
-              appPageHeaderContentTopInset(context) + 16,
-              16,
-              hasStatusRow ? 32 : 56,
+              insets.left + 16,
+              appPageAdaptiveHeaderContentTopInset(context) + 16,
+              insets.right + 16,
+              (stale ? 0 : insets.bottom) + (hasStatusRow ? 32 : 56),
             ),
             itemCount: _items.length + (hasStatusRow ? 1 : 0),
             itemBuilder: (context, index) {
@@ -335,20 +413,20 @@ class _NotificationsState
                   children: [
                     _status('تعذر تحميل الإشعارات'),
                     TextButton(
-                      onPressed: () => _load(more: _items.isNotEmpty),
+                      onPressed: () =>
+                          _load(more: _error == _InboxFailure.append),
                       child: const Text('إعادة المحاولة'),
                     ),
                   ],
                 );
               }
-              if (_items.isEmpty) return _status('لا يوجد إشعارات');
               if (_hasMore) {
                 return TextButton(
                   onPressed: () => _load(more: true),
                   child: const Text('تحميل المزيد'),
                 );
               }
-              return const SizedBox(height: 24);
+              return _status('لا يوجد إشعارات');
             },
           ),
         ),
@@ -365,7 +443,7 @@ class _NotificationsState
     key: ValueKey(item.path),
     item: item,
     busy: _pending.contains(item.path),
-    onAction: _act,
+    onAction: _loading ? null : _act,
   );
 }
 
@@ -382,7 +460,7 @@ class _NotificationRow extends StatefulWidget {
 
   final AnimeWitcherNotification item;
   final bool busy;
-  final void Function(AnimeWitcherNotification item, String action) onAction;
+  final void Function(AnimeWitcherNotification item, String action)? onAction;
 
   @override
   State<_NotificationRow> createState() => _NotificationRowState();
@@ -460,7 +538,7 @@ class _NotificationRowState extends State<_NotificationRow> {
           : colors.primaryContainer.withValues(alpha: 0.25),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: busy ? null : () => onAction(item, 'open'),
+        onTap: busy || onAction == null ? null : () => onAction(item, 'open'),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(6, 14, 14, 14),
           child: Row(
@@ -520,7 +598,8 @@ class _NotificationRowState extends State<_NotificationRow> {
                     : PopupMenuButton<String>(
                         tooltip: 'خيارات الإشعار',
                         icon: const Icon(Icons.more_vert_rounded),
-                        onSelected: (action) => onAction(item, action),
+                        enabled: onAction != null,
+                        onSelected: (action) => onAction?.call(item, action),
                         itemBuilder: (_) => [
                           if (!item.clicked)
                             const PopupMenuItem(

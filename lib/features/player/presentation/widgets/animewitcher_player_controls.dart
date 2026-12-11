@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit/media_kit.dart';
+import 'package:media_kit/media_kit.dart' hide PlayerState;
 import 'package:screen_brightness/screen_brightness.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:video_view/video_view.dart' as vv;
@@ -264,6 +264,7 @@ class AnimeWitcherPlayerControlsState
   double? _speedBeforeTouchHold;
   PlayerController? _touchSpeedController;
 
+  late bool _usingNative;
   late bool _isPlaying;
   late Duration _duration;
 
@@ -315,7 +316,7 @@ class AnimeWitcherPlayerControlsState
   late final FocusNode _nextEpFocusNode;
   late final FocusNode _skipFocusNode;
   bool _isSkipActive = false;
-  ProviderSubscription<dynamic>? _revertMessageSub;
+  ProviderSubscription<PlayerState>? _revertMessageSub;
   ProviderSubscription<dynamic>? _pipSettingsSub;
 
   @override
@@ -417,48 +418,20 @@ class AnimeWitcherPlayerControlsState
         ),
       );
     }
-    _isPlaying = widget.player.state.playing;
-    _duration = widget.player.state.duration;
-
-    // OPTIMIZATION: Removed setState calls for position/buffering - now using StreamBuilder widgets
-    // This reduces rebuilds from 60+/second to only when visibility/lock state changes
+    _readBackendState();
     _subscriptions.addAll([
-      // The overlays only need a rebuild when the playing value changes.
-      widget.player.stream.playing.listen((val) {
-        if (_isPlaying != val) {
-          _isPlaying = val;
-          if (mounted) setState(() {});
-        }
-        if (val) {
-          _startHideTimer();
-          // Playing â tell scrim to re-evaluate (will hide immediately).
-          _metadataScrimKey.currentState?.resetSchedule();
-        } else {
-          _cancelHideTimer();
-          // Paused â tell scrim to re-evaluate (will schedule 8s show).
-          _metadataScrimKey.currentState?.resetSchedule();
-        }
-
-        _syncPipSession();
+      widget.player.stream.playing.listen((playing) {
+        if (!_usingNative) _applyPlaying(playing);
       }),
-      // Duration: Only setState when transitioning from zero (to show controls)
-      widget.player.stream.duration.listen((val) {
-        final oldDuration = _duration;
-        _duration = val; // Update local cache
-        if (mounted && oldDuration == Duration.zero && val != Duration.zero) {
-          setState(() {
-            _isVisible = true;
-          });
-          // Notify parent so subtitle-position math and any other
-          // parent-side visibility readers stay in sync. Previously the
-          // parent's _controlsVisible notifier could diverge from this
-          // local _isVisible until the first hide-timer fired.
-          widget.onVisibilityChanged?.call(true);
-          _startHideTimer();
-        }
+      widget.player.stream.duration.listen((duration) {
+        if (!_usingNative) _applyDuration(duration);
       }),
-      widget.player.stream.width.listen((_) => _updateOrientation()),
-      widget.player.stream.height.listen((_) => _updateOrientation()),
+      widget.player.stream.width.listen((_) {
+        if (!_usingNative) _updateOrientation();
+      }),
+      widget.player.stream.height.listen((_) {
+        if (!_usingNative) _updateOrientation();
+      }),
     ]);
 
     _seekAnimController = AnimationController(
@@ -478,8 +451,8 @@ class AnimeWitcherPlayerControlsState
     // orientation. Clock position is read on demand for seek swipes.
     widget.videoViewController?.playbackState.addListener(_onVvPlaybackState);
     widget.videoViewController?.mediaInfo.addListener(_onVvMediaInfo);
-    widget.videoViewController?.videoSize.addListener(_updateOrientation);
-    widget.videoViewController?.orientation.addListener(_updateOrientation);
+    widget.videoViewController?.videoSize.addListener(_onVvGeometry);
+    widget.videoViewController?.orientation.addListener(_onVvGeometry);
 
     // PiP is Android phone/tablet-only — never register the handler on TV or iOS.
     _pipAvailable = Platform.isAndroid && !_isTv;
@@ -546,7 +519,30 @@ class AnimeWitcherPlayerControlsState
 
     // Surface revert-failure messages as a SnackBar whenever the controller
     // sets one (e.g., source switch failed â reverted to previous stream).
-    _revertMessageSub = ref.listenManual(playerControllerProvider, (_, _) {
+    _revertMessageSub = ref.listenManual<PlayerState>(playerControllerProvider, (before, next) {
+      if (before != null) {
+        final backendChanged = before.useExoPlayer != next.useExoPlayer;
+        if (backendChanged ||
+            before.sourceSessionId != next.sourceSessionId ||
+            before.currentStreamIndex != next.currentStreamIndex ||
+            before.activeEpisodeUrl != next.activeEpisodeUrl ||
+            (!before.showEpisodeList && next.showEpisodeList) ||
+            (!before.isLoading && next.isLoading)) {
+          _cancelPictureGestures();
+        } else if (before.canSeek && !next.canSeek) {
+          _deviceGestureHandler.cancelHorizontalDrag();
+        }
+        if (backendChanged) {
+          _readBackendState();
+          if (_isPlaying) {
+            _startHideTimer();
+          } else {
+            _cancelHideTimer();
+          }
+          _syncPipSession();
+          if (mounted) setState(() {});
+        }
+      }
       final msg = ref
           .read(playerControllerProvider.notifier)
           .consumeRevertMessage();
@@ -567,8 +563,8 @@ class AnimeWitcherPlayerControlsState
       _onVvPlaybackState,
     );
     widget.videoViewController?.mediaInfo.removeListener(_onVvMediaInfo);
-    widget.videoViewController?.videoSize.removeListener(_updateOrientation);
-    widget.videoViewController?.orientation.removeListener(_updateOrientation);
+    widget.videoViewController?.videoSize.removeListener(_onVvGeometry);
+    widget.videoViewController?.orientation.removeListener(_onVvGeometry);
     final touchSpeedController = _touchSpeedController;
     if (_touchHeldForSpeed &&
         touchSpeedController != null &&
@@ -776,6 +772,7 @@ class AnimeWitcherPlayerControlsState
       activeEpisode: before,
       target: episode.url,
     );
+    _cancelPictureGestures();
     setState(() => _episodeChoice = choice);
     try {
       final selected = await ref
@@ -822,7 +819,7 @@ class AnimeWitcherPlayerControlsState
   }
 
   Future<void> _handleDoubleTap() async {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
 
     // Desktop Double Tap -> Toggle Fullscreen
     try {
@@ -848,8 +845,7 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _startTouchSpeedHold() {
-    if (_isLocked ||
-        _panelOpen ||
+    if (_pictureInputBlocked ||
         _isTv ||
         !(Platform.isAndroid || Platform.isIOS)) {
       return;
@@ -1032,41 +1028,62 @@ class AnimeWitcherPlayerControlsState
     _hideDeadline.cancel();
   }
 
-  // --- video_view bridge listeners ---
-  void _onVvPlaybackState() {
-    final state = widget.videoViewController?.playbackState.value;
-    final playing = state == vv.VideoControllerPlaybackState.playing;
-    if (playing != _isPlaying) {
-      _isPlaying = playing;
-      if (mounted) {
-        setState(() {}); // Sync isPlaying to overlays (next ep countdown)
-      }
-      if (playing) {
-        _startHideTimer();
-        _metadataScrimKey.currentState?.resetSchedule();
-      } else {
-        _cancelHideTimer();
-        _metadataScrimKey.currentState?.resetSchedule();
-      }
-      _syncPipSession();
+  // Both backends can be attached during a handoff. Their event streams
+  // are independent: read the active snapshot at handoff and ignore late
+  // metadata, clock and play/pause events from the inactive engine.
+  void _readBackendState() {
+    final native = widget.videoViewController;
+    _usingNative =
+        native != null && ref.read(playerControllerProvider).useExoPlayer;
+    if (_usingNative) {
+      _isPlaying =
+          native!.playbackState.value == vv.VideoControllerPlaybackState.playing;
+      _duration = Duration(milliseconds: native.mediaInfo.value?.duration ?? 0);
+    } else {
+      final media = widget.player.state;
+      _isPlaying = media.playing;
+      _duration = media.duration;
     }
   }
 
-  void _onVvMediaInfo() {
-    final info = widget.videoViewController?.mediaInfo.value;
-    final ms = info?.duration ?? 0;
-    final newDuration = Duration(milliseconds: ms);
-    final oldDuration = _duration;
-    _duration = newDuration;
-    // Show controls when media loads (same logic as media_kit duration listener)
-    if (mounted &&
-        oldDuration == Duration.zero &&
-        newDuration != Duration.zero) {
+  void _applyPlaying(bool playing) {
+    if (!mounted || playing == _isPlaying) return;
+    setState(() => _isPlaying = playing);
+    if (playing) {
+      _startHideTimer();
+    } else {
+      _cancelHideTimer();
+    }
+    _metadataScrimKey.currentState?.resetSchedule();
+    _syncPipSession();
+  }
+
+  void _applyDuration(Duration next) {
+    final previous = _duration;
+    _duration = next;
+    if (next <= Duration.zero) {
+      _deviceGestureHandler.cancelHorizontalDrag();
+    } else if (mounted && previous <= Duration.zero) {
       setState(() => _isVisible = true);
       widget.onVisibilityChanged?.call(true);
       _startHideTimer();
     }
+  }
 
+  void _onVvPlaybackState() {
+    if (!_usingNative) return;
+    final state = widget.videoViewController?.playbackState.value;
+    _applyPlaying(state == vv.VideoControllerPlaybackState.playing);
+  }
+
+  void _onVvGeometry() {
+    if (_usingNative) _updateOrientation();
+  }
+
+  void _onVvMediaInfo() {
+    if (!_usingNative) return;
+    final info = widget.videoViewController?.mediaInfo.value;
+    _applyDuration(Duration(milliseconds: info?.duration ?? 0));
     if (widget.videoViewController != null) {
       final size = widget.videoViewController!.videoSize.value;
       if (size.width > 0 && size.height > 0) {
@@ -1096,6 +1113,7 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _toggleLock() {
+    _cancelPictureGestures();
     setState(() {
       _isLocked = !_isLocked;
       _isVisible = true;
@@ -1147,6 +1165,7 @@ class AnimeWitcherPlayerControlsState
   }
 
   void triggerSeek(bool isLeft) {
+    if (!ref.read(playerControllerProvider).canSeek) return;
     final width = MediaQuery.sizeOf(context).width;
     final settings =
         ref.read(playerSettingsProvider).asData?.value ??
@@ -1172,7 +1191,10 @@ class AnimeWitcherPlayerControlsState
   /// length is not a position, and seeking to zero would be a surprising thing
   /// for the 5 key to do.
   void seekToFraction(double fraction) {
-    if (_duration <= Duration.zero) return;
+    if (_duration <= Duration.zero ||
+        !ref.read(playerControllerProvider).canSeek) {
+      return;
+    }
     final target = Duration(
       milliseconds: (_duration.inMilliseconds * fraction.clamp(0.0, 1.0))
           .round(),
@@ -1213,6 +1235,7 @@ class AnimeWitcherPlayerControlsState
   void toggleSettingsPanel() {
     setState(() => _settingsOpen = !_settingsOpen);
     if (_settingsOpen) {
+      _cancelPictureGestures();
       // Held open while a choice is being made, not hidden mid-click.
       _cancelHideTimer();
     } else {
@@ -1332,6 +1355,7 @@ class AnimeWitcherPlayerControlsState
 
   Future<void> _showAnime4kSheet(Anime4kMode mode, AdaptiveLines lines) async {
     if (_anime4kSheetOpen) return;
+    _cancelPictureGestures();
     _anime4kSheetOpen = true;
     _cancelHideTimer();
     try {
@@ -1554,8 +1578,40 @@ class AnimeWitcherPlayerControlsState
     });
   }
 
+  Widget _pictureGestures({required Widget child}) => Listener(
+    // Flutter ends an already-accepted drag even for PointerCancel.
+    // Clear its target before the recognizer can treat it as a release.
+    onPointerCancel: (_) => _cancelPictureGestures(),
+    child: GestureDetector(
+      onVerticalDragStart: _handleDragStart,
+      onVerticalDragUpdate: _handleDragUpdate,
+      onVerticalDragEnd: _handleDragEnd,
+      onHorizontalDragStart: _handleHorizontalDragStart,
+      onHorizontalDragUpdate: _handleHorizontalDragUpdate,
+      onHorizontalDragEnd: _handleHorizontalDragEnd,
+      onLongPressStart: (_) => _startTouchSpeedHold(),
+      onLongPressEnd: (_) => _endTouchSpeedHold(),
+      onLongPressCancel: _endTouchSpeedHold,
+      child: child,
+    ),
+  );
+
+  bool get _pictureInputBlocked =>
+      _isLocked ||
+      _settingsOpen ||
+      _anime4kSheetOpen ||
+      _episodeChoice != null ||
+      _panelOpen;
+
+  void _cancelPictureGestures() {
+    _lastTapAt = null;
+    _lastTapPoint = null;
+    _tapPosition = null;
+    _deviceGestureHandler.cancelPictureGestures();
+  }
+
   Future<void> _handleDragStart(DragStartDetails details) async {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
     final size = MediaQuery.sizeOf(context);
     await ref
         .read(playerGestureHandlerProvider.notifier)
@@ -1563,18 +1619,18 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _handleDragUpdate(DragUpdateDetails details) {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
     ref.read(playerGestureHandlerProvider.notifier).handleDragUpdate(details);
   }
 
   void _handleDragEnd(DragEndDetails details) {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
     ref.read(playerGestureHandlerProvider.notifier).handleDragEnd(details);
   }
 
   // Horizontal Seek
   Future<void> _handleHorizontalDragStart(DragStartDetails details) async {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
     final size = MediaQuery.sizeOf(context);
     final bottomPadding = MediaQuery.viewPaddingOf(context).bottom;
     await ref
@@ -1589,14 +1645,14 @@ class AnimeWitcherPlayerControlsState
   }
 
   void _handleHorizontalDragUpdate(DragUpdateDetails details) {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
     ref
         .read(playerGestureHandlerProvider.notifier)
         .handleHorizontalDragUpdate(details);
   }
 
   void _handleHorizontalDragEnd(DragEndDetails details) {
-    if (_isLocked || _panelOpen) return;
+    if (_pictureInputBlocked) return;
     ref
         .read(playerGestureHandlerProvider.notifier)
         .handleHorizontalDragEnd(details);
@@ -1801,16 +1857,7 @@ class AnimeWitcherPlayerControlsState
         // Start the hide timer so controls auto-hide after the timeout.
         if (_isPlaying) _startHideTimer();
       },
-      child: GestureDetector(
-        onVerticalDragStart: _handleDragStart,
-        onVerticalDragUpdate: _handleDragUpdate,
-        onVerticalDragEnd: _handleDragEnd,
-        onHorizontalDragStart: _handleHorizontalDragStart,
-        onHorizontalDragUpdate: _handleHorizontalDragUpdate,
-        onHorizontalDragEnd: _handleHorizontalDragEnd,
-        onLongPressStart: (_) => _startTouchSpeedHold(),
-        onLongPressEnd: (_) => _endTouchSpeedHold(),
-        onLongPressCancel: _endTouchSpeedHold,
+      child: _pictureGestures(
         child: GestureDetector(
           onTapUp: (details) {
             if (_panelOpen) return; // the panel's scrim owns dismiss taps

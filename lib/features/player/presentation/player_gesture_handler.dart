@@ -532,21 +532,43 @@ class PlayerGestureHandler extends _$PlayerGestureHandler {
     );
   }
 
+  /// The picture no longer owns input (the OS cancelled the pointer, a
+  /// dialog opened, or the backing episode changed). Do not commit the seek.
+  void cancelPictureGestures() {
+    _dragSerial++;
+    _levelOwner++;
+    if (state.activeDragMode == PlayerDragMode.horizontal) {
+      cancelHorizontalDrag();
+    } else if (state.activeDragMode == PlayerDragMode.vertical) {
+      _cancelOsdTimers();
+      state = state.copyWith(
+        activeDragMode: PlayerDragMode.none,
+        currentGesture: null,
+        showOSD: false,
+        osdValue: null,
+      );
+    }
+  }
+
   Future<void> handleDoubleTap(Offset tapPosition, double screenWidth) async {
     final readSettings = getSettings;
     if (readSettings == null || _seekableDuration() == null) return;
 
     final session = _deviceSession;
+    final input = _dragSerial;
     final PlayerSettings settings;
     try {
       settings = await readSettings();
     } catch (_) {
-      if (session == _deviceSession) {
+      if (session == _deviceSession && input == _dragSerial) {
         showToast('تعذّرت قراءة إعدادات التخطّي', Icons.error_outline);
       }
       return;
     }
-    if (session != _deviceSession || _seekableDuration() == null) return;
+    if (session != _deviceSession ||
+        input != _dragSerial ||
+        _seekableDuration() == null)
+      return;
     final isLeft = tapPosition.dx < screenWidth / 2;
     final seconds = settings.seekDuration;
 

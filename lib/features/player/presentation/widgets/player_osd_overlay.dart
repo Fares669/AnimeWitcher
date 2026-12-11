@@ -43,41 +43,45 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
       final target = formatDuration(Duration(seconds: seek.targetSeconds));
       final delta = formatDuration(Duration(seconds: seek.deltaSeconds));
       final sign = seek.negative ? '-' : '+';
-      return Stack(
-        children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 120),
-                child: Center(
-                  key: const ValueKey('swipe-seek-target'),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
-                      ),
-                      child: Text(
-                        '$target [$sign$delta]',
-                        maxLines: 1,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: seekFontSize,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0,
-                          shadows: [
-                            Shadow(
-                              color: Colors.black.withValues(alpha: 0.68),
-                              blurRadius: 4,
-                              offset: const Offset(0, 1),
-                            ),
-                          ],
-                        ),
+      final safe = MediaQuery.viewPaddingOf(context);
+      // The clock is an indivisible numeric unit. Respect the viewer's text
+      // size until the full target and signed delta would exceed the safe area.
+      return IgnorePointer(
+        child: Padding(
+          padding:
+              safe + const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Center(
+            key: const ValueKey('swipe-seek-target'),
+            child: Semantics(
+              container: true,
+              excludeSemantics: true,
+              textDirection: TextDirection.rtl,
+              label: 'موضع التشغيل',
+              value: seek.deltaSeconds == 0
+                  ? target
+                  : '$target، ${seek.negative ? 'رجوع' : 'تقديم'} $delta',
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .72),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '$target [$sign$delta]',
+                      maxLines: 1,
+                      textDirection: TextDirection.ltr,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: seekFontSize,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),
@@ -85,7 +89,7 @@ class PlayerOSDVolumeOverlay extends ConsumerWidget {
               ),
             ),
           ),
-        ],
+        ),
       );
     }
 

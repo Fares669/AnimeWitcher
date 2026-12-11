@@ -34,6 +34,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
 
+part 'player_controls_touch_cases.dart';
+
 class _Settings extends PlayerSettingsNotifier {
   @override
   Future<PlayerSettings> build() async => const PlayerSettings();
@@ -150,6 +152,8 @@ class _Controller extends PlayerController {
   void publishSubtitleInventory(List<SubtitleFile> subtitles) {
     state = state.copyWith(externalSubtitles: subtitles);
   }
+
+  void publishSeekability(bool value) => state = state.copyWith(isSeekable: value);
 
   void useVideoView(bool value) {
     state = state.copyWith(useExoPlayer: value, isSeekable: value);
@@ -603,6 +607,8 @@ Future<({int scheduled, int seekBuilds})> _clockWork(
 }
 
 void main() {
+  group('touch journey', _registerTouchJourneys);
+
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),
     (950, 'next', 'episode'),

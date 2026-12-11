@@ -77,9 +77,15 @@ class _ProviderSearchFilterDialogState
   late Set<String> _versions;
   late Set<String> _tags;
   String? _category;
-  bool _allYears = false;
-  bool _allTags = false;
-  final Map<String, bool> _expandedChipGroups = <String, bool>{};
+  final _expandedGroups = <(String?, String)>{};
+  bool _expanded(String group) => _expandedGroups.contains((_category, group));
+  void _toggleGroup(String group) {
+    final id = (_category, group);
+    setState(() {
+      if (!_expandedGroups.remove(id)) _expandedGroups.add(id);
+    });
+  }
+
   final Map<String, Future<ProviderSearchFilterOptions>> _optionsByCategory =
       {};
 
@@ -113,17 +119,29 @@ class _ProviderSearchFilterDialogState
   Future<ProviderSearchFilterOptions> _optionsOf(String category) =>
       _optionsByCategory.putIfAbsent(
         category,
-        () =>
-            widget.optionsFor?.call(category) ??
-            Future.value(const ProviderSearchFilterOptions()),
+        () => Future<ProviderSearchFilterOptions>.sync(
+          () =>
+              widget.optionsFor?.call(category) ??
+              const ProviderSearchFilterOptions(),
+        ),
       );
 
   void _pickCategory(String category) {
     if (category == _category) return;
-    setState(() => _category = category);
+    setState(() {
+      _category = category;
+      // The old Apply callback can still be hit until the next frame.
+      _shownOptions = null;
+    });
   }
 
   void _apply() {
+    final options = _shownOptions;
+    if (options == null ||
+        _seasonRequiresYear(options) ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
     final category = _category;
     if (category != null) widget.onCategoryApplied?.call(category);
     Navigator.of(context).pop(_value);
@@ -398,7 +416,7 @@ class _ProviderSearchFilterDialogState
       if (category.value == _category) note = category.noFiltersNote;
     }
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -421,6 +439,20 @@ class _ProviderSearchFilterDialogState
     );
   }
 
+  Widget _expandableChoices({Key? key, required Widget child}) {
+    // A zero-duration AnimatedSize can notify while still performing layout.
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return AnimatedSize(
+      key: key,
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 190),
+      curve: Curves.easeOutCubic,
+      alignment: AlignmentDirectional.topStart,
+      clipBehavior: Clip.hardEdge,
+      child: child,
+    );
+  }
+
   /// The small groups two to a row where there is room, then year and
   /// genres the full width: their lists are long.
   Widget _cards(
@@ -428,6 +460,8 @@ class _ProviderSearchFilterDialogState
     ProviderSearchFilterOptions options,
     Set<String> shownTags,
   ) {
+    final allYears = _expanded('year');
+    final allTags = _expanded('tags');
     final small = <Widget>[
       if (options.statuses.isNotEmpty)
         _FilterCard(
@@ -508,7 +542,7 @@ class _ProviderSearchFilterDialogState
                 nominalYearColumns,
               )
             : nominalYearColumns;
-        final years = _allYears
+        final years = allYears
             ? options.years
             : options.years.take(yearsPerRow).toList(growable: false);
         // Years picked beyond the first few stay in view.
@@ -557,15 +591,10 @@ class _ProviderSearchFilterDialogState
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Start with one row; expansion keeps the same column count.
-                    AnimatedSize(
+                    _expandableChoices(
                       key: const ValueKey<String>(
                         'filter-year-size-transition',
                       ),
-                      duration: const Duration(milliseconds: 240),
-                      reverseDuration: const Duration(milliseconds: 190),
-                      curve: Curves.easeOutCubic,
-                      alignment: AlignmentDirectional.topStart,
-                      clipBehavior: Clip.hardEdge,
                       child: _ChipWrap(
                         values: shownYears,
                         selected: _years,
@@ -586,10 +615,9 @@ class _ProviderSearchFilterDialogState
                             minimumSize: const Size(0, 34),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          onPressed: () =>
-                              setState(() => _allYears = !_allYears),
+                          onPressed: () => _toggleGroup('year'),
                           child: Text(
-                            _allYears
+                            allYears
                                 ? _t('Show less', 'عرض أقل')
                                 : _t('Show more', 'عرض المزيد'),
                           ),
@@ -646,9 +674,9 @@ class _ProviderSearchFilterDialogState
                     if (options.tags.length > 24)
                       TextButton(
                         key: const ValueKey<String>('filter-tags-more'),
-                        onPressed: () => setState(() => _allTags = !_allTags),
+                        onPressed: () => _toggleGroup('tags'),
                         child: Text(
-                          _allTags
+                          allTags
                               ? _t('Show less', 'عرض أقل')
                               : _t('Show more', 'عرض المزيد'),
                         ),
@@ -689,7 +717,7 @@ class _ProviderSearchFilterDialogState
     bool single = false,
     String? moreLabel,
   }) {
-    final expanded = _expandedChipGroups[cardKey] ?? false;
+    final expanded = _expanded(cardKey);
     final shown = _projectChipValues(
       values,
       selected,
@@ -703,12 +731,7 @@ class _ProviderSearchFilterDialogState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          AnimatedSize(
-            duration: const Duration(milliseconds: 240),
-            reverseDuration: const Duration(milliseconds: 190),
-            curve: Curves.easeOutCubic,
-            alignment: AlignmentDirectional.topStart,
-            clipBehavior: Clip.hardEdge,
+          _expandableChoices(
             child: _ChipWrap(
               values: shown,
               selected: selected,
@@ -725,8 +748,7 @@ class _ProviderSearchFilterDialogState
                   minimumSize: const Size(0, 34),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                onPressed: () =>
-                    setState(() => _expandedChipGroups[cardKey] = !expanded),
+                onPressed: () => _toggleGroup(cardKey),
                 child: Text(
                   expanded
                       ? _t('Show less', 'عرض أقل')
@@ -746,9 +768,11 @@ class _ProviderSearchFilterDialogState
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-        child: SizedBox(
-          width: double.infinity,
-          height: 50,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minWidth: double.infinity,
+            minHeight: 50,
+          ),
           child: FilledButton(
             key: const ValueKey<String>('filterApply'),
             onPressed: enabled ? _apply : null,
@@ -802,7 +826,7 @@ class _ProviderSearchFilterDialogState
                   options.tags,
                   _tags,
                   previewCount: 24,
-                  expanded: _allTags,
+                  expanded: _expanded('tags'),
                 );
           final count = options == null ? 0 : _selectedCount(shownTags);
           final loading =
@@ -1096,9 +1120,11 @@ class _ChipWrapState extends State<_ChipWrap> {
     Widget chip(String value, bool on) {
       final label = Text(
         value,
-        maxLines: 1,
+        // Studios and other names can share a long prefix. Keep the
+        // distinguishing suffix visible even without hover or long press.
+        maxLines: perRow == null ? null : 1,
         textAlign: TextAlign.center,
-        overflow: TextOverflow.ellipsis,
+        overflow: perRow == null ? TextOverflow.visible : TextOverflow.ellipsis,
         style: on ? activeLabel : inactiveLabel,
       );
 
@@ -1241,7 +1267,9 @@ class _CategoryPill extends StatelessWidget {
         child: InkWell(
           customBorder: const StadiumBorder(),
           onTap: onTap,
-          child: Padding(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
             // A long name shrinks to fit rather than pushing the row wider.
             child: FittedBox(

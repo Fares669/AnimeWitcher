@@ -702,6 +702,9 @@ class PlayerPlayPauseButton extends StatelessWidget {
         }
 
         return StreamBuilder<bool>(
+          // StreamBuilder otherwise preserves the previous player's latest
+          // sample until the replacement publishes a play/pause change.
+          key: ObjectKey(player),
           stream: player.stream.playing,
           initialData: player.state.playing,
           builder: (context, snapshot) {
@@ -721,18 +724,22 @@ class PlayerPlayPauseButton extends StatelessWidget {
       onPressed: onPressed ?? () => player.playOrPause(),
       showFocusHighlight: isTv,
       shape: const CircleBorder(),
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: Center(
-          child: isSpinning
-              ? const _PlayerSpinner()
-              : _HoverTintedIcon(
-                  icon: isPlaying ? LucideIcons200.pause : LucideIcons200.play,
-                  color: foregroundColor ?? Colors.white,
-                  hoverColor: hoverColor,
-                  size: iconSize ?? size * 0.88,
-                ),
+      child: Semantics(
+        label: isPlaying ? 'إيقاف مؤقت' : 'تشغيل',
+        textDirection: TextDirection.rtl,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(
+            child: isSpinning
+                ? const _PlayerSpinner()
+                : _HoverTintedIcon(
+                    icon: isPlaying ? LucideIcons200.pause : LucideIcons200.play,
+                    color: foregroundColor ?? Colors.white,
+                    hoverColor: hoverColor,
+                    size: iconSize ?? size * 0.88,
+                  ),
+          ),
         ),
       ),
     );
@@ -940,6 +947,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       if (_dragValue != null) return; // don't fight an active drag
       if (!next.showOSD || next.osdValue == null) return;
       if (!_volumeOsdIcons.contains(next.osdIcon)) return;
+      // A hardware key can report a fresher level while the initial read
+      // (or a previous write's readback) is still crossing the platform.
+      _refreshSerial++;
       final clamped = next.osdValue!.clamp(0.0, _maxVolume);
       if (clamped == _volume) return;
       setState(() {
@@ -959,7 +969,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
       children: [
         PlayerIconButton(
           icon: _iconFor(display),
-          tooltip: appText(context, english: 'Mute', arabic: 'كتم الصوت'),
+          tooltip: display == 0
+              ? appText(context, english: 'Unmute', arabic: 'إلغاء كتم الصوت')
+              : appText(context, english: 'Mute', arabic: 'كتم الصوت'),
           onPressed: _toggleMute,
         ),
         // Held left to right so the track fills away from the speaker in

@@ -256,73 +256,175 @@ int _closestSeekDurationIndex(int current) {
   return bestIndex;
 }
 
-/// Shows a discrete slider for the seek duration. Moving the thumb is only a
-/// preview; the setting is committed when Save is pressed.
-void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
+/// Keep the draft and the user's place on a failed write. A setting can
+/// appear in several routes; a delayed completion must dismiss only its owner.
+void _showNumericSetting(
+  BuildContext context, {
+  required String title,
+  required String keyPrefix,
+  required int min,
+  required int max,
+  required int initialStep,
+  required int current,
+  required String Function(int) label,
+  required Future<void> Function(int) write,
+  int Function(int)? toValue,
+  String Function(int)? help,
+}) {
   final l10n = AppLocalizations.of(context)!;
-  var selectedIndex = _closestSeekDurationIndex(current);
+  var step = initialStep;
+  var saving = false;
+  var failed = false;
+  int valueAt(int tick) => toValue?.call(tick) ?? tick;
 
   showGlassDialog<void>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        final selected = kSeekDurationOptions[selectedIndex];
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          scrollable: true,
-          title: Text(l10n.selectSeekDuration),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  formatSeekDuration(selected, l10n),
-                  key: const ValueKey('seek-duration-value'),
-                  style: Theme.of(ctx).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                CustomSlider(
-                  key: const ValueKey('seek-duration-slider'),
-                  semanticFormatterCallback: (v) =>
-                      formatSeekDuration(kSeekDurationOptions[v.round()], l10n),
-                  value: selectedIndex.toDouble(),
-                  min: 0,
-                  max: (kSeekDurationOptions.length - 1).toDouble(),
-                  divisions: kSeekDurationOptions.length - 1,
-                  step: 1.0,
-                  onChanged: (value) =>
-                      setState(() => selectedIndex = value.round()),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
-              child: Text(
-                l10n.cancel,
-                style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
+    builder: (_) => StatefulBuilder(
+      builder: (ctx, setState) {
+        final selected = valueAt(step);
+        final theme = Theme.of(ctx);
+        final route = ModalRoute.of(ctx)!;
+        bool editable() => !saving && ctx.mounted && route.isCurrent;
+
+        Future<void> save() async {
+          if (!editable()) return;
+          final value = valueAt(step);
+          final navigator = Navigator.of(ctx);
+          if (value == current) {
+            navigator.pop<void>();
+            return;
+          }
+          setState(() {
+            saving = true;
+            failed = false;
+          });
+          try {
+            await write(value);
+          } catch (_) {
+            if (ctx.mounted) {
+              setState(() {
+                saving = false;
+                failed = true;
+              });
+            }
+            return;
+          }
+          if (!ctx.mounted || !route.isActive) return;
+          if (route.isCurrent) {
+            navigator.pop<void>();
+          } else {
+            navigator.removeRoute(route);
+          }
+        }
+
+        return PopScope<void>(
+          canPop: !saving,
+          child: AlertDialog(
+            surfaceTintColor: Colors.transparent,
+            scrollable: true,
+            title: Text(title),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label(selected),
+                    key: ValueKey('$keyPrefix-value'),
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  CustomSlider(
+                    key: ValueKey('$keyPrefix-slider'),
+                    semanticFormatterCallback: (v) => label(valueAt(v.round())),
+                    value: step.toDouble(),
+                    min: min.toDouble(),
+                    max: max.toDouble(),
+                    divisions: max - min,
+                    step: 1.0,
+                    focusable: !saving,
+                    onChanged: saving
+                        ? null
+                        : (value) {
+                            if (!editable() || step == value.round()) return;
+                            setState(() {
+                              step = value.round();
+                              failed = false;
+                            });
+                          },
+                  ),
+                  if (help != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      help(selected),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (failed || saving)
+                    Semantics(
+                      liveRegion: true,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          saving
+                              ? 'جارٍ الحفظ…'
+                              : 'تعذّر الحفظ. حاول مرة أخرى.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: saving
+                                ? theme.colorScheme.onSurface
+                                : theme.colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
-            CustomButton(
-              isPrimary: true,
-              onPressed: () async {
-                await ref
-                    .read(playerSettingsProvider.notifier)
-                    .setSeekDuration(kSeekDurationOptions[selectedIndex]);
-                if (ctx.mounted) Navigator.pop<void>(ctx);
-              },
-              child: Text(l10n.save),
-            ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: saving
+                    ? null
+                    : () {
+                        if (editable()) Navigator.pop<void>(ctx);
+                      },
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onSurfaceVariant,
+                ),
+                child: Text(l10n.cancel),
+              ),
+              CustomButton(
+                isPrimary: true,
+                onPressed: saving ? null : save,
+                child: Text(l10n.save),
+              ),
+            ],
+          ),
         );
       },
     ),
+  );
+}
+
+/// Moving the thumb is only a preview; commit on Save.
+void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
+  final l10n = AppLocalizations.of(context)!;
+  _showNumericSetting(
+    context,
+    title: l10n.selectSeekDuration,
+    keyPrefix: 'seek-duration',
+    min: 0,
+    max: kSeekDurationOptions.length - 1,
+    initialStep: _closestSeekDurationIndex(current),
+    current: current,
+    toValue: (i) => kSeekDurationOptions[i],
+    label: (seconds) => formatSeekDuration(seconds, l10n),
+    write: (value) =>
+        ref.read(playerSettingsProvider.notifier).setSeekDuration(value),
   );
 }
 
@@ -383,73 +485,20 @@ void showDownloadConcurrencyDialog(
   WidgetRef ref,
   int current,
 ) {
-  final l10n = AppLocalizations.of(context)!;
-  var selected = clampDownloadConcurrency(current);
-
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        surfaceTintColor: Colors.transparent,
-        scrollable: true,
-        title: Text(downloadConcurrencyTitle()),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _downloadConcurrencyDialogValue(selected),
-                key: const ValueKey('download-concurrency-value'),
-                style: Theme.of(ctx).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              CustomSlider(
-                key: const ValueKey('download-concurrency-slider'),
-                semanticFormatterCallback: (v) =>
-                    _downloadConcurrencyDialogValue(v.round()),
-                value: selected.toDouble(),
-                min: kDownloadConcurrencyMin.toDouble(),
-                max: kDownloadConcurrencyMax.toDouble(),
-                divisions: kDownloadConcurrencyMax - kDownloadConcurrencyMin,
-                step: 1.0,
-                onChanged: (value) => setState(() => selected = value.round()),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'يحدد عدد الحلقات التي يمكن تنزيلها معًا قبل وضع البقية في الانتظار.',
-                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop<void>(ctx),
-            child: Text(
-              l10n.cancel,
-              style: TextStyle(
-                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          CustomButton(
-            isPrimary: true,
-            onPressed: () async {
-              await ref
-                  .read(generalSettingsProvider.notifier)
-                  .setDownloadConcurrency(selected);
-              if (ctx.mounted) Navigator.pop<void>(ctx);
-            },
-            child: Text(l10n.save),
-          ),
-        ],
-      ),
-    ),
+  _showNumericSetting(
+    context,
+    title: downloadConcurrencyTitle(),
+    keyPrefix: 'download-concurrency',
+    min: kDownloadConcurrencyMin,
+    max: kDownloadConcurrencyMax,
+    initialStep: clampDownloadConcurrency(current),
+    current: current,
+    label: _downloadConcurrencyDialogValue,
+    help: (_) =>
+        'يحدد عدد الحلقات التي يمكن تنزيلها معًا قبل وضع البقية في الانتظار.',
+    write: (value) => ref
+        .read(generalSettingsProvider.notifier)
+        .setDownloadConcurrency(value),
   );
 }
 
@@ -472,75 +521,21 @@ String _downloadPartsDialogValue(int value) {
 /// 0 is Auto, followed by every manual connection count from 1 through 16.
 /// The backend already uses the same range; this changes only the picker UX.
 void showDownloadPartsDialog(BuildContext context, WidgetRef ref, int current) {
-  final l10n = AppLocalizations.of(context)!;
-  var selected = normalizeDownloadPartPreference(current);
-
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        surfaceTintColor: Colors.transparent,
-        scrollable: true,
-        title: Text(downloadPartsTitle()),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _downloadPartsDialogValue(selected),
-                key: const ValueKey('download-parts-value'),
-                style: Theme.of(ctx).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              CustomSlider(
-                key: const ValueKey('download-parts-slider'),
-                semanticFormatterCallback: (v) =>
-                    _downloadPartsDialogValue(v.round()),
-                value: selected.toDouble(),
-                min: kDownloadPartsAuto.toDouble(),
-                max: kDownloadPartsMax.toDouble(),
-                divisions: kDownloadPartsMax - kDownloadPartsAuto,
-                step: 1.0,
-                onChanged: (value) => setState(() => selected = value.round()),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                selected == kDownloadPartsAuto
-                    ? 'تلقائي يختار عدد الاتصالات حسب حجم الملف ودعم الخادم لطلبات Range.'
-                    : 'يحدد الحد الأقصى لاتصالات الحلقة الواحدة. التقسيم يعمل فقط عندما يدعم الخادم Range.',
-                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop<void>(ctx),
-            child: Text(
-              l10n.cancel,
-              style: TextStyle(
-                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          CustomButton(
-            isPrimary: true,
-            onPressed: () async {
-              await ref
-                  .read(generalSettingsProvider.notifier)
-                  .setDownloadParallelParts(selected);
-              if (ctx.mounted) Navigator.pop<void>(ctx);
-            },
-            child: Text(l10n.save),
-          ),
-        ],
-      ),
-    ),
+  _showNumericSetting(
+    context,
+    title: downloadPartsTitle(),
+    keyPrefix: 'download-parts',
+    min: kDownloadPartsAuto,
+    max: kDownloadPartsMax,
+    initialStep: normalizeDownloadPartPreference(current),
+    current: current,
+    label: _downloadPartsDialogValue,
+    help: (value) => value == kDownloadPartsAuto
+        ? 'تلقائي يختار عدد الاتصالات حسب حجم الملف ودعم الخادم لطلبات Range.'
+        : 'يحدد الحد الأقصى لاتصالات الحلقة الواحدة. التقسيم يعمل فقط عندما يدعم الخادم Range.',
+    write: (value) => ref
+        .read(generalSettingsProvider.notifier)
+        .setDownloadParallelParts(value),
   );
 }
 
@@ -697,69 +692,18 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
 /// the thumb is provisional until Save, matching the other numeric settings.
 void showReadaheadDialog(BuildContext context, WidgetRef ref, int current) {
   final l10n = AppLocalizations.of(context)!;
-  var selectedMinutes = (current / 60).round().clamp(1, 20).toInt();
-
-  showGlassDialog<void>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (context, setState) {
-        final selectedSeconds = selectedMinutes * 60;
-        return AlertDialog(
-          surfaceTintColor: Colors.transparent,
-          scrollable: true,
-          title: Text(l10n.selectBufferDepth),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  formatReadahead(selectedSeconds, l10n),
-                  key: const ValueKey('buffer-depth-value'),
-                  style: Theme.of(ctx).textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                CustomSlider(
-                  key: const ValueKey('buffer-depth-slider'),
-                  semanticFormatterCallback: (v) =>
-                      formatReadahead(v.round() * 60, l10n),
-                  value: selectedMinutes.toDouble(),
-                  min: 1,
-                  max: 20,
-                  divisions: 19,
-                  step: 1.0,
-                  onChanged: (value) =>
-                      setState(() => selectedMinutes = value.round()),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop<void>(ctx),
-              child: Text(
-                l10n.cancel,
-                style: TextStyle(
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            CustomButton(
-              isPrimary: true,
-              onPressed: () async {
-                await ref
-                    .read(playerSettingsProvider.notifier)
-                    .setReadaheadSeconds(selectedMinutes * 60);
-                if (ctx.mounted) Navigator.pop<void>(ctx);
-              },
-              child: Text(l10n.save),
-            ),
-          ],
-        );
-      },
-    ),
+  _showNumericSetting(
+    context,
+    title: l10n.selectBufferDepth,
+    keyPrefix: 'buffer-depth',
+    min: 1,
+    max: 20,
+    initialStep: (current / 60).round().clamp(1, 20),
+    current: current,
+    toValue: (minutes) => minutes * 60,
+    label: (seconds) => formatReadahead(seconds, l10n),
+    write: (value) =>
+        ref.read(playerSettingsProvider.notifier).setReadaheadSeconds(value),
   );
 }
 
