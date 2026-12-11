@@ -564,6 +564,16 @@ class PlayerController extends Notifier<PlayerState> {
     List<Episode>? fillerEpisodes,
   })? _nextEpisodeWarmAttempt;
   bool _manualSelectionPending = false;
+  int _manualChoice = 0;
+  int? _manualOpenSession;
+  ({int session, String link, Future<List<StreamResult>> request})?
+  _sourceExtraction;
+
+  // A quality change must not turn a deliberate pause (including one
+  // received during asynchronous extraction or seeking) into autoplay.
+  bool get _keepSourcePaused =>
+      _pausedAt != null || (_isAppBackgrounded && !_isInPip);
+
   // Audio tracks that have already failed with decode errors for the current
   // stream. When one track fails, we try the next one before source-switching.
   final Set<String> _failedAudioTrackIds = {};
@@ -678,6 +688,7 @@ class PlayerController extends Notifier<PlayerState> {
   int _beginSourceSession({bool resetAttempts = false}) {
     _cancelAutoSubtitleSelection();
     final nextSessionId = ++_sourceSessionSerial;
+    _sourceExtraction = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     if (_skipSourceSession != null) _resetSkipDuration();
@@ -886,6 +897,7 @@ class PlayerController extends Notifier<PlayerState> {
     _isDisposed = false;
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
+    _sourceExtraction = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     state = PlayerState(sourceSessionId: initialSourceSessionId);
@@ -2846,30 +2858,62 @@ class PlayerController extends Notifier<PlayerState> {
   Future<bool> switchToSource(StreamResult source) async {
     var sourceSessionId = state.sourceSessionId;
     if (!_isCurrentSourceSession(sourceSessionId)) return false;
+    final choice = ++_manualChoice;
+    if (source.url.trim().isEmpty) return false;
     var playable = source;
     if (source.requiresResolution) {
       final provider = _resolveProvider();
       if (provider == null) return false;
       final List<StreamResult> streams;
       try {
-        streams = await provider.loadStreams(source.url);
+        final inFlight = _sourceExtraction;
+        final extraction =
+            inFlight != null &&
+                inFlight.session == sourceSessionId &&
+                inFlight.link == source.url
+            ? inFlight
+            : (
+                session: sourceSessionId,
+                link: source.url,
+                request: provider.loadStreams(source.url),
+              );
+        _sourceExtraction = extraction;
+        try {
+          streams = await extraction.request;
+        } finally {
+          if (_sourceExtraction == extraction) _sourceExtraction = null;
+        }
       } catch (error) {
         if (kDebugMode) _debugPrint('Error switching streams: $error');
         return false;
       }
-      if (!_isCurrentSourceSession(sourceSessionId) || streams.isEmpty) {
+      if (!_isCurrentSourceSession(sourceSessionId) ||
+          choice != _manualChoice) {
         return false;
       }
-      playable = streams.first;
+      // A server link or empty row is not a playable media URL. Do not feed
+      // either into the backend or change the current position on failure.
+      final candidate = streams.firstWhereOrNull(
+        (row) => !row.requiresResolution && row.url.trim().isNotEmpty,
+      );
+      if (candidate == null) return false;
+      playable = candidate;
     }
-    // Supersede an initial open or a pending recovery health batch. A normal
-    // switch during confirmed playback needs no extra source generation.
+    // Supersede an initial open, recovery probes or a second choice while
+    // opening. Normal confirmed switches retain their existing session.
     if (!_hasConfirmedPlaybackFrame ||
+        _manualOpenSession == sourceSessionId ||
         (_healthProbeBatches?.isNotEmpty ?? false)) {
       sourceSessionId = _beginSourceSession();
     }
-    await _changeStream(playable, manualSelection: true);
-    return _isCurrentSourceSession(sourceSessionId);
+    _manualOpenSession = sourceSessionId;
+    try {
+      await _changeStream(playable, manualSelection: true);
+      return choice == _manualChoice &&
+          _isCurrentSourceSession(sourceSessionId);
+    } finally {
+      if (_manualOpenSession == sourceSessionId) _manualOpenSession = null;
+    }
   }
 
   AnimeWitcherProvider? _resolveProvider() =>
@@ -2979,10 +3023,15 @@ class PlayerController extends Notifier<PlayerState> {
     required bool useVideoView,
     required int sourceSessionId,
     bool play = true,
+    bool preservePause = false,
   }) async {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
     final player = _player;
+    bool shouldPlay() =>
+        play &&
+        !_shouldPauseLocalStartup(playUrl) &&
+        !(preservePause && _keepSourcePaused);
     final retiring = beforeUpscalingSourceChange();
     if (retiring != null) {
       await retiring;
@@ -3029,9 +3078,7 @@ class PlayerController extends Notifier<PlayerState> {
         await _localPlaybackReady;
         if (!_isCurrentSourceSession(sourceSessionId)) return;
       }
-      _videoViewController?.setAutoPlay(
-        play && !_shouldPauseLocalStartup(playUrl),
-      );
+      _videoViewController?.setAutoPlay(shouldPlay());
       final subs = state.externalSubtitles;
       _armSkipDuration(sourceSessionId, videoViewSource: finalUrl);
 
@@ -3130,7 +3177,7 @@ class PlayerController extends Notifier<PlayerState> {
     _skipMediaKitReset = player.state.duration == Duration.zero;
     await player.open(
       Media(mediaKitUrl, httpHeaders: headers),
-      play: play && !_shouldPauseLocalStartup(playUrl),
+      play: shouldPlay(),
     );
     if (!_isCurrentSourceSession(sourceSessionId)) {
       return;
@@ -3924,11 +3971,15 @@ class PlayerController extends Notifier<PlayerState> {
         useVideoView: useVideoView,
         sourceSessionId: sourceSessionId,
         play: !holdPosition,
+        preservePause: manualSelection || isRevert,
       );
 
       if (!_isCurrentSourceSession(sourceSessionId)) return;
       if (holdPosition) {
-        await _seekThenPlay(oldPos.inMilliseconds);
+        await _seekThenPlay(
+          oldPos.inMilliseconds,
+          preservePause: manualSelection || isRevert,
+        );
       } else if (resetPosition) {
         await seekTo(Duration.zero, fast: true);
       }
@@ -4522,6 +4573,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _disableAnime4kMetal();
     final closingSession = ++_sourceSessionSerial;
+    _sourceExtraction = null;
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
     _nextEpisodeOverlayLookup = null;
@@ -5280,6 +5332,7 @@ class PlayerController extends Notifier<PlayerState> {
   Future<void> _seekThenPlay(
     int positionMs, {
     bool requireRestore = false,
+    bool preservePause = false,
   }) async {
     final sourceSessionId = state.sourceSessionId;
     if (positionMs <= 0 || !_isCurrentSourceSession(sourceSessionId)) return;
@@ -5296,8 +5349,8 @@ class PlayerController extends Notifier<PlayerState> {
     if (requireRestore && !restored) {
       throw StateError('Playback recovery position was not confirmed');
     }
-    if (requireRestore &&
-        (_pausedAt != null || (_isAppBackgrounded && !_isInPip))) {
+    if (preservePause && _keepSourcePaused) return;
+    if (requireRestore && _keepSourcePaused) {
       throw StateError('Playback recovery suspended by pause or background');
     }
     if (!_shouldPauseLocalStartup(state.currentStream?.url ?? _videoUrl)) {

@@ -1,7 +1,8 @@
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/news_card.dart';
@@ -12,11 +13,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show SemanticsNode, RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../../support/test_fonts.dart';
+import 'phone_render.dart';
 
 typedef _Changes = ({List<int> ids, bool reduced, ScrollController? scroll});
 MultimediaItem _item(int id) => MultimediaItem(
@@ -36,22 +39,31 @@ class _Hero {
   late HeroCarouselController control;
   final ValueNotifier<_Changes> state;
   MultimediaItem? opened;
-  Future<void> start(WidgetTester t, {bool desktop = false}) async {
+  MultimediaItem? played;
+  Future<void> start(
+    WidgetTester t, {
+    bool desktop = false,
+    Size? viewport,
+    Widget Function(Widget)? shell,
+    List<MultimediaItem> Function(List<int>)? entries,
+    double scale = 1,
+    bool capture = false,
+  }) async {
     final visibility = VisibilityDetectorController.instance;
     final interval = visibility.updateInterval,
         fallback = artworkFallbackEnabled.value;
     visibility.updateInterval = Duration.zero;
     artworkFallbackEnabled.value = false;
     t.view.devicePixelRatio = 1;
-    t.view.physicalSize = desktop
-        ? const Size(1200, 820)
-        : const Size(412, 820);
+    t.view.physicalSize =
+        viewport ?? (desktop ? const Size(1200, 820) : const Size(412, 820));
     addTearDown(() {
       visibility.updateInterval = interval;
       artworkFallbackEnabled.value = fallback;
       t.view.reset();
       state.dispose();
     });
+    if (capture) await useDiscoveryFonts(t);
     await t.pumpWidget(
       ProviderScope(
         overrides: [
@@ -63,19 +75,35 @@ class _Hero {
           locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
+          theme: capture
+              ? AppTheme.createDarkTheme(null).copyWith(
+                  platform: desktop ? TargetPlatform.linux : TargetPlatform.iOS,
+                )
+              : null,
           home: Scaffold(
             body: ValueListenableBuilder<_Changes>(
               valueListenable: state,
-              builder: (context, s, _) => MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(disableAnimations: s.reduced),
-                child: HomeHeroCarousel(
-                  movies: [for (final id in s.ids) _item(id)],
-                  scrollController: s.scroll,
-                  onTap: (m) => opened = m,
-                  onControllerReady: (c) => control = c,
-                ),
-              ),
+              builder: (context, s, _) {
+                final hero = MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    disableAnimations: s.reduced,
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: HomeHeroCarousel(
+                    movies:
+                        entries?.call(s.ids) ??
+                        [for (final id in s.ids) _item(id)],
+                    scrollController: s.scroll,
+                    onTap: (m) => opened = m,
+                    onPlay: (m) => played = m,
+                    onControllerReady: (c) => control = c,
+                  ),
+                );
+                Widget content = shell?.call(hero) ?? hero;
+                if (capture)
+                  content = RepaintBoundary(key: phoneRegion, child: content);
+                return content;
+              },
             ),
           ),
         ),
@@ -114,6 +142,502 @@ class _Scroll extends ScrollController {
 }
 
 void main() {
+  Finder caption(int id) => find.byWidgetPredicate(
+    (w) =>
+        w is Text &&
+        w.data == 'عنوان $id' &&
+        w.style?.fontWeight == FontWeight.w600,
+  );
+  testWidgets(
+    'Home guard: A held touch opens the title originally pressed across the timer boundary',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t);
+      await t.pump(const Duration(seconds: 4));
+      final held = await t.startGesture(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+      );
+      await t.pump(const Duration(milliseconds: 1900));
+      await t.pump(const Duration(milliseconds: 600));
+      await held.up();
+      await t.pump();
+      expect(h.opened?.url, '/title/1');
+      expect(find.text('عنوان 2'), findsNothing);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Cancel resumes only the remaining visible viewing time without getting stuck',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t);
+      await t.pump(const Duration(milliseconds: 3900));
+      final held = await t.startGesture(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+      );
+      await t.pump(const Duration(seconds: 3));
+      await held.cancel();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 650));
+      expect(find.text('عنوان 2'), findsNothing);
+      await t.pump(const Duration(milliseconds: 550));
+      await t.pump(const Duration(milliseconds: 480));
+      expect(find.text('عنوان 2'), findsWidgets);
+      expect(h.opened, isNull);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: A hidden navigation branch cannot charge time to the next visible banner',
+    (t) async {
+      final h = _Hero([1, 2]);
+      final ticking = ValueNotifier(true);
+      addTearDown(ticking.dispose);
+      await h.start(
+        t,
+        shell: (hero) => ValueListenableBuilder<bool>(
+          valueListenable: ticking,
+          child: hero,
+          builder: (context, value, child) =>
+              TickerMode(enabled: value, child: child!),
+        ),
+      );
+      await t.pump(const Duration(seconds: 1));
+      ticking.value = false;
+      await t.pump();
+      await t.pump(const Duration(seconds: 8));
+      ticking.value = true;
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 20));
+      await t.pump(const Duration(milliseconds: 540));
+      expect(find.text('عنوان 1'), findsWidgets);
+      expect(find.text('عنوان 2'), findsNothing);
+      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('عنوان 2'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Inactive app time cannot silently switch the visible feature',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t);
+      final binding = t.binding;
+      try {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump(const Duration(seconds: 7));
+        await t.pump(const Duration(milliseconds: 480));
+      } finally {
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      await t.pump();
+      expect(find.text('عنوان 1'), findsWidgets);
+      expect(find.text('عنوان 2'), findsNothing);
+      await t.pump(const Duration(seconds: 6));
+      await t.pump(const Duration(milliseconds: 450));
+      expect(find.text('عنوان 2'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Two fast desktop Next taps advance twice instead of dropping the second tap',
+    (t) async {
+      final h = _Hero([1, 2, 3]);
+      await h.start(t, desktop: true);
+      final local = MaterialLocalizations.of(
+        t.element(find.byType(HomeHeroCarousel)),
+      );
+      final next = find.byTooltip(local.nextPageTooltip);
+      await t.tap(next);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      await t.tap(next);
+      await t.pump();
+      for (var i = 0; i < 5; i++) {
+        await t.pump(const Duration(milliseconds: 225));
+      }
+      expect(find.text('عنوان 3'), findsWidgets);
+      expect(find.text('عنوان 2'), findsNothing);
+      await t.tap(find.text('عنوان 3').first);
+      expect(h.opened?.url, '/title/3');
+      await h.finish(t);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+  testWidgets(
+    'Home guard: A gesture begun on a retired feature cannot page the replacement catalogue',
+    (t) async {
+      final h = _Hero([1, 2, 3], reduced: true);
+      await h.start(t);
+      final g = await t.startGesture(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+      );
+      await g.moveBy(const Offset(-35, 0));
+      await t.pump(const Duration(milliseconds: 120));
+      await g.moveBy(const Offset(-110, 0));
+      await t.pump(const Duration(milliseconds: 120));
+      h.state.value = (ids: [5, 6], reduced: true, scroll: null);
+      await t.pump();
+      await g.up();
+      await t.pump();
+      expect(find.text('عنوان 5'), findsWidgets);
+      expect(find.text('عنوان 6'), findsNothing);
+      await t.timedDragFrom(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+        const Offset(-140, 0),
+        const Duration(milliseconds: 460),
+      );
+      await t.pump();
+      expect(find.text('عنوان 6'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Restoring the page offset applies caption parallax without a first-scroll jump',
+    (t) async {
+      final scroll = ScrollController(initialScrollOffset: 125);
+      addTearDown(scroll.dispose);
+      final h = _Hero([1], scroll: scroll);
+      await h.start(
+        t,
+        shell: (hero) => CustomScrollView(
+          controller: scroll,
+          slivers: [
+            SliverToBoxAdapter(child: hero),
+            const SliverToBoxAdapter(child: SizedBox(height: 1800)),
+          ],
+        ),
+      );
+      expect(scroll.offset, 125);
+      final title = caption(1);
+      final start = t.getCenter(title);
+      scroll.jumpTo(126);
+      await t.pump();
+      final moved = t.getCenter(title);
+      expect(start.dy - moved.dy, closeTo(1.2, 0.2));
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: A long featured rail fits a 320dp phone and lets users wrap to the last title',
+    (t) async {
+      final h = _Hero(List.generate(30, (i) => i + 1), reduced: true);
+      await h.start(t, viewport: const Size(320, 690), capture: true);
+      final issue = t.takeException();
+      await captureDiscovery(t, 'home-hero-rail');
+      expect(issue, isNull);
+      await t.timedDragFrom(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+        const Offset(130, 0),
+        const Duration(milliseconds: 450),
+      );
+      await t.pump();
+      expect(find.text('عنوان 30'), findsWidgets);
+      expect(t.takeException(), isNull);
+      await t.tap(find.text('عنوان 30').first);
+      expect(h.opened?.url, '/title/30');
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Indicator work is bounded by the viewport rather than the full endpoint payload',
+    (t) async {
+      final h = _Hero(List.generate(120, (i) => i + 1), reduced: true);
+      await h.start(t);
+      final issue = t.takeException();
+      final dots = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith('hcd_'),
+      );
+      expect(dots.evaluate().length, inInclusiveRange(1, 24));
+      expect(issue, isNull);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Reduced motion updates the active dot in the same frame as the poster',
+    (t) async {
+      final h = _Hero([1, 2, 3], reduced: true);
+      await h.start(t);
+      final first = find.byKey(const ValueKey('hcd_0')),
+          second = find.byKey(const ValueKey('hcd_1'));
+      final large = t.getSize(first).width, small = t.getSize(second).width;
+      expect(large, greaterThan(small));
+      h.control.nextPage();
+      await t.pump();
+      expect(find.text('عنوان 2'), findsWidgets);
+      expect(t.getSize(second).width, large);
+      expect(t.getSize(first).width, small);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Slide position supports forward and backward accessibility actions with wraparound',
+    (t) async {
+      final h = _Hero([1, 2, 3], reduced: true);
+      await h.start(t);
+      SemanticsNode indicator() {
+        final matching = <SemanticsNode>[];
+        void visit(SemanticsNode n) {
+          if (n.getSemanticsData().hasAction(SemanticsAction.increase))
+            matching.add(n);
+          n.visitChildren((child) {
+            visit(child);
+            return true;
+          });
+        }
+
+        visit(t.getSemantics(find.byType(HomeHeroCarousel)));
+        expect(matching, hasLength(1));
+        return matching.single;
+      }
+
+      final local = MaterialLocalizations.of(
+        t.element(find.byType(HomeHeroCarousel)),
+      );
+      String position(int at) =>
+          '${local.formatDecimal(at)} / ${local.formatDecimal(3)}';
+      final first = indicator();
+      final data = first.getSemanticsData();
+      expect(data.value, position(1));
+      expect(data.increasedValue, position(2));
+      expect(data.decreasedValue, position(3));
+      first.owner!.performAction(first.id, SemanticsAction.decrease);
+      await t.pump();
+      expect(find.text('عنوان 3'), findsWidgets);
+      final last = indicator();
+      expect(last.getSemanticsData().value, position(3));
+      last.owner!.performAction(last.id, SemanticsAction.increase);
+      await t.pump();
+      expect(find.text('عنوان 1'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Empty repeated genre metadata never paints orphan separators',
+    (t) async {
+      final h = _Hero([1]);
+      await h.start(
+        t,
+        entries: (_) => [
+          _item(
+            1,
+          ).copyWith(tags: const ['  مغامرات ', ' ', 'غموض\n', 'مغامرات', '']),
+        ],
+      );
+      expect(find.text('مغامرات • غموض'), findsOneWidget);
+      await t.tap(find.text('مغامرات • غموض'));
+      expect(h.opened?.url, '/title/1');
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Compact desktop preserves the title and Play above a long summary at 180 percent',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(
+        t,
+        desktop: true,
+        viewport: const Size(1240, 364),
+        scale: 1.8,
+        capture: true,
+        entries: (_) => [
+          _item(1).copyWith(
+            description: List.filled(
+              30,
+              'يحاول الأصدقاء اكتشاف المدينة المفقودة',
+            ).join(' '),
+            tags: const ['خيال', 'مغامرة'],
+          ),
+          _item(2),
+        ],
+      );
+      final hero = find.byType(HomeHeroCarousel);
+      final frame = t.getRect(hero);
+      final title = t.getRect(caption(1));
+      await captureDiscovery(t, 'home-hero-caption');
+      expect(title.top, greaterThanOrEqualTo(frame.top));
+      final play = AppLocalizations.of(t.element(hero))!.play;
+      expect(find.text(play).hitTestable(), findsOneWidget);
+      await t.tap(find.text(play));
+      expect(h.played?.url, '/title/1');
+      expect(h.opened, isNull);
+      await h.finish(t);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+  testWidgets(
+    'Home guard: Play is a named button for the specific title and does not also open Details',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t, desktop: true);
+      final hero = find.byType(HomeHeroCarousel);
+      final play = AppLocalizations.of(t.element(hero))!.play;
+      expect(find.text(play).hitTestable(), findsOneWidget);
+      final node = t.getSemantics(find.text(play));
+      final data = node.getSemanticsData();
+      expect(data.label, contains('عنوان 1'));
+      expect(data.label, contains(play));
+      expect(data.flagsCollection.isButton, isTrue);
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await t.pump();
+      expect(h.played?.url, '/title/1');
+      expect(h.opened, isNull);
+      await h.finish(t);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+  testWidgets(
+    'Home guard: Unlinked featured titles retain their own selection when rows reorder',
+    (t) async {
+      final h = _Hero([1, 2, 3], reduced: true);
+      await h.start(
+        t,
+        entries: (ids) => [
+          for (final id in ids) _item(id).copyWith(url: '', tmdbId: id),
+        ],
+      );
+      await h.next(t);
+      expect(find.text('عنوان 2'), findsWidgets);
+      h.state.value = (ids: [2, 3, 1], reduced: true, scroll: null);
+      await t.pump();
+      expect(find.text('عنوان 2'), findsWidgets);
+      await t.tap(find.text('عنوان 2').first);
+      expect(h.opened?.tmdbId, 2);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Shrinking a reused provider list cannot leave the selected slide out of range',
+    (t) async {
+      final h = _Hero([1, 2, 3], reduced: true);
+      final data = [_item(1), _item(2), _item(3)];
+      await h.start(t, entries: (_) => data);
+      await h.next(t);
+      expect(find.text('عنوان 2'), findsWidgets);
+      data.removeRange(1, data.length);
+      h.state.value = (ids: [1], reduced: true, scroll: null);
+      await t.pump();
+      expect(t.takeException(), isNull);
+      expect(find.text('عنوان 1').hitTestable(), findsWidgets);
+      await t.tap(find.text('عنوان 1').first);
+      expect(h.opened?.url, '/title/1');
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Closing a catalogue while pressed cannot send a stale navigation callback',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t);
+      final held = await t.startGesture(
+        t.getCenter(find.byType(HomeHeroCarousel)),
+      );
+      await t.pump();
+      h.state.value = (ids: [], reduced: false, scroll: null);
+      await t.pump();
+      await held.up();
+      await t.pump();
+      expect(h.opened, isNull);
+      expect(t.takeException(), isNull);
+      h.state.value = (ids: [3, 4], reduced: false, scroll: null);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 48));
+      await t.pump(const Duration(seconds: 6));
+      await t.pump(const Duration(milliseconds: 550));
+      expect(find.text('عنوان 4'), findsWidgets);
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Missing artwork cannot overlay a second copy of the title on a small phone',
+    (t) async {
+      final h = _Hero([1, 2]);
+      await h.start(t, viewport: const Size(320, 690), capture: true);
+      final titles = find.text('عنوان 1');
+      await captureDiscovery(t, 'home-hero-empty-banner');
+      expect(titles, findsOneWidget);
+      expect(titles.hitTestable(), findsOneWidget);
+      await t.tap(titles);
+      expect(h.opened?.url, '/title/1');
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: Large RTL captions leave clear space around desktop edge buttons',
+    (t) async {
+      final h = _Hero([1, 2], reduced: true);
+      await h.start(
+        t,
+        desktop: true,
+        viewport: const Size(1240, 364),
+        scale: 1.8,
+        capture: true,
+        entries: (ids) => [
+          for (final id in ids)
+            _item(id).copyWith(tags: const ['خيال', 'مغامرة']),
+        ],
+      );
+      final local = MaterialLocalizations.of(
+        t.element(find.byType(HomeHeroCarousel)),
+      );
+      final button = find.byTooltip(local.nextPageTooltip);
+      final arrow = t.getRect(button);
+      final genres = t.getRect(find.text('خيال • مغامرة'));
+      expect(arrow.top, lessThan(genres.bottom));
+      expect(arrow.bottom, greaterThan(genres.top));
+      expect(arrow.left - genres.right, greaterThanOrEqualTo(8));
+      await t.tap(button);
+      await t.pump();
+      expect(find.text('عنوان 2'), findsWidgets);
+      await h.finish(t);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+  testWidgets(
+    'Home guard: A blank translated heading falls back to the catalogue name without changing its link',
+    (t) async {
+      final h = _Hero([1]);
+      await h.start(
+        t,
+        entries: (_) => [
+          _item(1).copyWith(
+            title: '  ',
+            syncData: const {'englishTitle': '   Midnight Library  '},
+          ),
+        ],
+      );
+      final actual = find.text('Midnight Library').hitTestable();
+      expect(actual, findsOneWidget);
+      await t.tap(actual);
+      expect(h.opened?.url, '/title/1');
+      await h.finish(t);
+    },
+  );
+  testWidgets(
+    'Home guard: A non-Arabic synopsis uses the direction of its first letter while retaining RTL placement',
+    (t) async {
+      const story = '2031: A new evening in the city.';
+      final h = _Hero([1]);
+      await h.start(
+        t,
+        desktop: true,
+        entries: (_) => [_item(1).copyWith(description: story)],
+      );
+      final text = find.text(story);
+      expect(text, findsOneWidget);
+      final node = t.renderObject<RenderParagraph>(
+        find.descendant(of: text, matching: find.byType(RichText)),
+      );
+      expect(node.textDirection, TextDirection.ltr);
+      expect(t.getRect(text).right, closeTo(t.getRect(caption(1)).right, 1));
+      await h.finish(t);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
   testWidgets(
     '278 landscape Home hero keeps long captions out of the side cutouts without letterboxing artwork',
     (t) async {

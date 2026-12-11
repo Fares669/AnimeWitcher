@@ -871,7 +871,7 @@ class _Anime4kQuickSettingsState extends ConsumerState<_Anime4kQuickSettings> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
-    if (enable != true || !_ready) return;
+    if (enable != true || !mounted || !_ready) return;
     final current = ref.read(playerSettingsProvider).asData?.value;
     if (current != null &&
         current.anime4kEnabled &&

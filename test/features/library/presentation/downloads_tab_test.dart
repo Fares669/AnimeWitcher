@@ -51,6 +51,7 @@ import '../../../support/widget_completion.dart';
 
 part 'downloads_interaction_cases.dart';
 part 'downloads_job_guard_cases.dart';
+part 'downloads_identity_guard_cases.dart';
 
 class _ArtworkPaths extends PathProviderPlatform {
   _ArtworkPaths(this.root);
@@ -524,6 +525,7 @@ void main() {
 
   downloadsInteractionCases();
   downloadsJobGuardCases();
+  downloadsIdentityGuardCases();
 
   test(
     'logical singleton guard keeps row identity, aliases and legacy forks',

@@ -696,6 +696,264 @@ void main() {
     await flush();
   }
 
+  group('quality controller', () {
+    const link = StreamResult(
+      url: 'https://video.test/link-a',
+      source: 'First',
+      requiresResolution: true,
+    );
+    const linkB = StreamResult(
+      url: 'https://video.test/link-b',
+      source: 'Second',
+      requiresResolution: true,
+    );
+    const older = StreamResult(
+      url: 'https://video.test/older.mp4',
+      source: 'Older',
+    );
+    const latest = StreamResult(
+      url: 'https://video.test/selected.mp4',
+      source: 'Latest',
+    );
+    const initialTime = Duration(seconds: 5);
+    const blank = StreamResult(url: '  ', source: 'Blank');
+    const unresolved = StreamResult(
+      url: 'https://video.test/unresolved',
+      source: 'Unresolved',
+      requiresResolution: true,
+    );
+
+    setUp(() async {
+      // Readiness and position belong to the fake backend, not a real file.
+      player.value = player.value.copyWith(
+        duration: const Duration(minutes: 24),
+      );
+      await startSource();
+      expect(controller.hasConfirmedPlaybackFrame, isTrue);
+      expect(player.state.position, initialTime);
+      expect(player.opened, hasLength(1));
+    });
+
+    Completer<List<StreamResult>> gate() {
+      final result = Completer<List<StreamResult>>();
+      catalog.pendingStreams = result;
+      return result;
+    }
+
+    test(
+      'P203 a delayed resolver cannot override a later direct choice',
+      () async {
+        final slow = gate();
+        final first = controller.switchToSource(link);
+        await flush();
+        expect(await controller.switchToSource(latest), isTrue);
+        slow.complete([older]);
+        final stale = await first;
+        expect(player.opened.skip(1), [latest.url]);
+        expect(controller.currentState.currentStream, same(latest));
+        expect(stale, isFalse);
+      },
+    );
+
+    test('P204 an older result cannot start playing while a later request is pending', () async {
+      final a = gate();
+      final first = controller.switchToSource(link);
+      await flush();
+      final b = gate();
+      final second = controller.switchToSource(linkB);
+      await flush();
+      expect(catalog.streamCalls, 2);
+      a.complete([older]);
+      final stale = await first;
+      final interim = player.opened.length;
+      b.complete([latest]);
+      expect(await second, isTrue);
+      expect(interim, 1);
+      expect(stale, isFalse);
+      expect(player.opened.last, latest.url);
+    });
+
+    test('P205 rejection of the latest request does not resurrect the previous one', () async {
+      final original = controller.currentState.currentStream;
+      final a = gate();
+      final first = controller.switchToSource(link);
+      await flush();
+      gate().complete([]);
+      expect(await controller.switchToSource(linkB), isFalse);
+      a.complete([older]);
+      final stale = await first;
+      expect(controller.currentState.currentStream, same(original));
+      expect(player.opened, hasLength(1));
+      expect(stale, isFalse);
+    });
+
+    test(
+      'P206 overlapping direct choices open only the latest backend URL',
+      () async {
+        final first = controller.switchToSource(older);
+        final second = controller.switchToSource(latest);
+        final results = await Future.wait([first, second]);
+        expect(player.opened.skip(1), [latest.url]);
+        expect(results, [false, true]);
+      },
+    );
+
+    test('P207 superseded backend completion does not seek the active player again', () async {
+      final pending = Completer<void>();
+      player.pendingOpen = pending;
+      final first = controller.switchToSource(older);
+      await flush();
+      expect(player.opened.last, older.url);
+      player.pendingOpen = null;
+      expect(await controller.switchToSource(latest), isTrue);
+      final seeks = player.seeks.length;
+      pending.complete();
+      final stale = await first;
+      expect(player.seeks, hasLength(seeks));
+      expect(stale, isFalse);
+      expect(controller.currentState.currentStream, same(latest));
+    });
+
+    test(
+      'P208 duplicate in-flight requests reuse one provider extraction',
+      () async {
+        final pending = gate();
+        final first = controller.switchToSource(link);
+        final second = controller.switchToSource(link);
+        await flush();
+        pending.complete([latest]);
+        final results = await Future.wait([first, second]);
+        expect(catalog.streamCalls, 1);
+        expect(player.opened.skip(1), [latest.url]);
+        expect(results, [false, true]);
+      },
+    );
+
+    test('P209 retry after a failed extraction uses a fresh result', () async {
+      gate().complete([]);
+      expect(await controller.switchToSource(link), isFalse);
+      gate().complete([latest]);
+      expect(await controller.switchToSource(link), isTrue);
+      expect(catalog.streamCalls, 2);
+      expect(player.opened.skip(1), [latest.url]);
+    });
+
+    test(
+      'P210 a source switch restores position without overriding pause',
+      () async {
+        await controller.pause();
+        expect(player.state.playing, isFalse);
+        expect(await controller.switchToSource(latest), isTrue);
+        expect(player.state.position, initialTime);
+        expect(player.state.playing, isFalse);
+        await controller.play();
+        expect(player.state.playing, isTrue);
+      },
+    );
+
+    test('P211 zero-position pause never autoplays the new source', () async {
+      player.advance(Duration.zero);
+      await controller.pause();
+      expect(await controller.switchToSource(latest), isTrue);
+      expect(player.opened.last, latest.url);
+      expect(player.state.position, Duration.zero);
+      expect(player.state.playing, isFalse);
+    });
+
+    for (final (code, event, playing) in [
+      ('P212', 'pause during extraction', false),
+      ('P213', 'resume during extraction', true),
+      ('P214', 'background without PiP', false),
+      ('P215', 'background in PiP', true),
+    ]) {
+      test('$code $event is respected when the new server opens', () async {
+        if (code == 'P213') await controller.pause();
+        final pending = gate();
+        final switching = controller.switchToSource(link);
+        await flush();
+        switch (code) {
+          case 'P212':
+            await controller.pause();
+          case 'P213':
+            await controller.play();
+          case 'P214':
+          case 'P215':
+            controller.setInPip(code == 'P215');
+            controller.setAppBackgrounded(true);
+        }
+        pending.complete([latest]);
+        expect(await switching, isTrue);
+        expect(player.state.position, initialTime);
+        expect(player.state.playing, playing);
+      });
+    }
+
+    test('P216 pause while the replacement backend is opening blocks post-seek play', () async {
+      final pending = Completer<void>();
+      player.pendingOpen = pending;
+      final switching = controller.switchToSource(latest);
+      await flush();
+      expect(player.opened.last, latest.url);
+      await controller.pause();
+      pending.complete();
+      expect(await switching, isTrue);
+      expect(player.state.position, initialTime);
+      expect(player.state.playing, isFalse);
+    });
+
+    test(
+      'P217 regular confirmed switches reuse their session and preserve play',
+      () async {
+        final session = controller.currentState.sourceSessionId;
+        expect(await controller.switchToSource(latest), isTrue);
+        expect(controller.currentState.sourceSessionId, session);
+        expect(player.state.position, initialTime);
+        expect(player.state.playing, isTrue);
+      },
+    );
+
+    test(
+      'P218 another unresolved server link is not sent to the backend',
+      () async {
+        gate().complete([unresolved]);
+        final before = controller.currentState.currentStream;
+        final ok = await controller.switchToSource(link);
+        expect(player.opened, hasLength(1));
+        expect(controller.currentState.currentStream, same(before));
+        expect(ok, isFalse);
+      },
+    );
+
+    test(
+      'P219 skip unusable rows before the first playable extracted candidate',
+      () async {
+        gate().complete([blank, unresolved, latest, older]);
+        expect(await controller.switchToSource(link), isTrue);
+        expect(player.opened.skip(1), [latest.url]);
+        expect(controller.currentState.currentStream, same(latest));
+      },
+    );
+
+    test(
+      'P220 empty direct URL preserves the playing source and position',
+      () async {
+        final before = controller.currentState;
+        expect(await controller.switchToSource(blank), isFalse);
+        expect(controller.currentState, same(before));
+        expect(player.opened, hasLength(1));
+        expect(player.state.position, initialTime);
+      },
+    );
+
+    test('P221 empty resolution link never requests provider data', () async {
+      gate().complete([latest]);
+      final result = await controller.switchToSource(link.copyWith(url: '  '));
+      expect(catalog.streamCalls, 0);
+      expect(player.opened, hasLength(1));
+      expect(result, isFalse);
+    });
+  });
+
   test(
     'closing the player releases its native video notifier listeners',
     () async {

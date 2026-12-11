@@ -25,7 +25,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/providers/device_info_provider.dart';
 
-import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../details/presentation/details_ratings.dart';
 import '../../../../l10n/generated/app_localizations.dart';
@@ -81,7 +80,7 @@ class _CarouselNextIntent extends Intent {
 }
 
 class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final ValueNotifier<int> _currentIndexNotifier = ValueNotifier<int>(0);
   final HeroCarouselController _heroCarouselController =
       HeroCarouselController();
@@ -93,7 +92,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   bool _isFocusHighlighted = false;
   bool _carouselHasFocus = false;
   bool _pointerHovering = false;
+  final _pressedPointers = <int>{};
   double _dragDistance = 0;
+  bool _retiredDrag = false;
+  bool _tickerEnabled = true;
   // True while the carousel occupies any visible viewport. Drives autoPlay
   // so the 5s slide loop pauses when the user scrolls past it — eliminates
   // off-screen frame work and the resulting battery / raster drain.
@@ -154,7 +156,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     _heroCarouselController.onNextPage = _goToNextSlide;
     _heroCarouselController.onPreviousPage = _goToPreviousSlide;
 
+    WidgetsBinding.instance.addObserver(this);
     widget.scrollController?.addListener(_onParentScroll);
+    if (widget.scrollController != null) _syncRestoredOffset();
     // Expose the internal controller to the parent so header arrows can
     // drive carousel navigation. Deferred to post-frame to avoid calling
     // setState on an ancestor while the widget tree is still building.
@@ -171,7 +175,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final disabled =
         MediaQuery.disableAnimationsOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
-    if (_reducedMotion != disabled) {
+    final ticking = TickerMode.of(context);
+    if (_reducedMotion != disabled || _tickerEnabled != ticking) {
+      _tickerEnabled = ticking;
       _reducedMotion = disabled;
       if (disabled && _isTransitioning) {
         _transitionController.stop();
@@ -190,14 +196,29 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       oldWidget.scrollController?.removeListener(_onParentScroll);
       final scroll = widget.scrollController;
       scroll?.addListener(_onParentScroll);
-      _scrollOffset.value = scroll != null && scroll.hasClients
-          ? scroll.offset
-          : 0;
+      _scrollOffset.value = 0;
+      if (scroll != null) {
+        _onParentScroll();
+        _syncRestoredOffset();
+      }
     }
     final old = oldWidget.movies, movies = widget.movies;
-    if (identical(old, movies)) return;
-    bool sameTitle(MultimediaItem a, MultimediaItem b) =>
-        a.url == b.url && a.provider == b.provider;
+    // A provider can reuse its list while shrinking a page. Always check
+    // both active indices before using the fast path.
+    if (identical(old, movies) &&
+        _currentSlide < movies.length &&
+        (_previousSlide == null || _previousSlide! < movies.length)) {
+      _syncAutoplay();
+      return;
+    }
+    bool sameTitle(MultimediaItem a, MultimediaItem b) {
+      if (a.url != b.url || a.provider != b.provider) return false;
+      if (a.url.trim().isNotEmpty) return true;
+      if (a.contentType != b.contentType) return false;
+      if (a.tmdbId != null || b.tmdbId != null) return a.tmdbId == b.tmdbId;
+      return a.title == b.title;
+    }
+
     bool stable(int i) =>
         i < old.length && i < movies.length && sameTitle(old[i], movies[i]);
     final previous = _previousSlide;
@@ -208,6 +229,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           ? movies.indexWhere((m) => sameTitle(old[_currentSlide], m))
           : -1;
       _currentSlide = retained >= 0 ? retained : 0;
+      _retiredDrag = true;
+      if (movies.isEmpty) {
+        // Removing the touch surface does not guarantee a final pointer event.
+        _pressedPointers.clear();
+        _pointerHovering = false;
+        _carouselHasFocus = false;
+      }
       _transitionController.stop();
       _isTransitioning = false;
       _previousSlide = null;
@@ -220,8 +248,21 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _syncAutoplay();
+
+  void _releasePress(PointerEvent event) {
+    if (_pressedPointers.remove(event.pointer) && _pressedPointers.isEmpty) {
+      _syncAutoplay();
+    }
+  }
+
   void _syncAutoplay() {
-    if (_isVisibleOnScreen &&
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if ((lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        _tickerEnabled &&
+        _isVisibleOnScreen &&
+        _pressedPointers.isEmpty &&
         !_carouselHasFocus &&
         !_pointerHovering &&
         widget.movies.length > 1 &&
@@ -248,7 +289,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   void _startTransitionTo(int nextIndex) {
-    if (_isTransitioning || nextIndex == _currentSlide || !mounted) return;
+    if (nextIndex == _currentSlide || !mounted) return;
+    if (_isTransitioning) {
+      // A deliberate second input must not disappear during a crossfade.
+      // Transition from the current card; retain at most two artwork layers.
+      _transitionController.stop();
+      if (_previousSlide != nextIndex) _slideArtworkKeys.remove(_previousSlide);
+    }
     if (_reducedMotion == true) {
       setState(() {
         _slideArtworkKeys.remove(_currentSlide);
@@ -274,6 +321,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     _syncAutoplay();
   }
 
+  void _syncRestoredOffset() {
+    // A ScrollPosition restored before we subscribe may not emit a change.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onParentScroll();
+    });
+  }
+
   void _onParentScroll() {
     // Always update — do NOT gate on _isVisibleOnScreen. Earlier we tried
     // to skip rebuilds while the carousel was off-screen, but that left
@@ -282,9 +336,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     // (VisibilityDetector throttles, so the catch-up frame lands after
     // the user has already scrolled past it). The scroll listener moves
     // stable slide layers rather than rebuilding artwork and text.
-    if (widget.scrollController!.hasClients) {
-      _scrollOffset.value = widget.scrollController!.offset;
-    }
+    final scroll = widget.scrollController;
+    if (scroll == null || !scroll.hasClients) return;
+    final position = scroll.positions.last;
+    if (position.hasPixels) _scrollOffset.value = position.pixels;
   }
 
   void _activateCurrent() {
@@ -298,6 +353,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _heroCarouselController.onPreviousPage = null;
     _heroCarouselController.onNextPage = null;
     _transitionAnimation.dispose();
@@ -405,10 +461,14 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
                 setState(() => _isFocusHighlighted = show),
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
-              onHorizontalDragStart: (_) => _dragDistance = 0,
+              onHorizontalDragStart: (_) {
+                _dragDistance = 0;
+                _retiredDrag = false;
+              },
               onHorizontalDragUpdate: (details) =>
                   _dragDistance += details.primaryDelta ?? 0,
               onHorizontalDragEnd: (details) {
+                if (_retiredDrag) return;
                 final velocity = details.primaryVelocity ?? 0;
                 // Deliberate slow gestures and quick short flicks both page.
                 final direction = _dragDistance.abs() >= 56
@@ -518,7 +578,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   Widget _buildCarouselStack(double height, {required bool isDesktop}) {
-    return Stack(
+    final content = Stack(
       children: [
         // Previous slide (exiting) — only during transition
         if (_isTransitioning && _previousSlide != null)
@@ -581,24 +641,80 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           ),
       ],
     );
+    return Listener(
+      onPointerDown: (event) {
+        if (_pressedPointers.add(event.pointer) &&
+            _pressedPointers.length == 1) {
+          _syncAutoplay();
+        }
+      },
+      onPointerUp: _releasePress,
+      onPointerCancel: _releasePress,
+      child: content,
+    );
   }
 
   Widget _buildProgressIndicators() {
     return ValueListenableBuilder<int>(
       valueListenable: _currentIndexNotifier,
       builder: (context, currentIndex, _) {
-        return Directionality(
-          textDirection: TextDirection.ltr,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (final entry in widget.movies.asMap().entries)
-                _ProgressDot(
-                  key: ValueKey('hcd_${entry.key}'),
-                  isActive: currentIndex == entry.key,
-                  fillController: _fillController,
-                ),
-            ],
+        final total = widget.movies.length;
+        final local = MaterialLocalizations.of(context);
+        String position(int at) =>
+            '${local.formatDecimal((at % total) + 1)} / ${local.formatDecimal(total)}';
+        final value = position(currentIndex);
+        Widget dot(int index) => _ProgressDot(
+          key: ValueKey('hcd_$index'),
+          isActive: currentIndex == index,
+          fillController: _fillController,
+          reduceMotion: _reducedMotion == true,
+        );
+        return Semantics(
+          container: true,
+          excludeSemantics: true,
+          value: value,
+          increasedValue: position(currentIndex + 1),
+          decreasedValue: position(currentIndex - 1),
+          onIncrease: _goToNextSlide,
+          onDecrease: _goToPreviousSlide,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                // Unexpectedly long rails do not need an animation controller
+                // for every offscreen title. Keep a single active timer.
+                final compact =
+                    _ProgressDotState.totalWidth(total) + 24 > bounds.maxWidth;
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: compact
+                      ? [
+                          Flexible(
+                            child: Text(
+                              value,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                height: 1,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                shadows: [
+                                  Shadow(blurRadius: 4, color: Colors.black),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          dot(currentIndex),
+                        ]
+                      : [
+                          for (var index = 0; index < total; index++)
+                            dot(index),
+                        ],
+                );
+              },
+            ),
           ),
         );
       },
@@ -729,7 +845,6 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final imageUrl = banner == null || banner.isEmpty
         ? poster
         : storyblokAtStoredWidth(banner, maxWidth: storyblokBannerWidth);
-    final title = movie.title;
 
     // The details-page banner is painted directly into its frame with no
     // vertical overdraw. Keep the portrait-phone hero identical so the same
@@ -752,8 +867,20 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       builder: (BuildContext context, int? decodeWidth) {
         Widget blank() =>
             Container(color: theme.colorScheme.surfaceContainerHighest);
-        Widget missing() =>
-            ThumbnailErrorPlaceholder(label: title, isBackdrop: true);
+        // The caption owns the title. Rendering a second copy inside the
+        // missing-art placeholder overlaps it on a narrow portrait phone.
+        Widget missing() => DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                theme.colorScheme.surfaceContainerHighest,
+                theme.colorScheme.surface,
+              ],
+            ),
+          ),
+        );
         return FallbackPosterImage(
           imageUrl: imageUrl,
           // A banner lookup still has priority when this preference is on.
@@ -831,6 +958,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       ),
     );
     final content = _buildCarouselContent(
+      height: height,
       isDesktop: isDesktop,
       movie: movie,
       theme: theme,
@@ -840,6 +968,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     // Keep the art edge to edge, but never place the title or actions in
     // a landscape display cutout. The normal design margins remain intact.
     final safe = MediaQuery.paddingOf(context);
+    // Keep an 8dp gap beside each desktop navigation target.
+    final captionInset = isDesktop && widget.movies.length > 1 ? 64.0 : 24.0;
 
     Widget placeLayers(double scrollOffset) {
       final parallaxOffset = scrollOffset * 0.1;
@@ -879,8 +1009,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
             feather,
             Positioned(
-              left: safe.left + 24,
-              right: safe.right + 24,
+              left: safe.left + captionInset,
+              right: safe.right + captionInset,
               bottom: 48,
               child: Transform.translate(
                 offset: Offset(0, contentOffset),
@@ -900,25 +1030,68 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   Widget _buildCarouselContent({
+    required double height,
     required bool isDesktop,
     required MultimediaItem movie,
     required ThemeData theme,
     required BuildContext context,
   }) {
     final logoUrl = movie.logoUrl?.trim();
-    final title = movie.title;
-    final genres = movie.tags?.join(' • ') ?? '';
+    final name = movie.title.trim();
+    final fallback = name.isEmpty ? movie.artworkLookupTitle.trim() : name;
+    final title = fallback.isEmpty
+        ? AppLocalizations.of(context)!.unknown
+        : fallback;
+    final genres =
+        movie.tags
+            ?.map((tag) => tag.trim())
+            .where((tag) => tag.isNotEmpty)
+            .toSet()
+            .join(' • ') ??
+        '';
     final size = MediaQuery.sizeOf(context);
     final compactLandscape =
         context.isHandsetLandscape ||
         (context.isDesktopLandscape && size.height < 560);
+    final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+    final synopsis = isDesktop ? movie.description?.trim() ?? '' : '';
+    int synopsisLines = 0;
+    if (synopsis.isNotEmpty) {
+      // The title and Play must survive short windows and large text. Budget
+      // any remaining room for the optional summary rather than clipping
+      // the start of the stack behind the artwork edge.
+      final scaler = MediaQuery.textScalerOf(context);
+      final titleHeight = hasLogo
+          ? compactLandscape
+                ? 88 + LayoutConstants.spacingSm
+                : 140 + LayoutConstants.spacingLg
+          : scaler.scale(compactLandscape ? 18 : 26) * 1.2 +
+                LayoutConstants.spacingXs;
+      final genreHeight = genres.isEmpty
+          ? 0
+          : scaler.scale(theme.textTheme.labelSmall?.fontSize ?? 11) * 1.6;
+      final playHeight = 24 + math.max(22, scaler.scale(15) * 1.6);
+      final available =
+          height -
+          MediaQuery.paddingOf(context).top -
+          48 -
+          titleHeight -
+          genreHeight -
+          14 -
+          20 -
+          playHeight -
+          12;
+      final line =
+          scaler.scale(theme.textTheme.bodyMedium?.fontSize ?? 14) * 1.5;
+      synopsisLines = (available / line).floor().clamp(0, 3);
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: isDesktop
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.center,
       children: [
-        if (logoUrl != null && logoUrl.isNotEmpty)
+        if (hasLogo)
           Padding(
             padding: EdgeInsets.only(
               bottom: compactLandscape
@@ -959,14 +1132,21 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
           ),
         if (isDesktop) ...[
-          if ((movie.description ?? '').trim().isNotEmpty) ...[
+          if (synopsisLines > 0) ...[
             const SizedBox(height: 14),
             // Enough of the story to decide by, held to a readable measure.
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 620),
               child: Text(
-                movie.description!.trim(),
-                maxLines: 3,
+                synopsis,
+                textDirection: catalogTextDirection(
+                  synopsis,
+                  fallback: Directionality.of(context),
+                ),
+                textAlign: Directionality.of(context) == TextDirection.rtl
+                    ? TextAlign.right
+                    : TextAlign.left,
+                maxLines: synopsisLines,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: Colors.white.withValues(alpha: 0.82),
@@ -976,7 +1156,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
           ],
           const SizedBox(height: 20),
-          _buildHeroActions(context, movie, theme),
+          _buildHeroActions(context, movie, theme, title),
         ],
       ],
     );
@@ -987,6 +1167,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     BuildContext context,
     MultimediaItem movie,
     ThemeData theme,
+    String title,
   ) {
     final l10n = AppLocalizations.of(context)!;
     final malMean = AnimeDetailsRatings.fromItem(movie).malMean;
@@ -997,32 +1178,40 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       children: [
         // White, and the only filled thing on the artwork: it is what the
         // banner is advertising.
-        Material(
-          color: const Color(0xFFF2F3F5),
-          borderRadius: BorderRadius.circular(24),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => _startWatching(context, movie),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.play_arrow_rounded,
-                    size: 22,
-                    color: Color(0xFF101114),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    l10n.play,
-                    style: const TextStyle(
+        Semantics(
+          container: true,
+          button: true,
+          label: title,
+          child: Material(
+            color: const Color(0xFFF2F3F5),
+            borderRadius: BorderRadius.circular(24),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _startWatching(context, movie),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 22,
+                  vertical: 12,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.play_arrow_rounded,
+                      size: 22,
                       color: Color(0xFF101114),
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Text(
+                      l10n.play,
+                      style: const TextStyle(
+                        color: Color(0xFF101114),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1154,11 +1343,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 class _ProgressDot extends StatefulWidget {
   final bool isActive;
   final AnimationController fillController;
+  final bool reduceMotion;
 
   const _ProgressDot({
     super.key,
     required this.isActive,
     required this.fillController,
+    required this.reduceMotion,
   });
 
   @override
@@ -1170,6 +1361,9 @@ class _ProgressDotState extends State<_ProgressDot>
   static const double _activeWidth = 35.0;
   static const double _inactiveWidth = 11.0;
   static const double _height = 4.0;
+  static const double _margin = 3.0;
+  static double totalWidth(int count) =>
+      _activeWidth + (count - 1) * _inactiveWidth + count * _margin * 2;
 
   late final AnimationController _controller;
 
@@ -1183,7 +1377,9 @@ class _ProgressDotState extends State<_ProgressDot>
   @override
   void didUpdateWidget(_ProgressDot old) {
     super.didUpdateWidget(old);
-    if (widget.isActive != old.isActive) {
+    if (widget.reduceMotion) {
+      _controller.value = widget.isActive ? 1 : 0;
+    } else if (widget.isActive != old.isActive) {
       _animateToTarget();
     }
   }
@@ -1216,7 +1412,7 @@ class _ProgressDotState extends State<_ProgressDot>
         return Container(
           width: width,
           height: _height,
-          margin: const EdgeInsets.symmetric(horizontal: 3.0),
+          margin: const EdgeInsets.symmetric(horizontal: _margin),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(2),
             color: Colors.white.withValues(alpha: widget.isActive ? 0.3 : 0.2),

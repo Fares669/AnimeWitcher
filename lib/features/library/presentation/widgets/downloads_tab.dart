@@ -82,6 +82,36 @@ bool _canShowDownloadFeedback(
     (origin?.isCurrent ?? true) &&
     TickerMode.valuesOf(context).enabled;
 
+// A transport task ID can be reused. Remember only the stable identity, not
+// the whole row (progress, poster and episode metadata change independently).
+typedef _LegacyTarget = ({
+  String? provider,
+  String series,
+  String tracking,
+  String? episode,
+  String? chapter,
+  String path,
+});
+typedef _DownloadTarget = (DownloadMediaKind, String, _LegacyTarget?);
+
+_DownloadTarget _targetOf(DownloadItem row) {
+  final logical = row.logicalId?.trim() ?? '';
+  return (
+    row.mediaKind,
+    logical,
+    logical.isNotEmpty
+        ? null
+        : (
+            provider: row.item.provider,
+            series: row.item.url,
+            tracking: row.trackingUrl,
+            episode: row.episode?.url,
+            chapter: row.chapter?.url,
+            path: row.destinationPath,
+          ),
+  );
+}
+
 class DownloadsTab extends ConsumerStatefulWidget {
   const DownloadsTab({super.key, this.headerPadding = EdgeInsets.zero});
 
@@ -96,7 +126,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   late final TabController _tabs;
   final _selectionOverlay = OverlayPortalController();
   final _selectionFocus = FocusNode(debugLabel: 'Download selection');
-  final Set<String> _selectedIds = <String>{};
+  final _selection = <String, _DownloadTarget>{};
   bool _bulkInFlight = false;
   int _tabIndex = 0;
   List<DownloadItem>? _uniqueDownloadRows;
@@ -133,10 +163,17 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     return unique ? rows : visible;
   }
 
+  bool _isSelected(DownloadItem item) {
+    final target = _selection[item.id];
+    return target != null && target == _targetOf(item);
+  }
+
   void _toggleSelected(DownloadItem item) {
     setState(() {
-      if (!_selectedIds.add(item.id)) {
-        _selectedIds.remove(item.id);
+      if (_isSelected(item)) {
+        _selection.remove(item.id);
+      } else {
+        _selection[item.id] = _targetOf(item);
       }
     });
     _focusSelection();
@@ -144,19 +181,57 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
 
   void _toggleGroupSelection(List<DownloadItem> items) {
     setState(() {
-      if (items.every((item) => _selectedIds.contains(item.id))) {
-        _selectedIds.removeAll(items.map((item) => item.id));
-      } else {
-        _selectedIds.addAll(items.map((item) => item.id));
+      final remove = items.every(_isSelected);
+      for (final item in items) {
+        if (remove) {
+          _selection.remove(item.id);
+        } else {
+          _selection[item.id] = _targetOf(item);
+        }
       }
     });
     _focusSelection();
   }
 
   void _focusSelection() {
-    if (_selectedIds.isNotEmpty && !_selectionFocus.hasFocus) {
+    if (_selection.isNotEmpty && !_selectionFocus.hasFocus) {
       _selectionFocus.requestFocus();
     }
+  }
+
+  // Verify the exact targets the user reviewed, even if a refresh landed
+  // between the tap and the next build. Never include a newly arrived row.
+  bool _canConfirmRemoval(List<DownloadItem> approved) {
+    if (!mounted ||
+        !_canShowDownloadFeedback(context, ModalRoute.of(context))) {
+      return false;
+    }
+    final latest = ref.read(downloadsProvider);
+    final archive = _tabIndex == 1;
+    if (latest.hasValue &&
+        (archive || (!latest.hasError && !latest.isLoading))) {
+      final pending = {for (final item in approved) item.id: _targetOf(item)};
+      for (final row in _visibleRowsFor(latest.value!)) {
+        final target = pending[row.id];
+        if (target == null) continue;
+        if (archive != (row.status == TaskStatus.complete) ||
+            target != _targetOf(row)) {
+          break;
+        }
+        pending.remove(row.id);
+        if (pending.isEmpty) return true;
+      }
+    }
+    ref
+        .read(notificationServiceProvider)
+        .showError(
+          appText(
+            context,
+            english: 'Downloads changed. Review your selection and try again.',
+            arabic: 'تغيّرت قائمة التنزيلات. راجع اختيارك وحاول مجددًا.',
+          ),
+        );
+    return false;
   }
 
   Future<void> _bulkAction(List<DownloadItem> items, String action) async {
@@ -182,7 +257,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         confirmLabel: l10n.delete,
         cancelLabel: l10n.cancel,
       );
-      if (!confirmed || !mounted) return;
+      if (!confirmed || !mounted || !_canConfirmRemoval(items)) return;
     }
     var failed = 0;
     var unverified = 0;
@@ -201,7 +276,10 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             final remainingIds = (latest.value ?? const <DownloadItem>[])
                 .map((item) => item.id)
                 .toSet();
-            setState(() => _selectedIds.retainAll(remainingIds));
+            setState(
+              () =>
+                  _selection.removeWhere((id, _) => !remainingIds.contains(id)),
+            );
           }
         }
       } else {
@@ -228,6 +306,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
           }
           if (index < 0) continue;
           final current = latest[index];
+          if (_targetOf(current) != _targetOf(item)) continue;
           try {
             if (action == 'pause' && _canPauseDownload(current.status)) {
               await notifier.pauseDownload(current.id);
@@ -272,7 +351,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     if (!mounted || _tabs.index == _tabIndex) return;
     setState(() {
       _tabIndex = _tabs.index;
-      _selectedIds.clear();
+      _selection.clear();
     });
   }
 
@@ -311,7 +390,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             english: 'Clear selection',
             arabic: 'إلغاء التحديد',
           ),
-          onPressed: () => setState(_selectedIds.clear),
+          onPressed: () => setState(_selection.clear),
           icon: const Icon(Icons.close_rounded),
           constraints: compact
               ? const BoxConstraints(minWidth: 48, minHeight: 48)
@@ -463,11 +542,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         : activeRowsVisible
         ? active
         : const <DownloadItem>[];
-    final selected = _selectedIds.isEmpty
+    final selected = _selection.isEmpty
         ? const <DownloadItem>[]
-        : currentDownloads
-              .where((item) => _selectedIds.contains(item.id))
-              .toList();
+        : currentDownloads.where(_isSelected).toList();
     final currentSelectedIds = selected.isEmpty
         ? const <String>{}
         : selected.map((item) => item.id).toSet();
@@ -475,8 +552,8 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     // Only prune against authoritative data, not a transient loading/error pane.
     if (downloadsAsync is AsyncData<List<DownloadItem>> &&
         !downloadsAsync.isLoading &&
-        selected.length != _selectedIds.length) {
-      _selectedIds.retainAll(currentSelectedIds);
+        selected.length != _selection.length) {
+      _selection.removeWhere((id, _) => !currentSelectedIds.contains(id));
     }
     final canPause = selected.any((item) => _canPauseDownload(item.status));
     final canResume = selected.any((item) => item.status == TaskStatus.paused);
@@ -705,7 +782,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
             event.logicalKey == LogicalKeyboardKey.escape &&
             activePage &&
             selected.isNotEmpty) {
-          setState(_selectedIds.clear);
+          setState(_selection.clear);
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -714,7 +791,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         canPop: !activePage || selected.isEmpty,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop && activePage && selected.isNotEmpty && mounted) {
-            setState(_selectedIds.clear);
+            setState(_selection.clear);
           }
         },
         child: portal,
@@ -1564,6 +1641,8 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
         restoreOnCancel = !confirmed && hadActionFocus;
         return;
       }
+      final tab = context.findAncestorStateOfType<_DownloadsTabState>();
+      if (tab == null || !tab._canConfirmRemoval(selected)) return;
       final removed = await ref
           .read(downloadsProvider.notifier)
           .removeDownloads(selected);
@@ -1707,12 +1786,18 @@ class _ArchiveDownloadRow extends ConsumerWidget {
     if (deleteGuard.busy) return;
     deleteGuard.busy = true;
     final origin = ModalRoute.of(context);
+    final tab = context.findAncestorStateOfType<_DownloadsTabState>();
     try {
       await confirmAndRemoveDownload(
         context,
         ref,
         item,
-        canShowFailure: () => _canShowDownloadFeedback(context, origin),
+        canRemove: () => tab != null && tab._canConfirmRemoval([item]),
+        canShowFailure: () =>
+            tab != null &&
+            tab.mounted &&
+            tab._tabIndex == 1 &&
+            _canShowDownloadFeedback(tab.context, origin),
       );
     } finally {
       deleteGuard.busy = false;
@@ -1888,7 +1973,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       mounted &&
       !widget.selecting &&
       shown.id == item.id &&
-      shown.logicalId == item.logicalId &&
+      _targetOf(shown) == _targetOf(item) &&
       _canShowDownloadFeedback(context, ModalRoute.of(context));
 
   DownloadItem get item => widget.item;
@@ -2366,7 +2451,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         context,
         ref,
         shown,
-        canRemove: () => _canActOn(shown),
+        canRemove: () =>
+            _canActOn(shown) && tab != null && tab._canConfirmRemoval([shown]),
         canShowFailure: () =>
             tab != null &&
             tab.mounted &&
