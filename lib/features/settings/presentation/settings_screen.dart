@@ -42,19 +42,6 @@ import '../../../shared/widgets/app_layout_picker.dart';
 import '../../player/data/anime4k.dart';
 import 'widgets/anime4k_dialog.dart';
 
-Future<void> _setAnime4k(BuildContext context, WidgetRef ref, bool on) async {
-  final notifier = ref.read(playerSettingsProvider.notifier);
-  final settings =
-      ref.read(playerSettingsProvider).asData?.value ?? const PlayerSettings();
-  if (on && settings.anime4kMode == Anime4kMode.off) {
-    await notifier.setAnime4kMode(Anime4kMode.a);
-  }
-  await notifier.setAnime4kEnabled(on);
-  if (on && settings.anime4kShaderDirectory.trim().isEmpty && context.mounted) {
-    await showAnime4kDialog(context);
-  }
-}
-
 /// The same ordered, localized groups for the full Settings list and the
 /// desktop More sidebar, without building the rows to get their titles.
 enum SettingsSection {
@@ -580,36 +567,7 @@ class _SettingsSectionView extends ConsumerWidget {
               Platform.isLinux ||
               Platform.isAndroid ||
               Platform.isIOS)
-            SettingsTile(
-              key: const ValueKey('anime4k-settings'),
-              icon: Icons.auto_awesome_rounded,
-              title: 'Anime4K',
-              subtitle: appText(
-                context,
-                english: 'Upscales anime as it plays',
-                arabic: 'يرفع جودة الأنمي أثناء التشغيل',
-              ),
-              // On and off on the row, and the model under it once on. The
-              // dialog keeps the rest: the shader download and the size.
-              trailing: Switch(
-                value: playerSettings.anime4kEnabled,
-                onChanged: (on) => _setAnime4k(routeContext, ref, on),
-              ),
-              onTap: () => showAnime4kDialog(routeContext),
-              below: !playerSettings.anime4kEnabled
-                  ? null
-                  : SettingsChoices<Anime4kMode>(
-                      values: [
-                        for (final mode in Anime4kMode.values)
-                          if (mode != Anime4kMode.off) mode,
-                      ],
-                      selected: playerSettings.anime4kMode,
-                      label: (mode) => mode.label,
-                      onSelected: (mode) => ref
-                          .read(playerSettingsProvider.notifier)
-                          .setAnime4kMode(mode),
-                    ),
-            ),
+            _Anime4kQuickSettings(settings: playerSettings),
           SettingsTile(
             icon: Icons.tune_rounded,
             title: l10n.playerControls,
@@ -863,6 +821,114 @@ class _SettingsSectionView extends ConsumerWidget {
       SettingsSection.appData => appData(),
       SettingsSection.about => about(),
     };
+  }
+}
+
+/// The row opens full setup; its separate switch and mode chips share a single
+/// in-flight preference change. Playback itself is not created by this row.
+class _Anime4kQuickSettings extends ConsumerStatefulWidget {
+  const _Anime4kQuickSettings({required this.settings});
+
+  final PlayerSettings settings;
+
+  @override
+  ConsumerState<_Anime4kQuickSettings> createState() =>
+      _Anime4kQuickSettingsState();
+}
+
+class _Anime4kQuickSettingsState extends ConsumerState<_Anime4kQuickSettings> {
+  bool _saving = false;
+  bool _failed = false;
+  bool get _ready =>
+      mounted && !_saving && ModalRoute.isCurrentOf(context) == true;
+
+  Future<void> _save({bool? enable, Anime4kMode? mode}) async {
+    assert((enable == null) != (mode == null));
+    if (!_ready) return;
+    final settings = ref.read(playerSettingsProvider).asData?.value;
+    if (settings == null || enable == settings.anime4kEnabled) return;
+    if (mode != null &&
+        (!settings.anime4kEnabled || mode == settings.anime4kMode)) {
+      return;
+    }
+    final notifier = ref.read(playerSettingsProvider.notifier);
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    try {
+      if (mode != null) {
+        await notifier.setAnime4kMode(mode);
+      } else {
+        if (enable! && settings.anime4kMode == Anime4kMode.off) {
+          await notifier.setAnime4kMode(Anime4kMode.a);
+        }
+        await notifier.setAnime4kEnabled(enable);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+      return;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+    if (enable != true || !_ready) return;
+    final current = ref.read(playerSettingsProvider).asData?.value;
+    if (current != null &&
+        current.anime4kEnabled &&
+        current.anime4kShaderDirectory.trim().isEmpty) {
+      await showAnime4kDialog(context);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = widget.settings;
+    return SettingsTile(
+      key: const ValueKey('anime4k-settings'),
+      icon: Icons.auto_awesome_rounded,
+      title: 'Anime4K',
+      subtitle: appText(
+        context,
+        english: 'Upscales anime as it plays',
+        arabic: 'يرفع جودة الأنمي أثناء التشغيل',
+      ),
+      trailing: Semantics(
+        container: true,
+        label: appText(
+          context,
+          english: 'Enable Anime4K',
+          arabic: 'تشغيل Anime4K',
+        ),
+        child: Switch(
+          value: settings.anime4kEnabled,
+          onChanged: _saving ? null : (on) => _save(enable: on),
+        ),
+      ),
+      onTap: _saving
+          ? null
+          : () {
+              if (_ready) showAnime4kDialog(context);
+            },
+      below: !settings.anime4kEnabled && !_saving && !_failed
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_saving || _failed) SettingsSaveFeedback(failed: _failed),
+                if (settings.anime4kEnabled)
+                  SettingsChoices<Anime4kMode>(
+                    values: [
+                      for (final mode in Anime4kMode.values)
+                        if (mode != Anime4kMode.off) mode,
+                    ],
+                    selected: settings.anime4kMode,
+                    label: (mode) => mode.label,
+                    enabled: !_saving,
+                    onSelected: (mode) => _save(mode: mode),
+                  ),
+              ],
+            ),
+    );
   }
 }
 

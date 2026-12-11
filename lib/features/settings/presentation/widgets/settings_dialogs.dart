@@ -680,157 +680,164 @@ String downloadNotificationsSubtitle(DownloadNotificationPrefs prefs) {
   return 'مخصصة';
 }
 
-void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
-  var applying = false;
-  var updateFailed = false;
-  final l10n = AppLocalizations.of(context)!;
+enum _NotificationSaveStatus { idle, saving, failed }
 
+final _notificationSave =
+    NotifierProvider.autoDispose<_NotificationSave, _NotificationSaveStatus>(
+      _NotificationSave.new,
+    );
+
+/// Closing a dialog is allowed during a live notification change. Keep only
+/// the in-flight write across that gap, not stale errors on a later visit.
+class _NotificationSave extends Notifier<_NotificationSaveStatus> {
+  @override
+  _NotificationSaveStatus build() => _NotificationSaveStatus.idle;
+
+  Future<void> apply(
+    DownloadNotificationPrefs before,
+    DownloadNotificationPrefs next,
+  ) async {
+    if (state == _NotificationSaveStatus.saving || before == next) return;
+    if (before != ref.read(generalSettingsProvider).downloadNotifications) {
+      return;
+    }
+    final pending = ref.keepAlive();
+    state = _NotificationSaveStatus.saving;
+    try {
+      await ref
+          .read(generalSettingsProvider.notifier)
+          .setDownloadNotificationPrefs(next);
+      if (ref.mounted) state = _NotificationSaveStatus.idle;
+    } catch (_) {
+      if (ref.mounted) state = _NotificationSaveStatus.failed;
+    } finally {
+      pending.close();
+    }
+  }
+}
+
+void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
+  final l10n = AppLocalizations.of(context)!;
   showGlassDialog<void>(
     context: context,
     builder: (_) => Consumer(
-      builder: (_, dialogRef, _) {
-        // A prior sheet may have closed while its write was still in flight.
+      builder: (context, dialogRef, _) {
         final prefs = dialogRef.watch(
           generalSettingsProvider.select((s) => s.downloadNotifications),
         );
-        return StatefulBuilder(
-          builder: (context, setState) {
-            final route = ModalRoute.of(context)!;
-            Future<void> apply(DownloadNotificationPrefs next) async {
-              if (!context.mounted ||
-                  !route.isCurrent ||
-                  applying ||
-                  next == prefs) {
-                return;
-              }
-              final live = dialogRef
-                  .read(generalSettingsProvider)
-                  .downloadNotifications;
-              if (prefs != live) return;
-              setState(() {
-                applying = true;
-                updateFailed = false;
-              });
-              try {
-                await dialogRef
-                    .read(generalSettingsProvider.notifier)
-                    .setDownloadNotificationPrefs(next);
-                if (!context.mounted) return;
-                setState(() => applying = false);
-              } catch (_) {
-                if (!context.mounted) return;
-                setState(() {
-                  applying = false;
-                  updateFailed = true;
-                });
-              }
-            }
+        final status = dialogRef.watch(_notificationSave);
+        final applying = status == _NotificationSaveStatus.saving;
+        final updateFailed = status == _NotificationSaveStatus.failed;
+        final route = ModalRoute.of(context)!;
+        void apply(DownloadNotificationPrefs next) {
+          if (!context.mounted || !route.isCurrent) return;
+          dialogRef.read(_notificationSave.notifier).apply(prefs, next);
+        }
 
-            final enabledCount = [
-              prefs.running,
-              prefs.complete,
-              prefs.paused,
-              prefs.canceled,
-              prefs.error,
-            ].where((enabled) => enabled).length;
+        final enabledCount = [
+          prefs.running,
+          prefs.complete,
+          prefs.paused,
+          prefs.canceled,
+          prefs.error,
+        ].where((enabled) => enabled).length;
 
-            return AlertDialog(
-              surfaceTintColor: Colors.transparent,
-              scrollable: true,
-              insetPadding: MediaQuery.sizeOf(context).height < 360
-                  ? const EdgeInsets.symmetric(horizontal: 20, vertical: 16)
-                  : null,
-              title: Text(downloadNotificationsTitle()),
-              content: RepaintBoundary(
-                key: const ValueKey('download-notifications-dialog'),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (applying || updateFailed)
-                      Semantics(
-                        liveRegion: true,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            applying
-                                ? 'جارٍ تحديث الإشعارات…'
-                                : 'تعذّر تحديث الإشعارات. جرّب مرة ثانية.',
-                            style: updateFailed
-                                ? TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
-                                  )
-                                : null,
-                          ),
-                        ),
+        return AlertDialog(
+          surfaceTintColor: Colors.transparent,
+          scrollable: true,
+          insetPadding: MediaQuery.sizeOf(context).height < 360
+              ? const EdgeInsets.symmetric(horizontal: 20, vertical: 16)
+              : null,
+          title: Text(downloadNotificationsTitle()),
+          content: RepaintBoundary(
+            key: const ValueKey('download-notifications-dialog'),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (applying || updateFailed)
+                  Semantics(
+                    liveRegion: true,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        applying
+                            ? 'جارٍ تحديث الإشعارات…'
+                            : 'تعذّر تحديث الإشعارات. جرّب مرة ثانية.',
+                        style: updateFailed
+                            ? TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              )
+                            : null,
                       ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.notifications_active_rounded),
-                      title: const Text('كل الإشعارات'),
-                      subtitle: Text('مفعّلة: $enabledCount من 5'),
-                      value: prefs.allEnabled,
-                      onChanged: applying
-                          ? null
-                          : (val) => apply(prefs.copyAll(val)),
-                    ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.play_arrow_rounded),
-                      title: const Text('البدء'),
-                      value: prefs.running,
-                      onChanged: applying
-                          ? null
-                          : (val) => apply(prefs.copyWith(running: val)),
-                    ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.check_circle_rounded),
-                      title: const Text('الانتهاء'),
-                      value: prefs.complete,
-                      onChanged: applying
-                          ? null
-                          : (val) => apply(prefs.copyWith(complete: val)),
-                    ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.pause_rounded),
-                      title: const Text('الإيقاف'),
-                      value: prefs.paused,
-                      onChanged: applying
-                          ? null
-                          : (val) => apply(prefs.copyWith(paused: val)),
-                    ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.cancel_rounded),
-                      title: const Text('الإلغاء'),
-                      value: prefs.canceled,
-                      onChanged: applying
-                          ? null
-                          : (val) => apply(prefs.copyWith(canceled: val)),
-                    ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.error_outline_rounded),
-                      title: const Text('التوقف أو الفشل'),
-                      value: prefs.error,
-                      onChanged: applying
-                          ? null
-                          : (val) => apply(prefs.copyWith(error: val)),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    if (context.mounted && route.isCurrent)
-                      Navigator.pop<void>(context);
-                  },
-                  child: Text(
-                    l10n.close,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.notifications_active_rounded),
+                  title: const Text('كل الإشعارات'),
+                  subtitle: Text('مفعّلة: $enabledCount من 5'),
+                  value: prefs.allEnabled,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyAll(val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.play_arrow_rounded),
+                  title: const Text('البدء'),
+                  value: prefs.running,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(running: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.check_circle_rounded),
+                  title: const Text('الانتهاء'),
+                  value: prefs.complete,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(complete: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.pause_rounded),
+                  title: const Text('الإيقاف'),
+                  value: prefs.paused,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(paused: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.cancel_rounded),
+                  title: const Text('الإلغاء'),
+                  value: prefs.canceled,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(canceled: val)),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.error_outline_rounded),
+                  title: const Text('التوقف أو الفشل'),
+                  value: prefs.error,
+                  onChanged: applying
+                      ? null
+                      : (val) => apply(prefs.copyWith(error: val)),
                 ),
               ],
-            );
-          },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                if (context.mounted && route.isCurrent) {
+                  Navigator.pop<void>(context);
+                }
+              },
+              child: Text(
+                l10n.close,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
         );
       },
     ),

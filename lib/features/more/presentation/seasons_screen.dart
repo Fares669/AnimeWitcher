@@ -611,6 +611,16 @@ class _SeasonResultsScreen extends ConsumerWidget {
     final source = active?.supportsSeasons == true
         ? active
         : ref.nativeProvider;
+    // A year is a pushed route and can remain open while the parent tabs
+    // refresh. Retire only rows from an old source or discovery policy, not
+    // after unrelated account syncs.
+    final filtered =
+        source is AnimeWitcherNativeProvider &&
+        ref.watch(
+          accountDataRevisionProvider.select(
+            (_) => source.hidesEcchiInDiscovery,
+          ),
+        );
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -622,7 +632,7 @@ class _SeasonResultsScreen extends ConsumerWidget {
       body: source == null
           ? const Center(child: Text('تعذر تحميل بيانات المواسم'))
           : _ArchiveResults(
-              key: ObjectKey(source),
+              key: ValueKey((ObjectKey(source), filtered)),
               provider: source,
               season: season,
               headerTop: headerTop,

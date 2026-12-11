@@ -67,6 +67,7 @@ class SettingsChoices<T> extends StatelessWidget {
     required this.selected,
     required this.label,
     required this.onSelected,
+    this.enabled = true,
     this.swatch,
   }) : _onboarding = false;
 
@@ -77,10 +78,12 @@ class SettingsChoices<T> extends StatelessWidget {
     required this.selected,
     required this.label,
     required this.onSelected,
+    this.enabled = true,
     this.swatch,
   }) : _onboarding = true;
 
   final bool _onboarding;
+  final bool enabled;
   final List<T> values;
   final T selected;
   final String Function(T value) label;
@@ -122,7 +125,7 @@ class SettingsChoices<T> extends StatelessWidget {
                   ),
             label: Text(label(value)),
             selected: value == selected,
-            onSelected: (_) => onSelected(value),
+            onSelected: enabled ? (_) => onSelected(value) : null,
             showCheckmark: false,
             backgroundColor: background,
             selectedColor: colors.primary,
@@ -458,29 +461,35 @@ class _SettingsToggleTileState extends State<SettingsToggleTile> {
           child: Switch(value: value, onChanged: enabled ? _write : null),
         ),
         below: _saving || _failed
-            ? Semantics(
-                liveRegion: true,
-                child: Text(
-                  _saving
-                      ? appText(
-                          context,
-                          english: 'Saving…',
-                          arabic: 'جارٍ الحفظ…',
-                        )
-                      : appText(
-                          context,
-                          english: 'Could not save. Try again.',
-                          arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
-                        ),
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: _failed
-                        ? Theme.of(context).colorScheme.error
-                        : Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              )
+            ? SettingsSaveFeedback(failed: _failed)
             : null,
       ),
     );
   }
+}
+
+/// The same live, retryable storage feedback for simple and compound rows.
+class SettingsSaveFeedback extends StatelessWidget {
+  const SettingsSaveFeedback({super.key, required this.failed});
+
+  final bool failed;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Text(
+      !failed
+          ? appText(context, english: 'Saving…', arabic: 'جارٍ الحفظ…')
+          : appText(
+              context,
+              english: 'Could not save. Try again.',
+              arabic: 'تعذّر الحفظ. حاول مرة أخرى.',
+            ),
+      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+        color: failed
+            ? Theme.of(context).colorScheme.error
+            : Theme.of(context).colorScheme.onSurface,
+      ),
+    ),
+  );
 }

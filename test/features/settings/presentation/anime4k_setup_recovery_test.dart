@@ -4,6 +4,7 @@ import 'dart:io' show Directory;
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
+import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/data/anime4k_shader_library.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
@@ -130,6 +131,16 @@ class _Player extends PlayerController {
 
 // Enter through the actual Settings row with Anime4K initially off. No
 // files, network transport, active player or video renderer are opened.
+class _Preview implements UpscalingPreviewRenderer {
+  @override
+  Future<UpscalingPreviewResult> render(
+    UpscalingPreviewRequest request, {
+    bool Function()? isCancelled,
+  }) async => const UpscalingPreviewResult.unavailable(
+    UpscalingPreviewUnavailable.unsupported,
+  );
+}
+
 class _Setup {
   final picker = _Folders();
   final store = _Store();
@@ -143,6 +154,7 @@ class _Setup {
     Size size = const Size(390, 844),
     double scale = 1,
     bool listenToPlayer = false,
+    bool enterDialog = true,
   }) async {
     t.view.physicalSize = size;
     t.view.devicePixelRatio = 1;
@@ -157,6 +169,7 @@ class _Setup {
         anime4kShaderLibraryProvider.overrideWithValue(library),
         anime4kDownloaderProvider.overrideWithValue(package),
         playerControllerProvider.overrideWith(() => player),
+        upscalingPreviewRendererProvider.overrideWithValue(_Preview()),
       ],
     );
     addTearDown(container.dispose);
@@ -197,8 +210,13 @@ class _Setup {
       of: find.byKey(_buttonKey),
       matching: find.text('Anime4K'),
     );
-    await t.ensureVisible(title);
+    if (enterDialog) {
+      await t.ensureVisible(title);
+    } else {
+      await Scrollable.ensureVisible(t.element(title), alignment: 0.35);
+    }
     await t.pumpAndSettle();
+    if (!enterDialog) return;
     await t.tap(title.hitTestable());
     await t.pumpAndSettle();
     expect(find.byType(Anime4kDialog), findsOneWidget);
@@ -525,6 +543,267 @@ void main() {
     expect(
       Directionality.of(t.element(find.text('مجلد الشيدرات'))),
       TextDirection.rtl,
+    );
+  });
+  group('Anime4K quick settings', () {
+    const mode = 'player_anime4k_mode';
+    const enabled = 'player_anime4k_enabled';
+    const saving = 'جارٍ الحفظ…';
+    const retry = 'تعذّر الحفظ. حاول مرة أخرى.';
+    final tile = find.byKey(_buttonKey);
+    final toggle = find.descendant(of: tile, matching: find.byType(Switch));
+    Finder chip(String label) => find.descendant(
+      of: tile,
+      matching: find.widgetWithText(ChoiceChip, label),
+    );
+    Future<_Setup> inline(
+      WidgetTester t, {
+      String? folder = _folderA,
+      bool active = false,
+      String choice = 'b',
+    }) async {
+      final r = _Setup();
+      r.store.settings.addAll({mode: choice, enabled: active});
+      await r.open(t, enterDialog: false, folder: folder);
+      expect(t.widget<Switch>(toggle).value, active);
+      return r;
+    }
+
+    // A real preview can animate without settling when a package is absent.
+    // These checks only need the route transition and completed writes.
+    Future<void> finishTransition(WidgetTester t) async {
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets(
+      'Rapid inline activation writes a single switch and compatibility key',
+      (t) async {
+        final r = await inline(t);
+        final gate = r.store.wait = Completer<void>();
+        await t.tap(toggle);
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(r.store.writes, [enabled, 'player_upscaling_engine']);
+        expect(t.widget<Switch>(toggle).value, isTrue);
+        expect(find.byType(Anime4kDialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'The inline switch reports its own pending state without marking On early',
+      (t) async {
+        final r = await inline(t);
+        final gate = r.store.wait = Completer<void>();
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        final control = t.widget<Switch>(toggle);
+        final feedback = find
+            .descendant(of: tile, matching: find.text(saving))
+            .evaluate()
+            .length;
+        await captureArabicSurface(t, _frame, 'anime4k-quick-saving');
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(
+          (control.value, control.onChanged == null, feedback),
+          (false, true, 1),
+        );
+        expect(find.text(saving), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'When enabling fails the same quick switch remains available for retry',
+      (t) async {
+        final r = await inline(t);
+        r.store.fail = true;
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.text(retry), findsOneWidget);
+        expect(t.widget<Switch>(toggle).value, isFalse);
+        expect(find.textContaining('fixture-store'), findsNothing);
+        r.store.fail = false;
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(find.text(retry), findsNothing);
+        expect(t.widget<Switch>(toggle).value, isTrue);
+      },
+    );
+
+    testWidgets(
+      'First enable with no folder opens setup exactly once in mode A',
+      (t) async {
+        final r = await inline(t, folder: null, choice: 'off');
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(r.store.settings[mode], 'a');
+        expect(r.store.settings[enabled], isTrue);
+        expect(find.byType(Anime4kDialog), findsOneWidget);
+        expect(r.package.calls, 0);
+        expect(r.player.built, 0);
+      },
+    );
+
+    testWidgets('Pending first enable cannot place setup over a newer route', (
+      t,
+    ) async {
+      final r = await inline(t, folder: null);
+      final gate = r.store.wait = Completer<void>();
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      final nav = Navigator.of(t.element(tile));
+      unawaited(
+        nav.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('وجهة جديدة')),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(find.byType(Anime4kDialog), findsNothing);
+      expect(find.text('وجهة جديدة'), findsOneWidget);
+      expect(r.store.settings[enabled], isTrue);
+    });
+
+    testWidgets(
+      'A folder saved while enabling prevents an unnecessary setup prompt',
+      (t) async {
+        final r = await inline(t, folder: null);
+        final gate = r.store.wait = Completer<void>();
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        r.store.wait = null;
+        await r.container
+            .read(playerSettingsProvider.notifier)
+            .setAnime4kShaderDirectory(_folderB);
+        gate.complete();
+        await finishTransition(t);
+        expect(find.byType(Anime4kDialog), findsNothing);
+        expect(r.store.settings[_folderKey], _folderB);
+      },
+    );
+
+    testWidgets('A quick mode already in use is read-only on a repeat press', (
+      t,
+    ) async {
+      final r = await inline(t, active: true);
+      await t.tap(chip('B'));
+      await t.pumpAndSettle();
+      expect(r.store.writes, isEmpty);
+      expect(t.widget<ChoiceChip>(chip('B')).selected, isTrue);
+    });
+
+    testWidgets('A second mode cannot overtake the first pending preset', (
+      t,
+    ) async {
+      final r = await inline(t, active: true);
+      final gate = r.store.wait = Completer<void>();
+      await t.tap(chip('C'));
+      await t.tap(chip('A'));
+      await t.pumpAndSettle();
+      final blocked = t.widget<ChoiceChip>(chip('A')).onSelected == null;
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(r.store.writes, [mode]);
+      expect(blocked, isTrue);
+      expect(r.store.settings[mode], 'c');
+    });
+
+    testWidgets(
+      'A failed quick preset keeps the previous selection and can retry',
+      (t) async {
+        final r = await inline(t, active: true);
+        r.store.fail = true;
+        await t.tap(chip('C'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(find.text(retry), findsOneWidget);
+        expect(t.widget<ChoiceChip>(chip('B')).selected, isTrue);
+        r.store.fail = false;
+        await t.tap(chip('C'));
+        await t.pumpAndSettle();
+        expect(find.text(retry), findsNothing);
+        expect(t.widget<ChoiceChip>(chip('C')).selected, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Mode presses during Off do not change the stored last-used preset',
+      (t) async {
+        final r = await inline(t, active: true);
+        final gate = r.store.wait = Completer<void>();
+        await t.tap(toggle);
+        await t.tap(chip('C'));
+        await t.pumpAndSettle();
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(chip('B'), findsNothing);
+        expect(r.store.settings[mode], 'b');
+        expect(r.store.settings[enabled], isFalse);
+      },
+    );
+
+    testWidgets(
+      'An expired inline toggle cannot change playback while the setup dialog is open',
+      (t) async {
+        final r = await inline(t);
+        final old = t.widget<Switch>(toggle).onChanged!;
+        await t.tap(find.descendant(of: tile, matching: find.text('Anime4K')));
+        await t.pumpAndSettle();
+        expect(find.byType(Anime4kDialog), findsOneWidget);
+        old(true);
+        await finishTransition(t);
+        expect(r.store.writes, isEmpty);
+      },
+    );
+
+    testWidgets('The same row cannot open setup during a quick save', (
+      t,
+    ) async {
+      final r = await inline(t);
+      final gate = r.store.wait = Completer<void>();
+      await t.tap(toggle);
+      await t.tap(find.descendant(of: tile, matching: find.text('Anime4K')));
+      await t.pumpAndSettle();
+      final opened = find.byType(Anime4kDialog).evaluate().length;
+      gate.complete();
+      await finishTransition(t);
+      expect(opened, 0);
+    });
+
+    testWidgets(
+      'The button opens settings while its independent switch has a spoken purpose',
+      (t) async {
+        final r = await inline(t);
+        await t.pumpAndSettle();
+        expect(t.getSemantics(toggle).label, contains('تشغيل Anime4K'));
+        await t.tap(find.descendant(of: tile, matching: find.text('Anime4K')));
+        await t.pumpAndSettle();
+        expect(find.byType(Anime4kDialog), findsOneWidget);
+        expect(r.store.writes, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Switching off then on restores the previous stronger model without a download',
+      (t) async {
+        final r = await inline(t, active: true, choice: 'aa');
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(chip('A + A'), findsNothing);
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(t.widget<ChoiceChip>(chip('A + A')).selected, isTrue);
+        expect(r.package.calls, 0);
+        expect(find.byType(Anime4kDialog), findsNothing);
+        expect(r.store.writes, isNot(contains(mode)));
+      },
     );
   });
 }

@@ -418,4 +418,75 @@ void main() {
       expect(find.text(_cover), findsOneWidget);
     },
   );
+  group('Notification handoff', () {
+    Future<(_Prefs, Completer<void>)> reopen(WidgetTester t) async {
+      final prefs = await _open(t, _notifications);
+      final gate = prefs.gate = Completer<void>();
+      await _tap(t, _toggle('البدء'));
+      await _tap(t, find.text('إغلاق'));
+      await _tap(t, find.text(_notifications));
+      return (prefs, gate);
+    }
+
+    testWidgets(
+      'A reopened sheet stays busy until the previous toggle settles',
+      (t) async {
+        final (prefs, gate) = await reopen(t);
+        final enabled =
+            t.widget<SwitchListTile>(_toggle('الانتهاء')).onChanged != null;
+        final status = find.text('جارٍ تحديث الإشعارات…').evaluate().length;
+        await _tap(t, _toggle('الانتهاء'));
+        gate.complete();
+        await t.pumpAndSettle();
+        expect((enabled, status), (false, 1));
+        expect(prefs.submitted, hasLength(1));
+        expect(t.widget<SwitchListTile>(_toggle('الانتهاء')).value, isTrue);
+      },
+    );
+
+    testWidgets(
+      'A late failure is visible on the reopened editor and the same option can retry',
+      (t) async {
+        final (prefs, gate) = await reopen(t);
+        gate.completeError(StateError('fixture refused'));
+        await t.pumpAndSettle();
+        expect(
+          find.text('تعذّر تحديث الإشعارات. جرّب مرة ثانية.'),
+          findsOneWidget,
+        );
+        expect(t.widget<SwitchListTile>(_toggle('البدء')).value, isTrue);
+        prefs.gate = null;
+        await _tap(t, _toggle('البدء'));
+        expect(
+          find.text('تعذّر تحديث الإشعارات. جرّب مرة ثانية.'),
+          findsNothing,
+        );
+        expect(t.widget<SwitchListTile>(_toggle('البدء')).value, isFalse);
+        expect(prefs.submitted, hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'Closing a failed sheet clears its message before the next visit',
+      (t) async {
+        final prefs = await _open(t, _notifications);
+        final gate = prefs.gate = Completer<void>();
+        await _tap(t, _toggle('البدء'));
+        gate.completeError(StateError('fixture refused'));
+        await t.pumpAndSettle();
+        expect(
+          find.text('تعذّر تحديث الإشعارات. جرّب مرة ثانية.'),
+          findsOneWidget,
+        );
+        await _tap(t, find.text('إغلاق'));
+        await _tap(t, find.text(_notifications));
+        expect(
+          find.text('تعذّر تحديث الإشعارات. جرّب مرة ثانية.'),
+          findsNothing,
+        );
+        expect(t.widget<SwitchListTile>(_toggle('البدء')).onChanged, isNotNull);
+        expect(prefs.submitted, hasLength(1));
+      },
+    );
+  });
 }
