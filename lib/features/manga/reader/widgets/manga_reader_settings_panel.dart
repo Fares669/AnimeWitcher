@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsRole;
+
 import 'package:flutter/material.dart';
 
 import '../manga_reader_settings.dart';
@@ -97,6 +99,8 @@ String mangaReaderModeName(MangaReaderMode mode) => switch (mode) {
 
 class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
   late MangaReaderPanelTab _tab = widget.initialTab;
+  // Retain offsets between tabs, but not when the panel is closed and reopened.
+  final _tabStorage = PageStorageBucket();
 
   @override
   void didUpdateWidget(covariant MangaReaderSettingsPanel oldWidget) {
@@ -130,14 +134,17 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             _tabs(context),
             Divider(height: 1, color: _colors.outlineVariant),
             Flexible(
-              child: SingleChildScrollView(
-                key: ValueKey<MangaReaderPanelTab>(_tab),
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                child: switch (_tab) {
-                  MangaReaderPanelTab.mode => _modeTab(),
-                  MangaReaderPanelTab.general => _generalTab(),
-                  MangaReaderPanelTab.filter => _filterTab(),
-                },
+              child: PageStorage(
+                bucket: _tabStorage,
+                child: SingleChildScrollView(
+                  key: PageStorageKey<MangaReaderPanelTab>(_tab),
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                  child: switch (_tab) {
+                    MangaReaderPanelTab.mode => _modeTab(),
+                    MangaReaderPanelTab.general => _generalTab(),
+                    MangaReaderPanelTab.filter => _filterTab(),
+                  },
+                ),
               ),
             ),
           ],
@@ -152,49 +159,68 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       (MangaReaderPanelTab.general, _t('General', 'عام')),
       (MangaReaderPanelTab.filter, _t('Custom filter', 'فلتر مخصص')),
     ];
-    return Row(
-      children: <Widget>[
-        for (final (tab, label) in tabs)
-          Expanded(
-            child: InkWell(
-              key: ValueKey<String>('manga-reader-panel-tab-${tab.name}'),
-              onTap: () => setState(() => _tab = tab),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 18),
-                child: Column(
-                  children: <Widget>[
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: _tab == tab
-                            ? _colors.primary
-                            : _colors.onSurface,
+    return Semantics(
+      role: SemanticsRole.tabBar,
+      container: true,
+      explicitChildNodes: true,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (final (tab, label) in tabs)
+            Expanded(
+              child: MergeSemantics(
+                key: ValueKey<String>('manga-reader-panel-tab-${tab.name}'),
+                child: InkWell(
+                  onTap: () => setState(() => _tab = tab),
+                  child: Semantics(
+                    role: SemanticsRole.tab,
+                    selected: _tab == tab,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: kMinInteractiveDimension,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(2, 12, 2, 9),
+                            child: Text(
+                              label,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: _tab == tab
+                                    ? FontWeight.bold
+                                    : FontWeight.w600,
+                                color: _colors.onSurface,
+                              ),
+                            ),
+                          ),
+                          AnimatedContainer(
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 150),
+                            height: 3,
+                            width: 64,
+                            decoration: BoxDecoration(
+                              color: _tab == tab
+                                  ? _colors.primary
+                                  : Colors.transparent,
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(3),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      height: 3,
-                      width: 64,
-                      decoration: BoxDecoration(
-                        color: _tab == tab
-                            ? _colors.primary
-                            : Colors.transparent,
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(3),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -202,24 +228,30 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
 
   Widget _heading(String text) => Padding(
     padding: const EdgeInsets.only(top: 18, bottom: 10),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: _colors.onSurface,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
+    child: Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: _colors.onSurface,
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
   );
 
   Widget _subheading(String text) => Padding(
     padding: const EdgeInsets.only(top: 16, bottom: 10),
-    child: Text(
-      text,
-      style: TextStyle(
-        color: _colors.onSurfaceVariant,
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
+    child: Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: _colors.onSurfaceVariant,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
   );
@@ -239,7 +271,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           key: ValueKey<String>('manga-reader-$keyPrefix-${keyOf(value)}'),
           label: Text(label),
           selected: isSelected(value),
-          showCheckmark: false,
+          showCheckmark: true,
+          checkmarkColor: _colors.onSurface,
           onSelected: (_) => onSelected(value),
         ),
     ],
@@ -267,7 +300,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     required double value,
     required double min,
     required double max,
-    required String valueLabel,
+    String Function(int)? format,
     required ValueChanged<double> onChanged,
     int? divisions,
   }) => Padding(
@@ -275,17 +308,25 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 15))),
-            Text(
-              valueLabel,
-              style: TextStyle(fontSize: 14, color: _colors.onSurfaceVariant),
-            ),
-          ],
+        ExcludeSemantics(
+          // The slider itself exposes the name and the exact value and units.
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(label, style: const TextStyle(fontSize: 15)),
+              ),
+              Text(
+                format?.call(value.round()) ?? value.round().toString(),
+                style: TextStyle(fontSize: 14, color: _colors.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
         Slider(
           key: ValueKey<String>('manga-reader-slider-$keyName'),
+          label: label,
+          semanticFormatterCallback: (v) =>
+              format?.call(v.round()) ?? v.round().toString(),
           value: value.clamp(min, max),
           min: min,
           max: max,
@@ -406,7 +447,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       min: 0,
       max: 25,
       divisions: 5,
-      valueLabel: '${settings.webtoonSidePadding}%',
+      format: (v) => '$v%',
       onChanged: (value) =>
           _update((s) => s.copyWith(webtoonSidePadding: value.round())),
     ),
@@ -614,7 +655,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           min: 50,
           max: 100,
           divisions: 10,
-          valueLabel: '${settings.verticalBarHeight}',
+          format: (v) => '$v%',
           onChanged: (value) =>
               _update((s) => s.copyWith(verticalBarHeight: value.round())),
         ),
@@ -670,7 +711,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             min: 50,
             max: 500,
             divisions: 9,
-            valueLabel: '${settings.flashDurationMs} ms',
+            format: (v) => '$v مللي ثانية',
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashDurationMs: value.round())),
           ),
@@ -680,10 +721,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             value: settings.flashInterval.toDouble(),
             min: 1,
             max: 10,
-            valueLabel: _t(
-              '${settings.flashInterval} pages',
-              '${settings.flashInterval} صفحات',
-            ),
+            format: (v) => '$v صفحات',
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashInterval: value.round())),
           ),
@@ -747,7 +785,6 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       value: channel(shift).toDouble(),
       min: 0,
       max: 255,
-      valueLabel: '${channel(shift)}',
       onChanged: (value) => _update(
         (s) => s.copyWith(
           colorFilterValue: withChannel(
@@ -784,7 +821,6 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             value: settings.brightness.toDouble(),
             min: -75,
             max: 0,
-            valueLabel: '${settings.brightness}',
             onChanged: (value) =>
                 _update((s) => s.copyWith(brightness: value.round())),
           ),

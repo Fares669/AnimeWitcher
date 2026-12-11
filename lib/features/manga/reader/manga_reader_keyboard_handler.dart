@@ -93,21 +93,28 @@ class MangaReaderKeyboardHandler {
     bool volumeKeys = false,
     bool volumeKeysInverted = false,
     required FocusNode focusNode,
+    bool readingShortcutsEnabled = true,
   }) {
     // A handled key stops here, so the system does not also act on it:
     // the volume keys turn the page without changing the volume.
     return Focus(
       autofocus: true,
       focusNode: focusNode,
-      onKeyEvent: (_, event) =>
-          handleKeyEvent(
-            event,
-            isReverseHorizontal: isReverseHorizontal,
-            volumeKeys: volumeKeys,
-            volumeKeysInverted: volumeKeysInverted,
-          )
-          ? KeyEventResult.handled
-          : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        if (!readingShortcutsEnabled &&
+            event.logicalKey != LogicalKeyboardKey.escape &&
+            event.logicalKey != LogicalKeyboardKey.backspace) {
+          return KeyEventResult.ignored;
+        }
+        return handleKeyEvent(
+              event,
+              isReverseHorizontal: isReverseHorizontal,
+              volumeKeys: volumeKeys,
+              volumeKeysInverted: volumeKeysInverted,
+            )
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      },
       child: child,
     );
   }

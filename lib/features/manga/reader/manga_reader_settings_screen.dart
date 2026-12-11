@@ -6,6 +6,31 @@ import '../../../shared/widgets/app_page_header.dart';
 import 'manga_reader_settings.dart';
 import 'manga_reader_settings_provider.dart';
 
+Future<void> _confirmReaderReset(BuildContext context, WidgetRef ref) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('إعادة ضبط إعدادات القارئ؟'),
+      content: const Text(
+        'ستُستعاد الإعدادات الافتراضية، بما فيها تفضيلات القراءة لكل مانجا. لن يتغير تقدّم القراءة.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('إلغاء'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('إعادة ضبط'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true && context.mounted) {
+    await ref.read(mangaReaderSettingsProvider.notifier).reset();
+  }
+}
+
 /// The manga reader's own screen: the options below under a bar with a
 /// reset button, for a phone, where the settings list links here.
 class MangaReaderSettingsScreen extends ConsumerWidget {
@@ -15,7 +40,6 @@ class MangaReaderSettingsScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final notifier = ref.read(mangaReaderSettingsProvider.notifier);
     final headerTop = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -25,7 +49,7 @@ class MangaReaderSettingsScreen extends ConsumerWidget {
         actions: <Widget>[
           IconButton(
             tooltip: _t(context, 'Reset', 'إعادة ضبط'),
-            onPressed: notifier.reset,
+            onPressed: () => _confirmReaderReset(context, ref),
             icon: const Icon(Icons.restart_alt_rounded),
           ),
         ],
@@ -530,7 +554,7 @@ class MangaReaderSettingsOptions extends ConsumerWidget {
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 key: const ValueKey<String>('manga-reader-settings-reset'),
-                onPressed: notifier.reset,
+                onPressed: () => _confirmReaderReset(context, ref),
                 icon: const Icon(Icons.restart_alt_rounded),
                 label: Text(_t(context, 'Reset', 'إعادة ضبط')),
               ),

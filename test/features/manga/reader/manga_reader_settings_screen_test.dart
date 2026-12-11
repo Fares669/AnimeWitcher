@@ -55,6 +55,41 @@ void main() {
   });
 
 
+  testWidgets('resetting all reader preferences requires confirmation', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          mangaReaderSettingsProvider.overrideWith(_ReaderSettingsNotifier.new),
+        ],
+        child: const MaterialApp(home: MangaReaderSettingsScreen()),
+      ),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MangaReaderSettingsScreen)),
+    );
+    final initial = container.read(mangaReaderSettingsProvider);
+    expect(initial.flashOnPageChange, isTrue);
+    await tester.tap(find.byTooltip('إعادة ضبط'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'إلغاء'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(mangaReaderSettingsProvider).flashOnPageChange,
+      isTrue,
+    );
+    await tester.tap(find.byTooltip('إعادة ضبط'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'إعادة ضبط'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(mangaReaderSettingsProvider).flashOnPageChange,
+      isFalse,
+    );
+  });
+
   testWidgets('reader settings uses centered progressive page header', (
     tester,
   ) async {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -1082,6 +1083,20 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (mounted) setState(() => _readerEpoch++);
   }
 
+  bool get _readerOverlayOpen => _settingsPanelOpen || _showNavigationOverlay;
+
+  void _closeReaderOverlay() {
+    if (!_readerOverlayOpen) return;
+    setState(() {
+      if (_showNavigationOverlay) {
+        _showNavigationOverlay = false;
+      } else {
+        _settingsPanelOpen = false;
+      }
+    });
+    if (!_readerOverlayOpen) _keyboardFocusNode.requestFocus();
+  }
+
   void _toggleSettingsPanel({
     MangaReaderPanelTab tab = MangaReaderPanelTab.mode,
   }) => setState(() {
@@ -1105,16 +1120,26 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         );
     return <Widget>[
       Positioned.fill(
-        child: GestureDetector(
-          key: const ValueKey<String>('manga-reader-settings-scrim'),
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _toggleSettingsPanel(),
+        child: BlockSemantics(
+          child: Semantics(
+            container: true,
+            button: true,
+            label: 'إغلاق إعدادات القارئ',
+            onTap: _closeReaderOverlay,
+            onDismiss: _closeReaderOverlay,
+            child: GestureDetector(
+              key: const ValueKey<String>('manga-reader-settings-scrim'),
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTap: _closeReaderOverlay,
+            ),
+          ),
         ),
       ),
       // Mihon's sheet: up from the foot of the screen, over the bars.
       Positioned(
-        left: 12,
-        right: 12,
+        left: MediaQuery.paddingOf(context).left + 12,
+        right: MediaQuery.paddingOf(context).right + 12,
         bottom: 12 + MediaQuery.paddingOf(context).bottom,
         child: Align(
           alignment: Alignment.bottomCenter,
@@ -1503,12 +1528,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// the chapter list and refresh in another, clear of the window's own
   /// buttons in whichever corner they are.
   Widget _topBar(BuildContext context) {
-    final top = MediaQuery.paddingOf(context).top + 8;
+    final padding = MediaQuery.paddingOf(context);
+    final top = padding.top + 8;
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 300),
       curve: Curves.ease,
-      left: 8 + windowControlsLeadingInset,
-      right: 8 + windowControlsTrailingInset,
+      left: 8 + math.max(padding.left, windowControlsLeadingInset),
+      right: 8 + math.max(padding.right, windowControlsTrailingInset),
       top: _controlsVisible ? top : -120,
       child: AnimatedOpacity(
         duration: const Duration(milliseconds: 200),
@@ -1597,12 +1623,12 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 IconButton(
-                  tooltip: 'Chapters',
+                  tooltip: 'الفصول',
                   onPressed: _showChapterList,
                   icon: const Icon(Icons.format_list_numbered_rounded),
                 ),
                 IconButton(
-                  tooltip: 'Refresh',
+                  tooltip: 'تحديث الصفحات',
                   onPressed: _controller.load,
                   icon: const Icon(Icons.refresh_rounded),
                 ),
@@ -1786,7 +1812,17 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         ? TextDirection.rtl
         : TextDirection.ltr;
     final colors = Theme.of(context).colorScheme;
-    final vertical = settings.usesVerticalBar(_controller.mode);
+    final media = MediaQuery.of(context);
+    final top = media.padding.top + 72;
+    final foot = media.padding.bottom + 12;
+    final room = media.size.height - top - foot;
+    // Keep an actual scrubbing track and readable labels between the chapter
+    // and tool buttons. Short windows use the regular dock without changing
+    // the user's saved per-mode side navigator preference.
+    final minimumSideHeight =
+        48.0 * (_canRotate ? 6 : 5) + 2 * media.textScaler.scale(13) * 1.8 + 80;
+    final vertical =
+        settings.usesVerticalBar(_controller.mode) && room >= minimumSideHeight;
     final (previous: previous, next: next, actions: actions) = _dockControls(
       context,
       (
@@ -1813,10 +1849,18 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         divisions: max <= 0 ? null : max,
         value: _controller.pageIndex.clamp(0, max).toDouble(),
         label: currentLabel,
+        semanticFormatterCallback: (v) {
+          final page = mangaReaderPageLabel(
+            pageIndex: v.round(),
+            pageCount: _controller.pages.length,
+            doublePage: doublePage,
+            singleFirst: settings.doublePageSingleFirstPage,
+          );
+          return 'الصفحة $page من ${_controller.pages.length}';
+        },
         onChanged: max <= 0 ? null : (value) => _jumpToPage(value.toInt()),
       ),
     );
-    final media = MediaQuery.of(context);
     final pageSlider = Row(
       key: const ValueKey<String>('manga-reader-page-pill'),
       textDirection: readerDirection,
@@ -1852,16 +1896,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     if (vertical) {
       // The dock down the side, in the modes picked for it: the chapter
       // buttons at its ends of the slider, then the tools.
-      final top = media.padding.top + 72;
-      final foot = media.padding.bottom + 12;
-      final room = (media.size.height - top - foot).clamp(200.0, 4000.0);
-      final minimum = room < 420.0 ? room : 420.0;
-      final height = (room * settings.verticalBarHeight / 100).clamp(
-        minimum,
-        room,
-      );
+      final minimum = math.min(room, math.max(minimumSideHeight, 420.0));
+      final height = (room * settings.verticalBarHeight / 100)
+          .clamp(minimum, room)
+          .toDouble();
       final left = settings.verticalBarLeft;
-      final offset = _controlsVisible ? 10.0 : -90.0;
+      final offset = _controlsVisible
+          ? 10.0 + (left ? media.padding.left : media.padding.right)
+          : -90.0;
       return <Widget>[
         AnimatedPositioned(
           duration: const Duration(milliseconds: 300),
@@ -1948,8 +1990,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       AnimatedPositioned(
         duration: const Duration(milliseconds: 300),
         curve: Curves.ease,
-        left: 12,
-        right: 12,
+        left: media.padding.left + 12,
+        right: media.padding.right + 12,
         bottom: _controlsVisible ? media.padding.bottom + 12 : -220,
         child: Center(
           child: ConstrainedBox(
@@ -1991,7 +2033,9 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       backgroundColor: background,
       body:
           MangaReaderKeyboardHandler(
-            onEscape: () => Navigator.of(context).maybePop(),
+            onEscape: _readerOverlayOpen
+                ? _closeReaderOverlay
+                : () => Navigator.of(context).maybePop(),
             onFullScreen: () => _toggleFullScreen(settings),
             onPreviousPage: () =>
                 _navigateReaderPage(forward: false, settings: settings),
@@ -2001,6 +2045,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
             onNextChapter: _openNextChapter,
           ).wrapWithKeyboardListener(
             focusNode: _keyboardFocusNode,
+            readingShortcutsEnabled: !_readerOverlayOpen,
             isReverseHorizontal: _controller.mode.isRtl,
             volumeKeys: _hasVolumeKeys && settings.readWithVolumeKeys,
             volumeKeysInverted: settings.readWithVolumeKeysInverted,
@@ -2125,7 +2170,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
           ),
     );
 
-    if (!appleUsesPersistentLiquidGlassHeader) return scaffold;
+    final route = PopScope<Object?>(
+      canPop: !_readerOverlayOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeReaderOverlay();
+      },
+      child: scaffold,
+    );
+    if (!appleUsesPersistentLiquidGlassHeader) return route;
     final colors = Theme.of(context).colorScheme;
     return ApplePersistentGlassHeaderScope(
       onBack: _controlsVisible ? () => Navigator.of(context).maybePop() : null,
@@ -2135,7 +2187,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       // Details favorite/list actions never reappear over the reader.
       trailing: const SizedBox.shrink(),
       trailingButtons: const <AppleLiquidGlassToolbarButton>[],
-      child: scaffold,
+      child: route,
     );
   }
 }

@@ -20,6 +20,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -88,6 +89,7 @@ Future<ProviderContainer> _pumpReader(
   bool showActionsOnLongTap = true,
   bool webtoonDoubleTapZoomEnabled = true,
   bool verticalBar = false,
+  bool withPreviousRoute = false,
 }) async {
   // Real local static pages exercise the nested image, zoom, and scroll
   // recognizers. An empty-page screen would miss their gesture competition.
@@ -143,6 +145,18 @@ Future<ProviderContainer> _pumpReader(
     url: 'https://example.test/chapter/1',
     name: 'Chapter 1',
   );
+  final reader = MangaReaderScreen(
+    manga: MultimediaItem(
+      title: 'Gesture manga',
+      url: 'https://example.test/manga',
+      posterUrl: '',
+      provider: 'test.reader.gestures',
+      contentType: MultimediaContentType.manga,
+    ),
+    chapter: chapter,
+    chapters: const [chapter],
+    localChapterDirectory: directory.path,
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -156,18 +170,11 @@ Future<ProviderContainer> _pumpReader(
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: MangaReaderScreen(
-          manga: MultimediaItem(
-            title: 'Gesture manga',
-            url: 'https://example.test/manga',
-            posterUrl: '',
-            provider: 'test.reader.gestures',
-            contentType: MultimediaContentType.manga,
-          ),
-          chapter: chapter,
-          chapters: const [chapter],
-          localChapterDirectory: directory.path,
-        ),
+        initialRoute: withPreviousRoute ? '/reader' : null,
+        home: withPreviousRoute
+            ? const Scaffold(body: Text('Book details'))
+            : reader,
+        routes: {if (withPreviousRoute) '/reader': (_) => reader},
       ),
     ),
   );
@@ -242,6 +249,153 @@ void main() {
     for (final directory in _fixtureDirectories) {
       directory.deleteSync(recursive: true);
     }
+  });
+
+  group('reader adaptive controls', () {
+    Future<void> openPanel(WidgetTester tester) async {
+      await tester.tap(
+        find.byKey(const ValueKey('manga-reader-settings-button')),
+      );
+      await _settleTap(tester);
+      expect(find.byType(MangaReaderSettingsPanel), findsOneWidget);
+    }
+
+    testWidgets(
+      'short landscape uses the reachable bottom navigator, then restores the side preference',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(720, 320);
+        addTearDown(tester.view.reset);
+        final container = await _pumpReader(
+          tester,
+          MangaReaderMode.pagedRtl,
+          verticalBar: true,
+        );
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(_bottomBar), findsOneWidget);
+        await openPanel(tester);
+        await tester.tapAt(const Offset(10, 10));
+        await _settleTap(tester);
+        tester.view.physicalSize = const Size(390, 844);
+        await _settleTap(tester);
+        expect(
+          container
+              .read(mangaReaderSettingsProvider)
+              .usesVerticalBar(MangaReaderMode.pagedRtl),
+          isTrue,
+        );
+        expect(
+          find.byKey(const ValueKey('manga-reader-page-bar-vertical')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets('floating navigator stays out of the side cutout', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 650);
+      tester.view.padding = const FakeViewPadding(right: 50);
+      addTearDown(tester.view.reset);
+      await _pumpReader(tester, MangaReaderMode.pagedLtr, verticalBar: true);
+      final bar = tester.getRect(
+        find.byKey(const ValueKey('manga-reader-page-bar-vertical')),
+      );
+      expect(bar.right, lessThanOrEqualTo(750));
+      expect(tester.getRect(find.byKey(_topBar)).right, lessThanOrEqualTo(750));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('scrubber reports page numbers rather than percentages', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      final data = tester.semantics
+          .simulatedAccessibilityTraversal()
+          .map((node) => node.getSemanticsData())
+          .singleWhere((item) => item.flagsCollection.isSlider);
+      expect(data.value, 'الصفحة 1 من 4');
+      expect(data.increasedValue, 'الصفحة 2 من 4');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+      'Arabic reader toolbar names the chapter list and reload actions',
+      (tester) async {
+        await _pumpReader(tester, MangaReaderMode.pagedLtr);
+        expect(find.byTooltip('تحديث الصفحات'), findsOneWidget);
+        await tester.tap(find.byTooltip('الفصول'));
+        await _settleTap(tester);
+        expect(find.widgetWithText(ListTile, 'Chapter 1'), findsOneWidget);
+        await tester.tap(find.widgetWithText(ListTile, 'Chapter 1'));
+        await _settleTap(tester);
+        expect(_page(tester), 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'system Back and Escape close the open panel before leaving reading',
+      (tester) async {
+        await _pumpReader(
+          tester,
+          MangaReaderMode.pagedLtr,
+          withPreviousRoute: true,
+        );
+        await openPanel(tester);
+        await tester.binding.handlePopRoute();
+        await _settleTap(tester);
+        expect(find.byType(MangaReaderSettingsPanel), findsNothing);
+        expect(find.byType(MangaReaderScreen), findsOneWidget);
+        await openPanel(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settleTap(tester);
+        expect(find.byType(MangaReaderSettingsPanel), findsNothing);
+        expect(find.byType(MangaReaderScreen), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await _settleTap(tester);
+        expect(find.text('Book details'), findsOneWidget);
+        expect(find.byType(MangaReaderScreen), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'reading shortcuts do not move the page behind the settings panel',
+      (tester) async {
+        await _pumpReader(tester, MangaReaderMode.pagedLtr);
+        await openPanel(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await _settleTap(tester);
+        expect(_page(tester), 0);
+        await tester.tapAt(const Offset(10, 10));
+        await _settleTap(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await _settleTap(tester);
+        expect(_page(tester), 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'reader settings scrim offers a named dismiss action and hides covered controls from semantics',
+      (tester) async {
+        await _pumpReader(tester, MangaReaderMode.pagedLtr);
+        final backgroundTitle = find.bySemanticsLabel(RegExp('Gesture manga'));
+        expect(backgroundTitle, findsWidgets);
+        await openPanel(tester);
+        final close = find.bySemanticsLabel('إغلاق إعدادات القارئ');
+        expect(close, findsOneWidget);
+        expect(backgroundTitle, findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await _settleTap(tester);
+        expect(find.byType(MangaReaderSettingsPanel), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   });
 
   for (final mode in <MangaReaderMode>[
