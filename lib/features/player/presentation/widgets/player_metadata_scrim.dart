@@ -128,35 +128,59 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     });
   }
 
+  static final _isDesktop =
+      Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+  int _heldPointers = 0;
+
+  bool _canShow(PlayerMetadataScrim input) {
+    final item = input.item;
+    if (!input.isPaused ||
+        input.isDialogOpen ||
+        (!_isDesktop && !input.isTv) ||
+        item == null) {
+      return false;
+    }
+    return item.title.trim().isNotEmpty ||
+        (item.logoUrl?.trim().isNotEmpty ?? false) ||
+        (item.description?.trim().isNotEmpty ?? false) ||
+        (item.year ?? 0) > 0 ||
+        (item.score?.isFinite == true && item.score! > 0) ||
+        (item.tags?.take(6).any((tag) => tag.trim().isNotEmpty) ?? false) ||
+        input.episode != null;
+  }
+
+  // A slow scrub is not inactivity. Keep the deadline suspended until the
+  // last finger lifts, even if a child wins or cancels the gesture.
+  void beginInput() {
+    if (!_isDesktop && !widget.isTv) return;
+    if (++_heldPointers == 1) _showDeadline.cancel();
+  }
+
+  void endInput() {
+    if (_heldPointers == 0 || --_heldPointers != 0) return;
+    if (widget.isPaused) _scheduleMetadataVisibility();
+  }
+
   @override
   void didUpdateWidget(covariant PlayerMetadataScrim oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final itemChanged = widget.item?.url != oldWidget.item?.url;
+    final chromeChanged = widget.controlsVisible != oldWidget.controlsVisible;
+    final eligibilityChanged = _canShow(widget) != _canShow(oldWidget);
 
-    // Play/pause changed → reschedule.
-    if (widget.isPaused != oldWidget.isPaused) {
-      _scheduleMetadataVisibility();
+    // Never reveal a different film behind the previous film's visible
+    // synopsis, or leave fading text on top of new dialog actions.
+    if (itemChanged ||
+        widget.isDialogOpen ||
+        (eligibilityChanged && widget.isPaused && !_canShow(widget))) {
+      _hideScrim(immediate: true);
     }
-
-    // Dialog state changed → reschedule (dialog opening cancels, closing re-evaluates).
-    if (widget.isDialogOpen != oldWidget.isDialogOpen) {
-      _scheduleMetadataVisibility();
+    if (chromeChanged) {
+      if (widget.controlsVisible) _hideScrim();
+      _moveForChrome(widget.controlsVisible ? 1.0 : 0.0);
     }
-
-    // Controls visibility changed.
-    if (widget.controlsVisible != oldWidget.controlsVisible) {
-      if (widget.controlsVisible) {
-        // Controls just became visible:
-        // If the scrim was currently visible, hide it immediately.
-        if (_isVisible) {
-          _hideScrim();
-        }
-        _moveForChrome(1.0); // slide down (off)
-      } else {
-        // Controls just became hidden:
-        // Reschedule the pause timer (will show scrim after 8s).
-        _scheduleMetadataVisibility();
-        _moveForChrome(0.0); // slide up (on)
-      }
+    if (itemChanged || chromeChanged || eligibilityChanged) {
+      _scheduleMetadataVisibility();
     }
   }
 
@@ -195,26 +219,18 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   /// The core scheduling routine. Called on every play/pause transition,
   /// autoHide, and uiReset.
   void _scheduleMetadataVisibility() {
-    if (!widget.isPaused || widget.isDialogOpen) {
-      // Not paused OR dialog is open → hide immediately.
+    final eligible = _canShow(widget);
+    if (!eligible || _isVisible || _heldPointers > 0) {
       _showDeadline.cancel();
-      _hideScrim();
+      if (!eligible) _hideScrim();
       return;
     }
-
-    if (_isVisible) {
-      _showDeadline.cancel();
-      return;
-    }
-
-    // Repeated paused updates shift the same trailing eight-second deadline.
     _showDeadline.restart();
   }
 
   void _showIfStillEligible() {
-    if (!mounted || _isVisible || !widget.isPaused || widget.isDialogOpen) {
+    if (!mounted || _isVisible || !_canShow(widget) || _heldPointers > 0)
       return;
-    }
     _showScrim();
   }
 
@@ -237,8 +253,17 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     widget.onHidePlayerUI?.call();
   }
 
-  void _hideScrim() {
-    if (!mounted || !_isVisible) return;
+  void _hideScrim({bool immediate = false}) {
+    if (!mounted) return;
+    if (immediate) {
+      // Immediate hides only run inside didUpdateWidget, before rebuild.
+      _isVisible = false;
+      if (_fadeController.isAnimating || _fadeController.value != 0) {
+        _fadeController.value = 0;
+      }
+      return;
+    }
+    if (!_isVisible) return;
     setState(() => _isVisible = false);
 
     // Fade out with AccelerateDecelerateInterpolator.
@@ -248,10 +273,8 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   @override
   Widget build(BuildContext context) {
     // Don't show on phones — only TV and desktop.
-    final isDesktop =
-        Platform.isMacOS || Platform.isWindows || Platform.isLinux;
     final item = widget.item;
-    if ((!widget.isTv && !isDesktop) ||
+    if ((!widget.isTv && !_isDesktop) ||
         item == null ||
         (!_isVisible && !_fadeController.isAnimating)) {
       // Don't retain artwork or text after the fade is fully dismissed.

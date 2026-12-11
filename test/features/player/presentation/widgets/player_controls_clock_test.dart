@@ -43,6 +43,7 @@ part 'player_episode_handoff_cases.dart';
 part 'player_episode_identity_cases.dart';
 part 'player_backend_handoff_cases.dart';
 part 'player_enhancement_write_cases.dart';
+part 'player_paused_metadata_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -625,6 +626,7 @@ void main() {
   group('backend journey', _registerBackendHandoffs);
   group('identity handoff', _registerIdentityHandoffs);
   group('enhancement writes', _registerEnhancementWrites);
+  group('pause ownership', _registerPauseOwnership);
 
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),

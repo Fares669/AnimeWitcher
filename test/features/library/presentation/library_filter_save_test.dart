@@ -148,6 +148,34 @@ class _Shelves extends Library {
   );
 }
 
+// Also exercise the real LibraryScreen → active tab → paging callback;
+// page data and completion are local, no account or transport is touched.
+class _HeldPages extends _Shelves {
+  final requests = <(LibraryMediaKind, LibraryCategory)>[];
+  final waits = <LibraryCategory, Completer<void>>{};
+
+  @override
+  LibraryShelfPageInfo pageInfo(
+    LibraryMediaKind kind,
+    LibraryCategory category, {
+    int? loadedLocalCount,
+  }) => const LibraryShelfPageInfo(
+    loaded: 0,
+    hasMore: true,
+    loading: false,
+    total: 3,
+  );
+
+  @override
+  Future<void> loadNextPage({
+    required LibraryMediaKind mediaKind,
+    required LibraryCategory category,
+  }) async {
+    requests.add((mediaKind, category));
+    await waits.putIfAbsent(category, Completer<void>.new).future;
+  }
+}
+
 final _panel = find.byType(LibraryFilterPanel);
 final _empty = find.byKey(const ValueKey('library-filter-hide-empty'));
 final _favorites = find.byKey(const ValueKey('library-filter-favorite'));
@@ -183,6 +211,7 @@ Future<_Store> _route(
   bool reduced = false,
   bool light = false,
   ValueNotifier<bool>? branch,
+  _Shelves? library,
 }) async {
   final box = store ?? _Store();
   t.view.physicalSize = size;
@@ -201,7 +230,7 @@ Future<_Store> _route(
         storageServiceProvider.overrideWithValue(box),
         activeProviderProvider.overrideWithValue(null),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
-        libraryProvider.overrideWith(_Shelves.new),
+        libraryProvider.overrideWith(() => library ?? _Shelves()),
         watchHistoryProvider.overrideWith(_History.new),
       ],
       child: MaterialApp(
@@ -938,6 +967,61 @@ void main() {
         expect(_panel, findsNothing);
         expect(find.text('وجهة جديدة'), findsOneWidget);
         expect(t.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Library paging routes', () {
+    final more = find.widgetWithText(TextButton, 'تحميل المزيد');
+    testWidgets(
+      'Only the open phone tab may request a page during a shelf switch',
+      (t) async {
+        final fake = _HeldPages();
+        await _route(t, library: fake, open: false);
+        expect(fake.requests, [
+          (LibraryMediaKind.anime, LibraryCategory.watching),
+        ]);
+        final shelf = find.byKey(const ValueKey('library-list-tab-favorite'));
+        await _tap(t, shelf);
+        expect(fake.requests, [
+          (LibraryMediaKind.anime, LibraryCategory.watching),
+          (LibraryMediaKind.anime, LibraryCategory.favorite),
+        ]);
+        fake.waits[LibraryCategory.watching]!.complete();
+        await t.pumpAndSettle();
+        expect(t.widget<TextButton>(more.hitTestable()).onPressed, isNull);
+        fake.waits[LibraryCategory.favorite]!.complete();
+        await t.pumpAndSettle();
+        expect(t.widget<TextButton>(more.hitTestable()).onPressed, isNotNull);
+        expect(fake.requests, hasLength(2));
+      },
+    );
+    testWidgets(
+      'Choosing a different wide shelf with the same count has a distinct pending command',
+      (t) async {
+        final fake = _HeldPages();
+        // Both shelf footers fit the viewport without scrolling.
+        await _route(
+          t,
+          library: fake,
+          open: false,
+          size: const Size(1120, 980),
+        );
+        expect(fake.requests, [
+          (LibraryMediaKind.anime, LibraryCategory.watching),
+        ]);
+        await _tap(t, find.byKey(const ValueKey('library-side-manga-pinned')));
+        expect(fake.requests, [
+          (LibraryMediaKind.anime, LibraryCategory.watching),
+          (LibraryMediaKind.manga, LibraryCategory.planToWatch),
+        ]);
+        fake.waits[LibraryCategory.watching]!.complete();
+        await t.pumpAndSettle();
+        expect(t.widget<TextButton>(more).onPressed, isNull);
+        fake.waits[LibraryCategory.planToWatch]!.complete();
+        await t.pumpAndSettle();
+        expect(t.widget<TextButton>(more).onPressed, isNotNull);
+        expect(fake.requests, hasLength(2));
       },
     );
   });

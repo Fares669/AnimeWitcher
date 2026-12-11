@@ -1017,6 +1017,13 @@ class AnimeWitcherPlayerControlsState
       _hideDeadline.cancel();
       return;
     }
+    if (!_isPlaying) {
+      // Paused users own the full metadata delay, not the shorter playback
+      // timeout. Hover and remote actions reuse a single trailing deadline.
+      _hideDeadline.cancel();
+      _metadataScrimKey.currentState?.resetSchedule();
+      return;
+    }
     _hideDeadline.restart();
   }
 
@@ -1718,7 +1725,12 @@ class AnimeWitcherPlayerControlsState
   Widget _pictureGestures({required Widget child}) => Listener(
     // Flutter ends an already-accepted drag even for PointerCancel.
     // Clear its target before the recognizer can treat it as a release.
-    onPointerCancel: (_) => _cancelPictureGestures(),
+    onPointerDown: (_) => _metadataScrimKey.currentState?.beginInput(),
+    onPointerUp: (_) => _metadataScrimKey.currentState?.endInput(),
+    onPointerCancel: (_) {
+      _metadataScrimKey.currentState?.endInput();
+      _cancelPictureGestures();
+    },
     child: GestureDetector(
       onVerticalDragStart: _handleDragStart,
       onVerticalDragUpdate: _handleDragUpdate,
@@ -2296,7 +2308,11 @@ class AnimeWitcherPlayerControlsState
                       .read(playerControllerProvider.notifier)
                       .isSeries,
                   isPaused: !_isPlaying,
-                  isDialogOpen: _panelOpen,
+                  isDialogOpen:
+                      chooserOwnsScreen ||
+                      showNextEpOverlay ||
+                      _anime4kSheetOpen ||
+                      _isLocked,
                   controlsVisible: _isVisible,
                   isTv: _isTv,
                   onHidePlayerUI: hideControls,
@@ -2697,9 +2713,7 @@ class AnimeWitcherPlayerControlsState
                       player: widget.player,
                       videoViewController: widget.videoViewController,
                       onSeekStart: _cancelHideTimer,
-                      onSeekEnd: () {
-                        if (_isPlaying) _startHideTimer();
-                      },
+                      onSeekEnd: _startHideTimer,
                       isTv: _isTv,
                       focusNode: _scrubFocusNode,
                       onArrowUp: () {

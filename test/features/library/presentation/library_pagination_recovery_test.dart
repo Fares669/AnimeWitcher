@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
@@ -14,6 +15,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../support/arabic_surface_capture.dart';
+
+const _gridKeyForShot = ValueKey('shelf-page-shot');
 const _retry = 'إعادة المحاولة';
 const _loadMore = 'تحميل المزيد';
 const _gridKey = ValueKey('pagination-guard-grid');
@@ -23,6 +27,8 @@ typedef _Page = ({
   int? total,
   bool more,
   bool active,
+  bool enabled,
+  String shelf,
   bool failed,
   bool loading,
 });
@@ -32,6 +38,8 @@ _Page _page({
   int? total = 90,
   bool more = true,
   bool active = true,
+  bool enabled = true,
+  String shelf = 'anime',
   bool failed = false,
   bool loading = false,
 }) => (
@@ -39,6 +47,8 @@ _Page _page({
   total: total,
   more: more,
   active: active,
+  enabled: enabled,
+  shelf: shelf,
   failed: failed,
   loading: loading,
 );
@@ -66,6 +76,9 @@ Future<void> _mountPage(
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
+      theme: AppTheme.createDarkTheme(null),
+      builder: (_, child) =>
+          RepaintBoundary(key: _gridKeyForShot, child: child!),
       home: Scaffold(
         body: ValueListenableBuilder<_Page>(
           valueListenable: view,
@@ -73,12 +86,13 @@ Future<void> _mountPage(
             enabled: state.active,
             child: LibraryItemsGrid(
               key: _gridKey,
+              heroPrefix: state.shelf,
               items: _fixtureTitles.take(state.loaded).toList(),
               totalCount: state.total,
               hasMore: state.more,
               loadFailed: state.failed,
               loadingMore: state.loading,
-              onLoadMore: next,
+              onLoadMore: state.enabled ? next : null,
             ),
           ),
         ),
@@ -156,6 +170,354 @@ Future<GoRouter> _mountError(WidgetTester t, _ShelfFetch fake) async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadArabicSurfaceFonts);
+  group('Library page guard', () {
+    final more = find.widgetWithText(TextButton, _loadMore);
+    final retry = find.widgetWithText(TextButton, _retry);
+    testWidgets(
+      'A short new page advances again even when its next row has identical scroll geometry',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, total: 5));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        expect(count, 1);
+        expect(_position(t).maxScrollExtent, 0);
+        view.value = _page(loaded: 2, total: 5);
+        await t.pumpAndSettle();
+        expect(_position(t).maxScrollExtent, 0);
+        expect(count, 2);
+      },
+    );
+    testWidgets(
+      'A short cached shelf starts when a later server total confirms more cards',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, total: 1));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        expect(count, 0);
+        view.value = _page(loaded: 1, total: 3);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'An adjacent cached tab requests once when it first gains its own callback',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, enabled: false));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        expect(count, 0);
+        view.value = _page(loaded: 1);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'An equally sized destination has a separate first underfill request',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1));
+        final owners = <String>[];
+        await _mountPage(t, view, () async {
+          owners.add(view.value.shelf);
+        });
+        await t.pumpAndSettle();
+        view.value = _page(loaded: 1, shelf: 'manga');
+        await t.pumpAndSettle();
+        expect(owners, ['anime', 'manga']);
+      },
+    );
+    testWidgets(
+      'Leaving an already visible loading state can start a ready tiny shelf',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, loading: true));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pump();
+        expect(count, 0);
+        view.value = _page(loaded: 1);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'Identical visible count does not make an endless request loop when a total alone changes',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        for (var index = 0; index < 5; index++) {
+          view.value = _page(loaded: 1, total: 91 + index);
+          await t.pumpAndSettle();
+        }
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'Scroll update bursts cannot dispatch three simultaneous page requests',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 27));
+        var count = 0;
+        final gate = Completer<void>();
+        await _mountPage(t, view, () async {
+          count++;
+          await gate.future;
+        });
+        await t.pumpAndSettle();
+        final feed = _position(t);
+        expect(feed.maxScrollExtent, greaterThan(500));
+        for (final inset in [220, 120, 0]) {
+          feed.jumpTo(feed.maxScrollExtent - inset);
+        }
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'Two retry taps before repaint have a single owner even if progress has not published',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, failed: true));
+        var count = 0;
+        final gate = Completer<void>();
+        await _mountPage(t, view, () async {
+          count++;
+          await gate.future;
+        });
+        await t.pumpAndSettle();
+        await t.tap(retry);
+        await t.tap(retry);
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(count, 1);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(count, 2);
+      },
+    );
+    testWidgets(
+      'The visible load button cannot duplicate the first pending automatic request',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1));
+        var count = 0;
+        final gate = Completer<void>();
+        await _mountPage(t, view, () async {
+          count++;
+          await gate.future;
+        });
+        await t.pump();
+        expect(count, 1);
+        final pending = t.widget<TextButton>(more).onPressed;
+        pending?.call();
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(pending, isNull);
+        expect(count, 1);
+        expect(t.widget<TextButton>(more).onPressed, isNotNull);
+      },
+    );
+    testWidgets(
+      'A covered failed shelf rejects a retained retry but accepts it when foregrounded',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, failed: true));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        final press = t.widget<TextButton>(retry).onPressed!;
+        final nav = Navigator.of(t.element(retry));
+        unawaited(
+          nav.push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('صفحة أخرى')),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        press();
+        await t.pumpAndSettle();
+        expect(count, 0);
+        nav.pop();
+        await t.pumpAndSettle();
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'A retained retry cannot load after the shelf was fully exhausted',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, failed: true));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        final press = t.widget<TextButton>(retry).onPressed!;
+        view.value = _page(loaded: 1, total: 1);
+        await t.pumpAndSettle();
+        press();
+        await t.pumpAndSettle();
+        expect(count, 0);
+        expect(retry, findsNothing);
+      },
+    );
+    testWidgets(
+      'An obsolete page retry cannot request the next cursor once new cards arrive',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, failed: true));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        final press = t.widget<TextButton>(retry).onPressed!;
+        view.value = _page(loaded: 2, failed: true);
+        await t.pumpAndSettle();
+        press();
+        await t.pumpAndSettle();
+        expect(count, 0);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'A pending old shelf does not block or release the next shelf retry',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1, failed: true));
+        final old = Completer<void>();
+        final current = Completer<void>();
+        final requested = <String>[];
+        await _mountPage(t, view, () async {
+          requested.add(view.value.shelf);
+          await (view.value.shelf == 'anime' ? old.future : current.future);
+        });
+        await t.pumpAndSettle();
+        await t.tap(retry);
+        await t.pump();
+        view.value = _page(loaded: 1, failed: true, shelf: 'manga');
+        await t.pumpAndSettle();
+        await t.tap(retry);
+        await t.pump();
+        old.complete();
+        await t.pump();
+        final pending = t.widget<TextButton>(retry).onPressed;
+        pending?.call();
+        current.complete();
+        await t.pumpAndSettle();
+        expect(requested, ['anime', 'manga']);
+        expect(pending, isNull);
+        expect(t.widget<TextButton>(retry).onPressed, isNotNull);
+      },
+    );
+    testWidgets(
+      'Programmatic scroll in a hidden branch does not start a page request',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 27, active: false));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        final feed = _position(t);
+        feed.jumpTo(feed.maxScrollExtent);
+        await t.pumpAndSettle();
+        expect(count, 0);
+        view.value = _page(loaded: 27);
+        await t.pumpAndSettle();
+        feed.jumpTo(feed.maxScrollExtent - 20);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'A rejected callback leaves a retry instead of an uncaught error or private diagnostic',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+          if (count == 1) throw StateError('synthetic-private-error');
+        });
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expect(retry.hitTestable(), findsOneWidget);
+        expect(find.textContaining('synthetic-private-error'), findsNothing);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(count, 2);
+        expect(more, findsOneWidget);
+      },
+    );
+    testWidgets('A disposed shelf does not dispatch a queued manual retry', (
+      t,
+    ) async {
+      final view = ValueNotifier(_page(loaded: 1, failed: true));
+      var count = 0;
+      await _mountPage(t, view, () async {
+        count++;
+      });
+      await t.pumpAndSettle();
+      final press = t.widget<TextButton>(retry).onPressed!;
+      await t.pumpWidget(const SizedBox.shrink());
+      press();
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(count, 0);
+    });
+    testWidgets(
+      'A long list of newly appended cards does not trigger a no-scroll prefetch',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 1));
+        var count = 0;
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        await t.pumpAndSettle();
+        expect(count, 1);
+        view.value = _page(loaded: 30);
+        await t.pumpAndSettle();
+        expect(_position(t).maxScrollExtent, greaterThan(500));
+        expect(count, 1);
+      },
+    );
+    testWidgets(
+      'Retrying can be done from a compact 320 point phone at 250 per cent text',
+      (t) async {
+        final view = ValueNotifier(_page(loaded: 0, failed: true));
+        var count = 0;
+        t.platformDispatcher.textScaleFactorTestValue = 2.5;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await _mountPage(t, view, () async {
+          count++;
+        });
+        t.view.physicalSize = const Size(320, 580);
+        await t.pumpAndSettle();
+        await captureArabicSurface(t, _gridKeyForShot, 'shelf-retry-large');
+        expect(t.takeException(), isNull);
+        expect(retry.hitTestable(), findsOneWidget);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(count, 1);
+      },
+    );
+  });
   testWidgets(
     'UI632 an inactive Library grid does not auto-request an underfilled page',
     (t) async {

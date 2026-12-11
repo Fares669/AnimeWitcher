@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -159,36 +161,18 @@ class LibraryItemsGrid extends StatelessWidget {
 
     final canLoadMore =
         hasMore && (totalCount == null || items.length < totalCount!);
-    if (items.isEmpty && loadingMore && canLoadMore) {
-      return _LoadUnderfilledPage(
-        loadedCount: 0,
-        hasMore: canLoadMore,
-        loading: loadingMore,
-        failed: loadFailed,
-        onLoadMore: onLoadMore,
-        child: const AnimeCatalogShimmer(),
-      );
-    }
-    return _LoadUnderfilledPage(
+    return _ShelfPager(
+      key: ValueKey(heroPrefix),
       loadedCount: items.length,
       hasMore: canLoadMore,
       loading: loadingMore,
       failed: loadFailed,
       onLoadMore: onLoadMore,
-      child: CatalogDirection(
-        child: NotificationListener<ScrollNotification>(
-          onNotification: (notification) {
-            if (notification is ScrollUpdateNotification &&
-                notification.metrics.axis == Axis.vertical &&
-                canLoadMore &&
-                !loadingMore &&
-                !loadFailed &&
-                onLoadMore != null &&
-                notification.metrics.extentAfter < 500) {
-              onLoadMore!();
-            }
-            return false;
-          },
+      grid: (pager) {
+        if (items.isEmpty && loadingMore && canLoadMore) {
+          return const AnimeCatalogShimmer();
+        }
+        return CatalogDirection(
           child: GridView.builder(
             key: PageStorageKey<String>('library-scroll-$heroPrefix'),
             padding: EdgeInsets.fromLTRB(
@@ -228,34 +212,7 @@ class LibraryItemsGrid extends StatelessWidget {
                   ),
                   child: loadingMore
                       ? const AnimePosterShimmer()
-                      : TextButton(
-                          onPressed: onLoadMore,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                loadFailed
-                                    ? appText(
-                                        context,
-                                        english: 'Retry',
-                                        arabic: 'إعادة المحاولة',
-                                      )
-                                    : appText(
-                                        context,
-                                        english: 'Load more',
-                                        arabic: 'تحميل المزيد',
-                                      ),
-                                textAlign: TextAlign.center,
-                              ),
-                              if (!loadFailed && totalCount != null)
-                                Text(
-                                  '${items.length} / $totalCount',
-                                  textAlign: TextAlign.center,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                            ],
-                          ),
-                        ),
+                      : pager.footer(totalCount),
                 );
               }
               final item = items[index];
@@ -300,22 +257,23 @@ class LibraryItemsGrid extends StatelessWidget {
               );
             },
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-/// A short final row does not produce scroll updates. Trigger exactly one
-/// request at that row size so an underfilled library can still advance.
-class _LoadUnderfilledPage extends StatefulWidget {
-  const _LoadUnderfilledPage({
+/// Keep automatic requests, scroll updates and manual Retry on the same
+/// cursor. An acknowledgement only repaints the footer, never every poster.
+class _ShelfPager extends StatefulWidget {
+  const _ShelfPager({
+    required super.key,
     required this.loadedCount,
     required this.hasMore,
     required this.loading,
     required this.failed,
     required this.onLoadMore,
-    required this.child,
+    required this.grid,
   });
 
   final int loadedCount;
@@ -323,64 +281,159 @@ class _LoadUnderfilledPage extends StatefulWidget {
   final bool loading;
   final bool failed;
   final Future<void> Function()? onLoadMore;
-  final Widget child;
+  final Widget Function(_ShelfPagerState) grid;
 
   @override
-  State<_LoadUnderfilledPage> createState() => _LoadUnderfilledPageState();
+  State<_ShelfPager> createState() => _ShelfPagerState();
 }
 
-class _LoadUnderfilledPageState extends State<_LoadUnderfilledPage> {
-  int? _requestedForCount;
+typedef _FooterStatus = ({bool pending, bool failed});
+
+class _ShelfPagerState extends State<_ShelfPager> {
+  static const _idle = (pending: false, failed: false);
+  final _status = ValueNotifier<_FooterStatus>(_idle);
+  int _cursor = 0;
   bool _underfilled = false;
+  bool _attempted = false;
 
   bool get _eligible =>
-      _underfilled &&
       widget.hasMore &&
       !widget.loading &&
-      !widget.failed &&
       widget.onLoadMore != null &&
-      TickerMode.valuesOf(context).enabled;
+      !_status.value.pending &&
+      libraryControlsActive(context);
+
+  bool get _failed => widget.failed || _status.value.failed;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _requestIfVisible();
+    _fillIfNeeded();
   }
 
   @override
-  void didUpdateWidget(covariant _LoadUnderfilledPage oldWidget) {
+  void didUpdateWidget(covariant _ShelfPager oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.loadedCount != widget.loadedCount || !widget.hasMore) {
-      _requestedForCount = null;
+    if (oldWidget.loadedCount != widget.loadedCount ||
+        (oldWidget.hasMore && !widget.hasMore)) {
+      _cursor++;
+      _attempted = false;
+      _status.value = _idle;
+    }
+    // A newly active tab, a larger known total, or the end of a load can
+    // expose a short row without changing any scroll metrics.
+    _fillIfNeeded();
+  }
+
+  void _fillIfNeeded() {
+    if (!_underfilled || _attempted || _failed || !_eligible) return;
+    final cursor = _cursor;
+    _attempted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Flutter posts the new scroll metrics in a microtask after layout.
+      // If a large page has just arrived, don't trust the previous extent.
+      scheduleMicrotask(() {
+        if (!mounted || cursor != _cursor) return;
+        if (!_underfilled || _failed || !_eligible) {
+          _attempted = false;
+          return;
+        }
+        unawaited(_request(cursor));
+      });
+    });
+  }
+
+  Future<void> _request(int cursor, {bool manual = false}) async {
+    if (!mounted || cursor != _cursor || !_eligible || (!manual && _failed)) {
+      return;
+    }
+    final request = widget.onLoadMore!;
+    _status.value = (pending: true, failed: _status.value.failed);
+    try {
+      await request();
+      if (mounted && cursor == _cursor) _status.value = _idle;
+    } catch (_) {
+      // Keep cached cards and a local Retry, never raw provider diagnostics.
+      if (mounted && cursor == _cursor) {
+        _status.value = (pending: false, failed: true);
+      }
     }
   }
 
-  void _requestIfVisible() {
-    final count = widget.loadedCount;
-    if (!_eligible || _requestedForCount == count) return;
-    _requestedForCount = count;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.loadedCount != count) return;
-      if (!_eligible) {
-        _requestedForCount = null;
-        return;
-      }
-      widget.onLoadMore?.call();
-    });
+  bool _onScroll(ScrollNotification event) {
+    if (event is ScrollUpdateNotification &&
+        event.depth == 0 &&
+        event.metrics.axis == Axis.vertical &&
+        event.metrics.extentAfter < 500 &&
+        widget.hasMore &&
+        !_failed &&
+        _eligible) {
+      unawaited(_request(_cursor));
+    }
+    return false;
+  }
+
+  Widget footer(int? total) {
+    final cursor = _cursor;
+    return ValueListenableBuilder<_FooterStatus>(
+      valueListenable: _status,
+      builder: (context, status, _) {
+        final retry = widget.failed || status.failed;
+        return TextButton(
+          onPressed: status.pending || widget.onLoadMore == null
+              ? null
+              : () => _request(cursor, manual: true),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                retry
+                    ? appText(
+                        context,
+                        english: 'Retry',
+                        arabic: 'إعادة المحاولة',
+                      )
+                    : appText(
+                        context,
+                        english: 'Load more',
+                        arabic: 'تحميل المزيد',
+                      ),
+                textAlign: TextAlign.center,
+              ),
+              if (!retry && total != null)
+                Text(
+                  '${widget.loadedCount} / $total',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _status.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) =>
       NotificationListener<ScrollMetricsNotification>(
         onNotification: (notification) {
-          final metrics = notification.metrics;
-          if (metrics.axis == Axis.vertical) {
-            _underfilled = metrics.maxScrollExtent <= 0;
-            _requestIfVisible();
+          if (notification.depth == 0 &&
+              notification.metrics.axis == Axis.vertical) {
+            _underfilled = notification.metrics.maxScrollExtent <= 0;
+            _fillIfNeeded();
           }
           return false;
         },
-        child: widget.child,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _onScroll,
+          child: widget.grid(this),
+        ),
       );
 }
 
