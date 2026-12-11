@@ -5,11 +5,14 @@ import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/player/presentation/player_controller_base.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:video_view/video_view.dart' as vv;
+
+part 'player_event_ownership_cases.dart';
 
 const _prune = bool.fromEnvironment(
   'AW_LIVE_VOD_TIMER_PRUNE',
@@ -45,6 +48,13 @@ final class _Player extends Fake implements mk.Player {
   final buffering = StreamController<bool>.broadcast(sync: true);
   final completion = StreamController<bool>.broadcast(sync: true);
   final opened = <String>[];
+  final errors = StreamController<String>.broadcast(sync: true);
+  final playing = StreamController<bool>.broadcast(sync: true);
+  final trackChanges = StreamController<mk.Track>.broadcast(sync: true);
+  final audio = <String>[];
+  int errorDeliveries = 0;
+  void Function()? onNextOpen;
+
   final seeks = <Duration>[];
   int plays = 0;
   int pauses = 0;
@@ -62,6 +72,12 @@ final class _Player extends Fake implements mk.Player {
     durations.stream,
     buffering.stream,
     completion.stream,
+    errors.stream.map((message) {
+      errorDeliveries++;
+      return message;
+    }),
+    playing.stream,
+    trackChanges.stream,
   );
   @override
   Future<void> open(mk.Playable playable, {bool play = true}) async {
@@ -71,6 +87,9 @@ final class _Player extends Fake implements mk.Player {
       playing: play,
       buffering: false,
     );
+    final dispatch = onNextOpen;
+    onNextOpen = null;
+    dispatch?.call();
   }
 
   @override
@@ -104,16 +123,32 @@ final class _Player extends Fake implements mk.Player {
   @override
   Future<void> setSubtitleTrack(mk.SubtitleTrack track) async {}
 
+  @override
+  Future<void> setAudioTrack(mk.AudioTrack track) async {
+    audio.add(track.id);
+  }
+
   Future<void> close() async {
     await positions.close();
     await durations.close();
     await buffering.close();
     await completion.close();
+    await errors.close();
+    await playing.close();
+    await trackChanges.close();
   }
 }
 
 final class _Streams extends Fake implements mk.PlayerStream {
-  _Streams(this.position, this.duration, this.buffering, this.completed);
+  _Streams(
+    this.position,
+    this.duration,
+    this.buffering,
+    this.completed,
+    this.error,
+    this.playing,
+    this.track,
+  );
   @override
   final Stream<Duration> position;
   @override
@@ -123,15 +158,15 @@ final class _Streams extends Fake implements mk.PlayerStream {
   @override
   final Stream<bool> completed;
   @override
-  Stream<bool> get playing => const Stream.empty();
+  final Stream<bool> playing;
   @override
   Stream<double> get rate => const Stream.empty();
   @override
-  Stream<String> get error => const Stream.empty();
+  final Stream<String> error;
   @override
   Stream<mk.PlayerLog> get log => const Stream.empty();
   @override
-  Stream<mk.Track> get track => const Stream.empty();
+  final Stream<mk.Track> track;
 }
 
 final class _VideoValue<T> extends vv.VideoControllerProperty<T> {
@@ -142,17 +177,26 @@ final class _VideoValue<T> extends vv.VideoControllerProperty<T> {
 
 final class _Video extends Fake implements vv.VideoController {
   @override
-  final loading = _VideoValue<bool>(false);
+  final _VideoValue<bool> loading = _VideoValue<bool>(false);
   @override
-  final position = _VideoValue<int>(0);
+  final _VideoValue<int> position = _VideoValue<int>(0);
   @override
-  final finishedTimes = _VideoValue<int>(0);
+  final _VideoValue<int> finishedTimes = _VideoValue<int>(0);
   @override
-  final error = _VideoValue<String?>(null);
+  final _VideoValue<String?> overrideSubtitle = _VideoValue(null);
+  @override
+  final _VideoValue<String?> error = _VideoValue<String?>(null);
   @override
   final _VideoValue<vv.VideoControllerMediaInfo?> mediaInfo = _VideoValue(null);
   @override
-  final playbackState = _VideoValue(vv.VideoControllerPlaybackState.closed);
+  final _VideoValue<vv.VideoControllerPlaybackState> playbackState =
+      _VideoValue(vv.VideoControllerPlaybackState.closed);
+
+  @override
+  void close() {}
+
+  @override
+  bool setSpeed(double speed) => true;
 
   void reportVod(String source) => mediaInfo.report(
     vv.VideoControllerMediaInfo(120000, const {}, const {}, source),
@@ -194,6 +238,20 @@ final class _History extends Fake implements HistoryRepository {
 }
 
 final class _Controller extends PlayerController {
+  // Project the renderer flag for the native branch not exposed on Linux.
+  void selectNative(bool enabled) =>
+      state = state.copyWith(useExoPlayer: enabled);
+  int? interceptedSaves;
+  @override
+  void saveProgress() {
+    final count = interceptedSaves;
+    if (count == null) {
+      super.saveProgress();
+    } else {
+      interceptedSaves = count + 1;
+    }
+  }
+
   void seedBackup(StreamResult primary, StreamResult backup) {
     // Mimic the two source-attempt rows already admitted by the real picker.
     state = state.copyWith(
@@ -223,31 +281,33 @@ final class _Fixture {
   final trace = _WatchdogTrace();
   late final ProviderContainer scope;
 
-  Future<void> setup(String url, {bool explicit = false, _Video? video}) =>
-      trace.own(() async {
-        await scope.read(playerSettingsProvider.future);
-        scope.read(playerControllerProvider.notifier);
-        final item = MultimediaItem.fromJson({
-          'title': 'Fixture',
-          'url': '',
-          'posterUrl': '',
-          'provider': 'Local',
-          'type': explicit ? 'live' : 'movie',
-        });
-        expect(
-          item.contentType,
-          explicit
-              ? MultimediaContentType.livestream
-              : MultimediaContentType.movie,
-        );
-        await controller.init(
-          player: player,
-          item: item,
-          videoUrl: url,
-          selectedSource: StreamResult(url: url, source: 'Primary'),
-          videoViewController: video,
-        );
-      });
+  Future<void> setup(
+    String url, {
+    bool explicit = false,
+    _Video? video,
+    _Player? engine,
+  }) => trace.own(() async {
+    await scope.read(playerSettingsProvider.future);
+    scope.read(playerControllerProvider.notifier);
+    final item = MultimediaItem.fromJson({
+      'title': 'Fixture',
+      'url': '',
+      'posterUrl': '',
+      'provider': 'Local',
+      'type': explicit ? 'live' : 'movie',
+    });
+    expect(
+      item.contentType,
+      explicit ? MultimediaContentType.livestream : MultimediaContentType.movie,
+    );
+    await controller.init(
+      player: engine ?? player,
+      item: item,
+      videoUrl: url,
+      selectedSource: StreamResult(url: url, source: 'Primary'),
+      videoViewController: video,
+    );
+  });
 
   Future<void> cleanup() async {
     controller.disposeController(player: player);
@@ -291,6 +351,8 @@ void main() {
     messenger.setMockMethodCallHandler(_channel, null);
     messenger.setMockMethodCallHandler(_status, null);
   });
+
+  group('renderer owner', _registerEventOwnership);
 
   testWidgets('explicit live avoids VOD watchdog in startup, PiP and recovery', (
     tester,

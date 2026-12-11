@@ -740,6 +740,8 @@ class PlayerController extends Notifier<PlayerState> {
 
   int _beginSourceSession({bool resetAttempts = false}) {
     _cancelAutoSubtitleSelection();
+    _openingVideoView = null;
+    _cancelBufferOverlayTimers();
     final nextSessionId = ++_sourceSessionSerial;
     _sourceExtraction = null;
     _retireHealthProbeBatches();
@@ -948,6 +950,9 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     if (_isInitialized && !_isDisposed) releaseOptionalUpscaling();
     _isDisposed = false;
+    _openingVideoView = null;
+    _cancelBufferOverlayTimers();
+    _latestBufferDepletionTime = null;
     _preferredVodSpeed = null;
     _rateSourceWasLive = false;
     _rateBatch = null;
@@ -1672,6 +1677,16 @@ class PlayerController extends Notifier<PlayerState> {
     }
   }
 
+  // A route keeps both decoders alive. Event authority switches at open
+  // dispatch, not when the future returns: media_kit can publish its first
+  // frame during open, while video_view can still send a delayed close.
+  int _rendererOpen = 0;
+  bool? _openingVideoView;
+  bool get _videoViewOwnsEvents => _openingVideoView ?? state.useExoPlayer;
+
+  bool _acceptMediaEvents(Player player) =>
+      !_isDisposed && identical(_player, player) && !_videoViewOwnsEvents;
+
   final _videoViewListenerCancels = <VoidCallback>[];
 
   void _clearVideoViewListeners() {
@@ -1686,8 +1701,13 @@ class PlayerController extends Notifier<PlayerState> {
     if (controller == null) return;
 
     void listen(Listenable source, VoidCallback callback) {
+      final metadata = identical(source, controller.mediaInfo);
       void accepted() {
-        if (_isDisposed || !identical(_videoViewController, controller)) return;
+        if (_isDisposed ||
+            !identical(_videoViewController, controller) ||
+            (!metadata && !_videoViewOwnsEvents)) {
+          return;
+        }
         callback();
       }
 
@@ -1700,7 +1720,7 @@ class PlayerController extends Notifier<PlayerState> {
       if (info != null) {
         // A secondary renderer can confirm a provisional live URL as VOD,
         // but metadata for its previous channel has no authority here.
-        if (!state.useExoPlayer &&
+        if (!_videoViewOwnsEvents &&
             (info.source.isEmpty || info.source != state.currentStream?.url)) {
           return;
         }
@@ -1738,41 +1758,7 @@ class PlayerController extends Notifier<PlayerState> {
       }
     });
 
-    listen(controller.loading, () {
-      final isLoading = controller.loading.value;
-      _onBufferingChanged(isLoading);
-      if (isLoading) {
-        _handleBufferStall();
-        // Buffering started — cancel any pending HIDE (we're back in
-        // buffering state, the overlay should stay/come up). Schedule the
-        // SHOW debounce; 400 ms swallows sub-half-second blips without
-        // flashing the overlay (H-PLAYER-6).
-        _bufferingHideTimer?.cancel();
-        _stallTimer?.cancel();
-        _stallTimer = Timer(const Duration(milliseconds: 400), () {
-          if (_hasConfirmedPlaybackFrame) {
-            _enterRuntimePhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
-          } else {
-            _enterStartupPhase(kind: PlaybackUiPhaseKind.bufferingInitial);
-          }
-        });
-      } else {
-        // Buffering ended — cancel the show timer first (in case the blip
-        // ended within the 400 ms window, never show the overlay at all).
-        _stallTimer?.cancel();
-        // Then defer the hide by 200 ms so a rapid re-buffer doesn't
-        // strobe the overlay off→on→off.
-        if (_hasConfirmedPlaybackFrame &&
-            state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _bufferingHideTimer?.cancel();
-          _bufferingHideTimer = Timer(const Duration(milliseconds: 200), () {
-            if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-              _setIdlePhase();
-            }
-          });
-        }
-      }
-    });
+    listen(controller.loading, () => _rendererBuffering(controller.loading.value));
 
     listen(controller.error, () {
       final error = controller.error.value;
@@ -1838,42 +1824,17 @@ class PlayerController extends Notifier<PlayerState> {
     });
 
     listen(controller.playbackState, () {
-      final playing =
-          controller.playbackState.value ==
-          VideoControllerPlaybackState.playing;
-      if (!playing) {
-        saveProgress();
-        // Bug 2 (ExoPlayer branch): clear buffering overlay on pause.
-        // See media_kit branch in _setupEventDrivenProgressSaving for
-        // rationale.
-        _stallTimer?.cancel();
-        _bufferingHideTimer?.cancel();
-        if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _setIdlePhase();
-        }
-      } else {
-        // Do NOT call _confirmPlaybackStarted() here — ExoPlayer/AVPlayer fires
-        // playbackState=playing when it starts buffering, before any frames arrive.
-        // Confirmation happens via position listener (position > 0).
+      if (controller.playbackState.value !=
+          VideoControllerPlaybackState.playing) {
+        _rendererPaused();
       }
     });
 
     listen(controller.finishedTimes, () {
-      final completions = controller.finishedTimes.value;
-      if (completions > 0) {
-        final isLive =
-            _item.contentType == MultimediaContentType.livestream ||
-            _isLiveStream(_videoUrl);
-        if (isLive && state.currentStream != null) {
-          _enterRuntimePhase(kind: PlaybackUiPhaseKind.reconnectingLive);
-          unawaited(_changeStream(state.currentStream!, resetPosition: true));
-        }
-      }
+      if (controller.finishedTimes.value > 0) _rendererFinished();
     });
 
     listen(controller.position, () {
-      if (!state.useExoPlayer) return;
-
       final posMs = controller.position.value;
       final durationMs = controller.mediaInfo.value?.duration ?? 0;
       if (posMs > 0) _lastKnownPlaybackPositionMs = posMs;
@@ -2026,7 +1987,7 @@ class PlayerController extends Notifier<PlayerState> {
     _durationSub?.cancel();
     final player = _player;
     _durationSub = player.stream.duration.listen((duration) {
-      if (_isDisposed || !identical(_player, player)) return;
+      if (!_acceptMediaEvents(player)) return;
       _onMediaKitSkipDuration(duration);
       if (duration.inMilliseconds >= 30000) {
         _lastKnownPlaybackDurationMs = duration.inMilliseconds;
@@ -2046,42 +2007,70 @@ class PlayerController extends Notifier<PlayerState> {
 
   void _setupBufferingMonitor() {
     _bufferingSub?.cancel();
-    _bufferingSub = _player.stream.buffering.listen((isBuffering) {
-      _onBufferingChanged(isBuffering);
-      if (isBuffering) {
-        _handleBufferStall();
-        // Cancel pending hide and arm the show debounce. See ExoPlayer
-        // branch comment above for the 400 ms / 200 ms rationale.
-        _bufferingHideTimer?.cancel();
-        _stallTimer?.cancel();
-        _stallTimer = Timer(const Duration(milliseconds: 400), () {
-          if (_hasConfirmedPlaybackFrame) {
-            _enterRuntimePhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
-          } else {
-            _enterStartupPhase(kind: PlaybackUiPhaseKind.bufferingInitial);
-          }
-        });
-      } else {
-        _stallTimer?.cancel();
-        if (_hasConfirmedPlaybackFrame &&
-            state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _bufferingHideTimer?.cancel();
-          _bufferingHideTimer = Timer(const Duration(milliseconds: 200), () {
-            if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-              _setIdlePhase();
-            }
-          });
-        }
-      }
+    final player = _player;
+    _bufferingSub = player.stream.buffering.listen((buffering) {
+      if (_acceptMediaEvents(player)) _rendererBuffering(buffering);
     });
   }
 
+  void _cancelBufferOverlayTimers() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    _bufferingHideTimer?.cancel();
+    _bufferingHideTimer = null;
+  }
+
+  void _rendererBuffering(bool buffering) {
+    _onBufferingChanged(buffering);
+    _cancelBufferOverlayTimers();
+    if (buffering) {
+      _handleBufferStall();
+      // Ignore short stalls and debounce the end to avoid overlay flicker.
+      _stallTimer = Timer(const Duration(milliseconds: 400), () {
+        _stallTimer = null;
+        if (_hasConfirmedPlaybackFrame) {
+          _enterRuntimePhase(kind: PlaybackUiPhaseKind.bufferingRuntime);
+        } else {
+          _enterStartupPhase(kind: PlaybackUiPhaseKind.bufferingInitial);
+        }
+      });
+    } else if (_hasConfirmedPlaybackFrame &&
+        state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
+      _bufferingHideTimer = Timer(const Duration(milliseconds: 200), () {
+        _bufferingHideTimer = null;
+        if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
+          _setIdlePhase();
+        }
+      });
+    }
+  }
+
+  void _rendererPaused() {
+    saveProgress();
+    // A deliberate pause is not a playback stall. The subsequent seek/play
+    // can arm a new timer. Only a position/frame signal confirms startup.
+    _cancelBufferOverlayTimers();
+    if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
+      _setIdlePhase();
+    }
+  }
+
+  void _rendererFinished() {
+    final live =
+        _item.contentType == MultimediaContentType.livestream ||
+        _isLiveStream(_videoUrl);
+    final stream = state.currentStream;
+    if (!live || stream == null) return;
+    _enterRuntimePhase(kind: PlaybackUiPhaseKind.reconnectingLive);
+    unawaited(_changeStream(stream, resetPosition: true));
+  }
+
   /// Current playback position regardless of which backend is in use.
-  Duration get _currentPosition => state.useExoPlayer
+  Duration get _currentPosition => _videoViewOwnsEvents
       ? Duration(milliseconds: _videoViewController?.position.value ?? 0)
       : _player.state.position;
 
-  bool get _backendIsBuffering => state.useExoPlayer
+  bool get _backendIsBuffering => _videoViewOwnsEvents
       ? (_videoViewController?.loading.value ?? false)
       : _player.state.buffering;
 
@@ -2220,19 +2209,19 @@ class PlayerController extends Notifier<PlayerState> {
     // error fires (mpv resets state.track.audio to "no" before the error
     // event propagates, making state.track.audio unreliable at error time).
     _trackSub?.cancel();
-    final trackPlayer = _player;
-    _trackSub = trackPlayer.stream.track.listen((track) {
+    final player = _player;
+    _trackSub = player.stream.track.listen((track) {
+      if (!_acceptMediaEvents(player)) return;
       final id = track.audio.id;
       if (id != 'no' && id != 'auto') {
         _lastKnownAudioTrackId = id;
       }
-      final subtitleReady = _autoSubtitleOnTrack;
-      if (subtitleReady != null && identical(trackPlayer, _player)) {
-        subtitleReady();
-      }
+      _autoSubtitleOnTrack?.call();
     });
 
-    _errorSub = _player.stream.error.listen((error) {
+    _errorSub?.cancel();
+    _errorSub = player.stream.error.listen((error) {
+      if (!_acceptMediaEvents(player)) return;
       if (_isReconnectingCurrentStream || _isRecoveringFromStall) return;
       if (kDebugMode) _debugPrint("Player Error: $error");
       final errLower = error.toLowerCase();
@@ -2657,47 +2646,20 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _setupEventDrivenProgressSaving() {
+    final player = _player;
     _playingSub?.cancel();
-    _playingSub = _player.stream.playing.listen((isPlaying) {
-      if (!isPlaying) {
-        saveProgress();
-        // Bug 2: clear any in-flight buffering overlay when the user
-        // pauses. Without this, "seek → buffering starts → user pauses
-        // before buffer fills" leaves the spinner stuck on top of a
-        // paused video forever. The spinner is meaningful for an active
-        // playback stall, not for an intentional pause — the next seek/
-        // play will arm it again if needed.
-        _stallTimer?.cancel();
-        _bufferingHideTimer?.cancel();
-        if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
-          _setIdlePhase();
-        }
-      } else {
-        // Do NOT call _confirmPlaybackStarted() here — media_kit fires
-        // playing=true as soon as open() is called, before any frames arrive.
-        // Confirmation happens in _positionSub (position > 0) and
-        // Real playback confirmation comes from position/frame signals.
-      }
+    _playingSub = player.stream.playing.listen((playing) {
+      if (!playing && _acceptMediaEvents(player)) _rendererPaused();
     });
 
     _completedSub?.cancel();
-    _completedSub = _player.stream.completed.listen((isCompleted) {
-      if (isCompleted) {
-        final isLive =
-            _item.contentType == MultimediaContentType.livestream ||
-            _isLiveStream(_videoUrl);
-        if (isLive && state.currentStream != null) {
-          if (kDebugMode) {
-            _debugPrint("Live stream reached EOF. Forcing auto-reconnect...");
-          }
-          _enterRuntimePhase(kind: PlaybackUiPhaseKind.reconnectingLive);
-          unawaited(_changeStream(state.currentStream!, resetPosition: true));
-        }
-      }
+    _completedSub = player.stream.completed.listen((completed) {
+      if (completed && _acceptMediaEvents(player)) _rendererFinished();
     });
 
     _positionSub?.cancel();
-    _positionSub = _player.stream.position.listen((pos) {
+    _positionSub = player.stream.position.listen((pos) {
+      if (!_acceptMediaEvents(player)) return;
       _maybeConfirmPlaybackStarted(pos.inMilliseconds);
 
       final now = DateTime.now();
@@ -3113,17 +3075,44 @@ class PlayerController extends Notifier<PlayerState> {
   }) async {
     if (!_isCurrentSourceSession(sourceSessionId)) return;
     _cancelAutoSubtitleSelection();
+    final retiring = beforeUpscalingSourceChange();
+    if (retiring != null) {
+      await retiring;
+      if (!_isCurrentSourceSession(sourceSessionId)) return;
+    }
+
+    final opening = ++_rendererOpen;
+    _cancelBufferOverlayTimers();
+    if (state.useExoPlayer != useVideoView) _resetBufferWatchdog();
+    _openingVideoView = useVideoView;
+    try {
+      await _openRenderer(
+        playUrl, stream, headers,
+        useVideoView: useVideoView,
+        sourceSessionId: sourceSessionId,
+        play: play,
+        preservePause: preservePause,
+      );
+    } finally {
+      if (_rendererOpen == opening) _openingVideoView = null;
+    }
+  }
+
+  Future<void> _openRenderer(
+    String playUrl,
+    StreamResult stream,
+    Map<String, String> headers, {
+    required bool useVideoView,
+    required int sourceSessionId,
+    required bool play,
+    required bool preservePause,
+  }) async {
     final player = _player;
     final rendererChanged = state.useExoPlayer != useVideoView;
     bool shouldPlay() =>
         play &&
         !_shouldPauseLocalStartup(playUrl) &&
         !(preservePause && _keepSourcePaused);
-    final retiring = beforeUpscalingSourceChange();
-    if (retiring != null) {
-      await retiring;
-      if (!_isCurrentSourceSession(sourceSessionId)) return;
-    }
     if (useVideoView) {
       // Pause media_kit so it stops consuming bandwidth while video_view plays.
       // (media_kit.open() will replace it if the user switches back.)
@@ -4495,7 +4484,7 @@ class PlayerController extends Notifier<PlayerState> {
       // Read position/duration from whichever engine is currently active.
       int pos;
       int dur;
-      if (state.useExoPlayer && _videoViewController != null) {
+      if (_videoViewOwnsEvents && _videoViewController != null) {
         pos = _videoViewController!.position.value;
         dur = _videoViewController!.mediaInfo.value?.duration ?? 0;
       } else {
