@@ -159,70 +159,97 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       (MangaReaderPanelTab.general, _t('General', 'عام')),
       (MangaReaderPanelTab.filter, _t('Custom filter', 'فلتر مخصص')),
     ];
-    return Semantics(
-      role: SemanticsRole.tabBar,
-      container: true,
-      explicitChildNodes: true,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          for (final (tab, label) in tabs)
-            Expanded(
-              child: MergeSemantics(
-                key: ValueKey<String>('manga-reader-panel-tab-${tab.name}'),
-                child: InkWell(
-                  onTap: () => setState(() => _tab = tab),
-                  child: Semantics(
-                    role: SemanticsRole.tab,
-                    selected: _tab == tab,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        minHeight: kMinInteractiveDimension,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(2, 12, 2, 9),
-                            child: Text(
-                              label,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: _tab == tab
-                                    ? FontWeight.bold
-                                    : FontWeight.w600,
-                                color: _colors.onSurface,
-                              ),
-                            ),
-                          ),
-                          AnimatedContainer(
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : const Duration(milliseconds: 150),
-                            height: 3,
-                            width: 64,
-                            decoration: BoxDecoration(
-                              color: _tab == tab
-                                  ? _colors.primary
-                                  : Colors.transparent,
-                              borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(3),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final em = MediaQuery.textScalerOf(context).scale(15);
+        // Give a long Arabic label enough room for a whole word instead of
+        // breaking its joined letters. At the largest system scales even this
+        // cannot fit: retain full words and allow horizontal tab traversal.
+        final scroll = box.maxWidth < em * 9.5;
+        final weighted = box.maxWidth < em * 13.5;
+        final bar = Semantics(
+          role: SemanticsRole.tabBar,
+          container: true,
+          explicitChildNodes: true,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (final (tab, label) in tabs)
+                if (scroll)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: _tabButton(tab, label),
+                  )
+                else
+                  Expanded(
+                    flex: weighted
+                        ? switch (tab) {
+                            MangaReaderPanelTab.mode => 4,
+                            MangaReaderPanelTab.general => 2,
+                            MangaReaderPanelTab.filter => 5,
+                          }
+                        : 1,
+                    child: _tabButton(tab, label),
+                  ),
+            ],
+          ),
+        );
+        return scroll
+            ? SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: bar,
+              )
+            : bar;
+      },
+    );
+  }
+
+  Widget _tabButton(MangaReaderPanelTab tab, String label) => MergeSemantics(
+    key: ValueKey<String>('manga-reader-panel-tab-${tab.name}'),
+    child: InkWell(
+      onTap: () => setState(() => _tab = tab),
+      child: Semantics(
+        role: SemanticsRole.tab,
+        selected: _tab == tab,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: kMinInteractiveDimension,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 12, 2, 9),
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: _tab == tab ? FontWeight.bold : FontWeight.w600,
+                    color: _colors.onSurface,
                   ),
                 ),
               ),
-            ),
-        ],
+              AnimatedContainer(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                height: 3,
+                width: 64,
+                decoration: BoxDecoration(
+                  color: _tab == tab ? _colors.primary : Colors.transparent,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(3),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
-    );
-  }
+    ),
+  );
 
   // ── Building blocks, as Mihon's sheet has them ─────────────────────────
 

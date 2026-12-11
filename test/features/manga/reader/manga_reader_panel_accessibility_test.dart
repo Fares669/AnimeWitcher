@@ -139,13 +139,54 @@ void main() {
     ]) {
       final control = keyed('panel-tab-$tab');
       final title = find.descendant(of: control, matching: find.text(label));
-      final paragraph = tester.renderObject<RenderParagraph>(title);
-      expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+      void expectWholeWords() {
+        final paragraph = tester.renderObject<RenderParagraph>(title);
+        expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+        for (final word in RegExp(r'\S+').allMatches(label)) {
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(baseOffset: word.start, extentOffset: word.end),
+          );
+          expect(
+            boxes.map((box) => box.top).toSet(),
+            hasLength(1),
+            reason:
+                'Joined letters in ${word.group(0)} must stay on the same line',
+          );
+        }
+      }
+
+      expectWholeWords();
       expect(tester.getSize(control).height, greaterThanOrEqualTo(48));
       await tester.tap(control);
       await tester.pumpAndSettle();
+      expectWholeWords();
     }
   });
+
+  testWidgets(
+    'at extreme type size the whole tab strip remains reachable in RTL',
+    (tester) async {
+      await _pump(tester, _panel(), size: const Size(280, 640), scale: 2.5);
+      final tab = keyed('panel-tab-filter');
+      final strip = find
+          .ancestor(of: tab, matching: find.byType(SingleChildScrollView))
+          .first;
+      expect(
+        tester.widget<SingleChildScrollView>(strip).scrollDirection,
+        Axis.horizontal,
+      );
+      await tester.ensureVisible(tab);
+      await tester.pumpAndSettle();
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(tab).getSemanticsData().flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      expect(find.text('سطوع مخصص'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('tab selection follows the visible settings page in semantics', (
     tester,
