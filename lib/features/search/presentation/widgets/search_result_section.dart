@@ -54,7 +54,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               .push<void>(context);
           return;
         }
-        DetailsRoute($extra: DetailsRouteExtra(item: item)).push<void>(context);
+        item.openDetails(context);
       },
     );
   }

@@ -352,4 +352,49 @@ void main() {
       expect(catalogue.offsets, [0]);
     },
   );
+  testWidgets(
+    '[343] A short Upcoming grid offers continuation even when it cannot scroll',
+    (tester) async {
+      final catalogue = _Catalogue(
+        (call) => call.offset == 0
+            ? _page(items: [_item('Existing upcoming')], next: 12, more: true)
+            : _page(items: [_item('Next upcoming')], next: 15),
+      );
+      await _open(tester, catalogue);
+      expect(catalogue.offsets, [0]);
+      final grid = find.byType(GridView).hitTestable().first;
+      final scroll = tester
+          .state<ScrollableState>(
+            find.descendant(of: grid, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      expect(scroll.maxScrollExtent, 0);
+      expect(_next, findsOneWidget);
+      await tester.tap(_next);
+      await tester.pumpAndSettle();
+      expect(catalogue.offsets, [0, 12]);
+      expect(find.text('Existing upcoming').hitTestable(), findsWidgets);
+      expect(find.text('Next upcoming').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    '[344] A short Broadcast grid can request its own day’s continuation without a drag',
+    (tester) async {
+      final catalogue = _Catalogue(
+        (call) => call.offset == 0
+            ? _page(items: [_item('Existing broadcast')], next: 12, more: true)
+            : _page(items: [_item('Next broadcast')], next: 15),
+      );
+      await _open(tester, catalogue, broadcast: true);
+      expect(catalogue.offsets, [0]);
+      expect(_next, findsOneWidget);
+      await tester.tap(_next);
+      await tester.pumpAndSettle();
+      expect(catalogue.offsets, [0, 12]);
+      expect(catalogue.calls.map((call) => call.day).toSet().length, 1);
+      expect(find.text('Existing broadcast').hitTestable(), findsWidgets);
+      expect(find.text('Next broadcast').hitTestable(), findsWidgets);
+    },
+  );
 }

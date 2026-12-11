@@ -204,6 +204,18 @@ class _EntryCountingLibrary extends Library {
   }
 }
 
+class _ShelfCountProbe extends _EntryCountingLibrary {
+  int? pinnedCount;
+  @override
+  Map<LibraryCategory, int?> categoryCountsFor(
+    LibraryMediaKind kind,
+    Iterable<LibraryCategory> categories,
+  ) => {
+    for (final category in categories)
+      category: category == LibraryCategory.planToWatch ? pinnedCount : 1,
+  };
+}
+
 class _TitleReadCounter extends MultimediaItem {
   _TitleReadCounter()
     : super(
@@ -515,6 +527,138 @@ void main() {
       final grid = find.byKey(const ValueKey('library-grid-anime-search'));
       expect(t.widget<LibraryItemsGrid>(grid).items, [newer, older]);
       expect(t.widget<TextField>(field).controller!.text, 'orbit');
+    },
+  );
+
+  testWidgets(
+    'UI674 a desktop shelf explicitly hidden while active remains reachable until leaving it',
+    (t) async {
+      await _pump(t, size: const Size(1400, 900), kind: 'manga');
+      final current = find.byKey(const ValueKey('library-side-manga-watching'));
+      final alternative = find.byKey(
+        const ValueKey('library-side-manga-pinned'),
+      );
+      expect(t.widget<LibrarySideRow>(current).selected, isTrue);
+      await t.tap(
+        find.byKey(const ValueKey('library-side-filter')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      await t.tap(
+        find.byKey(const ValueKey('library-filter-watching')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(current.hitTestable(), findsOneWidget);
+      await t.ensureVisible(alternative);
+      await t.tap(alternative.hitTestable());
+      await t.pumpAndSettle();
+      expect(current, findsNothing);
+      expect(find.text('Dandadan').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI675 a chosen phone shelf remains the active desktop shelf after resize',
+    (t) async {
+      await _pump(t, size: const Size(390, 844));
+      final pinned = find.byKey(const ValueKey('library-list-tab-pinned'));
+      await t.ensureVisible(pinned);
+      await t.pumpAndSettle();
+      await t.tap(pinned.hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('Dandadan').hitTestable(), findsWidgets);
+      t.view.physicalSize = const Size(1400, 900);
+      await t.pumpAndSettle();
+      final row = find.byKey(const ValueKey('library-side-manga-pinned'));
+      expect(t.widget<LibrarySideRow>(row).selected, isTrue);
+      expect(find.text('Dandadan').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI676 hide-empty keeps an unknown shelf and removes it once a zero is confirmed',
+    (t) async {
+      final lib = _ShelfCountProbe();
+      await _pump(
+        t,
+        size: const Size(390, 844),
+        libraryOverride: () => lib,
+        strings: const {'library_shelves_hide_empty': 'true'},
+      );
+      final shelf = find.byKey(const ValueKey('library-list-tab-pinned'));
+      await t.ensureVisible(shelf);
+      await t.pumpAndSettle();
+      expect(shelf.hitTestable(), findsOneWidget);
+      expect(
+        find.descendant(of: shelf, matching: find.textContaining(' 0')),
+        findsNothing,
+      );
+      lib.pinnedCount = 0;
+      lib.refresh();
+      await t.pumpAndSettle();
+      expect(shelf, findsNothing);
+      expect(find.text('Berserk').hitTestable(), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'UI677 a desktop filter keyboard dismissal restores its exact opener',
+    (t) async {
+      final storage = await _pump(t, size: const Size(1400, 900));
+      final button = find.byKey(const ValueKey('library-side-filter'));
+      final target = t.element(button);
+      bool insideButton() {
+        var contained = false;
+        FocusManager.instance.primaryFocus?.context?.visitAncestorElements((e) {
+          if (e == target) contained = true;
+          return !contained;
+        });
+        return contained;
+      }
+
+      for (var i = 0; i < 20 && !insideButton(); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(insideButton(), isTrue);
+      final before = FocusManager.instance.primaryFocus;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-sheet')),
+        findsOneWidget,
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-filter-sheet')), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(before));
+      expect(storage.strings['library_shelves_hidden'], isNull);
+    },
+  );
+
+  testWidgets(
+    'UI678 changing desktop filter display preferences does not reread catalogue counts',
+    (t) async {
+      final storage = await _pump(t, size: const Size(1400, 900));
+      await t.tap(
+        find.byKey(const ValueKey('library-side-filter')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      final previous = storage.countReads;
+      await t.tap(
+        find.byKey(const ValueKey('library-filter-hide-empty')).hitTestable(),
+      );
+      await t.pumpAndSettle();
+      expect(storage.strings['library_shelves_hide_empty'], 'true');
+      expect(storage.countReads, previous);
+      await t.tap(find.widgetWithText(ChoiceChip, 'السنة').hitTestable());
+      await t.pumpAndSettle();
+      expect(storage.strings['library_shelves_sort'], 'year');
+      expect(storage.countReads, previous);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Vagabond').hitTestable(), findsWidgets);
     },
   );
 

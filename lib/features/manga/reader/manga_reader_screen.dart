@@ -150,7 +150,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// the opened chapter, with next chapters appended below as reading
   /// reaches them — no chapter jumps, and nothing connected above.
   List<_StreamSegment> _streamSegments = const <_StreamSegment>[];
-  ({String chapterId, int flatStart})? _streamActiveChapterStart;
+  ({(String, String, String) chapter, int flatStart})?
+  _streamActiveChapterStart;
   List<int> _streamSegmentEnds = const <int>[];
   List<MangaPage>? _streamPageProjection;
   ({String mangaName, int segmentCount, Map<int, Widget> dividers})?
@@ -160,6 +161,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     MangaChapter? next,
     MangaReaderMode? mode,
     String mangaName,
+    MangaReaderChapterHandoffState handoff,
     Widget page,
   })?
   _trailingProjection;
@@ -168,7 +170,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   bool _streamNextResolved = false;
   bool _streamReady = false;
   String? _streamAnchorChapterId;
-  bool _streamAppending = false;
+  (String, String, String)? _streamAppendFailed;
+  ({(String, String, String) chapter, Object token})? _streamAppendAttempt;
   bool _streamAdopting = false;
   int _streamAdoptionRequest = 0;
   int _streamGeneration = 0;
@@ -297,9 +300,15 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       _controller.mode == MangaReaderMode.verticalContinuous ||
       _controller.mode == MangaReaderMode.webtoon;
 
-  bool get _streamCoversCurrentChapter => _streamSegments.any(
-    (segment) => segment.chapter.id == _controller.currentChapter.id,
-  );
+  (String, String, String) _streamIdentity(MangaChapter value) =>
+      (value.mangaId, value.id, value.url);
+
+  bool get _streamCoversCurrentChapter {
+    final current = _streamIdentity(_controller.currentChapter);
+    return _streamSegments.any(
+      (segment) => _streamIdentity(segment.chapter) == current,
+    );
+  }
 
   /// (Re)builds the stream whenever the opened chapter is not part of it:
   /// the first load, an explicit chapter pick, the chapter buttons. A
@@ -320,7 +329,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
 
   Future<void> _assembleStream() async {
     final generation = ++_streamGeneration;
-    _streamAppending = false;
+    _streamAppendAttempt = null;
+    _streamAppendFailed = null;
     final anchor = _controller.currentChapter;
     final anchorPages = _controller.pages;
     if (!mounted || generation != _streamGeneration) return;
@@ -408,15 +418,15 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   /// The flattened page index reading should start from: the controller's
   /// page inside its own segment of the stream.
   int get _streamInitialFlatPage {
-    final chapterId = _controller.currentChapter.id;
+    final chapter = _streamIdentity(_controller.currentChapter);
     final page = _controller.pageIndex;
     final previous = _streamActiveChapterStart;
-    if (previous != null && previous.chapterId == chapterId) {
+    if (previous != null && previous.chapter == chapter) {
       return previous.flatStart + page;
     }
     var start = 0;
     for (var i = 0; i < _streamSegments.length; i++) {
-      if (_streamSegments[i].chapter.id == chapterId) {
+      if (_streamIdentity(_streamSegments[i].chapter) == chapter) {
         start = _streamSegmentStart(i);
         break;
       }
@@ -424,7 +434,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     // Progress tends to stay inside one chapter. Cache only that chapter's
     // starting offset; appending or replacing the stream invalidates it.
     if (_streamSegments.length > 8) {
-      _streamActiveChapterStart = (chapterId: chapterId, flatStart: start);
+      _streamActiveChapterStart = (chapter: chapter, flatStart: start);
     }
     return start + page;
   }
@@ -478,37 +488,69 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     return _streamNextProjection;
   }
 
-  bool get _streamCanAppend => _streamNextChapter != null;
+  bool get _streamCanAppend {
+    final next = _streamNextChapter;
+    return next != null && _streamIdentity(next) != _streamAppendFailed;
+  }
+
+  bool get _streamPreparingNext {
+    final next = _streamNextChapter;
+    return next != null &&
+        _streamAppendAttempt?.chapter == _streamIdentity(next);
+  }
 
   Widget _streamTrailingPage() =>
       _trailingPage(_streamSegments.last.chapter, _streamNextChapter, null);
 
-  /// The next chapter joins the stream below the last one: its pages are
-  /// resolved and appended, the scroll never moves and nothing is
-  /// reloaded — reading just continues into it.
-  Future<void> _appendNextStreamSegment() async {
-    if (_streamAppending) return;
+  /// The next chapter joins the mounted stream rather than restarting it.
+  Future<void> _appendNextStreamSegment({bool explicitRetry = false}) async {
     final next = _streamNextChapter;
     if (next == null) return;
-    if (_streamSegments.any((segment) => segment.chapter.id == next.id)) {
+    final chapter = _streamIdentity(next);
+    if (_streamAppendAttempt?.chapter == chapter ||
+        (!explicitRetry && _streamAppendFailed == chapter) ||
+        _streamSegments.any(
+          (segment) => _streamIdentity(segment.chapter) == chapter,
+        )) {
       return;
     }
+
     final generation = _streamGeneration;
-    _streamAppending = true;
+    final token = Object();
+    _streamAppendAttempt = (chapter: chapter, token: token);
+    bool ownsAttempt() =>
+        mounted &&
+        generation == _streamGeneration &&
+        identical(_streamAppendAttempt?.token, token);
+
+    // Scroll notifications can arrive during layout. Defer visual feedback.
+    scheduleMicrotask(() {
+      if (ownsAttempt()) setState(() {});
+    });
     try {
       final pages = await _controller.fetchChapterPages(next);
-      if (!mounted || generation != _streamGeneration || pages.isEmpty) return;
-      if (_streamSegments.any((segment) => segment.chapter.id == next.id)) {
+      final current = _streamNextChapter;
+      if (!ownsAttempt() ||
+          current == null ||
+          _streamIdentity(current) != chapter)
         return;
+      if (pages.isEmpty) {
+        _stopAutoScrollTimer();
+        setState(() {
+          _streamAppendFailed = chapter;
+          _autoScrollRunning = false;
+        });
+      } else {
+        setState(() {
+          _streamAppendFailed = null;
+          _replaceStreamSegments([
+            ..._streamSegments,
+            _StreamSegment(current, pages),
+          ], appending: true);
+        });
       }
-      setState(() {
-        _replaceStreamSegments([
-          ..._streamSegments,
-          _StreamSegment(next, pages),
-        ], appending: true);
-      });
     } finally {
-      if (generation == _streamGeneration) _streamAppending = false;
+      if (ownsAttempt()) setState(() => _streamAppendAttempt = null);
     }
   }
 
@@ -540,7 +582,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       local = page;
     }
 
-    if (segment.chapter.id != _controller.currentChapter.id ||
+    if (_streamIdentity(segment.chapter) !=
+            _streamIdentity(_controller.currentChapter) ||
         local != _controller.pageIndex) {
       _streamAdopting = true;
       final request = ++_streamAdoptionRequest;
@@ -568,6 +611,11 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       _controller.updateChapterCatalogue(widget.chapters);
       _streamNextResolved = false;
       _streamNextProjection = null;
+      final next = _streamNextChapter;
+      final identity = next == null ? null : _streamIdentity(next);
+      if (_streamAppendAttempt?.chapter != identity)
+        _streamAppendAttempt = null;
+      if (_streamAppendFailed != identity) _streamAppendFailed = null;
     }
   }
 
@@ -732,6 +780,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         _autoScrollAppVisible &&
         !_readerOverlayOpen &&
         !_readerSheetOpen &&
+        !(_streamModeActive && _streamPreparingNext) &&
         _autoScrollRunning &&
         autoScroll.enabled &&
         _controller.mode.isContinuous &&
@@ -758,18 +807,14 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       if ((target - position.pixels).abs() < 0.1) {
         if (_chapterNavigationInProgress) return;
         _stopAutoScrollTimer();
-        if (_streamModeActive && _streamReady && _streamCanAppend) {
-          // The stream grows instead of jumping chapters: append the
-          // next chapter below and keep the auto-scroll running.
-          unawaited(
-            _appendNextStreamSegment().then((_) {
-              if (!mounted || !_autoScrollRunning) return;
-              _syncAutoScroll(ref.read(mangaReaderSettingsProvider));
-            }),
-          );
-          return;
-        }
-        if (_controller.canNext) {
+        if (_streamModeActive && _streamReady) {
+          // A stream boundary never replaces the mounted strip. Failure
+          // needs a deliberate Retry and parks this auto-scroll session.
+          if (_streamCanAppend) {
+            unawaited(_appendNextStreamSegment());
+            return;
+          }
+        } else if (_controller.canNext) {
           unawaited(
             _navigateChapter(next: true).then((_) {
               if (!mounted || !_autoScrollRunning) return;
@@ -1188,7 +1233,8 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       // Webtoon snapshot because it happens to contain this chapter ID.
       _streamGeneration++;
       _streamAdoptionRequest++;
-      _streamAppending = false;
+      _streamAppendAttempt = null;
+      _streamAppendFailed = null;
       _streamAdopting = false;
       _streamReady = false;
       _streamAnchorChapterId = null;
@@ -1441,21 +1487,30 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     MangaReaderMode? mode,
   ) {
     final mangaName = widget.manga.title;
+    final handoff = mode == null && next != null
+        ? _streamPreparingNext
+              ? MangaReaderChapterHandoffState.loading
+              : !_streamCanAppend
+              ? MangaReaderChapterHandoffState.failed
+              : MangaReaderChapterHandoffState.ready
+        : MangaReaderChapterHandoffState.ready;
     final cached = _trailingProjection;
     if (cached != null &&
         identical(cached.chapter, chapter) &&
         identical(cached.next, next) &&
         cached.mode == mode &&
-        cached.mangaName == mangaName) {
+        cached.mangaName == mangaName &&
+        cached.handoff == handoff) {
       return cached.page;
     }
 
     // Only the chapter/seam or mode changes the tail. Reading progress and
     // reader settings can rebuild the screen without replacing this widget.
-    final continueReading = next == null
+    final continueReading =
+        next == null || handoff == MangaReaderChapterHandoffState.loading
         ? null
         : mode == null
-        ? _appendNextStreamSegment
+        ? () => _appendNextStreamSegment(explicitRetry: true)
         : _openNextChapter;
     final Widget page;
     if (mode == null ||
@@ -1466,6 +1521,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         nextChapter: next,
         mangaName: mangaName,
         onContinue: continueReading,
+        handoff: handoff,
       );
     } else {
       page = MangaReaderChapterTransitionPage(
@@ -1481,6 +1537,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       next: next,
       mode: mode,
       mangaName: mangaName,
+      handoff: handoff,
       page: page,
     );
     return page;
@@ -1662,7 +1719,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         : 'single';
     final key = ValueKey<String>(
       '${_streamModeActive && _streamAnchorChapterId != null ? _streamAnchorChapterId : _controller.currentChapter.id}-${_controller.mode.name}-'
-      '$_readerEpoch-$grouping',
+      '$_readerEpoch-$grouping-${_streamModeActive ? _streamGeneration : 0}',
     );
 
     return switch (_controller.mode) {

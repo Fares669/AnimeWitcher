@@ -39,6 +39,14 @@ class SearchStartPageState extends State<SearchStartPage> {
     if (node == null || node.context == null || !node.canRequestFocus) {
       return false;
     }
+    // A previous horizontal browse can leave the first chip mounted but
+    // clipped. Move both focus and the history rail to that real chip.
+    final nodeContext = node.context!;
+    final scroll = Scrollable.maybeOf(nodeContext, axis: Axis.horizontal);
+    final target = nodeContext.findRenderObject();
+    if (scroll != null && target != null && target.attached) {
+      scroll.position.ensureVisible(target);
+    }
     node.requestFocus();
     return true;
   }

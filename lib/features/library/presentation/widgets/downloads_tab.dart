@@ -290,12 +290,16 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
           const SizedBox(width: 10),
         ],
         Expanded(
-          child: Text(
-            '${selected.length} ${appText(context, english: 'selected', arabic: 'محدد')}',
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.w700),
-            maxLines: compact ? 1 : null,
-            overflow: compact ? TextOverflow.ellipsis : null,
+          child: Semantics(
+            container: true,
+            liveRegion: true,
+            child: Text(
+              '${selected.length} ${appText(context, english: 'selected', arabic: 'محدد')}',
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+              maxLines: compact ? 1 : null,
+              overflow: compact ? TextOverflow.ellipsis : null,
+            ),
           ),
         ),
         IconButton(

@@ -58,7 +58,7 @@ class CatalogPage extends StatelessWidget {
 }
 
 /// The trailing cells a catalogue grid can grow while paging.
-enum CatalogFooter { none, loading, retry }
+enum CatalogFooter { none, loading, retry, continuation }
 
 /// The body of a catalogue page: first-load shimmer, an error with a
 /// retry, an empty note, and the poster grid — every state placed
@@ -215,7 +215,8 @@ class CatalogBody extends StatelessWidget {
               CatalogFooter.none => 0,
               CatalogFooter.loading =>
                 footerCount ?? AnimeCatalogShimmer.loadMoreCount,
-              CatalogFooter.retry => footerCount ?? 1,
+              CatalogFooter.retry ||
+              CatalogFooter.continuation => footerCount ?? 1,
             },
         itemBuilder: (context, index) {
           if (index < itemCount) return itemBuilder(context, index);
@@ -232,7 +233,8 @@ class CatalogBody extends StatelessWidget {
                   onPressed: onRetry == null ? null : () => onRetry!(),
                   icon: const Icon(Icons.refresh_rounded),
                 ),
-                CatalogFooter.none => const SizedBox.shrink(),
+                CatalogFooter.none ||
+                CatalogFooter.continuation => const SizedBox.shrink(),
               };
           return itemsHaveRepaintBoundaries
               ? RepaintBoundary(child: child)

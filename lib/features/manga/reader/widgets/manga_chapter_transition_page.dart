@@ -10,6 +10,8 @@ bool mangaReaderShouldAdvancePastTransition({
   required double overscroll,
 }) => extentAfter <= 0.5 && overscroll > 0;
 
+enum MangaReaderChapterHandoffState { ready, loading, failed }
+
 /// A short handoff inside the scrolling reader; advancing by scrolling does
 /// not require this button. If offered, the same action works by tap or key.
 class MangaReaderChapterDivider extends StatelessWidget {
@@ -19,11 +21,13 @@ class MangaReaderChapterDivider extends StatelessWidget {
     required this.nextChapter,
     required this.mangaName,
     this.onContinue,
+    this.handoff = MangaReaderChapterHandoffState.ready,
   });
   final MangaChapter currentChapter;
   final MangaChapter? nextChapter;
   final String mangaName;
   final VoidCallback? onContinue;
+  final MangaReaderChapterHandoffState handoff;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -76,12 +80,34 @@ class MangaReaderChapterDivider extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 if (nextChapter case final next?)
-                  _ChapterCard(
-                    chapter: next,
-                    primary: true,
-                    compact: true,
-                    onContinue: onContinue,
-                  )
+                  if (handoff == MangaReaderChapterHandoffState.loading)
+                    Semantics(
+                      container: true,
+                      liveRegion: true,
+                      label: 'جارٍ تحميل الفصل التالي: ${next.displayName}',
+                      child: ExcludeSemantics(
+                        child: _ChapterCard(
+                          chapter: next,
+                          primary: true,
+                          compact: true,
+                          title: 'جارٍ تحميل الفصل التالي',
+                        ),
+                      ),
+                    )
+                  else
+                    _ChapterCard(
+                      chapter: next,
+                      primary: true,
+                      compact: true,
+                      onContinue: onContinue,
+                      title: handoff == MangaReaderChapterHandoffState.failed
+                          ? 'تعذر التحميل. إعادة المحاولة'
+                          : null,
+                      actionLabel:
+                          handoff == MangaReaderChapterHandoffState.failed
+                          ? 'إعادة محاولة تحميل الفصل التالي: ${next.displayName}'
+                          : null,
+                    )
                 else
                   Text(
                     'لا يوجد فصل تالٍ — أنهيت قراءة $mangaName',
@@ -245,11 +271,15 @@ class _ChapterCard extends StatelessWidget {
     required this.primary,
     this.compact = false,
     this.onContinue,
+    this.title,
+    this.actionLabel,
   });
   final MangaChapter chapter;
   final bool primary;
   final bool compact;
   final VoidCallback? onContinue;
+  final String? title;
+  final String? actionLabel;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -264,7 +294,7 @@ class _ChapterCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            primary ? 'الفصل التالي' : 'تم إكمال الفصل',
+            title ?? (primary ? 'الفصل التالي' : 'تم إكمال الفصل'),
             textAlign: TextAlign.center,
             style:
                 (compact
@@ -303,7 +333,9 @@ class _ChapterCard extends StatelessWidget {
           ? content
           : Semantics(
               button: true,
-              label: 'متابعة إلى الفصل التالي: ${chapter.displayName}',
+              label:
+                  actionLabel ??
+                  'متابعة إلى الفصل التالي: ${chapter.displayName}',
               child: InkWell(
                 key: const ValueKey('manga-reader-next-chapter-transition'),
                 onTap: onContinue,

@@ -14,11 +14,22 @@ String? downloadTmdbIdentity(MultimediaItem item) {
   return id == null ? null : 'tmdb:${_isMovie(item) ? 'movie' : 'series'}:$id';
 }
 
-String _mediaIdentity(MultimediaItem item) =>
-    downloadTmdbIdentity(item) ??
-    ((item.imdbId?.trim().isNotEmpty ?? false)
-        ? item.imdbId!.trim()
-        : item.url.trim());
+bool _sameSavedCatalogWork(MultimediaItem a, MultimediaItem b) {
+  if (_isMovie(a) != _isMovie(b) || !sameDownloadProvider(a, b)) {
+    return false;
+  }
+  final aTmdb = a.tmdbId;
+  final bTmdb = b.tmdbId;
+  if (aTmdb != null && bTmdb != null) return aTmdb == bTmdb;
+  final aImdb = a.imdbId?.trim() ?? '';
+  final bImdb = b.imdbId?.trim() ?? '';
+  if (aImdb.isNotEmpty && bImdb.isNotEmpty) return aImdb == bImdb;
+
+  // Older saves can have been written before identifiers were enriched.
+  // Reuse an exact provider-scoped URL only when comparable IDs do not clash.
+  final url = a.url.trim();
+  return url.isNotEmpty && url == b.url.trim();
+}
 
 bool _isCompletedVideo(DownloadItem row) =>
     row.mediaKind == DownloadMediaKind.videoEpisode &&
@@ -30,15 +41,10 @@ DownloadItem? savedDownloadForResume(
   String trackingUrl,
   Iterable<DownloadItem> downloads,
 ) {
-  final media = _mediaIdentity(item);
-  final url = item.url.trim();
   return downloads.firstWhereOrNull(
     (row) =>
         _isCompletedVideo(row) &&
-        _isMovie(row.item) == _isMovie(item) &&
-        sameDownloadProvider(row.item, item) &&
-        ((media.isNotEmpty && _mediaIdentity(row.item) == media) ||
-            (url.isNotEmpty && row.item.url.trim() == url)) &&
+        _sameSavedCatalogWork(row.item, item) &&
         (row.trackingUrl.trim() == trackingUrl ||
             row.episode?.url.trim() == trackingUrl),
   );
@@ -50,7 +56,6 @@ MultimediaItem savedDownloadPlaybackItem(
   Iterable<DownloadItem> downloads, {
   Episode? current,
 }) {
-  final media = _mediaIdentity(item);
   final episodes = <String, Episode>{
     for (final episode in item.episodes ?? const <Episode>[])
       if (episode.url.trim().isNotEmpty) episode.url.trim(): episode,
@@ -58,10 +63,7 @@ MultimediaItem savedDownloadPlaybackItem(
   for (final download in downloads) {
     final episode = download.episode;
     if (_isCompletedVideo(download) &&
-        _isMovie(download.item) == _isMovie(item) &&
-        media.isNotEmpty &&
-        _mediaIdentity(download.item) == media &&
-        sameDownloadProvider(download.item, item) &&
+        _sameSavedCatalogWork(download.item, item) &&
         episode != null &&
         episode.url.trim().isNotEmpty) {
       episodes[episode.url.trim()] = episode;

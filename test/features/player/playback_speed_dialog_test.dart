@@ -13,6 +13,9 @@ Future<List<double>> _openSpeed(
   Size size = const Size(926, 428),
   double scale = 1,
   double rate = 1.25,
+  double maxRate = 2,
+  bool reduceMotion = false,
+  FocusNode? opener,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -26,18 +29,21 @@ Future<List<double>> _openSpeed(
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context)
-            .copyWith(textScaler: TextScaler.linear(scale)),
+        data: MediaQuery.of(context).copyWith(
+          textScaler: TextScaler.linear(scale),
+          disableAnimations: reduceMotion,
+        ),
         child: child!,
       ),
       home: Scaffold(
         body: Builder(
           builder: (context) => Center(
             child: TextButton(
+              focusNode: opener,
               onPressed: () => PlayerBottomSheets.showSpeedSelection(
                 context: context,
                 currentSpeed: rate,
-                maxSpeed: 2,
+                maxSpeed: maxRate,
                 onSpeedSelected: changes.add,
               ),
               child: const Text('اختيار السرعة'),
@@ -47,7 +53,13 @@ Future<List<double>> _openSpeed(
       ),
     ),
   );
-  await tester.tap(find.text('اختيار السرعة'));
+  if (opener == null) {
+    await tester.tap(find.text('اختيار السرعة'));
+  } else {
+    opener.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  }
   await tester.pumpAndSettle();
   return changes;
 }
@@ -59,6 +71,183 @@ void main() {
           rootBundle.load('assets/fonts/readex_pro/ReadexPro-Regular.ttf'),
         ))
         .load();
+  });
+
+
+  testWidgets('994 unsupported speed leaves the transport route usable', (
+    tester,
+  ) async {
+    final opener = FocusNode();
+    addTearDown(opener.dispose);
+    final changes = await _openSpeed(tester, maxRate: 0, opener: opener);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Dialog), findsNothing);
+    expect(opener.hasPrimaryFocus, isTrue);
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('995 nonfinite source cap cannot expose false speed choices', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, maxRate: double.nan);
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('996 an oversized engine ceiling stays within the UI cap', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: 4.5, maxRate: 20);
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    expect((slider.value, slider.max), (3.0, 3.0));
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('997 opening clamps a finite stale rate without writing settings', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: 1.8, maxRate: 1.3);
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    expect((slider.value, slider.max), (1.3, 1.3));
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('998 missing current speed does not look like the fastest preset', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: double.infinity);
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    expect(slider.value, 1.0);
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('999 popup never offers a preset above the exact source ceiling', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: 1, maxRate: 1.2495);
+    expect(find.widgetWithText(InkWell, '1.25x'), findsNothing);
+    expect(find.widgetWithText(InkWell, '1x'), findsOneWidget);
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('1000 stepping past the minimum commits it once and disables minus', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: 0.3);
+    await tester.tap(find.byIcon(Icons.remove));
+    await tester.pumpAndSettle();
+    expect(changes, [0.25]);
+    final minus = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.remove),
+    );
+    expect(minus.onPressed, isNull);
+  });
+
+  testWidgets('1001 popup readout and preset use the shared short speed label', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: 1.5);
+    expect(find.text('1.50x'), findsNothing);
+    expect(find.text('1.5x'), findsNWidgets(2));
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('1002 accessibility reads the actual speed, not slider percent', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      await _openSpeed(tester, rate: 1.25);
+      final speech = tester.semantics
+          .simulatedAccessibilityTraversal()
+          .map((node) => node.getSemanticsData())
+          .singleWhere((item) => item.flagsCollection.isSlider);
+      expect(
+        (speech.value, speech.increasedValue, speech.decreasedValue),
+        ('1.25x', '1.3x', '1.2x'),
+      );
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('1003 reduced motion keeps both speed focus controls stable', (
+    tester,
+  ) async {
+    await _openSpeed(tester, reduceMotion: true);
+    final chip = find.widgetWithText(InkWell, '1.25x').last;
+    Focus.of(tester.element(find.text('1.25x').last)).requestFocus();
+    await tester.pumpAndSettle();
+    final preset = tester.widget<AnimatedScale>(
+      find.descendant(of: chip, matching: find.byType(AnimatedScale)).first,
+    );
+    expect((preset.scale, preset.duration), (1, Duration.zero));
+    final add = find.byIcon(Icons.add);
+    Focus.of(tester.element(add)).requestFocus();
+    await tester.pumpAndSettle();
+    final step = tester.widget<AnimatedScale>(
+      find.ancestor(of: add, matching: find.byType(AnimatedScale)).first,
+    );
+    expect((step.scale, step.duration), (1, Duration.zero));
+  });
+
+  testWidgets('1004 ordinary keyboard focus still animates its selected control', (
+    tester,
+  ) async {
+    await _openSpeed(tester);
+    final chip = find.widgetWithText(InkWell, '1.25x').last;
+    Focus.of(tester.element(find.text('1.25x').last)).requestFocus();
+    await tester.pumpAndSettle();
+    final preset = tester.widget<AnimatedScale>(
+      find.descendant(of: chip, matching: find.byType(AnimatedScale)).first,
+    );
+    expect(preset.scale, greaterThan(1));
+    expect(preset.duration, greaterThan(Duration.zero));
+  });
+
+  testWidgets('1005 Escape closes rate dialog and restores keyboard opener', (
+    tester,
+  ) async {
+    final opener = FocusNode();
+    addTearDown(opener.dispose);
+    final changes = await _openSpeed(tester, opener: opener);
+    expect(find.byType(Dialog), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(opener.hasPrimaryFocus, isTrue);
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('1006 tab wraps inside the modal without committing a speed', (
+    tester,
+  ) async {
+    final opener = FocusNode();
+    addTearDown(opener.dispose);
+    final changes = await _openSpeed(tester, opener: opener);
+    Focus.of(tester.element(find.text('2x').last)).requestFocus();
+    await tester.pumpAndSettle();
+    for (var index = 0; index < 8; index++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(opener.hasPrimaryFocus, isFalse);
+    }
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(changes, isEmpty);
+  });
+
+  testWidgets('1007 last fractional step sends the actual engine ceiling', (
+    tester,
+  ) async {
+    final changes = await _openSpeed(tester, rate: 1, maxRate: 1.03);
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    expect(changes, [1.03]);
+    final plus = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.add),
+    );
+    expect(plus.onPressed, isNull);
   });
 
   for (final size in [const Size(768, 1024), const Size(640, 320)]) {

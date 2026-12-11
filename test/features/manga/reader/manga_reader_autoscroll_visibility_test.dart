@@ -101,6 +101,7 @@ final class _Progress extends MangaReadingRepository {
 final class _Source extends AnimeWitcherProvider {
   _Source(this.adjacent);
   final List<MangaPage> adjacent;
+  Future<List<MangaPage>> Function()? onAdjacent;
   final calls = <String>[];
 
   @override
@@ -136,7 +137,7 @@ final class _Source extends AnimeWitcherProvider {
     MangaChapter chapter,
   ) async {
     calls.add(chapter.id);
-    if (chapter.id == _second.id) return adjacent;
+    if (chapter.id == _second.id) return onAdjacent?.call() ?? adjacent;
     throw StateError('Initial pages must come from the offline chapter folder');
   }
 }
@@ -1044,6 +1045,135 @@ void main() {
     expect(fixture.source.calls.length, lessThanOrEqualTo(1));
     await t.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets(
+    'reader C798: an unavailable continuation stops automatic source and timer retries at the Webtoon boundary',
+    (t) async {
+      handset(t);
+      final ticks = _Ticks();
+      await ticks.watch(() async {
+        _lifecycle(t, [AppLifecycleState.resumed]);
+        final fixture = await _Fixture.create(t);
+        fixture.source.onAdjacent = () async =>
+            throw StateError('synthetic unavailable continuation');
+        await fixture.pump(t);
+        final scroll = fixture.controller(t);
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        for (var i = 0; i < 25; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 6)),
+          );
+          await t.pump(_period);
+        }
+        final counts = (fixture.source.calls.length, ticks.fired);
+        for (var i = 0; i < 15; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 6)),
+          );
+          await t.pump(_period);
+        }
+        expect(counts.$1, greaterThan(0));
+        print(
+          'READER_BOUNDARY activity=$counts -> ${(fixture.source.calls.length, ticks.fired)}',
+        );
+        expect(
+          (fixture.source.calls.length, ticks.fired),
+          counts,
+          reason: 'failed boundary is quiescent',
+        );
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    },
+  );
+
+  testWidgets(
+    'reader C799: explicit boundary Retry appends restored art without replacing the open stream',
+    (t) async {
+      handset(t);
+      _lifecycle(t, [AppLifecycleState.resumed]);
+      final fixture = await _Fixture.create(t);
+      fixture.source.onAdjacent = () async => const <MangaPage>[];
+      await fixture.pump(t, global: (enabled: false, speed: 20));
+      final scroll = fixture.controller(t);
+      final pageCount = t
+          .widget<MangaWebtoonReader>(_Fixture.webtoon())
+          .pages
+          .length;
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      for (var i = 0; i < 30; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 6)),
+        );
+        await t.pump(_period);
+      }
+      final retry = find.bySemanticsLabel(
+        RegExp('إعادة محاولة تحميل الفصل التالي'),
+      );
+      expect(retry.hitTestable(), findsOneWidget);
+      fixture.source.onAdjacent = () async => fixture.source.adjacent;
+      await t.tap(retry);
+      for (var i = 0; i < 30; i++) {
+        if (t.widget<MangaWebtoonReader>(_Fixture.webtoon()).pages.length >
+            pageCount)
+          break;
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 6)),
+        );
+        await t.pump(_period);
+      }
+      expect(
+        t.widget<MangaWebtoonReader>(_Fixture.webtoon()).pages.length,
+        pageCount + fixture.source.adjacent.length,
+      );
+      expect(fixture.controller(t), same(scroll));
+      expect(retry, findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'reader C800: the actual reader boundary describes its pending chapter and hides the repeat action',
+    (t) async {
+      handset(t);
+      _lifecycle(t, [AppLifecycleState.resumed]);
+      final fixture = await _Fixture.create(t);
+      final gate = Completer<List<MangaPage>>();
+      fixture.source.onAdjacent = () => gate.future;
+      await fixture.pump(t, global: (enabled: false, speed: 20));
+      final scroll = fixture.controller(t);
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 6)),
+        );
+        await t.pump(_period);
+      }
+      expect(fixture.source.calls, [_second.id]);
+      expect(
+        find.bySemanticsLabel(RegExp('جارٍ تحميل الفصل التالي')),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel(RegExp('متابعة إلى الفصل التالي')),
+        findsNothing,
+      );
+      gate.complete(fixture.source.adjacent);
+      for (var i = 0; i < 30; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 6)),
+        );
+        await t.pump(_period);
+        if (t.widget<MangaWebtoonReader>(_Fixture.webtoon()).pages.length > 8)
+          break;
+      }
+      expect(
+        find.bySemanticsLabel(RegExp('جارٍ تحميل الفصل التالي')),
+        findsNothing,
+      );
+      expect(fixture.source.calls, [_second.id]);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'actual Webtoon auto-scroll still appends one next chapter near the end',
     (tester) async {

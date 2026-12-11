@@ -129,6 +129,8 @@ Future<ProviderContainer> _pumpReader(
   bool? doublePage,
   bool splitWide = false,
   bool wideFirst = false,
+  bool readWithVolumeKeys = false,
+  bool readWithVolumeKeysInverted = false,
   List<AnimeWitcherProvider>? providers,
   bool doublePageAuto = false,
   bool navigateToPan = true,
@@ -188,6 +190,8 @@ Future<ProviderContainer> _pumpReader(
     },
     doublePageAuto: doublePageAuto,
     splitWidePages: splitWide,
+    readWithVolumeKeys: readWithVolumeKeys,
+    readWithVolumeKeysInverted: readWithVolumeKeysInverted,
     showReadingMode: false,
     keepScreenOn: false,
     fullScreen: false,
@@ -1413,6 +1417,107 @@ void main() {
       expect(_page(tester), 1);
       await tester.pumpWidget(const SizedBox.shrink());
     },
+  );
+
+  testWidgets(
+    'reader C811: disabled Android volume-turn remains unhandled by the real reader',
+    (t) async {
+      await _pumpReader(t, MangaReaderMode.pagedRtl);
+      final handled = await t.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+      await _settleTap(t);
+      expect(handled, isFalse);
+      expect(_page(t), 0);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
+    'reader C803: an Android volume preference does not repurpose keys on the real iOS reader',
+    (t) async {
+      await _pumpReader(t, MangaReaderMode.pagedRtl, readWithVolumeKeys: true);
+      await t.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+      await _settleTap(t);
+      expect(_page(t), 0);
+      expect(
+        find.byKey(const ValueKey('manga-reader-settings-button')),
+        findsOneWidget,
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(t);
+      expect(_page(t), 1);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'reader C804: inherited volume inversion reaches the real Android reader while keeping ordinary arrow order',
+    (t) async {
+      await _pumpReader(
+        t,
+        MangaReaderMode.pagedRtl,
+        readWithVolumeKeys: true,
+        readWithVolumeKeysInverted: true,
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _settleTap(t);
+      expect(_page(t), 1);
+      await t.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+      await _settleTap(t);
+      expect(_page(t), 0);
+      await t.sendKeyEvent(LogicalKeyboardKey.audioVolumeUp);
+      await _settleTap(t);
+      expect(_page(t), 1);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
+    'reader C805: leaving a portrait-locked reader releases system orientation but reentry reapplies the saved lock',
+    (t) async {
+      final requests = <List<Object?>>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'SystemChrome.setPreferredOrientations') {
+          requests.add(List<Object?>.of(call.arguments as List));
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final container = await _pumpReader(
+        t,
+        MangaReaderMode.pagedRtl,
+        withPreviousRoute: true,
+      );
+      await _settleTap(t);
+      await t.tap(find.byKey(const ValueKey('manga-reader-bar-rotate')));
+      await _settleTap(t);
+      expect(requests.last, contains('DeviceOrientation.portraitUp'));
+      expect(requests.last, isNot(contains('DeviceOrientation.landscapeLeft')));
+      await t.binding.handlePopRoute();
+      await _settleTap(t);
+      expect(find.text('Book details'), findsOneWidget);
+      expect(requests.last, isEmpty);
+      expect(
+        container
+            .read(mangaReaderSettingsProvider)
+            .orientationForManga('gesture-manga'),
+        MangaReaderOrientation.portrait,
+      );
+      unawaited(
+        Navigator.of(t.element(find.text('Book details')))
+            .pushNamed<void>('/reader'),
+      );
+      await _settleTap(t);
+      expect(requests.last, contains('DeviceOrientation.portraitUp'));
+      expect(requests.last, isNot(contains('DeviceOrientation.landscapeLeft')));
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
   );
 
   group('reader adaptive controls', () {

@@ -458,11 +458,19 @@ class _ScheduleGrid extends StatelessWidget {
           gridDelegate: grid.delegate,
           // MoreCatalogCard already paints its image and labels in a boundary.
           addRepaintBoundaries: false,
-          itemCount: items.length + (isLoadingMore ? 1 : 0),
+          itemCount: items.length + (isLoadingMore || hasMore ? 1 : 0),
           itemBuilder: (context, index) {
             if (index >= items.length) {
-              return const RepaintBoundary(
-                child: Center(child: CircularProgressIndicator.adaptive()),
+              return RepaintBoundary(
+                child: Center(
+                  child: isLoadingMore
+                      ? const CircularProgressIndicator.adaptive()
+                      : IconButton(
+                          tooltip: 'تحميل المزيد',
+                          onPressed: onLoadMore,
+                          icon: const Icon(Icons.expand_more_rounded),
+                        ),
+                ),
               );
             }
             final item = items[index];

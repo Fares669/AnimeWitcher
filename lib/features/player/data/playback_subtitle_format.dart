@@ -1,9 +1,24 @@
 import '../../../core/domain/entity/multimedia_item.dart';
 
-/// Preserve the player's filename-only WebVTT detection, without copying
-/// an entire (often signed) URL to compare its final four ASCII characters.
+/// Infer the MIME from the filename, not a signature, fragment or hostname.
+/// Keep the original URL intact for the native subtitle binding.
 String externalSubtitleMimeType(String url) {
-  final offset = url.length - 4;
+  final query = url.indexOf('?');
+  final fragment = url.indexOf('#');
+  var pathEnd = url.length;
+  if (query >= 0) pathEnd = query;
+  if (fragment >= 0 && fragment < pathEnd) pathEnd = fragment;
+
+  final scheme = url.indexOf('://');
+  final authority = url.startsWith('//')
+      ? 2
+      : (scheme >= 0 && scheme < pathEnd ? scheme + 3 : null);
+  if (authority != null) {
+    final pathStart = url.indexOf('/', authority);
+    if (pathStart < 0 || pathStart >= pathEnd) return 'application/x-subrip';
+  }
+
+  final offset = pathEnd - 4;
   final isWebVtt =
       offset >= 0 &&
       url.codeUnitAt(offset) == 0x2e &&

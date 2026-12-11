@@ -44,7 +44,7 @@ class SkipSegmentOverlay extends ConsumerStatefulWidget {
 }
 
 class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
-  String? _lastSkipKey;
+  (SkipType, double)? _lastSkipKey;
   Timer? _skipDebounceTimer;
 
   late final FocusNode _focusNode;
@@ -57,15 +57,15 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   double _windowStart = double.infinity;
   double _windowEnd = double.negativeInfinity;
 
-  /// Segments already auto-skipped this session, so seeking back into one
+  /// Segments already auto-skipped in this episode, so seeking back into one
   /// doesn't immediately fling the viewer forward again.
   /// Keyed by kind and start time rather than by instance: the segment list
   /// is rebuilt whenever a source resolves, and a fresh instance of the same
   /// opening must still count as already skipped.
-  final Set<String> _autoSkipped = <String>{};
+  final Set<(SkipType, double)> _autoSkipped = {};
+  bool _awaitingEpisodePosition = false;
 
-  static String _segmentKey(SkipSegment s) =>
-      '${s.type.name}:${s.startTime.round()}';
+  static (SkipType, double) _segmentKey(SkipSegment s) => (s.type, s.startTime);
   StreamSubscription<Duration>? _mkPositionSub;
   vv.VideoController? _nativeClock;
   bool _listenerUpdateQueued = false;
@@ -79,6 +79,12 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     ref.listenManual(
       playerControllerProvider.select((state) => state.useExoPlayer),
       (_, _) => _queueListenerUpdate(),
+    );
+    ref.listenManual(
+      playerControllerProvider.select((state) => state.activeEpisodeUrl),
+      (previous, next) {
+        if (previous != null && previous != next) _startEpisode();
+      },
     );
     _queueListenerUpdate();
   }
@@ -110,13 +116,26 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
     } else {
       _mkPositionSub = widget.player.stream.position.listen((position) {
         if (!_listenerUpdateQueued) {
-          _checkPosition(position.inMilliseconds / 1000.0);
+          _onClockTick(position.inMilliseconds / 1000.0);
         }
       });
     }
     _windowStart = double.infinity;
     _windowEnd = double.negativeInfinity;
-    _checkPosition(_currentPositionSec);
+    if (!_awaitingEpisodePosition) _checkPosition(_currentPositionSec);
+  }
+
+  void _startEpisode() {
+    _awaitingEpisodePosition = true;
+    _skipDebounceTimer?.cancel();
+    _lastSkipKey = null;
+    _autoSkipped.clear();
+    _windowStart = double.infinity;
+    _windowEnd = double.negativeInfinity;
+    if (_activeSegment == null) return;
+    if (_focusNode.hasFocus) widget.onFocusReturned?.call();
+    setState(() => _activeSegment = null);
+    widget.onActiveSegmentChanged?.call(false);
   }
 
   @override
@@ -126,7 +145,9 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
         old.player != widget.player) {
       _queueListenerUpdate();
     }
-    if (old.skipSegments != widget.skipSegments && !_listenerUpdateQueued) {
+    if (old.skipSegments != widget.skipSegments &&
+        !_listenerUpdateQueued &&
+        !_awaitingEpisodePosition) {
       _windowStart = double.infinity;
       _windowEnd = double.negativeInfinity;
       _checkPosition(_currentPositionSec);
@@ -153,7 +174,15 @@ class _SkipSegmentOverlayState extends ConsumerState<SkipSegmentOverlay> {
   }
 
   void _onVvPositionChanged() {
-    if (!_listenerUpdateQueued) _checkPosition(_currentPositionSec);
+    if (!_listenerUpdateQueued) _onClockTick(_currentPositionSec);
+  }
+
+  void _onClockTick(double positionSec) {
+    // Metadata may arrive while the backend still reports the previous
+    // episode's cached position. Wait for the next event before entering
+    // another episode's first segment.
+    _awaitingEpisodePosition = false;
+    _checkPosition(positionSec);
   }
 
   void _checkPosition(double positionSec) {
@@ -333,6 +362,9 @@ class SkipPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(isCompact ? 8 : 10);
     final buttonHeight = isCompact ? 48.0 : 52.0;
+    final focusMotion = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 150);
 
     return FocusTraversalGroup(
       child: Focus(
@@ -345,10 +377,10 @@ class SkipPill extends StatelessWidget {
             final isFocused = Focus.of(context).hasFocus;
             return AnimatedScale(
               scale: isFocused ? 1.04 : 1.0,
-              duration: const Duration(milliseconds: 150),
+              duration: focusMotion,
               curve: Curves.easeOut,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: focusMotion,
                 decoration: BoxDecoration(
                   borderRadius: borderRadius,
                   boxShadow: isFocused
@@ -377,6 +409,9 @@ class SkipPill extends StatelessWidget {
                     ),
                     child: InkWell(
                       borderRadius: borderRadius,
+                      // The outer focus node owns activation; InkWell
+                      // still handles pointer and accessibility taps.
+                      canRequestFocus: false,
                       onTap: onPressed,
                       focusColor: Theme.of(context).colorScheme.primary
                           .withValues(alpha: 0.24),

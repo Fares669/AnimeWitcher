@@ -9,9 +9,12 @@ import 'package:animewitcher/core/extensions/providers/witanime_provider.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
+import 'package:animewitcher/features/characters/presentation/character_card.dart';
+import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:animewitcher/features/search/data/recent_searches.dart';
 import 'package:animewitcher/features/search/presentation/search_domain.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
@@ -25,6 +28,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../../support/memory_storage_service.dart';
 import '../../../../support/test_fonts.dart';
@@ -51,6 +55,7 @@ final class _Catalog extends WitanimeProvider {
   Completer<ProviderMediaPage>? pendingSortedPage;
   bool paginate = false;
   bool emptySuggestions = false;
+  List<MultimediaItem>? committedItems;
   List<MultimediaItem>? suggestionItems;
   Completer<List<MultimediaItem>>? pendingSuggestion;
   int initialCount = 30;
@@ -99,7 +104,11 @@ final class _Catalog extends WitanimeProvider {
     if (pendingPage case final hold? when query.isNotEmpty) {
       return hold.future;
     }
-    return ProviderMediaPage(items: [_row], nextOffset: 30, hasMore: false);
+    return ProviderMediaPage(
+      items: committedItems ?? [_row],
+      nextOffset: 30,
+      hasMore: false,
+    );
   }
 
   @override
@@ -115,10 +124,15 @@ final class _Catalog extends WitanimeProvider {
 }
 
 class _OtherCatalogs extends AnimeWitcherNativeProvider {
-  _OtherCatalogs({this.failFirstManga = true})
-    : super(Dio(), SettingsRepository(MemoryStorageService()));
+  _OtherCatalogs({
+    this.failFirstManga = true,
+    this.characterItems = const [],
+    this.mangaItems,
+  }) : super(Dio(), SettingsRepository(MemoryStorageService()));
 
   final bool failFirstManga;
+  final List<Actor> characterItems;
+  final List<MultimediaItem>? mangaItems;
 
   final requests = <String>[];
 
@@ -148,14 +162,16 @@ class _OtherCatalogs extends AnimeWitcherNativeProvider {
       throw StateError('fixture manga failure');
     }
     return ProviderMediaPage(
-      items: [
-        MultimediaItem(
-          title: 'مانجا بعد إعادة المحاولة',
-          url: '/manga/fixture',
-          posterUrl: '',
-          contentType: MultimediaContentType.manga,
-        ),
-      ],
+      items:
+          mangaItems ??
+          [
+            MultimediaItem(
+              title: 'مانجا بعد إعادة المحاولة',
+              url: '/manga/fixture',
+              posterUrl: '',
+              contentType: MultimediaContentType.manga,
+            ),
+          ],
       nextOffset: 1,
       hasMore: false,
     );
@@ -168,7 +184,11 @@ class _OtherCatalogs extends AnimeWitcherNativeProvider {
     CancelToken? cancelToken,
   }) async {
     requests.add('characters');
-    return const ProviderCharacterPage(items: [], page: 0, hasMore: false);
+    return ProviderCharacterPage(
+      items: characterItems,
+      page: 0,
+      hasMore: false,
+    );
   }
 }
 
@@ -1663,5 +1683,174 @@ void main() {
         expect(route.catalog.searchPageQueries, ['']);
       },
     );
+  });
+  group('late dedicated route cases', () {
+    testWidgets(
+      '[345] Search arrow navigation reveals the first saved title after history was scrolled',
+      (t) async {
+        final entries = [
+          for (var i = 0; i < 12; i++)
+            'عنوان البحث الطويل' +
+                ' — الجزء المفضل من عنوان المسلسل ' * 3 +
+                '$i',
+        ];
+        final route = _Route();
+        await route.start(
+          t,
+          size: const Size(1280, 900),
+          platform: TargetPlatform.linux,
+          recents: entries,
+        );
+        final history = find.byKey(const ValueKey('search-recent-searches'));
+        final scroll = t
+            .state<ScrollableState>(
+              find
+                  .descendant(of: history, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position;
+        expect(scroll.maxScrollExtent, greaterThan(600));
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await t.pump();
+        final first = find.byKey(ValueKey('search-recent-${entries.first}'));
+        expect(first.hitTestable(), findsNothing);
+        await t.tap(find.byType(TextField));
+        await t.pump();
+        await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await t.pumpAndSettle();
+        expect(first.hitTestable(), findsOneWidget);
+        expect(route.catalog.searchPageQueries, ['']);
+      },
+    );
+
+    Future<Object> typedRoute(
+      WidgetTester t,
+      MultimediaItem item, {
+      bool manga = false,
+    }) async {
+      t.view.physicalSize = const Size(780, 850);
+      t.view.devicePixelRatio = 1;
+      final fallback = artworkFallbackEnabled.value;
+      artworkFallbackEnabled.value = false;
+      addTearDown(() {
+        t.view.reset();
+        artworkFallbackEnabled.value = fallback;
+      });
+      final first = _Catalog()..committedItems = manga ? [] : [item];
+      final second = manga
+          ? _OtherCatalogs(failFirstManga: false, mangaItems: [item])
+          : null;
+      final state = ProviderContainer(
+        overrides: [
+          activeProviderProvider.overrideWithValue(first),
+          extensionManagerProvider.overrideWith(
+            () => _Extensions(first, second),
+          ),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        ],
+      );
+      if (manga)
+        state.read(searchDomainProvider.notifier).set(SearchDomain.manga);
+      addTearDown(state.dispose);
+      Object? pushedExtra;
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const SearchScreen()),
+          GoRoute(
+            path: '/details',
+            builder: (_, state) {
+              pushedExtra = state.extra;
+              return const Scaffold(body: Text('Anime destination'));
+            },
+          ),
+          GoRoute(
+            path: '/manga-details',
+            builder: (_, state) {
+              pushedExtra = state.extra;
+              return const Scaffold(body: Text('Manga destination'));
+            },
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: state,
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await _commitTestQuery(t, 'عنوان خارجي');
+      await t.tap(find.text(item.title).hitTestable().last);
+      await t.pumpAndSettle();
+      return pushedExtra!;
+    }
+
+    testWidgets(
+      '[346] Committed Search card preserves the provider’s exact valid episode handoff to Details',
+      (t) async {
+        const expected = 'https://witanime.site/watch/shadows/ep-4';
+        final hit = MultimediaItem(
+          title: 'حلقة خاصة من الظلال',
+          posterUrl: '',
+          provider: WitanimeProvider.id,
+          url: 'https://witanime.site/anime/shadows',
+          syncData: {WitanimeProvider.watchUrlKey: expected},
+        );
+        final handoff = await typedRoute(t, hit);
+        expect(find.text('Anime destination'), findsOneWidget);
+        final extra = handoff as DetailsRouteExtra;
+        expect(extra.item, same(hit));
+        expect(extra.resumeEpisodeUrl, expected);
+        expect(extra.autoPlay, isFalse);
+      },
+    );
+
+    testWidgets(
+      '[347] Mismatched episode metadata cannot redirect Search to another work',
+      (t) async {
+        final hit = MultimediaItem(
+          title: 'العمل المطلوب',
+          posterUrl: '',
+          provider: WitanimeProvider.id,
+          url: 'https://witanime.site/anime/right',
+          syncData: {
+            WitanimeProvider.watchUrlKey:
+                'https://witanime.site/watch/wrong/ep-4',
+          },
+        );
+        final handoff = await typedRoute(t, hit);
+        expect(find.text('Anime destination'), findsOneWidget);
+        final extra = handoff as DetailsRouteExtra;
+        expect(extra.item, same(hit));
+        expect(extra.resumeEpisodeUrl, isNull);
+        expect(extra.autoPlay, isFalse);
+      },
+    );
+
+    testWidgets(
+      '[348] Committed Manga card still opens its typed Manga route and exact catalogue item',
+      (t) async {
+        final hit = MultimediaItem(
+          title: 'عنوان مانجا مستقل',
+          posterUrl: '',
+          url: '/manga/route-manga',
+          contentType: MultimediaContentType.manga,
+        );
+        final handoff = await typedRoute(t, hit, manga: true);
+        expect(find.text('Manga destination'), findsOneWidget);
+        final extra = handoff as MangaDetailsRouteExtra;
+        expect(extra.item, same(hit));
+      },
+    );
+
   });
 }

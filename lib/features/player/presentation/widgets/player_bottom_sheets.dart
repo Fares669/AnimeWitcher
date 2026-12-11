@@ -2,6 +2,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../shared/widgets/custom_widgets.dart';
+import '../player_shortcuts.dart' show minPlaybackSpeed, playbackSpeedLabel;
 import 'hotstar_player_style.dart';
 import 'player_ltr.dart';
 
@@ -12,17 +13,23 @@ class PlayerBottomSheets {
     required double maxSpeed,
     required void Function(double) onSpeedSelected,
   }) {
+    // The source may become unavailable before a visible button is used.
+    // Do not open an impossible slider or imply support from unknown data.
+    if (!maxSpeed.isFinite || maxSpeed <= minPlaybackSpeed) return;
     final l10n = AppLocalizations.of(context)!;
     final sliderMax = maxSpeed < 3.0 ? maxSpeed : 3.0;
     final speeds = [
-      0.25,
+      minPlaybackSpeed,
       1.0,
       1.25,
       1.5,
       2.0,
-    ].where((speed) => speed <= sliderMax + 0.001).toList();
-    final sliderDivisions = ((sliderMax - 0.25) / 0.05).round();
-    double selectedSpeed = currentSpeed.clamp(0.25, sliderMax).toDouble();
+    ].where((speed) => speed <= sliderMax).toList();
+    final sliderDivisions =
+        ((sliderMax - minPlaybackSpeed) / 0.05).round();
+    var selectedSpeed = (currentSpeed.isFinite ? currentSpeed : 1.0)
+        .clamp(minPlaybackSpeed, sliderMax)
+        .toDouble();
 
     showPlayerDialog<void>(
       context: context,
@@ -30,7 +37,7 @@ class PlayerBottomSheets {
         return StatefulBuilder(
           builder: (context, setState) {
             void setSpeed(double value) {
-              final next = value.clamp(0.25, sliderMax).toDouble();
+              final next = value.clamp(minPlaybackSpeed, sliderMax).toDouble();
               if ((next - selectedSpeed).abs() < 0.00001) return;
               setState(() => selectedSpeed = next);
               onSpeedSelected(next);
@@ -129,7 +136,7 @@ class PlayerBottomSheets {
                                 children: [
                                   _speedStepButton(
                                     icon: Icons.remove,
-                                    onPressed: selectedSpeed <= 0.25 + 0.00001
+                                    onPressed: selectedSpeed <= minPlaybackSpeed + 0.00001
                                         ? null
                                         : () => setSpeed(selectedSpeed - 0.1),
                                     compact: isCompact,
@@ -161,7 +168,7 @@ class PlayerBottomSheets {
                                       ),
                                       child: CustomSlider(
                                         value: selectedSpeed,
-                                        min: 0.25,
+                                        min: minPlaybackSpeed,
                                         max: sliderMax,
                                         step: 0.05,
                                         divisions: sliderDivisions > 0
@@ -172,6 +179,8 @@ class PlayerBottomSheets {
                                         // traversal means D-pad Up/Down isn't trapped
                                         // and moves between the buttons and presets.
                                         focusable: false,
+                                        semanticFormatterCallback:
+                                            playbackSpeedLabel,
                                         onChanged: setSpeed,
                                       ),
                                     ),
@@ -218,9 +227,7 @@ class PlayerBottomSheets {
     );
   }
 
-  static String _formatSpeed(double speed) {
-    return '${speed.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}x';
-  }
+  static String _formatSpeed(double speed) => playbackSpeedLabel(speed);
 
   static Widget _speedStepButton({
     required IconData icon,
@@ -255,6 +262,7 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
   @override
   Widget build(BuildContext context) {
     final showHighlight = _isHovered || _isFocused;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       button: true,
       selected: widget.isSelected,
@@ -265,11 +273,15 @@ class _SpeedPresetChipState extends State<_SpeedPresetChip> {
         onTap: widget.onTap,
         borderRadius: BorderRadius.circular(6),
         child: AnimatedScale(
-          scale: _isFocused ? 1.05 : 1.0,
-          duration: const Duration(milliseconds: 150),
+          scale: !reduceMotion && _isFocused ? 1.05 : 1.0,
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
           curve: Curves.easeOut,
           child: AnimatedContainer(
-            duration: HotstarPlayerStyle.fastMotionDuration,
+            duration: reduceMotion
+                ? Duration.zero
+                : HotstarPlayerStyle.fastMotionDuration,
             constraints: BoxConstraints(
               minWidth: widget.isCompact ? 76 : 104,
               minHeight: 48,
@@ -346,13 +358,16 @@ class _SpeedStepButtonState extends State<_SpeedStepButton> {
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onFocusChange: (v) => setState(() => _isFocused = v),
       child: AnimatedScale(
-        scale: _isFocused ? 1.08 : 1.0,
-        duration: const Duration(milliseconds: 150),
+        scale: !reduceMotion && _isFocused ? 1.08 : 1.0,
+        duration: reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 150),
         curve: Curves.easeOut,
         child: IconButton(
           tooltip: widget.icon == Icons.add

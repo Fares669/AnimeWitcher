@@ -976,6 +976,168 @@ void downloadsInteractionCases() {
     );
 
     testWidgets(
+      'UI666 keyboard selection still addresses the exact deep archive row after a virtual sort',
+      (t) async {
+        final rows = _longMangaArchive(65);
+        final n = _JourneyDownloads(rows);
+        await _openDownloadJourney(
+          t,
+          n,
+          chapters: true,
+          size: const Size(390, 650),
+        );
+        await openGroupedChapters(t);
+        final target = find.byKey(const ValueKey('virtual-chapter-33'));
+        final scroll = find
+            .byWidgetPredicate(
+              (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+            )
+            .hitTestable()
+            .first;
+        await t.scrollUntilVisible(target, 300, scrollable: scroll);
+        await Scrollable.ensureVisible(t.element(target), alignment: .45);
+        await t.pumpAndSettle();
+        await focusChapterByTab(t, target);
+        final before = FocusManager.instance.primaryFocus;
+        final scope = ProviderScope.containerOf(
+          t.element(find.byType(DownloadsTab)),
+        );
+        scope.read(episodeSortAscendingProvider.notifier).setAscending(false);
+        await t.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
+        expect(FocusManager.instance.primaryFocus, same(before));
+        await t.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+        await t.pumpAndSettle();
+        expect(t.widget<CompletedDownloadChapterCard>(target).selected, isTrue);
+        expect(
+          t
+              .widget<CompletedDownloadChapterCard>(
+                find.byKey(const ValueKey('virtual-chapter-34')),
+              )
+              .selected,
+          isFalse,
+        );
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI667 Escape cancels a single archived file dialog and returns to the same keyboard row',
+      (t) async {
+        final n = _JourneyDownloads([
+          _item(taskId: 'key-file-cancel', timestamp: 1),
+        ]);
+        await _openDownloadJourney(t, n);
+        await openArchive(t);
+        await t.tap(find.text('Black Torch').hitTestable());
+        await t.pumpAndSettle();
+        final row = find.byKey(const ValueKey('key-file-cancel'));
+        final action = find.descendant(
+          of: row,
+          matching: find.byTooltip('حذف الحلقة'),
+        );
+        await focusChapterByTab(t, action);
+        final before = FocusManager.instance.primaryFocus;
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(FocusManager.instance.primaryFocus, same(before));
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'UI668 archive multi-selection count changes are announced as a polite live region',
+      (t) async {
+        await _openDownloadJourney(
+          t,
+          _JourneyDownloads(_longMangaArchive(3)),
+          chapters: true,
+        );
+        final handle = t.ensureSemantics();
+        try {
+          await openGroupedChapters(t);
+          final first = find.byKey(const ValueKey('virtual-chapter-1'));
+          final second = find.byKey(const ValueKey('virtual-chapter-2'));
+          await t.longPress(first.hitTestable());
+          await t.pumpAndSettle();
+          final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+          final one = find.descendant(of: dock, matching: find.text('1 محدد'));
+          expect(t.getSemantics(one).flagsCollection.isLiveRegion, isTrue);
+          await t.ensureVisible(second);
+          await t.tap(second.hitTestable());
+          await t.pumpAndSettle();
+          final two = find.descendant(of: dock, matching: find.text('2 محدد'));
+          expect(t.getSemantics(two).flagsCollection.isLiveRegion, isTrue);
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'UI669 retrying an active failed item never resumes or removes its archived peer',
+      (t) async {
+        final failed = _item(
+          taskId: 'failed-retry-exact',
+          timestamp: 1,
+          status: TaskStatus.failed,
+          logicalId: 'working-failed-id',
+        );
+        final saved = _item(
+          taskId: 'not-a-retry-peer',
+          timestamp: 2,
+          logicalId: 'peer-id',
+        );
+        final n = _JourneyDownloads([failed, saved]);
+        await _openDownloadJourney(t, n);
+        final tile = find.byKey(ValueKey(failed.id));
+        final retry = find.descendant(
+          of: tile,
+          matching: find.widgetWithIcon(IconButton, Icons.refresh_rounded),
+        );
+        expect(retry.hitTestable(), findsOneWidget);
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(n.retriedIds, [failed.id]);
+        expect(n.resumedIds, isEmpty);
+        expect(n.pausedIds, isEmpty);
+        expect(n.removeCalls, 0);
+        await openArchive(t);
+        expect(find.text('Black Torch').hitTestable(), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UI673 canceling batch removal does not discard the archive selection',
+      (t) async {
+        final n = _JourneyDownloads(_longMangaArchive(3));
+        await _openDownloadJourney(t, n, chapters: true);
+        await openGroupedChapters(t);
+        final row = find.byKey(const ValueKey('virtual-chapter-1'));
+        await t.longPress(row.hitTestable());
+        await t.pumpAndSettle();
+        final dock = find.byKey(const ValueKey('downloads-selection-bar'));
+        final button = find.descendant(
+          of: dock,
+          matching: find.widgetWithText(FilledButton, 'حذف'),
+        );
+        await t.tap(button.hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        await t.tap(find.text('إلغاء').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(dock, findsOneWidget);
+        expect(t.widget<CompletedDownloadChapterCard>(row).selected, isTrue);
+        expect(n.removeCalls, 0);
+      },
+    );
+
+    testWidgets(
       'UI614 expanding a long archive mounts only the nearby chapter cards',
       (t) async {
         final n = _JourneyDownloads(_longMangaArchive(180));

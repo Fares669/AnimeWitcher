@@ -178,16 +178,26 @@ class _ComingSoonScreenState extends ConsumerState<ComingSoonScreen> {
         scrollController: _controller,
         footer: _pager.loading
             ? CatalogFooter.loading
-            : (_pager.error != null && _pager.hasMore)
+            : !_pager.hasMore
+            ? CatalogFooter.none
+            : _pager.error != null
             ? CatalogFooter.retry
-            : CatalogFooter.none,
-        footerBuilder: (context, _) => _pager.error != null && !_pager.loading
-            ? IconButton(
-                tooltip: 'إعادة المحاولة',
-                onPressed: _loadNext,
-                icon: const Icon(Icons.refresh_rounded),
-              )
-            : const AnimePosterShimmer(),
+            : CatalogFooter.continuation,
+        footerBuilder: (context, _) => _pager.loading
+            ? const AnimePosterShimmer()
+            : Center(
+                child: IconButton(
+                  tooltip: _pager.error != null
+                      ? 'إعادة المحاولة'
+                      : 'تحميل المزيد',
+                  onPressed: _loadNext,
+                  icon: Icon(
+                    _pager.error != null
+                        ? Icons.refresh_rounded
+                        : Icons.expand_more_rounded,
+                  ),
+                ),
+              ),
         itemCount: _pager.items.length,
         itemsHaveRepaintBoundaries: true,
         itemBuilder: (context, index) {

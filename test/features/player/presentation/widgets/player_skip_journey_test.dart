@@ -4,6 +4,7 @@ import 'package:animewitcher/features/settings/presentation/player_settings_prov
 import 'package:animewitcher/features/skip/data/skip_service.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
@@ -143,15 +144,214 @@ void main() {
     );
     await fixture.unmount();
   });
+
+  testWidgets('1008 same intro can auto-skip again in the following episode', (
+    t,
+  ) async {
+    final f = _Fixture(t, autoSkip: true);
+    await f.mount();
+    await f.tick(5000);
+    f.controller.episodeChanged();
+    await f.tick(6000);
+    expect(f.controller.seeks, List.filled(2, const Duration(seconds: 10)));
+    await f.unmount();
+  });
+
+  testWidgets(
+    '1009 episode replacement clears the stale segment before a fresh clock',
+    (t) async {
+      final f = _Fixture(t, autoSkip: true);
+      await f.mount();
+      await f.tick(5000);
+      f.controller.episodeChanged();
+      f.segments.value = [
+        SkipSegment(startTime: 0, endTime: 8, type: SkipType.recap),
+      ];
+      await t.pumpAndSettle();
+      expect(find.text(f.labels.skipIntro).hitTestable(), findsNothing);
+      expect(find.text(f.labels.skipRecap).hitTestable(), findsNothing);
+      expect(f.controller.seeks, [const Duration(seconds: 10)]);
+      await f.tick(3000);
+      expect(f.controller.seeks, [
+        const Duration(seconds: 10),
+        const Duration(seconds: 8),
+      ]);
+      await f.unmount();
+    },
+  );
+
+  testWidgets('1010 manual skip cooldown does not carry into another episode', (
+    t,
+  ) async {
+    final f = _Fixture(t);
+    await f.mount();
+    await f.tick(5000);
+    await t.tap(find.text(f.labels.skipIntro));
+    await t.pump();
+    f.controller.episodeChanged();
+    await f.tick(6000);
+    await t.tap(find.text(f.labels.skipIntro));
+    await t.pump();
+    expect(f.controller.seeks, List.filled(2, const Duration(seconds: 10)));
+    await f.unmount();
+  });
+
+  testWidgets(
+    '1011 same episode rendition refresh preserves autoskip history',
+    (t) async {
+      final f = _Fixture(t, autoSkip: true);
+      await f.mount();
+      await f.tick(5000);
+      f.controller.sourceChanged();
+      f.segments.value = [
+        SkipSegment(startTime: 3, endTime: 10, type: SkipType.intro),
+      ];
+      await f.tick(6000);
+      expect(f.controller.seeks, [const Duration(seconds: 10)]);
+      await f.unmount();
+    },
+  );
+
+  testWidgets('1012 distinct same-second intervals do not share cooldown', (
+    t,
+  ) async {
+    final f = _Fixture(t);
+    f.segments.value = [
+      SkipSegment(startTime: 3.1, endTime: 3.19, type: SkipType.intro),
+      SkipSegment(startTime: 3.2, endTime: 3.31, type: SkipType.intro),
+    ];
+    await f.mount();
+    await f.tick(3150);
+    await t.tap(find.text(f.labels.skipIntro));
+    await f.tick(3250);
+    await t.tap(find.text(f.labels.skipIntro));
+    await t.pump();
+    expect(f.controller.seeks, [
+      const Duration(milliseconds: 3190),
+      const Duration(milliseconds: 3310),
+    ]);
+    await f.unmount();
+  });
+
+  testWidgets(
+    '1013 enabling auto credits without auto intro prompts the next episode once',
+    (t) async {
+      final f = _Fixture(t, autoCredits: true);
+      f.segments.value = [
+        _intro,
+        SkipSegment(startTime: 20, endTime: 24, type: SkipType.outro),
+      ];
+      await f.mount();
+      await f.tick(5000);
+      expect(f.controller.seeks, isEmpty);
+      await f.tick(21000);
+      expect(f.controller.seeks, [const Duration(seconds: 24)]);
+      expect(f.controller.nextOverlayRequests, 1);
+      await f.unmount();
+    },
+  );
+
+  testWidgets(
+    '1014 unknown segments never auto-skip and offer a neutral action',
+    (t) async {
+      final f = _Fixture(t, autoSkip: true, autoCredits: true);
+      f.segments.value = [
+        SkipSegment(startTime: 3, endTime: 10, type: SkipType.unknown),
+      ];
+      await f.mount();
+      await f.tick(5000);
+      expect(f.controller.seeks, isEmpty);
+      await t.tap(find.text(f.labels.skip));
+      await t.pump();
+      expect(f.controller.seeks, [const Duration(seconds: 10)]);
+      expect(f.controller.nextOverlayRequests, 0);
+      await f.unmount();
+    },
+  );
+
+  testWidgets('1015 manual-only verified mark is not consumed by auto intro', (
+    t,
+  ) async {
+    final f = _Fixture(t, autoSkip: true);
+    f.segments.value = [
+      SkipSegment(
+        startTime: 3,
+        endTime: 10,
+        type: SkipType.intro,
+        allowAutoSkip: false,
+      ),
+    ];
+    await f.mount();
+    await f.tick(5000);
+    expect(f.controller.seeks, isEmpty);
+    await t.tap(find.text(f.labels.skipIntro));
+    await t.pump();
+    expect(f.controller.seeks, [const Duration(seconds: 10)]);
+    await f.unmount();
+  });
+
+  testWidgets(
+    '1016 focused skip respects the system reduce-motion preference',
+    (t) async {
+      final node = FocusNode();
+      addTearDown(node.dispose);
+      final f = _Fixture(t, disableAnimations: true, focus: node);
+      await f.mount();
+      await f.tick(5000);
+      node.requestFocus();
+      await t.pumpAndSettle();
+      final pill = find.byType(SkipPill);
+      final scale = t.widget<AnimatedScale>(
+        find.descendant(of: pill, matching: find.byType(AnimatedScale)),
+      );
+      final border = t.widget<AnimatedContainer>(
+        find.descendant(of: pill, matching: find.byType(AnimatedContainer)),
+      );
+      expect(scale.duration, Duration.zero);
+      expect(border.duration, Duration.zero);
+      await f.unmount();
+    },
+  );
+
+  testWidgets('1017 skip has one keyboard stop and Enter activates only it', (
+    t,
+  ) async {
+    final node = FocusNode();
+    final after = FocusNode();
+    addTearDown(node.dispose);
+    addTearDown(after.dispose);
+    final f = _Fixture(t, focus: node, focusAfter: after);
+    await f.mount();
+    await f.tick(5000);
+    node.requestFocus();
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump();
+    expect(f.controller.seeks, [const Duration(seconds: 10)]);
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+    expect(after.hasPrimaryFocus, isTrue);
+    await f.unmount();
+  });
 }
 
 class _Player extends PlayerController {
   _Player(this.native);
   final bool native;
   final seeks = <Duration>[];
+  int nextOverlayRequests = 0;
+
+  void episodeChanged() =>
+      state = state.copyWith(activeEpisodeUrl: 'fixture:2');
+  void sourceChanged() =>
+      state = state.copyWith(sourceSessionId: state.sourceSessionId + 1);
 
   @override
-  PlayerState build() => PlayerState(useExoPlayer: native);
+  void forceNextEpisodeOverlay() => nextOverlayRequests++;
+
+  @override
+  PlayerState build() =>
+      PlayerState(useExoPlayer: native, activeEpisodeUrl: 'fixture:1');
 
   void useVideoView(bool value) => state = state.copyWith(useExoPlayer: value);
 
@@ -162,11 +362,12 @@ class _Player extends PlayerController {
 }
 
 class _Settings extends PlayerSettingsNotifier {
-  _Settings(this.autoSkip);
+  _Settings(this.autoSkip, this.autoCredits);
   final bool autoSkip;
+  final bool autoCredits;
   @override
   Future<PlayerSettings> build() async =>
-      PlayerSettings(autoSkipIntro: autoSkip);
+      PlayerSettings(autoSkipIntro: autoSkip, autoSkipCredits: autoCredits);
 }
 
 class _MediaKit extends mk.PlatformPlayer {
@@ -201,11 +402,16 @@ class _Fixture {
     bool startNative = false,
     bool videoView = false,
     this.autoSkip = false,
+    this.autoCredits = false,
+    this.disableAnimations = false,
+    this.focus,
+    this.focusAfter,
   }) : controller = _Player(startNative),
        native = videoView ? _VideoView() : null,
        media = _MediaKit(position) {
     player = mk.Player(platformPlayer: media);
     addTearDown(player.dispose);
+    addTearDown(segments.dispose);
   }
 
   final WidgetTester tester;
@@ -213,6 +419,11 @@ class _Fixture {
   final _VideoView? native;
   final _MediaKit media;
   final bool autoSkip;
+  final bool autoCredits;
+  final bool disableAnimations;
+  final FocusNode? focus;
+  final FocusNode? focusAfter;
+  final segments = ValueNotifier<List<SkipSegment>>([_intro, _recap]);
   late final mk.Player player;
   final active = <bool>[];
 
@@ -224,12 +435,19 @@ class _Fixture {
       ProviderScope(
         overrides: [
           playerControllerProvider.overrideWith(() => controller),
-          playerSettingsProvider.overrideWith(() => _Settings(autoSkip)),
+          playerSettingsProvider.overrideWith(
+            () => _Settings(autoSkip, autoCredits),
+          ),
         ],
         child: MaterialApp(
           locale: const Locale('ar'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(disableAnimations: disableAnimations),
+            child: child!,
+          ),
           home: Scaffold(
             body: Stack(
               children: [
@@ -238,14 +456,29 @@ class _Fixture {
                 Consumer(
                   builder: (_, ref, _) {
                     ref.watch(playerSettingsProvider);
-                    return SkipSegmentOverlay(
-                      player: player,
-                      videoViewController: native,
-                      skipSegments: [_intro, _recap],
-                      onActiveSegmentChanged: active.add,
+                    return ValueListenableBuilder(
+                      valueListenable: segments,
+                      builder: (_, segments, _) => SkipSegmentOverlay(
+                        player: player,
+                        videoViewController: native,
+                        skipSegments: segments,
+                        focusNode: focus,
+                        controlsVisible: focus != null,
+                        onActiveSegmentChanged: active.add,
+                      ),
                     );
                   },
                 ),
+                if (focusAfter != null)
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: TextButton(
+                      focusNode: focusAfter,
+                      onPressed: () {},
+                      child: const Text('After player skip'),
+                    ),
+                  ),
               ],
             ),
           ),
