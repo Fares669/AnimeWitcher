@@ -374,10 +374,11 @@ class LibraryEmptyState extends ConsumerWidget {
         );
     final colors = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 8),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               signedIn

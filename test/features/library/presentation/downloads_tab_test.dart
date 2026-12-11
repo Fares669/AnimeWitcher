@@ -11,6 +11,7 @@ import 'package:animewitcher/core/services/download_concurrency.dart';
 import 'package:animewitcher/core/services/download_v2/download_continued_processing_v2.dart';
 import 'package:animewitcher/core/services/download_v2/background_downloader_gateway.dart';
 import 'package:animewitcher/core/services/download_v2/download_manager_v2.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/utils/download_progress_data.dart';
@@ -20,6 +21,7 @@ import 'package:animewitcher/features/library/presentation/download_progress_v2_
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/utils/download_cleanup.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/download_unit_count_label.dart';
 import 'package:animewitcher/features/library/presentation/downloads_screen.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
@@ -547,6 +549,282 @@ void main() {
       ]);
       expect(ranked.visible, orderedEquals([paused, legacy, running]));
       expect(ranked.extraCompleteRecords, orderedEquals([complete]));
+    },
+  );
+
+  // Download UI audit: use the routed page and local-only download fixtures.
+  Future<void> activeFixture(
+    WidgetTester tester,
+    _StubDownloadsNotifier notifier, {
+    Size size = const Size(390, 844),
+    double scale = 1,
+    ThemeData? theme,
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    if (theme != null && debugShotDirectory() != null) {
+      await tester.runAsync(
+        () => TestFonts.loadFamily(AppTheme.appFontFamily, [
+          for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+            'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+        ]),
+      );
+    }
+    await _prepareArtworkStorage(tester);
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('downloads-tab-root'),
+        child: _downloadsApp(
+          [],
+          notifier: notifier,
+          progressData: const {},
+          openDownloadsScreen: true,
+          theme: theme,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'UI043 active download actions have touch targets of at least 48',
+    (tester) async {
+      await activeFixture(
+        tester,
+        _StubDownloadsNotifier([
+          _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+        ]),
+      );
+      for (final icon in [Icons.pause_rounded, Icons.delete_outline_rounded]) {
+        final btn = find.widgetWithIcon(IconButton, icon);
+        expect(
+          tester.getSize(btn).width,
+          greaterThanOrEqualTo(48),
+          reason: '$icon width',
+        );
+        expect(
+          tester.getSize(btn).height,
+          greaterThanOrEqualTo(48),
+          reason: '$icon height',
+        );
+      }
+    },
+  );
+  testWidgets('UI044 controls name the operation, not the current status', (
+    tester,
+  ) async {
+    final running = _item(
+      taskId: 'a',
+      timestamp: 1,
+      status: TaskStatus.running,
+    );
+    final notifier = _StubDownloadsNotifier([running]);
+    await activeFixture(tester, notifier);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DownloadsTab)),
+    )!;
+    await tester.tap(find.byTooltip(l10n.pause));
+    await tester.pumpAndSettle();
+    expect(notifier.pausedIds, ['a']);
+    notifier.publish([
+      _item(taskId: 'a', timestamp: 1, status: TaskStatus.paused),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(l10n.resume));
+    await tester.pumpAndSettle();
+    expect(notifier.resumedIds, ['a']);
+    await tester.tap(find.byTooltip(l10n.deleteDownload));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, l10n.cancel));
+    await tester.pumpAndSettle();
+    expect(notifier.removeCalls, 0);
+  });
+  testWidgets(
+    'UI045 Select All advertises its reverse action when all are chosen',
+    (tester) async {
+      await activeFixture(
+        tester,
+        _StubDownloadsNotifier([
+          _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+          _itemTen(taskId: 'b', timestamp: 2, status: TaskStatus.paused),
+        ]),
+      );
+      await tester.longPress(find.byKey(const ValueKey('a')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('تحديد الكل'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 محدد'), findsOneWidget);
+      await tester.tap(find.byTooltip('إلغاء تحديد الكل'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('downloads-selection-bar')),
+        findsNothing,
+      );
+    },
+  );
+  testWidgets(
+    'UI046 selected and unselected queue rows expose separate selection states',
+    (tester) async {
+      await activeFixture(
+        tester,
+        _StubDownloadsNotifier([
+          _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+          _itemTen(taskId: 'b', timestamp: 2, status: TaskStatus.paused),
+        ]),
+      );
+      final a = find.byKey(const ValueKey('a')),
+          b = find.byKey(const ValueKey('b'));
+      await tester.longPress(a);
+      await tester.pumpAndSettle();
+      Finder tapTarget(Finder row) =>
+          find.descendant(of: row, matching: find.byType(InkWell)).first;
+      expect(
+        tester.getSemantics(tapTarget(a)).flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      expect(
+        tester.getSemantics(tapTarget(b)).flagsCollection.isSelected,
+        ui.Tristate.isFalse,
+      );
+      await tester.tap(tapTarget(b));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(tapTarget(b)).flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+    },
+  );
+  testWidgets(
+    'UI047 completed group count stays inside a narrow large-type row',
+    (tester) async {
+      await activeFixture(
+        tester,
+        _StubDownloadsNotifier([
+          for (int i = 1; i <= 11; i++)
+            _item(
+              taskId: 'ep-$i',
+              timestamp: i,
+              metaData: 'urn:ep:$i',
+              episode: Episode(name: 'الحلقة $i', url: 'urn:ep:$i', episode: i),
+            ),
+        ]),
+        size: const Size(320, 680),
+        scale: 2,
+      );
+      await tester.tap(find.text('المكتملة'));
+      await tester.pumpAndSettle();
+      await _awaitArtworkLookups(tester);
+      expect(find.byType(ExpansionTile), findsOneWidget);
+      final count = find.text(
+        completedDownloadUnitCountLabel(
+          kind: DownloadMediaKind.videoEpisode,
+          count: 11,
+        ),
+      );
+      expect(count, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getRect(count).right,
+        lessThanOrEqualTo(
+          tester
+              .getRect(
+                find.widgetWithIcon(IconButton, Icons.delete_outline_rounded),
+              )
+              .left,
+        ),
+      );
+    },
+  );
+  testWidgets('UI048 batch position remains fully visible beside total speed', (
+    tester,
+  ) async {
+    final notifier = _StubDownloadsNotifier([
+      _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+    ]);
+    await activeFixture(
+      tester,
+      notifier,
+      size: const Size(360, 780),
+      scale: 1.75,
+      theme: AppTheme.createDarkTheme(null),
+    );
+    addTearDown(
+      () => downloadSessionSummaryNotifier.value =
+          const DownloadSessionSummaryV2.inactive(),
+    );
+    downloadSessionSummaryNotifier.value = const DownloadSessionSummaryV2(
+      currentIndex: 120,
+      batchTotal: 150,
+      totalSpeedBytesPerSecond: 12400000,
+    );
+    await tester.pump();
+    await _captureSelectionPreview(tester, 'download-batch-speed');
+    final title = find.text('يتم تنزيل 120 من 150');
+    expect(
+      tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+      isFalse,
+    );
+    expect(find.text('12.4MB/s'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'UI049 an offline episode delete target stays separated from play',
+    (tester) async {
+      final notifier = _StubDownloadsNotifier([
+        _item(taskId: 'save9', timestamp: 1),
+      ]);
+      await activeFixture(tester, notifier);
+      await tester.tap(find.text('المكتملة'));
+      await tester.pumpAndSettle();
+      await _awaitArtworkLookups(tester);
+      await tester.tap(find.text('Black Torch'));
+      await tester.pumpAndSettle();
+      await _awaitArtworkLookups(tester);
+      final target = find.byTooltip('حذف الحلقة');
+      final rect = tester.getRect(target);
+      expect(rect.width, greaterThanOrEqualTo(48));
+      expect(rect.height, greaterThanOrEqualTo(48));
+      await tester.tapAt(rect.center + const Offset(20, 0));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(notifier.removeCalls, 0);
+    },
+  );
+  testWidgets('UI050 aggregate progress has a single Arabic accessible value', (
+    tester,
+  ) async {
+    await activeFixture(
+      tester,
+      _StubDownloadsNotifier([
+        _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+      ]),
+    );
+    final node = tester.getSemantics(find.byType(LinearProgressIndicator));
+    expect(node.getSemanticsData().label, contains('تقدم التنزيل'));
+    expect(node.getSemanticsData().value, '40%');
+  });
+  testWidgets(
+    'UI051 the queue does not subscribe to unused per-part progress',
+    (tester) async {
+      final notifier = _StubDownloadsNotifier([
+        _item(taskId: 'a', timestamp: 1, status: TaskStatus.running),
+      ]);
+      await activeFixture(tester, notifier);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(DownloadsTab)),
+      );
+      expect(container.exists(downloadChunkProgressProvider), isFalse);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        .4,
+      );
     },
   );
 

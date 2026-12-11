@@ -1,3 +1,12 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+
+import '../../../support/test_fonts.dart';
+import '../../../support/debug_shots.dart';
+
 import 'dart:collection';
 
 import 'package:animewitcher/core/providers/device_info_provider.dart';
@@ -186,6 +195,7 @@ Future<_LibraryStorage> _pump(
   List<HistoryItem> history = const <HistoryItem>[],
   Map<String, String> strings = const <String, String>{},
   bool? showPageMenuButtons,
+  bool visualAudit = false,
   int extraAnime = 0,
   Map<String, List<MultimediaItem>> extraLists = const {},
   Library Function()? libraryOverride,
@@ -214,6 +224,35 @@ Future<_LibraryStorage> _pump(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  final theme = visualAudit ? AppTheme.createDarkTheme(null) : null;
+  // Flutter tester forces Ahem on partially specified Material chip labels.
+  // Supply the bundled Arabic typeface for optional screenshots on both arms.
+  final captureTheme = theme != null && debugShotDirectory() != null
+      ? theme.copyWith(
+          chipTheme: theme.chipTheme.copyWith(
+            labelStyle: theme.chipTheme.labelStyle?.copyWith(
+              fontFamily: AppTheme.appFontFamily,
+            ),
+            secondaryLabelStyle: theme.chipTheme.secondaryLabelStyle?.copyWith(
+              fontFamily: AppTheme.appFontFamily,
+            ),
+          ),
+        )
+      : theme;
+  final app = MaterialApp(
+    theme: captureTheme,
+    debugShowCheckedModeBanner: !visualAudit,
+    locale: const Locale('ar'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: showPageMenuButtons == null
+        ? const LibraryScreen()
+        : AppSideMenuScope(
+            open: () {},
+            showPageButtons: showPageMenuButtons,
+            child: const LibraryScreen(),
+          ),
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -225,18 +264,12 @@ Future<_LibraryStorage> _pump(
         if (loadDeviceProfile != null)
           deviceProfileProvider.overrideWith(loadDeviceProfile),
       ],
-      child: MaterialApp(
-        locale: const Locale('ar'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: showPageMenuButtons == null
-            ? const LibraryScreen()
-            : AppSideMenuScope(
-                open: () {},
-                showPageButtons: showPageMenuButtons,
-                child: const LibraryScreen(),
-              ),
-      ),
+      child: visualAudit
+          ? RepaintBoundary(
+              key: const ValueKey('library-visual-root'),
+              child: app,
+            )
+          : app,
     ),
   );
   await tester.pump();
@@ -255,7 +288,191 @@ final _libraryFixtureDevice =
       _LibraryFixtureDevice.new,
     );
 
+Future<void> captureLibrary(String name, WidgetTester tester) async {
+  final dir = debugShotDirectory();
+  if (dir == null) return;
+  await tester.runAsync(() async {
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const ValueKey('library-visual-root')),
+    );
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      File('${dir.path}/$name.png').writeAsBytesSync(
+        bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
 void main() {
+  setUpAll(() async {
+    if (debugShotDirectory() != null) {
+      final faces = [
+        for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold'])
+          'assets/fonts/readex_pro/ReadexPro-$weight.ttf',
+      ];
+      await TestFonts.loadFamily(AppTheme.appFontFamily, faces);
+      await TestFonts.loadFamily('MaterialIcons', [
+        TestFonts.materialFont('MaterialIcons-Regular.otf'),
+      ]);
+    }
+  });
+  // Drive the real phone Library controls; storage and account are local fixtures.
+  testWidgets('UI035 a pending search cannot bleed into a different section', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(390, 844), kind: 'anime');
+    await tester.enterText(
+      find.byKey(const ValueKey('library-search')),
+      'not-a-manga',
+    );
+    await tester.tap(find.byKey(const ValueKey('library-filter')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.tap(find.byKey(const ValueKey('library-section-manga')));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(194, 16));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('library-search')))
+          .controller!
+          .text,
+      '',
+    );
+    expect(find.text('Berserk'), findsWidgets);
+    expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+  });
+  testWidgets('UI036 a typed query can be cleared before its debounce fires', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(390, 844));
+    await tester.enterText(
+      find.byKey(const ValueKey('library-search')),
+      'wrong',
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('مسح'));
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(find.text('Berserk'), findsWidgets);
+    expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
+    expect(find.byTooltip('مسح'), findsNothing);
+  });
+  testWidgets(
+    'UI037 favorite characters never display an ineffective shelves search',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('library-section-characters')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(194, 12));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('library-characters')), findsOneWidget);
+      expect(find.byKey(const ValueKey('library-search')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('library-list-tab-characters')),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets(
+    'UI038 hidden shelves explain their absence and can be restored in place',
+    (tester) async {
+      final hidden = LibraryCategory.values.map((c) => c.storageKey).join(',');
+      await _pump(
+        tester,
+        size: const Size(390, 844),
+        visualAudit: true,
+        strings: {'library_shelves_hidden': hidden},
+      );
+      await tester.pumpAndSettle();
+      await captureLibrary('library-hidden-shelves', tester);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'تعديل التصفية'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('library-filter-watching')));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(194, 12));
+      await tester.pumpAndSettle();
+      expect(find.text('Berserk'), findsWidgets);
+    },
+  );
+  testWidgets(
+    'UI039 characters do not offer a hide-empty control that affects other shelves',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('library-section-characters')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-hide-empty')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('library-section-manga')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('library-filter-hide-empty')),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets(
+    'UI040 readers can navigate the section, lists and sort headings',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844));
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      for (final label in ['القسم', 'القوائم الظاهرة', 'الترتيب']) {
+        expect(
+          tester.getSemantics(find.text(label)).flagsCollection.isHeader,
+          isTrue,
+          reason: label,
+        );
+      }
+    },
+  );
+  testWidgets(
+    'UI041 list visibility is conveyed by a checkmark as well as color',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844), visualAudit: true);
+      await tester.tap(find.byKey(const ValueKey('library-filter')));
+      await tester.pumpAndSettle();
+      await captureLibrary('library-filter', tester);
+      final chip = find.byKey(const ValueKey('library-filter-watching'));
+      expect(tester.widget<FilterChip>(chip).showCheckmark, isTrue);
+      expect(tester.widget<FilterChip>(chip).selected, isTrue);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilterChip>(chip).selected, isFalse);
+    },
+  );
+  testWidgets(
+    'UI042 a short Library viewport keeps the signed-out action reachable',
+    (tester) async {
+      await _pump(tester, size: const Size(390, 844), kind: 'anime');
+      await tester.tap(find.byKey(const ValueKey('library-list-tab-favorite')));
+      await tester.pumpAndSettle();
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.physicalSize = const Size(390, 310);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final login = find.widgetWithText(FilledButton, 'تسجيل الدخول');
+      await tester.ensureVisible(login);
+      await tester.pumpAndSettle();
+      expect(login.hitTestable(), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'phone Library reads saved shelf sort once per preferences snapshot',
     (tester) async {

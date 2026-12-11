@@ -302,12 +302,10 @@ class _CompletedDownloadEpisodeCardState
                     ),
                   ),
                   const SizedBox(width: LayoutConstants.spacingXs),
-                  // EpisodeCard normally stacks two 34px actions with an 8px
-                  // gap (34 + 8 + 34 = 76). Center the one delete action in
-                  // that exact vertical footprint so it sits between the old
-                  // download and comments positions.
+                  // Preserve the vertical rhythm of the two-action stock row,
+                  // but give the independent delete action a full touch target.
                   SizedBox(
-                    width: 34,
+                    width: kMinInteractiveDimension,
                     height: 76,
                     child: Center(
                       child: widget.selecting
@@ -319,6 +317,7 @@ class _CompletedDownloadEpisodeCardState
                               size: 30,
                             )
                           : EpisodeActionChip(
+                              size: kMinInteractiveDimension,
                               tooltip: 'حذف الحلقة',
                               icon: Icons.delete_outline_rounded,
                               color: theme.colorScheme.error,

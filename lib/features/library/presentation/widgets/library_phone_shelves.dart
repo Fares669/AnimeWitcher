@@ -81,6 +81,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   final TextEditingController _search = TextEditingController();
   String _selectedListKey = LibraryCategory.watching.storageKey;
   String _query = '';
+  final _canClear = ValueNotifier(false);
   bool _startedHistorySync = false;
 
   Timer? _typing;
@@ -138,6 +139,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   void dispose() {
     _typing?.cancel();
     _search.dispose();
+    _canClear.dispose();
     _prefs.dispose();
     super.dispose();
   }
@@ -387,6 +389,8 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   void _selectSection(LibraryPhoneSection section) {
     if (_section == section) return;
     final kind = _sectionKind(section);
+    _typing?.cancel();
+    _canClear.value = false;
     setState(() {
       _section = section;
       _query = '';
@@ -517,7 +521,39 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                       heroPrefix: 'lib_search_${kind.storageKey}',
                     );
             } else if (tabs.isEmpty) {
-              body = LibraryEmptyState(mediaKind: kind!);
+              body = Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.filter_list_off,
+                        color: colors.onSurfaceVariant,
+                        size: 40,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _t(
+                          context,
+                          'No lists are visible with these filters',
+                          'لا توجد قوائم ظاهرة مع التصفية الحالية',
+                        ),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyLarge,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () => _openFilterSheet(context),
+                        icon: const Icon(Icons.tune_rounded),
+                        label: Text(
+                          _t(context, 'Edit filters', 'تعديل التصفية'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
             } else {
               body = NotificationListener<ScrollEndNotification>(
                 onNotification: (notification) {
@@ -553,36 +589,52 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             return Scaffold(
               appBar: AppBar(
                 titleSpacing: 12,
-                title: AppSearchField(
-                  fieldKey: const ValueKey<String>('library-search'),
-                  controller: _search,
-                  hintText: _t(
-                    context,
-                    'Search your library',
-                    'ابحث في مكتبتك',
-                  ),
-                  onChanged: (value) {
-                    _typing?.cancel();
-                    _typing = Timer(_typingPause, () {
-                      if (mounted) setState(() => _query = value);
-                    });
-                  },
-                  onSubmitted: (value) {
-                    _typing?.cancel();
-                    setState(() => _query = value);
-                  },
-                  suffixIcon: searching
-                      ? IconButton(
-                          tooltip: _t(context, 'Clear', 'مسح'),
-                          icon: const Icon(Icons.close_rounded, size: 18),
-                          onPressed: () {
-                            _search.clear();
+                title: kind == null
+                    ? Text(_t(context, 'Library', 'المكتبة'))
+                    : ValueListenableBuilder<bool>(
+                        valueListenable: _canClear,
+                        builder: (context, canClear, _) => AppSearchField(
+                          fieldKey: const ValueKey<String>('library-search'),
+                          controller: _search,
+                          hintText: _t(
+                            context,
+                            'Search your library',
+                            'ابحث في مكتبتك',
+                          ),
+                          onChanged: (value) {
                             _typing?.cancel();
-                            setState(() => _query = '');
+                            _canClear.value = value.isNotEmpty;
+                            if (value.isEmpty) {
+                              if (_query.isNotEmpty) {
+                                setState(() => _query = '');
+                              }
+                              return;
+                            }
+                            _typing = Timer(_typingPause, () {
+                              if (mounted) setState(() => _query = value);
+                            });
                           },
-                        )
-                      : null,
-                ),
+                          onSubmitted: (value) {
+                            _typing?.cancel();
+                            setState(() => _query = value);
+                          },
+                          suffixIcon: canClear
+                              ? IconButton(
+                                  tooltip: _t(context, 'Clear', 'مسح'),
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                  ),
+                                  onPressed: () {
+                                    _search.clear();
+                                    _canClear.value = false;
+                                    _typing?.cancel();
+                                    setState(() => _query = '');
+                                  },
+                                )
+                              : null,
+                        ),
+                      ),
                 leading: IconButton(
                   key: const ValueKey<String>('library-filter'),
                   tooltip: _t(context, 'Filter', 'تصفية'),
@@ -596,10 +648,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                   SizedBox(width: 4),
                 ],
                 bottom: tabs.isEmpty
-                    ? const PreferredSize(
-                        preferredSize: Size.fromHeight(46),
-                        child: SizedBox(height: 46),
-                      )
+                    ? null
                     : FilterStyleTabBar(
                         controller: controller,
                         tabs: [
@@ -683,10 +732,13 @@ class LibraryFilterPanel extends ConsumerWidget {
 
         Widget heading(String text) => Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
-          child: Text(
-            text,
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
+          child: Semantics(
+            header: true,
+            child: Text(
+              text,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         );
@@ -748,7 +800,7 @@ class LibraryFilterPanel extends ConsumerWidget {
                       key: const ValueKey<String>('library-filter-recent'),
                       label: Text(libraryRecentLabel(context)),
                       selected: prefs.showsRecent(),
-                      showCheckmark: false,
+                      showCheckmark: true,
                       onSelected: (on) =>
                           prefs.setShown(LibraryShelfPrefs.recentKey, on),
                     ),
@@ -764,7 +816,7 @@ class LibraryFilterPanel extends ConsumerWidget {
                         libraryCategoryLabel(context, category, activeKind),
                       ),
                       selected: prefs.shows(category),
-                      showCheckmark: false,
+                      showCheckmark: true,
                       onSelected: (on) =>
                           prefs.setShown(category.storageKey, on),
                     ),
@@ -788,16 +840,18 @@ class LibraryFilterPanel extends ConsumerWidget {
                     ),
                 ]),
               ],
-              const SizedBox(height: 6),
-              SwitchListTile(
-                key: const ValueKey<String>('library-filter-hide-empty'),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-                title: Text(
-                  _t(context, 'Hide empty lists', 'إخفاء القوائم الفارغة'),
+              if (activeKind != null) ...[
+                const SizedBox(height: 6),
+                SwitchListTile(
+                  key: const ValueKey<String>('library-filter-hide-empty'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                  title: Text(
+                    _t(context, 'Hide empty lists', 'إخفاء القوائم الفارغة'),
+                  ),
+                  value: prefs.hideEmpty,
+                  onChanged: (on) => prefs.hideEmpty = on,
                 ),
-                value: prefs.hideEmpty,
-                onChanged: (on) => prefs.hideEmpty = on,
-              ),
+              ],
             ],
           ),
         );

@@ -335,11 +335,17 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                     const SizedBox(width: 8),
                     IconButton.filledTonal(
                       key: const ValueKey('downloads-select-all'),
-                      tooltip: appText(
-                        context,
-                        english: 'Select all',
-                        arabic: 'تحديد الكل',
-                      ),
+                      tooltip: selected.length == currentDownloads.length
+                          ? appText(
+                              context,
+                              english: 'Deselect all',
+                              arabic: 'إلغاء تحديد الكل',
+                            )
+                          : appText(
+                              context,
+                              english: 'Select all',
+                              arabic: 'تحديد الكل',
+                            ),
                       onPressed: () => _toggleGroupSelection(currentDownloads),
                       icon: const Icon(Icons.select_all_rounded),
                       style: IconButton.styleFrom(
@@ -599,21 +605,20 @@ class _DownloadSessionStrip extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
           child: Directionality(
             textDirection: TextDirection.rtl,
-            child: Row(
+            child: OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: 8,
+              overflowSpacing: 2,
               children: [
-                Expanded(
-                  child: Text(
-                    appText(
-                      context,
-                      english:
-                          'Downloading ${summary.currentIndex} of ${summary.batchTotal}',
-                      arabic:
-                          'يتم تنزيل ${summary.currentIndex} من ${summary.batchTotal}',
-                    ),
-                    style: style,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                Text(
+                  appText(
+                    context,
+                    english:
+                        'Downloading ${summary.currentIndex} of ${summary.batchTotal}',
+                    arabic:
+                        'يتم تنزيل ${summary.currentIndex} من ${summary.batchTotal}',
                   ),
+                  style: style,
                 ),
                 Text(
                   formatTotalDownloadSpeed(summary.totalSpeedBytesPerSecond),
@@ -1067,17 +1072,19 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 4),
-                        Text(
-                          completedDownloadUnitCountLabel(
-                            kind: firstItem.mediaKind,
-                            count: items.length,
-                          ),
-                          // The card stays poster-left, but an Arabic count
-                          // needs its own RTL paragraph for number/noun order.
-                          textDirection: TextDirection.rtl,
-                          textAlign: TextAlign.left,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                        Flexible(
+                          child: Text(
+                            completedDownloadUnitCountLabel(
+                              kind: firstItem.mediaKind,
+                              count: items.length,
+                            ),
+                            // The card stays poster-left, but an Arabic count
+                            // needs its own RTL paragraph for number/noun order.
+                            textDirection: TextDirection.rtl,
+                            textAlign: TextAlign.left,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ],
@@ -1465,9 +1472,6 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     );
     final progress = progressData?.$1 ?? item.progress;
     final status = progressData?.$2 ?? item.status;
-    final chunkProgress = ref.watch(
-      downloadChunkProgressProvider,
-    )[item.task.taskId];
     final isDone = status == TaskStatus.complete;
     final isQueued = status == TaskStatus.enqueued;
     final isWorking = _canPauseDownload(status);
@@ -1595,7 +1599,6 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                 SegmentedDownloadProgress(
                   task: item.task,
                   value: progress,
-                  chunkProgress: chunkProgress,
                   backgroundColor: theme.dividerColor.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(LayoutConstants.radiusSm),
                 ),
@@ -1617,11 +1620,16 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   children: [
                     if (isWorking)
                       IconButton(
+                        tooltip: l10n.pause,
                         icon: const Icon(Icons.pause_rounded),
                         onPressed: _controlInFlight || _deleteInFlight
                             ? null
                             : () => _controlDownload(status),
-                        visualDensity: VisualDensity.compact,
+                        visualDensity: VisualDensity.standard,
+                        constraints: const BoxConstraints(
+                          minWidth: kMinInteractiveDimension,
+                          minHeight: kMinInteractiveDimension,
+                        ),
                       ),
                     if (isPaused || isFailed)
                       IconButton(
@@ -1631,7 +1639,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                                 english: 'Retry',
                                 arabic: 'إعادة المحاولة',
                               )
-                            : l10n.statusPaused,
+                            : l10n.resume,
                         icon: Icon(
                           isFailed
                               ? Icons.refresh_rounded
@@ -1640,10 +1648,15 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                         onPressed: _controlInFlight || _deleteInFlight
                             ? null
                             : () => _controlDownload(status),
-                        visualDensity: VisualDensity.compact,
+                        visualDensity: VisualDensity.standard,
+                        constraints: const BoxConstraints(
+                          minWidth: kMinInteractiveDimension,
+                          minHeight: kMinInteractiveDimension,
+                        ),
                       ),
                     if (isDone)
                       IconButton(
+                        tooltip: l10n.play,
                         icon: const Icon(
                           Icons.play_circle_fill_rounded,
                           color: Colors.green,
@@ -1652,10 +1665,15 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                         iconSize: 28,
                       ),
                     IconButton(
+                      tooltip: l10n.deleteDownload,
                       icon: const Icon(Icons.delete_outline_rounded),
                       onPressed: _deleteInFlight ? null : _confirmDelete,
                       color: theme.colorScheme.error.withValues(alpha: 0.8),
-                      visualDensity: VisualDensity.compact,
+                      visualDensity: VisualDensity.standard,
+                      constraints: const BoxConstraints(
+                        minWidth: kMinInteractiveDimension,
+                        minHeight: kMinInteractiveDimension,
+                      ),
                     ),
                   ],
                 ),
@@ -1694,7 +1712,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(LayoutConstants.spacingMd),
-        child: tile,
+        child: widget.selecting
+            ? Semantics(selected: widget.selected, child: tile)
+            : tile,
       ),
     );
   }
