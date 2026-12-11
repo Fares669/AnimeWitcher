@@ -130,44 +130,24 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     state = state.copyWith(downloadDiagnosticLog: enabled);
   }
 
-  Future<void> setDefaultHomeScreen(String path) async {
-    final repository = ref.read(settingsRepositoryProvider);
-    final resolved = resolveInitialTaskbarRoute(
-      path,
-      state.taskbarOrder,
-      state.hiddenTaskbarItems,
-    );
-    await repository.setDefaultHomeScreen(resolved);
-    state = state.copyWith(defaultHomeScreen: resolved);
+  Future<void> setDefaultHomeScreen(String path) {
+    return _queueTaskbarSave((repository, ownsSettings) async {
+      final resolved = resolveInitialTaskbarRoute(
+        path,
+        state.taskbarOrder,
+        state.hiddenTaskbarItems,
+      );
+      await repository.setDefaultHomeScreen(resolved);
+      if (ownsSettings()) state = state.copyWith(defaultHomeScreen: resolved);
+    });
   }
 
-  // The Manga switch and the full editor share one taskbar. Resolve the
-  // next launch destination only after a preceding edit has settled.
-  Future<void>? _pendingTaskbarSave;
-
-  Future<void> setTaskbarPreferences(
-    List<String> order,
-    Set<String> hidden,
-  ) async {
-    final repository = ref.read(settingsRepositoryProvider);
+  Future<void> setTaskbarPreferences(List<String> order, Set<String> hidden) {
     final normalizedOrder = normalizeTaskbarOrder(order)
         .map((destination) => destination.id)
         .toList(growable: false);
     final normalizedHidden = normalizeHiddenTaskbarItems(hidden);
-    final previous = _pendingTaskbarSave;
-    bool ownsSettings() =>
-        ref.mounted &&
-        identical(repository, ref.read(settingsRepositoryProvider));
-
-    Future<void> save() async {
-      if (previous != null) {
-        try {
-          await previous;
-        } catch (_) {
-          // Its own caller handles that error. This edit can still proceed.
-        }
-      }
-      if (!ownsSettings()) return;
+    return _queueTaskbarSave((repository, ownsSettings) async {
       final resolvedDefault = resolveInitialTaskbarRoute(
         state.defaultHomeScreen,
         normalizedOrder,
@@ -186,13 +166,45 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
         hiddenTaskbarItems: normalizedHidden,
         defaultHomeScreen: resolvedDefault,
       );
+    });
+  }
+
+  // The Manga switch is inline: the launch picker can submit a new choice
+  // while a previous visibility edit is still saving (and vice versa).
+  Future<void>? _pendingTaskbarSave;
+  SettingsRepository? _pendingRepository;
+
+  Future<void> _queueTaskbarSave(
+    Future<void> Function(SettingsRepository, bool Function()) edit,
+  ) async {
+    final repository = ref.read(settingsRepositoryProvider);
+    final previous = identical(repository, _pendingRepository)
+        ? _pendingTaskbarSave
+        : null;
+    bool ownsSettings() =>
+        ref.mounted &&
+        identical(repository, ref.read(settingsRepositoryProvider));
+
+    Future<void> save() async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {
+          // Its own caller handles that error. This edit can still proceed.
+        }
+      }
+      if (ownsSettings()) await edit(repository, ownsSettings);
     }
 
+    _pendingRepository = repository;
     final pending = _pendingTaskbarSave = save();
     try {
       await pending;
     } finally {
-      if (identical(_pendingTaskbarSave, pending)) _pendingTaskbarSave = null;
+      if (identical(_pendingTaskbarSave, pending)) {
+        _pendingTaskbarSave = null;
+        _pendingRepository = null;
+      }
     }
   }
 
@@ -290,7 +302,10 @@ class GeneralSettingsNotifier extends _$GeneralSettingsNotifier {
     // The gateway does nothing when all notifications are off. Do not start
     // the native downloader (and its storage worker) for that no-op.
     if (!prefs.noneEnabled) {
-      await configurePackageNotificationsV2(configuredFileDownloaderV2(), prefs);
+      await configurePackageNotificationsV2(
+        configuredFileDownloaderV2(),
+        prefs,
+      );
     }
     state = state.copyWith(downloadNotifications: prefs);
   }

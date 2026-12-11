@@ -292,4 +292,132 @@ void main() {
     expect(settings.hiddenTaskbarItems, {'library'});
     expect(box.writes.any((batch) => batch.contains(_start)), isFalse);
   });
+  group('Launch coordination', () {
+    Future<void> start(WidgetTester t, String label) async {
+      await _tap(t, find.text('الشاشة الرئيسية الافتراضية'));
+      await _tap(
+        t,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(label),
+        ),
+      );
+    }
+
+    testWidgets(
+      'A new Library start survives an earlier in-flight removal of the active Manga tab',
+      (t) async {
+        final gate = Completer<void>();
+        final box = _Box(hidden: const [], route: '/manga')..gate = gate;
+        final c = await _open(t, box);
+        await _tap(t, find.text('قسم المانجا منفصل'));
+        expect(box.writes.single, {_order, _hidden, _start});
+        box.gate = null;
+        await start(t, 'المكتبة');
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('المكتبة'), findsOneWidget);
+        expect(c.read(generalSettingsProvider).defaultHomeScreen, '/library');
+        expect(_restart(box).defaultHomeScreen, '/library');
+        expect(_restart(box).hiddenTaskbarItems, contains('manga'));
+      },
+    );
+
+    testWidgets(
+      'Showing Manga cannot regress the live Downloads label to Search after a newer choice',
+      (t) async {
+        final gate = Completer<void>();
+        final box = _Box()..gate = gate;
+        final c = await _open(t, box);
+        await _tap(t, find.text('قسم المانجا منفصل'));
+        expect(box.writes.single, {_order, _hidden});
+        box.gate = null;
+        await start(t, 'التنزيلات');
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(_restart(box).defaultHomeScreen, '/downloads');
+        expect(c.read(generalSettingsProvider).defaultHomeScreen, '/downloads');
+        expect(find.text('التنزيلات'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'A launch choice from the old picker cannot persist a tab now hidden by the switch',
+      (t) async {
+        final gate = Completer<void>();
+        final box = _Box(hidden: const [])..gate = gate;
+        final c = await _open(t, box);
+        await _tap(t, find.text('قسم المانجا منفصل'));
+        box.gate = null;
+        await start(t, 'المانجا');
+        gate.complete();
+        await t.pumpAndSettle();
+        expect(box.saved[_start], '/search');
+        expect(c.read(generalSettingsProvider).defaultHomeScreen, '/search');
+        expect(_restart(box).defaultHomeScreen, '/search');
+      },
+    );
+
+    testWidgets('A failed tab write leaves the next startup selection usable', (
+      t,
+    ) async {
+      final gate = Completer<void>();
+      final box = _Box()
+        ..gate = gate
+        ..reject = _hidden;
+      final c = await _open(t, box);
+      await _tap(t, find.text('قسم المانجا منفصل'));
+      box.gate = null;
+      box.reject = null;
+      await start(t, 'المكتبة');
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(_restart(box).defaultHomeScreen, '/library');
+      expect(_restart(box).hiddenTaskbarItems, contains('manga'));
+      expect(c.read(generalSettingsProvider).defaultHomeScreen, '/library');
+      expect(find.text('تعذّر الحفظ. حاول مرة أخرى.'), findsOneWidget);
+    });
+
+    test(
+      'A delayed start selection cannot cross to a replacement repository',
+      () async {
+        final old = _Box()..gate = Completer<void>();
+        final c = _container(old);
+        final pending = c
+            .read(generalSettingsProvider.notifier)
+            .setDefaultHomeScreen('/library');
+        final replacement = _Box(route: '/downloads');
+        c.updateOverrides([
+          storageServiceProvider.overrideWithValue(_service(replacement)),
+          extensionManagerProvider.overrideWith(_Catalogs.new),
+        ]);
+        expect(c.read(generalSettingsProvider).defaultHomeScreen, '/downloads');
+        old.gate!.complete();
+        await pending;
+        expect(c.read(generalSettingsProvider).defaultHomeScreen, '/downloads');
+        expect(_restart(replacement).defaultHomeScreen, '/downloads');
+        expect(replacement.writes, isEmpty);
+      },
+    );
+
+    test(
+      'A tab edit queued after a pending start excludes it using the new order',
+      () async {
+        final gate = Completer<void>();
+        final box = _Box()..gate = gate;
+        final c = _container(box);
+        final notifier = c.read(generalSettingsProvider.notifier);
+        final first = notifier.setDefaultHomeScreen('/library');
+        box.gate = null;
+        final next = notifier.setTaskbarPreferences(_changed, {'library'});
+        await Future<void>.delayed(Duration.zero);
+        gate.complete();
+        await Future.wait([first, next]);
+        expect(c.read(generalSettingsProvider).defaultHomeScreen, '/downloads');
+        expect(box.saved[_start], '/downloads');
+        expect(_restart(box).defaultHomeScreen, '/downloads');
+      },
+    );
+  });
 }

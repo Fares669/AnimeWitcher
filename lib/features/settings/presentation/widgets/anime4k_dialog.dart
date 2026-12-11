@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,6 +39,10 @@ class Anime4kDialog extends ConsumerStatefulWidget {
 class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
   Anime4kPipeline? _pipeline;
   bool _checking = false;
+  bool _readFailed = false;
+  bool _picking = false;
+  bool get _inFront => mounted && ModalRoute.isCurrentOf(context) != false;
+  bool get _installing => _picking || _downloading || _saving;
   bool _downloading = false;
   double? _downloadProgress;
   String? _downloadError;
@@ -49,7 +55,27 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
   @override
   void initState() {
     super.initState();
-    _refreshPipeline();
+    // Also cover a cold settings load and changes made while another
+    // Settings surface owns the player preferences. Only the resolved
+    // shader selection matters, never unrelated playback options.
+    ref.listenManual(
+      playerSettingsProvider.select((value) {
+        final s = value.asData?.value;
+        return s == null
+            ? null
+            : (
+                s.anime4kShaderDirectory.trim(),
+                s.anime4kMode == Anime4kMode.off
+                    ? Anime4kMode.a
+                    : s.anime4kMode,
+                s.anime4kQuality,
+              );
+      }),
+      (_, next) {
+        if (next != null) unawaited(_refreshPipeline());
+      },
+      fireImmediately: true,
+    );
   }
 
   PlayerSettings get _settings =>
@@ -61,42 +87,47 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
     if (!mounted) return;
     final generation = ++_checkGeneration;
     final settings = _settings;
-    if (settings.anime4kShaderDirectory.trim().isEmpty) {
+    final directory = settings.anime4kShaderDirectory.trim();
+    setState(() {
+      _pipeline = null;
+      _checking = directory.isNotEmpty;
+      _readFailed = false;
+    });
+    if (directory.isEmpty) return;
+    try {
+      final result = await ref
+          .read(anime4kShaderLibraryProvider)
+          .pipeline(
+            mode: settings.anime4kMode == Anime4kMode.off
+                ? Anime4kMode.a
+                : settings.anime4kMode,
+            quality: settings.anime4kQuality,
+            directory: directory,
+          );
+      if (!mounted || generation != _checkGeneration) return;
       setState(() {
-        _pipeline = null;
+        _pipeline = result;
         _checking = false;
       });
-      return;
+    } catch (_) {
+      if (!mounted || generation != _checkGeneration) return;
+      setState(() {
+        _checking = false;
+        _readFailed = true;
+      });
     }
-    setState(() => _checking = true);
-    final pipeline = await ref
-        .read(anime4kShaderLibraryProvider)
-        .pipeline(
-          mode: settings.anime4kMode == Anime4kMode.off
-              ? Anime4kMode.a
-              : settings.anime4kMode,
-          quality: settings.anime4kQuality,
-          directory: settings.anime4kShaderDirectory,
-        );
-    if (!mounted || generation != _checkGeneration) return;
-    setState(() {
-      _pipeline = pipeline;
-      _checking = false;
-    });
   }
 
   Future<void> _save(
-    Future<void> Function(PlayerSettingsNotifier) write, {
-    bool checkPipeline = true,
-  }) async {
-    if (_saving) return;
+    Future<void> Function(PlayerSettingsNotifier) write,
+  ) async {
+    if (!_inFront || _saving) return;
     setState(() {
       _saving = true;
       _saveFailed = false;
     });
     try {
       await write(ref.read(playerSettingsProvider.notifier));
-      if (checkPipeline) await _refreshPipeline();
     } catch (_) {
       if (mounted) setState(() => _saveFailed = true);
     } finally {
@@ -111,45 +142,99 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
   /// right folder inside it — three steps in front of a feature whose whole
   /// appeal is that it improves the picture without being thought about.
   Future<void> _downloadShaders() async {
+    if (!_inFront || _installing) return;
     setState(() {
       _downloading = true;
       _downloadProgress = null;
       _downloadError = null;
       _downloaded = null;
     });
+    var received = false;
     try {
       final result = await ref
           .read(anime4kDownloaderProvider)
           .download(
             onProgress: (value) {
-              if (mounted) setState(() => _downloadProgress = value);
+              if (!mounted || received || !_downloading) return;
+              // Repaint only when the visible whole percentage changes.
+              final progress = value == null || !value.isFinite
+                  ? null
+                  : (value.clamp(0, 1) * 100).round() / 100;
+              if (_downloadProgress != progress) {
+                setState(() => _downloadProgress = progress);
+              }
             },
           );
+      received = true;
       if (!mounted) return;
-      final previousDirectory = _settings.anime4kShaderDirectory.trim();
-      await ref
-          .read(playerSettingsProvider.notifier)
-          .setAnime4kShaderDirectory(result.directory);
-      if (!mounted) return;
-      final sameDirectory = previousDirectory == result.directory.trim();
+      final sameDirectory =
+          _settings.anime4kShaderDirectory.trim() == result.directory.trim();
+      if (!sameDirectory) {
+        await ref
+            .read(playerSettingsProvider.notifier)
+            .setAnime4kShaderDirectory(result.directory);
+        if (!mounted) return;
+      }
       setState(() {
         _downloaded = result.written;
         if (sameDirectory) _shaderRevision++;
       });
-      await _refreshPipeline();
-      if (mounted && sameDirectory) await _reapply();
-    } catch (error) {
+      if (sameDirectory) {
+        await _refreshPipeline();
+        if (mounted && ref.exists(playerControllerProvider)) await _reapply();
+      }
+    } catch (_) {
       if (!mounted) return;
-      setState(() => _downloadError = '$error');
+      setState(() {
+        _downloadError = received
+            ? appText(
+                context,
+                english:
+                    'Shaders downloaded, but the folder could not be saved.',
+                arabic: 'نُزّلت الشيدرات، لكن تعذّر حفظ مسارها.',
+              )
+            : appText(
+                context,
+                english: 'Could not download shaders. Try again.',
+                arabic: 'تعذّر تنزيل الشيدرات. حاول مرة أخرى.',
+              );
+      });
     } finally {
       if (mounted) setState(() => _downloading = false);
     }
   }
 
   Future<void> _chooseFolder() async {
-    final chosen = await FilePicker.getDirectoryPath();
-    if (chosen == null || !mounted) return;
-    await _save((notifier) => notifier.setAnime4kShaderDirectory(chosen));
+    if (!_inFront || _installing) return;
+    setState(() => _picking = true);
+    String? chosen;
+    try {
+      chosen = (await FilePicker.getDirectoryPath())?.trim();
+    } catch (_) {
+      if (_inFront) {
+        setState(() {
+          _downloadError = appText(
+            context,
+            english: 'Could not choose a folder. Try again.',
+            arabic: 'تعذّر اختيار المجلد. حاول مرة أخرى.',
+          );
+        });
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+    if (!_inFront || chosen == null || chosen.isEmpty) return;
+    setState(() {
+      _downloadError = null;
+      _downloaded = null;
+    });
+    final folder = chosen;
+    if (folder == _settings.anime4kShaderDirectory.trim()) {
+      await _refreshPipeline();
+      return;
+    }
+    await _save((notifier) => notifier.setAnime4kShaderDirectory(folder));
   }
 
   /// Pushes the change onto whatever is playing, so a mode can be judged
@@ -233,6 +318,7 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                             'لا يوجد بعد. يمكن للتطبيق تنزيل الإصدار '
                             'الرسمي نيابةً عنك.',
                       ),
+                textDirection: hasFolder ? TextDirection.ltr : null,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -250,23 +336,25 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    Text(
-                      _downloadProgress == null
-                          ? appText(
-                              context,
-                              english: 'Downloading...',
-                              arabic: 'جارٍ التنزيل…',
-                            )
-                          : appText(
-                              context,
-                              english:
-                                  'Downloading '
-                                  '${(_downloadProgress! * 100).round()}%',
-                              arabic:
-                                  'جارٍ التنزيل '
-                                  '${(_downloadProgress! * 100).round()}٪',
-                            ),
-                      style: theme.textTheme.bodySmall,
+                    Flexible(
+                      child: Text(
+                        _downloadProgress == null
+                            ? appText(
+                                context,
+                                english: 'Downloading...',
+                                arabic: 'جارٍ التنزيل…',
+                              )
+                            : appText(
+                                context,
+                                english:
+                                    'Downloading '
+                                    '${(_downloadProgress! * 100).round()}%',
+                                arabic:
+                                    'جارٍ التنزيل '
+                                    '${(_downloadProgress! * 100).round()}٪',
+                              ),
+                        style: theme.textTheme.bodySmall,
+                      ),
                     ),
                   ],
                 )
@@ -276,7 +364,7 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                   runSpacing: 8,
                   children: [
                     FilledButton.icon(
-                      onPressed: _saving ? null : _downloadShaders,
+                      onPressed: _installing ? null : _downloadShaders,
                       icon: const Icon(Icons.download_rounded, size: 18),
                       label: Text(
                         hasFolder
@@ -293,7 +381,7 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                       ),
                     ),
                     OutlinedButton.icon(
-                      onPressed: _saving ? null : _chooseFolder,
+                      onPressed: _installing ? null : _chooseFolder,
                       icon: const Icon(Icons.folder_open_rounded, size: 18),
                       label: Text(
                         hasFolder
@@ -313,10 +401,13 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                 ),
               if (_downloadError != null) ...[
                 const SizedBox(height: 8),
-                Text(
-                  _downloadError!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.error,
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _downloadError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                    ),
                   ),
                 ),
               ],
@@ -333,7 +424,36 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
               ],
               if (hasFolder) ...[
                 const SizedBox(height: 8),
-                _StatusLine(pipeline: _pipeline, checking: _checking),
+                if (_readFailed) ...[
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Could not read the shader folder.',
+                        arabic: 'تعذّرت قراءة مجلد الشيدرات.',
+                      ),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.error,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _installing
+                        ? null
+                        : () {
+                            if (_inFront && !_checking) _refreshPipeline();
+                          },
+                    child: Text(
+                      appText(
+                        context,
+                        english: 'Retry',
+                        arabic: 'إعادة المحاولة',
+                      ),
+                    ),
+                  ),
+                ] else
+                  _StatusLine(pipeline: _pipeline, checking: _checking),
               ],
 
               const Divider(height: 28),
@@ -399,7 +519,6 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
                                 _save(
                                   (notifier) =>
                                       notifier.setAdaptiveLines(level),
-                                  checkPipeline: false,
                                 );
                               }
                             },
@@ -520,7 +639,9 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop<void>(context),
+          onPressed: () {
+            if (_inFront) Navigator.pop<void>(context);
+          },
           child: Text(appText(context, english: 'Done', arabic: 'تم')),
         ),
       ],
