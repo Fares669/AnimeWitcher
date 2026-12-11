@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../core/utils/episode_label.dart';
 import 'downloads_provider.dart';
 
 Future<void> confirmAndRemoveDownload(
@@ -15,10 +16,25 @@ Future<void> confirmAndRemoveDownload(
   DownloadItem item,
 ) async {
   final l10n = AppLocalizations.of(context)!;
+  final episode = item.episode;
+  final unit =
+      item.chapter?.displayName ??
+      (episode == null
+          ? null
+          : formatEpisodePrimaryLabel(
+              episode: episode.episode,
+              isFinal: episode.isFinal,
+              serverName: episode.serverName,
+            ));
+  final subject = [
+    item.item.title.trim(),
+    if (unit != null) unit.trim(),
+  ].where((part) => part.isNotEmpty).join(' • ');
   final confirmed = await showConfirmDialog(
     context,
     title: l10n.deleteDownload,
     message: l10n.confirmDeleteDownload,
+    subject: subject.isEmpty ? null : subject,
     confirmLabel: l10n.delete,
     cancelLabel: l10n.cancel,
   );

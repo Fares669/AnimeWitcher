@@ -18,7 +18,7 @@ import '../../../../core/account/account_providers.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/download_progress_data.dart'
-    show DownloadProgressData;
+    show DownloadProgressData, visibleDownloadFraction;
 import '../../../library/presentation/download_delete_confirmation.dart';
 import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/downloads_provider.dart';
@@ -207,47 +207,59 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
     // shell unchanged for every other panel and widen episodes by exactly 25%.
     final widthScale = child is PlayerEpisodesPanel ? 1.25 : 1.0;
     final panelWidth = (basePanelWidth * widthScale)
-        .clamp(260.0, size.width * 0.95)
+        .clamp(0.0, size.width * 0.95)
         .toDouble();
 
     return IgnorePointer(
       ignoring: !isVisible,
       child: ExcludeFocus(
         excluding: !isVisible,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onDismiss,
-                child: AnimatedContainer(
-                  duration: HotstarPlayerStyle.controlFadeDuration,
-                  color: Colors.black.withValues(alpha: isVisible ? 0.45 : 0.0),
-                ),
-              ),
-            ),
-            ClipRect(
-              child: AnimatedContainer(
-                duration: HotstarPlayerStyle.panelMotionDuration,
-                curve: Curves.fastOutSlowIn,
-                width: isVisible ? panelWidth : 0,
-                child: OverflowBox(
-                  alignment: Alignment.centerRight,
-                  minWidth: panelWidth,
-                  maxWidth: panelWidth,
-                  child: _hasOpened
-                      ? _PanelSurface(
-                          child: FocusTraversalGroup(
-                            policy: WidgetOrderTraversalPolicy(),
-                            child: child,
-                          ),
-                        )
+        child: ExcludeSemantics(
+          excluding: !isVisible,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  label: isVisible
+                      ? MaterialLocalizations.of(context)
+                            .modalBarrierDismissLabel
                       : null,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onDismiss,
+                    child: AnimatedContainer(
+                      duration: HotstarPlayerStyle.controlFadeDuration,
+                      color: Colors.black.withValues(
+                        alpha: isVisible ? 0.45 : 0.0,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ],
+              ClipRect(
+                child: AnimatedContainer(
+                  duration: HotstarPlayerStyle.panelMotionDuration,
+                  curve: Curves.fastOutSlowIn,
+                  width: isVisible ? panelWidth : 0,
+                  child: OverflowBox(
+                    alignment: Alignment.centerRight,
+                    minWidth: panelWidth,
+                    maxWidth: panelWidth,
+                    child: _hasOpened
+                        ? _PanelSurface(
+                            child: FocusTraversalGroup(
+                              policy: WidgetOrderTraversalPolicy(),
+                              child: child,
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -619,10 +631,10 @@ class _PlayerEpisodesPanelState extends ConsumerState<PlayerEpisodesPanel> {
                     onPressed: widget.onClose,
                     tooltip: MaterialLocalizations.of(context)
                         .closeButtonTooltip,
-                    visualDensity: VisualDensity.compact,
+                    visualDensity: VisualDensity.standard,
                     constraints: const BoxConstraints(
-                      minWidth: 38,
-                      minHeight: 38,
+                      minWidth: 48,
+                      minHeight: 48,
                     ),
                     padding: EdgeInsets.zero,
                     iconSize: 22,
@@ -736,8 +748,10 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     required TaskStatus? progressStatus,
     required VoidCallback onPressed,
   }) {
+    final targetSize = widget.isTv ? EpisodeActionChip.defaultSize : 48.0;
     if (isDownloaded && !isDownloading) {
       return EpisodeActionChip(
+        size: targetSize,
         tooltip: 'حذف الحلقة',
         icon: Icons.delete_outline_rounded,
         color: Theme.of(context).colorScheme.error,
@@ -746,31 +760,48 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     }
 
     if (isDownloading) {
+      final l10n = AppLocalizations.of(context)!;
+      final progress = visibleDownloadFraction(downloadProgress);
+      final statusLabel = switch (progressStatus) {
+        TaskStatus.paused => l10n.downloadPaused,
+        TaskStatus.enqueued => l10n.statusQueued,
+        TaskStatus.waitingToRetry => l10n.statusWaiting,
+        TaskStatus.failed => l10n.statusFailed,
+        TaskStatus.notFound => l10n.fileNotFound,
+        _ => l10n.downloading,
+      };
+      final marker = switch (progressStatus) {
+        TaskStatus.paused => Icons.pause_rounded,
+        TaskStatus.failed || TaskStatus.notFound => Icons.error_outline_rounded,
+        TaskStatus.waitingToRetry => Icons.schedule_rounded,
+        _ => null,
+      };
       return EpisodeActionChip(
-        tooltip: 'جارٍ التنزيل',
+        size: targetSize,
+        tooltip: statusLabel,
         onPressed: onPressed,
         child: Padding(
           padding: const EdgeInsets.all(4),
-          child: progressStatus == TaskStatus.paused
+          child: marker != null
               ? Icon(
-                  Icons.pause_rounded,
+                  marker,
                   size: 16,
-                  color: Theme.of(context).colorScheme.primary,
+                  color: marker == Icons.error_outline_rounded
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
                 )
               : Stack(
                   alignment: Alignment.center,
                   children: [
-                    CircularProgressIndicator(
-                      value: downloadProgress > 0 ? downloadProgress : null,
-                      strokeWidth: 2,
-                    ),
-                    Text(
-                      '${(downloadProgress * 100).toInt()}%',
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
+                    CircularProgressIndicator(value: progress, strokeWidth: 2),
+                    if (progress != null)
+                      Text(
+                        '${(progress * 100).toInt()}%',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
                   ],
                 ),
         ),
@@ -778,6 +809,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
     }
 
     return EpisodeActionChip(
+      size: targetSize,
       tooltip: 'تنزيل الحلقة',
       icon: Icons.save_alt_rounded,
       onPressed: onPressed,
@@ -905,8 +937,10 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       child: Focus(
         focusNode: widget.focusNode,
         onFocusChange: (v) => setState(() => _focused = v),
-        onKeyEvent: (_, event) =>
-            handlePlayerActivationKey(event, widget.onTap),
+        // Enter on a nested download action must not also select its episode.
+        onKeyEvent: (node, event) => node.hasPrimaryFocus
+            ? handlePlayerActivationKey(event, widget.onTap)
+            : KeyEventResult.ignored,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           onEnter: (_) => setState(() => _hovered = true),
@@ -941,43 +975,40 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  formatEpisodePrimaryLabel(
-                                    episode: ep.episode,
-                                    isFinal: ep.isFinal,
-                                    serverName: ep.serverName,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.start,
-                                  style: TextStyle(
-                                    color: widget.isCurrent
-                                        ? HotstarPlayerStyle.primaryText
-                                        : HotstarPlayerStyle.secondaryText,
-                                    fontSize: 14,
-                                    fontWeight: widget.isCurrent
-                                        ? FontWeight.w800
-                                        : FontWeight.w600,
-                                    shadows: _kGlassTextShadow,
-                                  ),
+                              Text(
+                                formatEpisodePrimaryLabel(
+                                  episode: ep.episode,
+                                  isFinal: ep.isFinal,
+                                  serverName: ep.serverName,
+                                ),
+                                // At 200% text a narrow drawer can wrap the
+                                // episode number below the title word.
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.start,
+                                style: TextStyle(
+                                  color: widget.isCurrent
+                                      ? HotstarPlayerStyle.primaryText
+                                      : HotstarPlayerStyle.secondaryText,
+                                  fontSize: 14,
+                                  fontWeight: widget.isCurrent
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                  shadows: _kGlassTextShadow,
                                 ),
                               ),
-                              if (ep.isFiller) ...[
-                                const SizedBox(width: 6),
-                                const _FillerBadge(),
-                              ],
+                              if (ep.isFiller) const _FillerBadge(),
                               if (ep.dubStatus != DubStatus.none &&
-                                  !isStandaloneEpisodeLabel(ep.serverName)) ...[
-                                const SizedBox(width: 6),
+                                  !isStandaloneEpisodeLabel(ep.serverName))
                                 _DubBadge(
                                   dubStatus: ep.dubStatus,
                                   isCurrent: widget.isCurrent,
                                 ),
-                              ],
                             ],
                           ),
                           if (realEpisodeTitle(ep.name).isNotEmpty) ...[
@@ -1002,8 +1033,9 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                     ),
                     const SizedBox(width: 10),
                     SizedBox(
-                      width: 34,
+                      width: widget.isTv ? EpisodeActionChip.defaultSize : 48,
                       child: ExcludeFocus(
+                        excluding: widget.isTv,
                         child: _buildDownloadAction(
                           context,
                           isDownloaded:
@@ -1011,7 +1043,9 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
                               downloadedFile != null,
                           isDownloading: isDownloading,
                           downloadProgress: downloadProgress,
-                          progressStatus: selectedProgress?.status,
+                          progressStatus:
+                              selectedProgress?.status ??
+                              activeDownload?.status,
                           onPressed: triggerDownload,
                         ),
                       ),

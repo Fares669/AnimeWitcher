@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -362,6 +364,49 @@ void main() {
     expect(find.byKey(const ValueKey('library-search-empty')), findsNothing);
     expect(find.byTooltip('مسح'), findsNothing);
   });
+  testWidgets(
+    'UI150 desktop library media groups have independent semantic headings',
+    (t) async {
+      await _pump(t, size: const Size(1400, 900), kind: 'anime');
+      final side = find.byKey(const ValueKey('library-side-list'));
+      for (final label in ['أنمي', 'مانجا', 'الشخصيات']) {
+        final title = find.descendant(of: side, matching: find.text(label));
+        await t.ensureVisible(title);
+        await t.pumpAndSettle();
+        expect(
+          t.getSemantics(title).flagsCollection.isHeader,
+          isTrue,
+          reason: label,
+        );
+      }
+    },
+  );
+  testWidgets(
+    'UI151 Tab and Enter open a different library shelf without a pointer',
+    (t) async {
+      await _pump(t, size: const Size(1400, 900), kind: 'anime');
+      expect(find.text('Frieren'), findsWidgets);
+      const desired = ValueKey('library-side-manga-pinned');
+      bool focused() =>
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<LibrarySideRow>()
+              ?.key ==
+          desired;
+      for (var i = 0; i < 60 && !focused(); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(
+        focused(),
+        isTrue,
+        reason: 'The Manga favorites shelf must be reachable by keyboard.',
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(find.text('Dandadan'), findsWidgets);
+      expect(find.text('Frieren'), findsNothing);
+    },
+  );
   testWidgets(
     'UI037 favorite characters never display an ineffective shelves search',
     (tester) async {

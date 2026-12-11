@@ -245,12 +245,15 @@ bool mangaChapterMatchesQuery(MangaChapter chapter, String query) =>
     mangaChapterMatcher(query)(chapter);
 
 final _numericQuery = RegExp(r'^\d+(\.\d*)?$');
-final _numberInTitle = RegExp(r'\d+(\.\d+)?');
+final _numberInTitle = RegExp(r'\d+(?:[.,٫]\d+)?');
 
 /// A query's effective text and mode, reusable across edits.
 final class MangaChapterSearch {
   factory MangaChapterSearch(String query) {
-    final needle = normalizeLocalizedDigits(query).trim().replaceAll(',', '.');
+    final needle = normalizeLocalizedDigits(query)
+        .trim()
+        .replaceAll(',', '.')
+        .replaceAll('٫', '.');
     final numeric = _numericQuery.hasMatch(needle);
     final integerPrefix = numeric && needle.length < 10 && !needle.contains('.')
         ? int.tryParse(needle)
@@ -308,6 +311,8 @@ final class MangaChapterSearch {
         ? _numberInTitle
               .firstMatch(normalizeLocalizedDigits(chapter.name))
               ?.group(0)
+              ?.replaceAll('٫', '.')
+              .replaceAll(',', '.')
         : _number(number);
     return label != null && label.startsWith(_needle);
   }

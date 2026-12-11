@@ -63,6 +63,9 @@ class _PlaybackLaunch {
 class PlaybackLauncher {
   final Ref _ref;
   static final _pendingOrigins = Expando<bool>();
+  // The drawer, Next and Previous on one player route share the most recent
+  // source choice. File lookups may finish after another click or route pop.
+  final _inPlayerSourceIntents = Expando<Object>();
 
   PlaybackLauncher(this._ref);
 
@@ -357,10 +360,19 @@ class PlaybackLauncher {
     String episodeDataUrl, {
     Episode? episode,
   }) async {
+    if (!context.mounted) return null;
+    final origin =
+        ModalRoute.of(context) ?? Navigator.of(context, rootNavigator: true);
+    final launch = _PlaybackLaunch(context, origin);
+    if (!launch.isCurrent) return null;
+    final intent = Object();
+    _inPlayerSourceIntents[origin] = intent;
+    bool ownsSelection() =>
+        launch.isCurrent && identical(_inPlayerSourceIntents[origin], intent);
     final localFile = await _ref
         .read(downloadedFilesProvider.notifier)
         .resolveFile(item, episode: episode);
-    if (!context.mounted) return null;
+    if (!context.mounted || !ownsSelection()) return null;
 
     if (localFile != null) {
       return StreamResult(
@@ -377,7 +389,13 @@ class PlaybackLauncher {
       return null;
     }
 
-    return _chooseSource(context, provider, episodeDataUrl, episode: episode);
+    final selected = await _chooseSource(
+      context,
+      provider,
+      episodeDataUrl,
+      episode: episode,
+    );
+    return ownsSelection() ? selected : null;
   }
 
   Future<StreamResult?> _resolveSelectedSource(

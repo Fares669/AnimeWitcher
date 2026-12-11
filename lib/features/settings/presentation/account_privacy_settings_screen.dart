@@ -71,8 +71,48 @@ class _AnimeWitcherPrivacySettingsScreenState
     }
   }
 
+  bool _confirmingDiscard = false;
+
+  Future<void> _confirmDiscard() async {
+    if (_saving || _confirmingDiscard || !_hasChanges) return;
+    _confirmingDiscard = true;
+    try {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('مغادرة دون حفظ؟'),
+          content: const Text('لم تُحفظ خيارات الخصوصية التي غيّرتها.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('تجاهل التغييرات'),
+            ),
+            FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('متابعة التعديل'),
+            ),
+          ],
+        ),
+      );
+      if (discard == true && mounted) Navigator.of(context).pop(false);
+    } finally {
+      _confirmingDiscard = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    return PopScope<bool>(
+      canPop: !_saving && !_hasChanges,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmDiscard();
+      },
+      child: _screen(context),
+    );
+  }
+
+  Widget _screen(BuildContext context) {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
@@ -86,7 +126,7 @@ class _AnimeWitcherPrivacySettingsScreenState
       body: ListView(
         padding: EdgeInsets.only(
           top: appPageHeaderContentTopInset(context),
-          bottom: 100,
+          bottom: LayoutConstants.spacingMd,
         ),
         children: [
           Padding(
@@ -199,27 +239,32 @@ class _AnimeWitcherPrivacySettingsScreenState
               ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.all(LayoutConstants.spacingLg),
-            child: FilledButton.icon(
-              onPressed: _saving || !_hasChanges ? null : _save,
-              icon: _saving
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.save_outlined),
-              label: Text(
-                appText(
-                  context,
-                  english: 'Save changes',
-                  arabic: 'حفظ التغييرات',
+        ],
+      ),
+      bottomNavigationBar: !_hasChanges && !_saving
+          ? null
+          : SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: FilledButton.icon(
+                  onPressed: _saving || !_hasChanges ? null : _save,
+                  icon: _saving
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: Text(
+                    appText(
+                      context,
+                      english: 'Save changes',
+                      arabic: 'حفظ التغييرات',
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -245,13 +290,17 @@ class _PreferenceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsTile(
-      icon: icon,
-      title: title,
-      subtitle: subtitle,
-      isLast: isLast,
-      onTap: enabled ? () => onChanged(!value) : null,
-      trailing: Switch(value: value, onChanged: enabled ? onChanged : null),
+    return MergeSemantics(
+      child: SettingsTile(
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        isLast: isLast,
+        onTap: enabled ? () => onChanged(!value) : null,
+        trailing: ExcludeFocus(
+          child: Switch(value: value, onChanged: enabled ? onChanged : null),
+        ),
+      ),
     );
   }
 }

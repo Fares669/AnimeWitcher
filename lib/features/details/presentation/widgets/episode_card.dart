@@ -511,11 +511,13 @@ class EpisodeCard extends HookConsumerWidget {
                             textDirection: TextDirection.rtl,
                             children: [
                               if (hasPrimaryLabel)
-                                Text(
-                                  episodeNumberLabel,
-                                  style: episodeNumberStyle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                Flexible(
+                                  child: Text(
+                                    episodeNumberLabel,
+                                    style: episodeNumberStyle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               if (episode.isFiller) ...[
                                 const SizedBox(width: 8),

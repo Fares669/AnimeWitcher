@@ -409,7 +409,12 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     final pop = onBack ?? () => Navigator.of(context).maybePop();
     final leadingInset = windowControlsLeadingInset;
     final titleClearance =
-        windowControlsSymmetricInset + (actions.isEmpty ? 72.0 : 120.0);
+        windowControlsSymmetricInset +
+        (actions.isNotEmpty
+            ? 120.0
+            : canPop
+            ? 56.0
+            : 16.0);
     final hasWindowControlsGap = actions.any(
       (action) => action is WindowControlsGap,
     );
@@ -455,13 +460,16 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
                       onBack: pop,
                       child: Directionality(
                         textDirection: TextDirection.rtl,
-                        child: Text(
-                          title,
-                          key: titleKey,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: appBarTitleStyle,
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            title,
+                            key: titleKey,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: appBarTitleStyle,
+                          ),
                         ),
                       ),
                     ),

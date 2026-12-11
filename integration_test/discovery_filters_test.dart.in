@@ -1,0 +1,12 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+
+import '../test/features/home/presentation/discovery/filter_route_scenario.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'a loading category cannot submit the previous category filters',
+    verifyFilterRoute,
+  );
+}

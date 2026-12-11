@@ -261,7 +261,10 @@ class _MangaPagedReaderState extends State<MangaPagedReader> {
 
   bool _handleOverscroll(OverscrollNotification notification) {
     final callback = widget.onTrailingAdvance;
-    if (!_onTrailingPage ||
+    // A wide-text chapter card may scroll vertically inside the last page.
+    // Reaching the bottom of its text is not a horizontal page turn.
+    if (notification.metrics.axis != widget.scrollDirection ||
+        !_onTrailingPage ||
         _trailingAdvanceRequested ||
         callback == null ||
         !mangaReaderShouldAdvancePastTransition(

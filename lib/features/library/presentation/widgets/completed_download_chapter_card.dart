@@ -41,6 +41,7 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
       selected: selected,
       selecting: selecting,
       action: EpisodeActionChip(
+        size: kMinInteractiveDimension,
         tooltip: l10n?.mangaDeleteChapter ?? 'حذف الفصل',
         onPressed: onDelete,
         icon: Icons.delete_outline_rounded,

@@ -289,14 +289,11 @@ void main() {
       expect(container.read(downloadsProvider).hasValue, isFalse);
       expect(find.byType(FilterStyleTabBar).hitTestable(), findsOneWidget);
       expect(
-        find.textContaining('offline startup failed').hitTestable(),
+        find.text('تعذر عرض قائمة التنزيلات').hitTestable(),
         findsOneWidget,
       );
       await _switchTab(tester, 'المكتملة');
-      expect(
-        find.textContaining('offline startup failed').hitTestable(),
-        findsNothing,
-      );
+      expect(find.text('تعذر عرض قائمة التنزيلات').hitTestable(), findsNothing);
       expect(find.text('لا توجد تنزيلات مكتملة').hitTestable(), findsOneWidget);
       expect(find.byType(AppLoadingIndicator).hitTestable(), findsNothing);
       expect(tester.takeException(), isNull);
@@ -340,7 +337,7 @@ void main() {
       expect(find.text('Saved show').hitTestable(), findsOneWidget);
       await _switchTab(tester, 'التنزيلات');
       expect(
-        find.textContaining('offline startup failed').hitTestable(),
+        find.text('تعذر عرض قائمة التنزيلات').hitTestable(),
         findsOneWidget,
       );
       await _switchTab(tester, 'المكتملة');
@@ -513,7 +510,7 @@ void main() {
         expect(card.hitTestable(), findsOneWidget);
         await _switchTab(tester, 'التنزيلات');
         expect(
-          find.textContaining('offline startup failed').hitTestable(),
+          find.text('تعذر عرض قائمة التنزيلات').hitTestable(),
           findsOneWidget,
         );
         await _switchTab(tester, 'المكتملة');

@@ -39,6 +39,7 @@ class NewsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final compact = this.compact;
+    final publishedAt = item.publishedAt;
     final expandToFill = this.expandToFill;
     final width = compact ? _compactWidth : double.infinity;
     final imageHeight = compact ? _compactImageHeight : fullImageHeight;
@@ -124,7 +125,7 @@ class NewsCard extends StatelessWidget {
                   compact ? 10 : 12,
                   compact ? 7 : 9,
                   compact ? 10 : 12,
-                  compact ? 3 : 5,
+                  publishedAt == null ? (compact ? 8 : 10) : (compact ? 3 : 5),
                 ),
                 child: Directionality(
                   textDirection: TextDirection.rtl,
@@ -142,26 +143,27 @@ class NewsCard extends StatelessWidget {
                   ),
                 ),
               ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  compact ? 12 : 14,
-                  0,
-                  compact ? 12 : 14,
-                  compact ? 8 : 10,
-                ),
-                child: Directionality(
-                  textDirection: TextDirection.rtl,
-                  child: Text(
-                    _newsTimeAgo(item.publishedAt),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: compact ? 10 : 11,
+              if (publishedAt != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 12 : 14,
+                    0,
+                    compact ? 12 : 14,
+                    compact ? 8 : 10,
+                  ),
+                  child: Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: Text(
+                      _newsTimeAgo(publishedAt),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: compact ? 10 : 11,
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -312,8 +314,7 @@ class _NewsActionIcon extends StatelessWidget {
   }
 }
 
-String _newsTimeAgo(DateTime? date) {
-  if (date == null) return '';
+String _newsTimeAgo(DateTime date) {
   final elapsed = DateTime.now().difference(date);
   if (elapsed.inMinutes < 1) return 'الآن';
   final (n, one, two, few) = elapsed.inHours < 1

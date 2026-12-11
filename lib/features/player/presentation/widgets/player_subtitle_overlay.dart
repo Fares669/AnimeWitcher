@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // Use the same Flutter Material widgets as the player.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -79,6 +81,7 @@ class _SubtitlePlacement extends ConsumerWidget {
         (snapshot) => snapshot.asData?.value.subtitlePosition ?? 100.0,
       ),
     );
+    final safe = MediaQuery.viewPaddingOf(context);
     final subtitleOffset =
         (100 - position) * (MediaQuery.sizeOf(context).height * 0.008);
 
@@ -87,10 +90,13 @@ class _SubtitlePlacement extends ConsumerWidget {
       child: child,
       builder: (context, visible, child) => Positioned(
         bottom:
-            (visible ? HotstarPlayerStyle.bottomChromeHeight : 20.0) +
+            math.max(
+              safe.bottom,
+              visible ? HotstarPlayerStyle.bottomChromeHeight : 20.0,
+            ) +
             subtitleOffset,
-        left: 20,
-        right: 20,
+        left: math.max(20.0, safe.left),
+        right: math.max(20.0, safe.right),
         child: child!,
       ),
     );

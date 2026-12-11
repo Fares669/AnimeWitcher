@@ -85,7 +85,10 @@ class _ProviderSearchFilterDialogState
 
   String _t(String english, String arabic) => arabic;
 
-  bool get _seasonRequiresYear => _seasons.isNotEmpty && _years.isEmpty;
+  bool _seasonRequiresYear(ProviderSearchFilterOptions options) =>
+      options.years.isNotEmpty &&
+      _seasons.any(options.seasons.contains) &&
+      !_years.any(options.years.contains);
 
   @override
   void initState() {
@@ -232,6 +235,9 @@ class _ProviderSearchFilterDialogState
   Widget _header(BuildContext context, int count) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final compactHeader =
+        MediaQuery.sizeOf(context).width < 600 &&
+        MediaQuery.textScalerOf(context).scale(16) > 21;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Padding(
@@ -242,21 +248,28 @@ class _ProviderSearchFilterDialogState
           alignment: Alignment.center,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 100),
+              padding: EdgeInsets.symmetric(
+                horizontal: compactHeader ? 52 : 100,
+              ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Flexible(
                     child: Text(
                       _t('Search filters', 'فلاتر البحث'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: compactHeader ? null : 1,
+                      textAlign: TextAlign.center,
+                      overflow: compactHeader
+                          ? TextOverflow.visible
+                          : TextOverflow.ellipsis,
                       style: theme.textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
-                  if (count > 0) ...[
+                  // Apply already displays the count. At large type, give the
+                  // whole centre slot to the title instead of duplicating it.
+                  if (count > 0 && !compactHeader) ...[
                     const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -287,18 +300,26 @@ class _ProviderSearchFilterDialogState
                   onPressed: () => Navigator.of(context).pop(),
                 ),
                 const Spacer(),
-                TextButton(
-                  key: const ValueKey<String>('filterReset'),
-                  onPressed: count == 0 ? null : _clearAll,
-                  style: TextButton.styleFrom(
-                    foregroundColor: colors.error,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                if (compactHeader)
+                  IconButton(
+                    key: const ValueKey<String>('filterReset'),
+                    tooltip: _t('Reset', 'إعادة الضبط'),
+                    onPressed: count == 0 ? null : _clearAll,
+                    icon: const Icon(Icons.restart_alt_rounded),
+                  )
+                else
+                  TextButton(
+                    key: const ValueKey<String>('filterReset'),
+                    onPressed: count == 0 ? null : _clearAll,
+                    style: TextButton.styleFrom(
+                      foregroundColor: colors.error,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: Text(
+                      _t('Reset', 'إعادة الضبط'),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
-                  child: Text(
-                    _t('Reset', 'إعادة الضبط'),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
               ],
             ),
           ],
@@ -317,25 +338,51 @@ class _ProviderSearchFilterDialogState
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final scale = MediaQuery.textScalerOf(context).scale(12.5) / 12.5;
           final each = (constraints.maxWidth - 4 * (count - 1)) / count;
-          final icons = each >= 78;
-          return Row(
-            children: [
-              for (var i = 0; i < count; i++) ...[
-                if (i > 0) const SizedBox(width: 4),
-                Expanded(
-                  child: _CategoryPill(
-                    key: ValueKey<String>(
-                      'filterCategory-${widget.categories[i].value}',
-                    ),
-                    category: widget.categories[i],
-                    selected: widget.categories[i].value == _category,
-                    accent: colors.primary,
-                    showIcon: icons,
-                    onTap: () => _pickCategory(widget.categories[i].value),
-                  ),
+          Widget pill(int i, {required bool icon}) => _CategoryPill(
+            key: ValueKey<String>(
+              'filterCategory-${widget.categories[i].value}',
+            ),
+            category: widget.categories[i],
+            selected: widget.categories[i].value == _category,
+            accent: colors.primary,
+            showIcon: icon,
+            onTap: () => _pickCategory(widget.categories[i].value),
+          );
+          // At large type, squeezing every label into one row would undo
+          // the user's text scaling. Only wrap when height is available.
+          if (scale > 1.3 && each < 72 * scale) {
+            if (MediaQuery.sizeOf(context).height < 500) {
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  spacing: 4,
+                  children: [
+                    for (var i = 0; i < count; i++) pill(i, icon: false),
+                  ],
                 ),
+              );
+            }
+            final columns = (constraints.maxWidth / (72 * scale)).floor().clamp(
+              1,
+              count,
+            );
+            final w = (constraints.maxWidth - 4 * (columns - 1)) / columns;
+            return Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (var i = 0; i < count; i++)
+                  SizedBox(width: w, child: pill(i, icon: false)),
               ],
+            );
+          }
+          return Row(
+            spacing: 4,
+            children: [
+              for (var i = 0; i < count; i++)
+                Expanded(child: pill(i, icon: each >= 78)),
             ],
           );
         },
@@ -408,7 +455,7 @@ class _ProviderSearchFilterDialogState
         _FilterCard(
           key: const ValueKey<String>('filterCard-season'),
           title: _t('Season', 'الموسم'),
-          note: _seasonRequiresYear
+          note: _seasonRequiresYear(options)
               ? _t('Choose a year with the season', 'اختر سنة مع الموسم')
               : null,
           child: _ChipWrap(
@@ -439,27 +486,37 @@ class _ProviderSearchFilterDialogState
         ),
     ];
     final viewport = MediaQuery.sizeOf(context);
-    final yearsPerRow =
+    final nominalYearColumns =
         appLayoutsAvailable(context) || viewport.width > viewport.height
         ? 10
         : 5;
-    final years = _allYears
-        ? options.years
-        : options.years.take(yearsPerRow).toList(growable: false);
-    // Years picked beyond the first few stay in view.
-    final shownYears = <String>[
-      ...years,
-      for (final year in _years)
-        if (!years.contains(year) && options.years.contains(year)) year,
-    ];
-
     final tagValues = shownTags.toList(growable: false);
 
     return LayoutBuilder(
       builder: (context, constraints) {
         // The list's own padding comes off the width first.
         final width = constraints.maxWidth - 24;
-        final twoColumns = width >= 330;
+        final textScaler = MediaQuery.textScalerOf(context);
+        final largeType = textScaler.scale(12.5) > 16.25;
+        final twoColumns = width >= (largeType ? 520 : 330);
+        // Preserve the five/ten-column layout at normal sizes. Reserve enough
+        // width for four digits, both chip insets and the 6dp inter-cell gap.
+        final minimumYearWidth = textScaler.scale(12.5) * 2.8 + 28;
+        final yearsPerRow = largeType
+            ? ((width - 24 + 6) / minimumYearWidth).floor().clamp(
+                1,
+                nominalYearColumns,
+              )
+            : nominalYearColumns;
+        final years = _allYears
+            ? options.years
+            : options.years.take(yearsPerRow).toList(growable: false);
+        // Years picked beyond the first few stay in view.
+        final shownYears = <String>[
+          ...years,
+          for (final year in _years)
+            if (!years.contains(year) && options.years.contains(year)) year,
+        ];
         return ListView(
           key: const ValueKey<String>('filterCards'),
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
@@ -495,7 +552,7 @@ class _ProviderSearchFilterDialogState
               _FilterCard(
                 key: const ValueKey<String>('filterCard-year'),
                 title: _t('Release year', 'سنة الإصدار'),
-                multiple: true,
+                multiple: !options.singleSelection,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -683,7 +740,7 @@ class _ProviderSearchFilterDialogState
   }
 
   /// The big Apply bar along the bottom.
-  Widget _applyBar(BuildContext context, int count) {
+  Widget _applyBar(BuildContext context, int count, {required bool enabled}) {
     final colors = Theme.of(context).colorScheme;
     return SafeArea(
       top: false,
@@ -694,7 +751,7 @@ class _ProviderSearchFilterDialogState
           height: 50,
           child: FilledButton(
             key: const ValueKey<String>('filterApply'),
-            onPressed: _seasonRequiresYear ? null : _apply,
+            onPressed: enabled ? _apply : null,
             style: FilledButton.styleFrom(
               backgroundColor: colors.primary,
               foregroundColor: colors.onPrimary,
@@ -733,7 +790,7 @@ class _ProviderSearchFilterDialogState
           // A dialog without categories already has its options. Do not
           // resubscribe to an immediately completed Future after each chip.
           final options = _category == null ? widget.options : snapshot.data;
-          if (options != null) _shownOptions = options;
+          _shownOptions = options;
           // A projection already contains every valid selected tag, even
           // when those tags are beyond the collapsed preview. Count from
           // that same set rather than searching the complete list again.
@@ -747,7 +804,7 @@ class _ProviderSearchFilterDialogState
                   previewCount: 24,
                   expanded: _allTags,
                 );
-          final count = _selectedCount(shownTags);
+          final count = options == null ? 0 : _selectedCount(shownTags);
           final loading =
               options == null &&
               snapshot.connectionState != ConnectionState.done;
@@ -765,11 +822,39 @@ class _ProviderSearchFilterDialogState
                 Expanded(
                   child: loading
                       ? const Center(child: CircularProgressIndicator())
+                      : snapshot.hasError
+                      ? Center(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  'تعذر تحميل الفلاتر',
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 8),
+                                FilledButton.tonalIcon(
+                                  key: const ValueKey<String>('filterRetry'),
+                                  onPressed: () => setState(() {
+                                    _optionsByCategory.remove(_category);
+                                  }),
+                                  icon: const Icon(Icons.refresh_rounded),
+                                  label: const Text('إعادة المحاولة'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
                       : hasFilters
                       ? _cards(context, options, shownTags!)
                       : _noFiltersNote(context),
                 ),
-                _applyBar(context, count),
+                _applyBar(
+                  context,
+                  count,
+                  enabled: options != null && !_seasonRequiresYear(options),
+                ),
               ],
             ),
           );
@@ -1023,15 +1108,28 @@ class _ChipWrapState extends State<_ChipWrap> {
         shape: on
             ? activeShape
             : const StadiumBorder(side: BorderSide(color: Colors.transparent)),
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          // Reused pills still invoke the latest owner callback.
-          onTap: () => widget.onToggle(value),
-          child: Padding(
-            padding: insets,
-            child: compact
-                ? FittedBox(fit: BoxFit.scaleDown, child: label)
-                : label,
+        child: MergeSemantics(
+          child: Semantics(
+            selected: on,
+            button: true,
+            child: InkWell(
+              customBorder: const StadiumBorder(),
+              // Reused pills still invoke the latest owner callback.
+              onTap: () => widget.onToggle(value),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: insets,
+                  child: Align(
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: compact
+                        ? FittedBox(fit: BoxFit.scaleDown, child: label)
+                        : label,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       );

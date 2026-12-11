@@ -30,6 +30,7 @@ import 'manga_reader_settings_provider.dart';
 import 'manga_reader_settings_screen.dart';
 import 'widgets/manga_continuous_reader.dart';
 import 'widgets/manga_chapter_transition_page.dart';
+import 'widgets/manga_reader_chapter_picker.dart';
 import 'widgets/manga_reader_auto_scroll_button.dart';
 import 'widgets/manga_reader_filter_layer.dart';
 import 'widgets/manga_reader_image_actions_sheet.dart';
@@ -1062,23 +1063,16 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final chapter = await showModalBottomSheet<MangaChapter>(
       context: context,
       showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView.builder(
-          itemCount: _controller.chapters.length,
-          itemBuilder: (context, index) {
-            final item = _controller.chapters[index];
-            final selected = item.id == _controller.currentChapter.id;
-            return ListTile(
-              selected: selected,
-              leading: selected ? const Icon(Icons.menu_book_rounded) : null,
-              title: Text(item.name),
-              onTap: () => Navigator.of(context).pop(item),
-            );
-          },
-        ),
+      builder: (_) => MangaReaderChapterPicker(
+        chapters: _controller.chapters,
+        currentIndex: _controller.currentChapterIndex,
       ),
     );
     if (chapter == null || !mounted) return;
+    final current = _controller.currentChapter;
+    // Rebuilding the paged reader also discards its zoom and pan. The
+    // controller deliberately treats choosing the current chapter as a no-op.
+    if (chapter.id == current.id && chapter.url == current.url) return;
     await _controller.openChapter(chapter);
     if (mounted) setState(() => _readerEpoch++);
   }
@@ -1550,7 +1544,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     final colors = Theme.of(context).colorScheme;
     final key = (
       mangaTitle: widget.manga.title,
-      chapterName: _controller.currentChapter.name,
+      chapterName: _controller.currentChapter.displayName,
       background: colors.surfaceContainerLow,
       foreground: colors.onSurface,
       secondaryForeground: colors.onSurfaceVariant,

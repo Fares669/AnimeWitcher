@@ -133,15 +133,9 @@ void showDefaultHomeScreenDialog(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: options.map((opt) {
-              return ListTile(
+              return RadioListTile<String>(
                 title: Text(opt['label']!),
-                leading: Radio<String>(value: opt['route']!),
-                onTap: () {
-                  ref
-                      .read(generalSettingsProvider.notifier)
-                      .setDefaultHomeScreen(opt['route']!);
-                  Navigator.pop<void>(context);
-                },
+                value: opt['route']!,
               );
             }).toList(),
           ),
@@ -199,6 +193,7 @@ void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
         final selected = kSeekDurationOptions[selectedIndex];
         return AlertDialog(
           surfaceTintColor: Colors.transparent,
+          scrollable: true,
           title: Text(l10n.selectSeekDuration),
           content: SizedBox(
             width: 420,
@@ -215,6 +210,8 @@ void showDurationDialog(BuildContext context, WidgetRef ref, int current) {
                 const SizedBox(height: 8),
                 CustomSlider(
                   key: const ValueKey('seek-duration-slider'),
+                  semanticFormatterCallback: (v) =>
+                      formatSeekDuration(kSeekDurationOptions[v.round()], l10n),
                   value: selectedIndex.toDouble(),
                   min: 0,
                   max: (kSeekDurationOptions.length - 1).toDouble(),
@@ -277,15 +274,9 @@ void showResizeDialog(BuildContext context, WidgetRef ref, String current) {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: options.map((e) {
-              return ListTile(
+              return RadioListTile<String>(
                 title: Text(e['label']!),
-                leading: Radio<String>(value: e['value']!),
-                onTap: () {
-                  ref
-                      .read(playerSettingsProvider.notifier)
-                      .setDefaultResizeMode(e['value']!);
-                  Navigator.pop<void>(ctx);
-                },
+                value: e['value']!,
               );
             }).toList(),
           ),
@@ -324,6 +315,7 @@ void showDownloadConcurrencyDialog(
     builder: (ctx) => StatefulBuilder(
       builder: (context, setState) => AlertDialog(
         surfaceTintColor: Colors.transparent,
+        scrollable: true,
         title: Text(downloadConcurrencyTitle()),
         content: SizedBox(
           width: 420,
@@ -340,6 +332,8 @@ void showDownloadConcurrencyDialog(
               const SizedBox(height: 8),
               CustomSlider(
                 key: const ValueKey('download-concurrency-slider'),
+                semanticFormatterCallback: (v) =>
+                    _downloadConcurrencyDialogValue(v.round()),
                 value: selected.toDouble(),
                 min: kDownloadConcurrencyMin.toDouble(),
                 max: kDownloadConcurrencyMax.toDouble(),
@@ -410,6 +404,7 @@ void showDownloadPartsDialog(BuildContext context, WidgetRef ref, int current) {
     builder: (ctx) => StatefulBuilder(
       builder: (context, setState) => AlertDialog(
         surfaceTintColor: Colors.transparent,
+        scrollable: true,
         title: Text(downloadPartsTitle()),
         content: SizedBox(
           width: 420,
@@ -426,6 +421,8 @@ void showDownloadPartsDialog(BuildContext context, WidgetRef ref, int current) {
               const SizedBox(height: 8),
               CustomSlider(
                 key: const ValueKey('download-parts-slider'),
+                semanticFormatterCallback: (v) =>
+                    _downloadPartsDialogValue(v.round()),
                 value: selected.toDouble(),
                 min: kDownloadPartsAuto.toDouble(),
                 max: kDownloadPartsMax.toDouble(),
@@ -573,6 +570,7 @@ void showReadaheadDialog(BuildContext context, WidgetRef ref, int current) {
         final selectedSeconds = selectedMinutes * 60;
         return AlertDialog(
           surfaceTintColor: Colors.transparent,
+          scrollable: true,
           title: Text(l10n.selectBufferDepth),
           content: SizedBox(
             width: 420,
@@ -589,6 +587,8 @@ void showReadaheadDialog(BuildContext context, WidgetRef ref, int current) {
                 const SizedBox(height: 8),
                 CustomSlider(
                   key: const ValueKey('buffer-depth-slider'),
+                  semanticFormatterCallback: (v) =>
+                      formatReadahead(v.round() * 60, l10n),
                   value: selectedMinutes.toDouble(),
                   min: 1,
                   max: 20,

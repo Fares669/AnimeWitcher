@@ -101,6 +101,14 @@ class MangaReaderKeyboardHandler {
       autofocus: true,
       focusNode: focusNode,
       onKeyEvent: (_, event) {
+        // Leave platform and assistive-technology commands (e.g. Ctrl+Arrow)
+        // alone. The paging shortcuts below are unmodified keys.
+        final keyboard = HardwareKeyboard.instance;
+        if (keyboard.isControlPressed ||
+            keyboard.isAltPressed ||
+            keyboard.isMetaPressed) {
+          return KeyEventResult.ignored;
+        }
         if (!readingShortcutsEnabled &&
             event.logicalKey != LogicalKeyboardKey.escape &&
             event.logicalKey != LogicalKeyboardKey.backspace) {

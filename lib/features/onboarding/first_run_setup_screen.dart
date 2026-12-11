@@ -232,6 +232,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
     final step = steps[index];
     final isLast = index == steps.length - 1;
     final wide = MediaQuery.sizeOf(context).width >= 820;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final themeStyle = ref.watch(appThemeStyleProvider);
     // Sources and account refreshes should not rebuild the first three
     // previews. The account snapshot is only rendered on the last step.
@@ -467,7 +468,9 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
           ? 'مع التخطي التلقائي لا يظهر زر: تبدأ الحلقة بعد المقدمة مباشرة.'
           : null,
       child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 250),
+        duration: reducedMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 250),
         child: KeyedSubtree(
           key: ValueKey(step),
           child: switch (step) {
@@ -495,8 +498,11 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
       ),
     );
 
-    return PopScope(
+    return PopScope<void>(
       canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_finishing && index > 0) _goTo(steps[index - 1]);
+      },
       child: Scaffold(
         backgroundColor: const Color(0xFF0E0E0D),
         // On a narrow screen the page scrolls; Back and Next stay at its foot.

@@ -691,13 +691,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     final colors = Theme.of(context).colorScheme;
     return SizedBox(
       width: 190,
-      height: 40,
       child: TextField(
         key: const ValueKey<String>('manga-chapter-go-to'),
         controller: _goToController,
         scrollController: _goToScrollController,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        textInputAction: TextInputAction.go,
+        // This search accepts chapter titles as well as (fractional) numbers.
+        keyboardType: TextInputType.text,
+        textInputAction: TextInputAction.search,
         onChanged: _search,
         onSubmitted: _search,
         style: TextStyle(color: colors.onSurface, fontSize: 13),
@@ -711,6 +711,16 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
             color: colors.onSurfaceVariant,
           ),
           prefixIconConstraints: const BoxConstraints(minWidth: 36),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'مسح بحث الفصول',
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () {
+                    _goToController.clear();
+                    _search('');
+                  },
+                ),
           filled: true,
           fillColor: kDetailsHeroGlassFallback,
           contentPadding: const EdgeInsets.symmetric(vertical: 10),

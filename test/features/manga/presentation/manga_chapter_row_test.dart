@@ -45,7 +45,7 @@ void main() {
       tester,
       progress(pageIndex: 15, pageCount: 16, isRead: true),
     );
-    // Completion is told by the dimmed colour alone — no "16/16".
+    // Completion has its own marker; there is no redundant "16/16".
     expect(row.progressLabel, isNull);
     expect(find.textContaining('16/16'), findsNothing);
   });

@@ -88,9 +88,14 @@ Future<void> _showStreamPriorityDialog(
                   title: Text(order[index]),
                   trailing: ReorderableDragStartListener(
                     index: index,
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Icon(Icons.drag_handle_rounded),
+                    child: const SizedBox.square(
+                      dimension: kMinInteractiveDimension,
+                      // ReorderableDragStartListener defers hit testing to its
+                      // child. A larger transparent margin alone is not a hit.
+                      child: ColoredBox(
+                        color: Colors.transparent,
+                        child: Center(child: Icon(Icons.drag_handle_rounded)),
+                      ),
                     ),
                   ),
                 ),

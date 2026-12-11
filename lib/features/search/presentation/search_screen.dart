@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
@@ -237,15 +239,38 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             searchCatalogProvider(domain, providers),
           );
 
-      final options = await optionsFor(initialDomain);
-      if (!mounted ||
-          searchFilterRequestIsStale(
-            initialDomain,
-            animeProvider?.packageName,
-            ref.read(activeProviderProvider)?.packageName,
-          )) {
+      bool staleSource() => searchFilterRequestIsStale(
+        initialDomain,
+        animeProvider?.packageName,
+        ref.read(activeProviderProvider)?.packageName,
+      );
+      late final ProviderSearchFilterOptions options;
+      try {
+        options = await optionsFor(initialDomain);
+      } catch (_) {
+        // The first request precedes the dialog. Keep the existing results and
+        // offer the same recovery as a failed category switch inside the sheet.
+        if (!mounted || staleSource()) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              appText(
+                context,
+                english: 'Could not load filters',
+                arabic: 'تعذر تحميل الفلاتر',
+              ),
+            ),
+            action: SnackBarAction(
+              label: AppLocalizations.of(context)!.retry,
+              onPressed: () {
+                if (mounted) unawaited(_showSearchFilters());
+              },
+            ),
+          ),
+        );
         return;
       }
+      if (!mounted || staleSource()) return;
 
       // Use the exact same filter surface as the Home page so both entry
       // points have identical tabs, spacing, selection behavior, and glass.

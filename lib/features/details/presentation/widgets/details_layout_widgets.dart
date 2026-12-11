@@ -789,10 +789,7 @@ class DetailsEpisodeFilterBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!visible) return const SizedBox.shrink();
-    return SizedBox(
-      height: 40,
-      child: _buildLanguageToggle(context, ref, selected),
-    );
+    return _buildLanguageToggle(context, ref, selected);
   }
 
   Widget _buildLanguageToggle(
@@ -836,28 +833,38 @@ Widget buildDetailsSortToggle(
   required bool ascending,
   required Key inkWellKey,
   required VoidCallback onTap,
-}) => SizedBox(
-  height: 40,
-  child: AppleLiquidGlassSurface(
-    borderRadius: BorderRadius.circular(20),
-    interactive: true,
-    fallbackColor: kDetailsHeroGlassFallback,
-    fallbackBorder: BorderSide(
-      color: Theme.of(context).colorScheme.onSurfaceVariant
-          .withValues(alpha: 0.12),
-    ),
-    child: Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: inkWellKey,
+}) => Tooltip(
+  message: ascending ? 'التبديل إلى الأحدث أولاً' : 'التبديل إلى الأقدم أولاً',
+  excludeFromSemantics: true,
+  child: Semantics(
+    button: true,
+    label: 'ترتيب العرض',
+    value: ascending ? 'الأقدم أولاً' : 'الأحدث أولاً',
+    hint: ascending ? 'التبديل إلى الأحدث أولاً' : 'التبديل إلى الأقدم أولاً',
+    child: SizedBox(
+      height: 40,
+      child: AppleLiquidGlassSurface(
         borderRadius: BorderRadius.circular(20),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: DetailsRotatingArrow(
-            icon: Icons.arrow_upward_rounded,
-            flipped: ascending,
-            size: 22,
+        interactive: true,
+        fallbackColor: kDetailsHeroGlassFallback,
+        fallbackBorder: BorderSide(
+          color: Theme.of(context).colorScheme.onSurfaceVariant
+              .withValues(alpha: 0.12),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: inkWellKey,
+            borderRadius: BorderRadius.circular(20),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: DetailsRotatingArrow(
+                icon: Icons.arrow_upward_rounded,
+                flipped: ascending,
+                size: 22,
+              ),
+            ),
           ),
         ),
       ),
@@ -905,41 +912,47 @@ class _LanguageButtonState extends State<_LanguageButton> {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onFocusChange: (hasFocus) => setState(() => _isFocused = hasFocus),
-        onTap: widget.onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeInOut,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: widget.isSelected
-                ? Theme.of(context).colorScheme.primary
-                      .withValues(alpha: 40 / 255)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: _isFocused
-                  ? Colors.white
-                  : (widget.isSelected
-                        ? Theme.of(context).colorScheme.primary
-                              .withValues(alpha: 80 / 255)
-                        : Colors.transparent),
-              width: _isFocused ? 2 : 1,
-            ),
-          ),
-          child: Text(
-            widget.label,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      selected: widget.isSelected,
+      inMutuallyExclusiveGroup: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onFocusChange: (hasFocus) => setState(() => _isFocused = hasFocus),
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeInOut,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
               color: widget.isSelected
-                  ? Theme.of(context).colorScheme.primary
-                  : Theme.of(context).colorScheme.onSurfaceVariant,
-              fontWeight: widget.isSelected
-                  ? FontWeight.bold
-                  : FontWeight.normal,
+                  ? colors.primary.withValues(alpha: 40 / 255)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: _isFocused
+                    ? colors.onSurface
+                    : (widget.isSelected
+                          ? colors.primary.withValues(alpha: 80 / 255)
+                          : Colors.transparent),
+                width: _isFocused ? 2 : 1,
+              ),
+            ),
+            child: Text(
+              widget.label,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: !widget.isSelected
+                    ? colors.onSurfaceVariant
+                    : colors.brightness == Brightness.light
+                    ? colors.onSurface
+                    : colors.primary,
+                fontWeight: widget.isSelected
+                    ? FontWeight.bold
+                    : FontWeight.normal,
+              ),
             ),
           ),
         ),

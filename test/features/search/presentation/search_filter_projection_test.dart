@@ -166,6 +166,68 @@ class _Extensions extends ExtensionManager {
 }
 
 void main() {
+  testWidgets('a failed first filter load can retry from the real Search route', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final anime = _ApplyAnime();
+    final container = ProviderContainer(
+      overrides: [
+        storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        extensionManagerProvider.overrideWith(() => _Extensions([anime])),
+        activeProviderProvider.overrideWithValue(anime),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+      ],
+    );
+    addTearDown(container.dispose);
+    final router = GoRouter(
+      routes: [GoRoute(path: '/', builder: (_, _) => const SearchScreen())],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(
+          routerConfig: router,
+          locale: const Locale('ar'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final response = Completer<ProviderSearchFilterOptions>();
+    anime.holdOptions = response;
+    await tester.tap(find.byTooltip('الفلاتر'));
+    await tester.pump();
+    response.completeError(StateError('offline boundary'));
+    await tester.pumpAndSettle();
+    final retry = find.byType(SnackBarAction);
+    debugPrint(
+      'DISC102-real-route retry=${retry.evaluate().length} requests=${anime.optionsLoads}',
+    );
+    expect(retry, findsOneWidget);
+    // The existing Search action spinner runs behind the open modal. Wait
+    // for the modal transition and inspect its contents, not all animations.
+    await tester.tap(retry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump();
+    expect(anime.optionsLoads, 2);
+    expect(find.byType(ProviderSearchFilterDialog), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('filterChip-$_genreB')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('filterApply')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump();
+    expect(container.read(searchProviderFiltersProvider).genres, {_genreB});
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final size in [const Size(390, 844), const Size(1260, 900)]) {
     testWidgets(
       'opening filter options affects only its action at ${size.width}',
@@ -698,7 +760,11 @@ void main() {
     await tester.pump();
     expect(manga.mangaOptionsLoads, 1);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
-    expectCount(8, resetEnabled: true);
+    // The eight choices belong to anime. Until manga's options are known,
+    // none may be counted, reset as manga, or returned by Apply.
+    expectCount(0, resetEnabled: false);
+    expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+    expect(find.descendant(of: dialog, matching: find.text('8')), findsNothing);
     manga.availableOptions.complete(
       ProviderSearchFilterOptions(genres: [selectedGenre]),
     );

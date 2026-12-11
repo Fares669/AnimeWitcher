@@ -1,3 +1,5 @@
+import 'package:animewitcher/core/domain/entity/manga.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -43,6 +45,8 @@ import '../../../core/services/download_v2/download_v2_test_support.dart';
 import '../../../support/test_fonts.dart';
 import '../../../support/debug_shots.dart';
 import '../../../support/widget_completion.dart';
+
+part 'downloads_interaction_cases.dart';
 
 class _ArtworkPaths extends PathProviderPlatform {
   _ArtworkPaths(this.root);
@@ -513,6 +517,8 @@ void main() {
     }
   });
   tearDownAll(() => _artworkFixtureRoot.delete(recursive: true));
+
+  downloadsInteractionCases();
 
   test(
     'logical singleton guard keeps row identity, aliases and legacy forks',

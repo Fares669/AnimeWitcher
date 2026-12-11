@@ -20,6 +20,7 @@ import 'package:animewitcher/features/player/presentation/widgets/player_side_pa
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -44,6 +45,7 @@ DownloadItem _download({
   String taskId = 'episode-nine-task',
   String? logicalId = 'episode-nine-logical',
   double? progress,
+  int? totalBytes,
 }) => DownloadItem(
   task: DownloadTask(
     taskId: taskId,
@@ -56,6 +58,7 @@ DownloadItem _download({
   trackingUrl: (episode ?? _episode).url,
   destinationPath: _savedFile.path,
   status: status,
+  totalBytes: totalBytes,
   progress: progress ?? (status == TaskStatus.complete ? 1 : 0.4),
   timestamp: 1,
 );
@@ -240,6 +243,7 @@ Future<ProviderContainer> _pumpPanel(
   Map<String, DownloadProgressData>? progress,
   ValueNotifier<MultimediaItem>? selectedItem,
   bool liveProgress = false,
+  VoidCallback? onPanelClose,
 }) async {
   final container = ProviderContainer(
     overrides: [
@@ -288,11 +292,16 @@ Future<ProviderContainer> _pumpPanel(
             child: SizedBox(
               width: 430,
               child: selectedItem == null
-                  ? PlayerEpisodesPanel(item: item ?? _show, onClose: () {})
+                  ? PlayerEpisodesPanel(
+                      item: item ?? _show,
+                      onClose: onPanelClose ?? () {},
+                    )
                   : ValueListenableBuilder<MultimediaItem>(
                       valueListenable: selectedItem,
-                      builder: (context, selected, _) =>
-                          PlayerEpisodesPanel(item: selected, onClose: () {}),
+                      builder: (context, selected, _) => PlayerEpisodesPanel(
+                        item: selected,
+                        onClose: onPanelClose ?? () {},
+                      ),
                     ),
             ),
           ),
@@ -305,6 +314,153 @@ Future<ProviderContainer> _pumpPanel(
 }
 
 void main() {
+  test('visible transfer fractions distinguish a real zero from unknown', () {
+    for (final raw in [-1.0, double.nan, double.infinity, -double.infinity]) {
+      expect(visibleDownloadFraction(raw), isNull);
+    }
+    expect(visibleDownloadFraction(0), 0);
+    expect(visibleDownloadFraction(.42), .42);
+    expect(visibleDownloadFraction(1.3), 1);
+  });
+
+  testWidgets(
+    '179 compact-looking episode action provides a full touch target without selecting the row',
+    (t) async {
+      var playerSelections = 0;
+      final c = await _pumpPanel(
+        t,
+        downloads: _Downloads([]),
+        cached: false,
+        onPanelClose: () => playerSelections++,
+      );
+      final chip = find.byType(EpisodeActionChip);
+      final bounds = t.getRect(chip);
+      debugPrint('ROUND179 action size=${bounds.size}');
+      expect(bounds.shortestSide, greaterThanOrEqualTo(48));
+      await t.tapAt(bounds.topLeft + const Offset(24, 3));
+      await t.pump();
+      expect((c.read(downloadLauncherProvider) as _Launcher).launched, [
+        _episode.url,
+      ]);
+      expect(playerSelections, 0);
+    },
+  );
+  testWidgets(
+    '180 transfer state is truthful before the first live tick then follows the matching task',
+    (t) async {
+      final paused = _download(status: TaskStatus.paused);
+      final c = await _pumpPanel(
+        t,
+        downloads: _Downloads([paused]),
+        cached: false,
+        liveProgress: true,
+      );
+      final chip = find.byType(EpisodeActionChip);
+      final l10n = AppLocalizations.of(t.element(chip))!;
+      debugPrint(
+        'ROUND180 before tick=${t.widget<EpisodeActionChip>(chip).tooltip}',
+      );
+      expect(t.widget<EpisodeActionChip>(chip).tooltip, l10n.downloadPaused);
+      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+      c.read(_progressUpdates.notifier).replace({
+        'episode-nine-logical': DownloadProgressData(
+          taskId: paused.id,
+          progress: .4,
+          status: TaskStatus.running,
+        ),
+      });
+      await t.pump();
+      expect(t.widget<EpisodeActionChip>(chip).tooltip, l10n.downloading);
+      expect(find.text('40%'), findsOneWidget);
+      c.read(_progressUpdates.notifier).replace({
+        'episode-nine-logical': DownloadProgressData(
+          taskId: paused.id,
+          progress: -1,
+          status: TaskStatus.failed,
+        ),
+      });
+      await t.pump();
+      expect(t.widget<EpisodeActionChip>(chip).tooltip, l10n.statusFailed);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(
+        find.descendant(
+          of: chip,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+    },
+  );
+  testWidgets(
+    '181 unknown native transfer fractions do not invent negative percentages',
+    (t) async {
+      final item = _download(
+        status: TaskStatus.running,
+        progress: -1,
+        totalBytes: 2000000,
+      );
+      await _pumpPanel(
+        t,
+        downloads: _Downloads([item]),
+        cached: false,
+        progress: {},
+      );
+      final chip = find.byType(EpisodeActionChip);
+      expect(chip, findsOneWidget);
+      debugPrint(
+        'ROUND181 negativePercent=${find.text('-100%').evaluate().length}',
+      );
+      expect(find.text('-100%'), findsNothing);
+      final progress = find.descendant(
+        of: chip,
+        matching: find.byType(CircularProgressIndicator),
+      );
+      expect(t.widget<CircularProgressIndicator>(progress).value, isNull);
+      await t.tap(chip);
+      await t.pump();
+      expect(find.byType(DownloadProgressDialog), findsOneWidget);
+      await t.pump(const Duration(milliseconds: 220));
+      expect(
+        find.descendant(
+          of: find.byType(DownloadProgressDialog),
+          matching: find.text('--%'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('-- / 2.00 MB'), findsOneWidget);
+      expect(find.text('-100%'), findsNothing);
+    },
+  );
+  testWidgets(
+    '182 desktop keyboard can download a listed episode separately from playing it',
+    (t) async {
+      var playerSelections = 0;
+      final c = await _pumpPanel(
+        t,
+        downloads: _Downloads([]),
+        cached: false,
+        onPanelClose: () => playerSelections++,
+      );
+      bool focused() =>
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<EpisodeActionChip>() !=
+          null;
+      for (var i = 0; i < 8 && !focused(); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      debugPrint('ROUND182 action keyboard reachable=${focused()}');
+      expect(focused(), isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect((c.read(downloadLauncherProvider) as _Launcher).launched, [
+        _episode.url,
+      ]);
+      expect(playerSelections, 0);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('open episode progress stays untouched by unrelated transfers', (
     tester,
   ) async {

@@ -7,6 +7,8 @@ import '../../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/file_size_formatter.dart';
+import '../../../../core/utils/download_progress_data.dart'
+    show visibleDownloadFraction;
 import '../../../library/presentation/download_progress_v2_provider.dart';
 import '../../../library/presentation/download_delete_confirmation.dart';
 import '../../../library/presentation/downloads_provider.dart';
@@ -155,6 +157,9 @@ class _DownloadProgressDialogState
         data.completedPages != null &&
         (data.totalPages ?? 0) <= 0 &&
         data.status != TaskStatus.complete;
+    final fraction = unknownPageTotal
+        ? null
+        : visibleDownloadFraction(data.progress);
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Dialog(
@@ -207,7 +212,7 @@ class _DownloadProgressDialogState
                   children: [
                     Expanded(
                       child: LinearProgressIndicator(
-                        value: unknownPageTotal ? null : data.progress,
+                        value: fraction,
                         borderRadius: BorderRadius.circular(4),
                         minHeight: 8,
                         backgroundColor: theme.dividerColor.withValues(
@@ -217,9 +222,7 @@ class _DownloadProgressDialogState
                     ),
                     const SizedBox(width: 16),
                     Text(
-                      unknownPageTotal
-                          ? '--%'
-                          : '${(data.progress * 100).toInt()}%',
+                      fraction == null ? '--%' : '${(fraction * 100).toInt()}%',
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ],
@@ -244,9 +247,11 @@ class _DownloadProgressDialogState
                                 arabic: 'صفحة',
                               ),
                             )
+                          : fraction == null && data.totalSize > 0
+                          ? '-- / ${formatFileSize(data.totalSize)}'
                           : formatDownloadSizePair(
                               totalBytes: data.totalSize,
-                              progress: data.progress,
+                              progress: fraction ?? 0,
                               fractionDigits: 2,
                             ),
                       textDirection: TextDirection.ltr,

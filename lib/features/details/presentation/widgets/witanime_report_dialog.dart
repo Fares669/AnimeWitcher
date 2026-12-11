@@ -42,6 +42,28 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
   WitanimeReportReason _reason = WitanimeReportReason.brokenStream;
   final TextEditingController _detailsController = TextEditingController();
   bool _submitting = false;
+  String? _error;
+
+  void _showFailure(String message) {
+    if (!mounted) return;
+    setState(() {
+      _error = message;
+      _submitting = false;
+    });
+  }
+
+  /// A link/notification can open another route before a slow request finishes.
+  /// Close only the dialog that owns this submission.
+  void _closeReport() {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    final navigator = Navigator.of(context);
+    if (route.isCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
+  }
 
   @override
   void dispose() {
@@ -50,7 +72,11 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
   }
 
   Future<void> _submit() async {
-    setState(() => _submitting = true);
+    if (_submitting) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
     final result = await ref
         .read(witanimeSupportServiceProvider)
         .submitEpisodeReport(
@@ -61,87 +87,111 @@ class _WitanimeReportDialogState extends ConsumerState<_WitanimeReportDialog> {
     if (!mounted) return;
     final notifications = ref.read(notificationServiceProvider);
     if (result.accepted) {
-      Navigator.of(context).pop();
+      _closeReport();
       notifications.showSuccess(result.message);
       return;
     }
     if (result.requiresBrowserVerification && result.fallbackUri != null) {
-      final opened =
-          await (widget.openLink?.call(result.fallbackUri!) ??
-              launchUrl(
-                result.fallbackUri!,
-                mode: LaunchMode.externalApplication,
-              ));
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        // Do not open an external app over a screen the viewer navigated to.
+        _showFailure(result.message);
+        return;
+      }
+      bool opened;
+      try {
+        opened =
+            await (widget.openLink?.call(result.fallbackUri!) ??
+                launchUrl(
+                  result.fallbackUri!,
+                  mode: LaunchMode.externalApplication,
+                ));
+      } on Exception {
+        opened = false;
+      }
       if (!mounted) return;
-      Navigator.of(context).pop();
       if (!opened) {
-        notifications.showError('تعذر فتح موقع Witanime.');
+        _showFailure('تعذر فتح موقع Witanime.');
       } else {
+        _closeReport();
         notifications.showInfo(result.message);
       }
       return;
     }
-    setState(() => _submitting = false);
-    notifications.showError(result.message);
+    _showFailure(result.message);
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('الإبلاغ عن مشكلة · ${widget.title}'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            RadioGroup<WitanimeReportReason>(
-              groupValue: _reason,
-              onChanged: (value) {
-                if (!_submitting && value != null) {
-                  setState(() => _reason = value);
-                }
-              },
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final option in WitanimeReportReason.values)
-                    RadioListTile<WitanimeReportReason>(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      value: option,
-                      title: Text(option.label),
+    return PopScope(
+      canPop: !_submitting,
+      child: AlertDialog(
+        title: Text('الإبلاغ عن مشكلة · ${widget.title}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              RadioGroup<WitanimeReportReason>(
+                groupValue: _reason,
+                onChanged: (value) {
+                  if (!_submitting && value != null) {
+                    setState(() => _reason = value);
+                  }
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final option in WitanimeReportReason.values)
+                      RadioListTile<WitanimeReportReason>(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: option,
+                        title: Text(option.label),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _detailsController,
+                enabled: !_submitting,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'تفاصيل إضافية (اختياري)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (_error case final message?) ...[
+                const SizedBox(height: 8),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    message,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
                     ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _detailsController,
-              enabled: !_submitting,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'تفاصيل إضافية (اختياري)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: _submitting ? null : _submit,
+            child: _submitting
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('إرسال البلاغ'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-          child: const Text('إلغاء'),
-        ),
-        FilledButton(
-          onPressed: _submitting ? null : _submit,
-          child: _submitting
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Text('إرسال البلاغ'),
-        ),
-      ],
     );
   }
 }

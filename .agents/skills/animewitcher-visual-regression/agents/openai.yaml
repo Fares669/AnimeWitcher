@@ -1,0 +1,3 @@
+interface:
+  display_name: "AnimeWitcher Visual Regression"
+  short_description: "Compare real Flutter screens with pinned Arabic typography"

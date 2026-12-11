@@ -1,9 +1,10 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 /// Shared chrome and hover state for the More and Library desktop sidebar rows.
 abstract class DesktopSidebarRowState<T extends StatefulWidget>
     extends State<T> {
   bool _hovered = false;
+  bool _focused = false;
 
   @protected
   Widget buildRow({
@@ -38,9 +39,10 @@ abstract class DesktopSidebarRowState<T extends StatefulWidget>
           button: true,
           selected: selected,
           label: label,
-          child: GestureDetector(
+          child: InkWell(
             onTap: onTap,
-            behavior: HitTestBehavior.opaque,
+            onFocusChange: (value) => setState(() => _focused = value),
+            borderRadius: BorderRadius.circular(12),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 130),
               curve: Curves.easeOut,
@@ -52,6 +54,12 @@ abstract class DesktopSidebarRowState<T extends StatefulWidget>
                 horizontal: 10,
                 vertical: verticalPadding,
               ),
+              foregroundDecoration: _focused
+                  ? BoxDecoration(
+                      border: Border.all(color: accent, width: 2),
+                      borderRadius: BorderRadius.circular(12),
+                    )
+                  : null,
               child: Row(
                 children: [
                   // The mark of where you are, at the edge the language starts

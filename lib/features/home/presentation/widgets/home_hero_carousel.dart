@@ -91,10 +91,11 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   // so the 5s slide loop pauses when the user scrolls past it — eliminates
   // off-screen frame work and the resulting battery / raster drain.
   bool _isVisibleOnScreen = true;
+  bool? _reducedMotion;
 
   // Crossfade + scale transition
   late final AnimationController _transitionController;
-  late final Animation<double> _transitionAnimation;
+  late final CurvedAnimation _transitionAnimation;
   int _currentSlide = 0;
   int? _previousSlide;
   bool _isTransitioning = false;
@@ -152,11 +153,70 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     // setState on an ancestor while the widget tree is still building.
     if (widget.onControllerReady != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        widget.onControllerReady!(_heroCarouselController);
+        if (mounted) widget.onControllerReady?.call(_heroCarouselController);
       });
     }
+  }
 
-    _fillController.forward();
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disabled =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
+    if (_reducedMotion != disabled) {
+      _reducedMotion = disabled;
+      _syncAutoplay();
+    }
+  }
+
+  @override
+  void didUpdateWidget(HomeHeroCarousel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.scrollController != oldWidget.scrollController) {
+      oldWidget.scrollController?.removeListener(_onParentScroll);
+      final scroll = widget.scrollController;
+      scroll?.addListener(_onParentScroll);
+      _scrollOffset.value = scroll != null && scroll.hasClients
+          ? scroll.offset
+          : 0;
+    }
+    final old = oldWidget.movies, movies = widget.movies;
+    if (identical(old, movies)) return;
+    bool sameTitle(MultimediaItem a, MultimediaItem b) =>
+        a.url == b.url && a.provider == b.provider;
+    bool stable(int i) =>
+        i < old.length && i < movies.length && sameTitle(old[i], movies[i]);
+    final previous = _previousSlide;
+    if (!stable(_currentSlide) || (previous != null && !stable(previous))) {
+      // A refreshed provider may reorder or remove even the two cards in a
+      // live crossfade. Keep the chosen title, not a stale array index.
+      final retained = _currentSlide < old.length
+          ? movies.indexWhere((m) => sameTitle(old[_currentSlide], m))
+          : -1;
+      _currentSlide = retained >= 0 ? retained : 0;
+      _transitionController.stop();
+      _isTransitioning = false;
+      _previousSlide = null;
+      _settlingSlideKey = null;
+      _slideArtworkKeys.clear();
+      _currentIndexNotifier.value = _currentSlide;
+      _restartFill();
+    } else if (old.length != movies.length) {
+      _syncAutoplay();
+    }
+  }
+
+  void _syncAutoplay() {
+    if (_isVisibleOnScreen &&
+        widget.movies.length > 1 &&
+        _reducedMotion == false) {
+      if (!_fillController.isAnimating) {
+        _fillController.forward(from: _fillController.isCompleted ? 0.0 : null);
+      }
+    } else {
+      _fillController.stop();
+    }
   }
 
   void _goToNextSlide() {
@@ -174,6 +234,15 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   void _startTransitionTo(int nextIndex) {
     if (_isTransitioning || nextIndex == _currentSlide || !mounted) return;
+    if (_reducedMotion == true) {
+      setState(() {
+        _slideArtworkKeys.remove(_currentSlide);
+        _currentSlide = nextIndex;
+        _settlingSlideKey = null;
+      });
+      _currentIndexNotifier.value = nextIndex;
+      return;
+    }
     setState(() {
       _previousSlide = _currentSlide;
       _currentSlide = nextIndex;
@@ -187,9 +256,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   void _restartFill() {
     _fillController.reset();
-    if (_isVisibleOnScreen) {
-      _fillController.forward();
-    }
+    _syncAutoplay();
   }
 
   void _onParentScroll() {
@@ -216,6 +283,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
 
   @override
   void dispose() {
+    _heroCarouselController.onPreviousPage = null;
+    _heroCarouselController.onNextPage = null;
+    _transitionAnimation.dispose();
     _transitionController.dispose();
     _fillController.dispose();
     widget.scrollController?.removeListener(_onParentScroll);
@@ -248,11 +318,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           final visible = info.visibleFraction > 0.1;
           if (visible != _isVisibleOnScreen && mounted) {
             setState(() => _isVisibleOnScreen = visible);
-            if (visible) {
-              _fillController.forward();
-            } else {
-              _fillController.stop();
-            }
+            _syncAutoplay();
           }
         },
         child: FocusableActionDetector(
@@ -387,6 +453,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
               child: Center(
                 child: _HeroEdgeArrow(
                   icon: Icons.chevron_left_rounded,
+                  tooltip: MaterialLocalizations.of(context)
+                      .previousPageTooltip,
                   onTap: _goToPreviousSlide,
                 ),
               ),
@@ -398,6 +466,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
               child: Center(
                 child: _HeroEdgeArrow(
                   icon: Icons.chevron_right_rounded,
+                  tooltip: MaterialLocalizations.of(context).nextPageTooltip,
                   onTap: _goToNextSlide,
                 ),
               ),
@@ -1102,32 +1171,30 @@ class _ProgressDotFill extends CustomPainter {
 
 /// One of the two ways through the hero, at the edge of the artwork.
 class _HeroEdgeArrow extends StatelessWidget {
-  const _HeroEdgeArrow({required this.icon, required this.onTap});
+  const _HeroEdgeArrow({
+    required this.icon,
+    required this.onTap,
+    required this.tooltip,
+  });
 
   final IconData icon;
+  final String tooltip;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox.square(
-          dimension: 46,
-          child: Icon(
-            icon,
-            size: 30,
-            // Held left to right: these point at the edges they sit on, and
-            // a mirrored chevron on an Arabic page pointed back into the
-            // banner it was meant to lead out of.
-            textDirection: TextDirection.ltr,
-            color: Colors.white.withValues(alpha: 0.85),
-          ),
-        ),
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onTap,
+      iconSize: 30,
+      style: IconButton.styleFrom(
+        fixedSize: const Size.square(46),
+        padding: EdgeInsets.zero,
+        foregroundColor: Colors.white.withValues(alpha: 0.85),
+        shape: const CircleBorder(),
       ),
+      // Each arrow points at its physical edge even on an Arabic page.
+      icon: Icon(icon, textDirection: TextDirection.ltr),
     );
   }
 }

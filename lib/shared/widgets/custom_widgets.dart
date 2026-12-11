@@ -1,6 +1,8 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../../core/utils/layout_constants.dart';
 
 /// Material frame for a multi-selection dock. Its caller owns placement,
@@ -70,6 +72,11 @@ class CustomSlider extends StatefulWidget {
   /// external −/+ controls and the slider is just a visual indicator.
   final bool focusable;
 
+  /// Speaks the actual setting (seconds, connections, etc.) instead of the
+  /// default percentage of the track. Preserve the same formatting for the
+  /// next/previous accessibility value as for the visible current value.
+  final SemanticFormatterCallback? semanticFormatterCallback;
+
   const CustomSlider({
     super.key,
     required this.value,
@@ -86,6 +93,7 @@ class CustomSlider extends StatefulWidget {
     this.onArrowUp,
     this.onArrowDown,
     this.focusable = true,
+    this.semanticFormatterCallback,
   });
 
   @override
@@ -117,37 +125,28 @@ class _CustomSliderState extends State<CustomSlider>
   Widget build(BuildContext context) {
     return Focus(
       focusNode: sliderNode,
-      canRequestFocus: widget.focusable,
-      skipTraversal: !widget.focusable,
+      canRequestFocus: widget.focusable && widget.onChanged != null,
+      skipTraversal: !widget.focusable || widget.onChanged == null,
       onKeyEvent: (node, event) {
-        if (!widget.focusable) return KeyEventResult.ignored;
+        if (!widget.focusable || widget.onChanged == null) {
+          return KeyEventResult.ignored;
+        }
         if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
           return KeyEventResult.ignored;
         }
 
         final logicalKey = event.logicalKey;
 
-        // Left arrow: decrease value
-        if (logicalKey == LogicalKeyboardKey.arrowLeft) {
-          final newValue = (widget.value - widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
-          return KeyEventResult.handled;
-        }
-
-        // Right arrow: increase value
-        if (logicalKey == LogicalKeyboardKey.arrowRight) {
-          final newValue = (widget.value + widget.step).clamp(
-            widget.min,
-            widget.max,
-          );
-          if (newValue != widget.value) {
-            _handleDpadSeek(newValue);
-          }
+        // A physical key moves the thumb toward that side of the track.
+        // Flutter paints larger values on the left in RTL.
+        if (logicalKey == LogicalKeyboardKey.arrowLeft ||
+            logicalKey == LogicalKeyboardKey.arrowRight) {
+          final increase =
+              (logicalKey == LogicalKeyboardKey.arrowRight) ==
+              (Directionality.of(context) == TextDirection.ltr);
+          final next = (widget.value + (increase ? widget.step : -widget.step))
+              .clamp(widget.min, widget.max);
+          if (next != widget.value) _handleDpadSeek(next);
           return KeyEventResult.handled;
         }
 
@@ -201,6 +200,7 @@ class _CustomSliderState extends State<CustomSlider>
             min: widget.min,
             max: widget.max,
             divisions: widget.divisions,
+            semanticFormatterCallback: widget.semanticFormatterCallback,
             onChanged: widget.onChanged,
             onChangeStart: widget.onChangeStart,
             onChangeEnd: widget.onChangeEnd,

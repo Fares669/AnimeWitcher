@@ -21,7 +21,6 @@ import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/services/download_v2/download_continued_processing_v2.dart';
 import '../../../../core/services/download_v2/download_v2_models.dart';
 import '../../../../core/router/app_router.dart';
-import '../../../../core/services/download_concurrency.dart';
 import 'segmented_download_progress.dart';
 import 'completed_download_episode_card.dart';
 import '../../../../core/utils/layout_constants.dart';
@@ -140,19 +139,26 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
 
   Future<void> _bulkAction(List<DownloadItem> items, String action) async {
     if (_bulkInFlight || items.isEmpty) return;
+    setState(() => _bulkInFlight = true);
+    try {
+      await _runBulkAction(items, action);
+    } finally {
+      if (mounted) setState(() => _bulkInFlight = false);
+    }
+  }
+
+  Future<void> _runBulkAction(List<DownloadItem> items, String action) async {
     final l10n = AppLocalizations.of(context)!;
     if (action == 'delete') {
       final confirmed = await showConfirmDialog(
         context,
         title: l10n.deleteDownload,
-        message:
-            '${items.length} ${appText(context, english: 'downloads will be deleted.', arabic: 'تنزيل سيتم حذفه.')} ',
+        message: 'عدد التنزيلات التي ستُحذف: ${items.length}',
         confirmLabel: l10n.delete,
         cancelLabel: l10n.cancel,
       );
       if (!confirmed || !mounted) return;
     }
-    setState(() => _bulkInFlight = true);
     var failed = 0;
     final notifier = ref.read(downloadsProvider.notifier);
     final notifications = ref.read(notificationServiceProvider);
@@ -187,8 +193,6 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
     } catch (error) {
       showDownloadActionError(notifications, error);
-    } finally {
-      if (mounted) setState(() => _bulkInFlight = false);
     }
   }
 
@@ -385,9 +389,22 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     final active = <DownloadItem>[];
     final completed = <DownloadItem>[];
     for (final item in visibleDownloads) {
-      (isActiveDownloadStatus(item.status) ? active : completed).add(item);
+      // A transport cancellation may still have a row to remove; only a
+      // logically completed download can be opened from the local archive.
+      (item.status == TaskStatus.complete ? completed : active).add(item);
     }
-    final currentDownloads = _tabIndex == 0 ? active : completed;
+    // Previous values can survive an error/refresh in Riverpod. The active
+    // pane is then a recovery/loading state: do not target its hidden rows
+    // with destructive controls. The completed archive remains usable.
+    final activeRowsVisible =
+        downloadsAsync.hasValue &&
+        !downloadsAsync.isLoading &&
+        !downloadsAsync.hasError;
+    final currentDownloads = _tabIndex != 0
+        ? completed
+        : activeRowsVisible
+        ? active
+        : const <DownloadItem>[];
     final selected = _selectedIds.isEmpty
         ? const <DownloadItem>[]
         : currentDownloads
@@ -396,6 +413,13 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     final currentSelectedIds = selected.isEmpty
         ? const <String>{}
         : selected.map((item) => item.id).toSet();
+    // A row that left this tab must not be silently selected if it comes back.
+    // Only prune against authoritative data, not a transient loading/error pane.
+    if (downloadsAsync is AsyncData<List<DownloadItem>> &&
+        !downloadsAsync.isLoading &&
+        selected.length != _selectedIds.length) {
+      _selectedIds.retainAll(currentSelectedIds);
+    }
     final canPause = selected.any((item) => _canPauseDownload(item.status));
     final canResume = selected.any((item) => item.status == TaskStatus.paused);
     final controllableActive = active
@@ -411,7 +435,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     // RTL only for the tab strip + pager swipe (like المواسم). Each
     // pane is LTR so cards stay poster-left — do not mirror the page.
     final activePage = TickerMode.valuesOf(context).enabled;
-    return OverlayPortal(
+    final portal = OverlayPortal(
       overlayLocation: OverlayChildLocation.rootOverlay,
       controller: _selectionOverlay,
       overlayChildBuilder: (context) => selected.isEmpty || !activePage
@@ -470,7 +494,9 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                     child: Column(
                       children: [
                         const _DownloadSessionStrip(),
-                        if (active.isNotEmpty && currentSelectedIds.isEmpty)
+                        if (activeRowsVisible &&
+                            active.isNotEmpty &&
+                            currentSelectedIds.isEmpty)
                           Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 16,
@@ -557,8 +583,16 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                             ),
                             loading: () =>
                                 const Center(child: AppLoadingIndicator()),
-                            error: (err, stack) => Center(
-                              child: Text(l10n.errorPrefix(err.toString())),
+                            error: (_, _) => _DownloadsEmptyState(
+                              icon: Icons.error_outline_rounded,
+                              message: 'تعذر عرض قائمة التنزيلات',
+                              action: FilledButton.tonalIcon(
+                                icon: const Icon(Icons.refresh_rounded),
+                                label: Text(l10n.retry),
+                                // Refresh the list, not the individual jobs.
+                                onPressed: () =>
+                                    ref.invalidate(downloadsProvider),
+                              ),
                             ),
                           ),
                         ),
@@ -583,6 +617,15 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
           if (selected.isNotEmpty) const SizedBox(height: 148),
         ],
       ),
+    );
+    return PopScope<Object?>(
+      canPop: !activePage || selected.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && activePage && selected.isNotEmpty && mounted) {
+          setState(_selectedIds.clear);
+        }
+      },
+      child: portal,
     );
   }
 }
@@ -644,24 +687,38 @@ String formatTotalDownloadSpeed(double bytesPerSecond) {
 }
 
 class _DownloadsEmptyState extends StatelessWidget {
-  const _DownloadsEmptyState({required this.message});
+  const _DownloadsEmptyState({
+    required this.message,
+    this.icon = Icons.download_for_offline_outlined,
+    this.action,
+  });
 
   final String message;
+  final IconData icon;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.download_for_offline_outlined,
-            size: 64,
-            color: Theme.of(context).dividerColor,
-          ),
-          const SizedBox(height: 16),
-          Text(message, style: Theme.of(context).textTheme.bodyLarge),
-        ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 64,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
+            if (action != null) ...[const SizedBox(height: 12), action!],
+          ],
+        ),
       ),
     );
   }
@@ -1034,6 +1091,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
       ),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
+        key: PageStorageKey<Key?>(widget.key),
         shape: const Border(),
         collapsedShape: const Border(),
         backgroundColor: Colors.transparent,
@@ -1128,7 +1186,11 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                 color: selecting
                     ? theme.colorScheme.primary
                     : theme.colorScheme.error.withValues(alpha: 0.8),
-                visualDensity: VisualDensity.compact,
+                visualDensity: VisualDensity.standard,
+                constraints: const BoxConstraints(
+                  minWidth: kMinInteractiveDimension,
+                  minHeight: kMinInteractiveDimension,
+                ),
               ),
             ],
           ),
@@ -1176,50 +1238,55 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                 horizontal: LayoutConstants.spacingMd,
                 vertical: LayoutConstants.spacingSm,
               ),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onLongPress: () => widget.onToggleSelection(download),
-                child: isManga
-                    ? CompletedDownloadChapterCard(
-                        key: ValueKey(download.id),
-                        item: download,
-                        selecting: selecting,
-                        selected: widget.selectedIds.contains(download.id),
-                        onOpen: () => widget.selectedIds.isNotEmpty
-                            ? widget.onToggleSelection(download)
-                            : _openMangaChapter(
-                                context,
-                                download,
-                                orderedItems,
-                              ),
-                        onDelete: () => widget.selectedIds.isNotEmpty
-                            ? widget.onToggleSelection(download)
-                            : unawaited(
-                                confirmAndRemoveDownload(
+              child: Semantics(
+                selected: selecting
+                    ? widget.selectedIds.contains(download.id)
+                    : null,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onLongPress: () => widget.onToggleSelection(download),
+                  child: isManga
+                      ? CompletedDownloadChapterCard(
+                          key: ValueKey(download.id),
+                          item: download,
+                          selecting: selecting,
+                          selected: widget.selectedIds.contains(download.id),
+                          onOpen: () => widget.selectedIds.isNotEmpty
+                              ? widget.onToggleSelection(download)
+                              : _openMangaChapter(
                                   context,
-                                  ref,
                                   download,
+                                  orderedItems,
                                 ),
-                              ),
-                      )
-                    : CompletedDownloadEpisodeCard(
-                        key: ValueKey(download.id),
-                        item: download,
-                        selecting: selecting,
-                        selected: widget.selectedIds.contains(download.id),
-                        onPlay: () => widget.selectedIds.isNotEmpty
-                            ? widget.onToggleSelection(download)
-                            : _playLocalFile(context, ref, download, l10n),
-                        onDelete: () => widget.selectedIds.isNotEmpty
-                            ? widget.onToggleSelection(download)
-                            : unawaited(
-                                confirmAndRemoveDownload(
-                                  context,
-                                  ref,
-                                  download,
+                          onDelete: () => widget.selectedIds.isNotEmpty
+                              ? widget.onToggleSelection(download)
+                              : unawaited(
+                                  confirmAndRemoveDownload(
+                                    context,
+                                    ref,
+                                    download,
+                                  ),
                                 ),
-                              ),
-                      ),
+                        )
+                      : CompletedDownloadEpisodeCard(
+                          key: ValueKey(download.id),
+                          item: download,
+                          selecting: selecting,
+                          selected: widget.selectedIds.contains(download.id),
+                          onPlay: () => widget.selectedIds.isNotEmpty
+                              ? widget.onToggleSelection(download)
+                              : _playLocalFile(context, ref, download, l10n),
+                          onDelete: () => widget.selectedIds.isNotEmpty
+                              ? widget.onToggleSelection(download)
+                              : unawaited(
+                                  confirmAndRemoveDownload(
+                                    context,
+                                    ref,
+                                    download,
+                                  ),
+                                ),
+                        ),
+                ),
               ),
             ),
             if (!isLast)
@@ -1288,11 +1355,15 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
     try {
       final confirmed = await showConfirmDialog(
         context,
-        title: l10n.deleteAllEpisodes,
-        message: l10n.confirmDeleteAllEpisodes(
-          items.length,
-          items.first.item.title,
-        ),
+        title: selected.first.mediaKind == DownloadMediaKind.mangaChapter
+            ? 'حذف جميع الفصول'
+            : l10n.deleteAllEpisodes,
+        message: selected.first.mediaKind == DownloadMediaKind.mangaChapter
+            ? 'هل تريد حذف جميع الفصول المنزّلة من «${selected.first.item.title}» وملفاتها؟ عدد الفصول: ${selected.length}'
+            : l10n.confirmDeleteAllEpisodes(
+                items.length,
+                items.first.item.title,
+              ),
         confirmLabel: l10n.deleteAll,
         cancelLabel: l10n.cancel,
       );
@@ -1447,6 +1518,9 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Keep compact rows at normal scale, but give title, unit and transfer
+    // status a second line when the user has asked for larger type.
+    final labelLines = MediaQuery.textScalerOf(context).scale(14) > 18 ? 2 : 1;
     final l10n = AppLocalizations.of(context)!;
     final logicalId = item.logicalId?.trim();
     final progressKey = logicalId?.isNotEmpty == true
@@ -1512,7 +1586,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   fontWeight: FontWeight.bold,
                   color: theme.colorScheme.primary,
                 ),
-                maxLines: 1,
+                maxLines: labelLines,
                 overflow: TextOverflow.ellipsis,
               ),
               if (unitLabel != null) ...[
@@ -1522,7 +1596,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
-                  maxLines: 1,
+                  maxLines: labelLines,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
@@ -1532,12 +1606,18 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   Icon(
                     isDone
                         ? Icons.check_circle_rounded
+                        : isFailed
+                        ? Icons.error_outline_rounded
+                        : isPaused
+                        ? Icons.pause_circle_outline_rounded
                         : isQueued
                         ? Icons.hourglass_top_rounded
                         : Icons.download_rounded,
                     size: 14,
                     color: isDone
                         ? Colors.green
+                        : isFailed
+                        ? theme.colorScheme.error
                         : theme.colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 4),
@@ -1546,7 +1626,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                       isDone
                           ? l10n.completed
                           : _getStatusText(context, status, l10n),
-                      maxLines: 1,
+                      maxLines: labelLines,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: isDone
@@ -1559,11 +1639,15 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
               ),
               const SizedBox(height: LayoutConstants.spacingSm),
               if (!isDone) ...[
-                Row(
-                  textDirection: TextDirection.ltr,
-                  children: [
-                    Expanded(
-                      child: Text(
+                SizedBox(
+                  width: double.infinity,
+                  child: OverflowBar(
+                    textDirection: TextDirection.ltr,
+                    alignment: MainAxisAlignment.spaceBetween,
+                    overflowAlignment: OverflowBarAlignment.start,
+                    spacing: LayoutConstants.spacingSm,
+                    children: [
+                      Text(
                         _downloadedSizeText(
                           context,
                           progress,
@@ -1572,8 +1656,6 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                           progressData?.$5,
                         ),
                         textDirection: TextDirection.ltr,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.start,
                         style: theme.textTheme.bodySmall?.copyWith(
                           fontSize: 10,
@@ -1581,19 +1663,18 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: LayoutConstants.spacingSm),
-                    Text(
-                      '${item.activeConnections}×  ${(progress.clamp(0.0, 1.0) * 100).floor()}%',
-                      textDirection: TextDirection.ltr,
-                      textAlign: TextAlign.end,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: theme.colorScheme.onSurfaceVariant,
+                      Text(
+                        '${item.activeConnections}×  ${(progress.clamp(0.0, 1.0) * 100).floor()}%',
+                        textDirection: TextDirection.ltr,
+                        textAlign: TextAlign.end,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 4),
                 SegmentedDownloadProgress(

@@ -7,69 +7,59 @@ class MangaReaderImageActionsSheet extends StatelessWidget {
     required this.onShare,
     required this.onSave,
   });
-
   final VoidCallback onSetCover;
   final VoidCallback onShare;
   final VoidCallback onSave;
 
   @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: _ReaderImageActionButton(
-              icon: Icons.image_outlined,
-              label: 'تعيين كغلاف',
-              onPressed: onSetCover,
-            ),
-          ),
-          Expanded(
-            child: _ReaderImageActionButton(
-              icon: Icons.share_outlined,
-              label: 'مشاركة',
-              onPressed: onShare,
-            ),
-          ),
-          Expanded(
-            child: _ReaderImageActionButton(
-              icon: Icons.save_outlined,
-              label: 'حفظ',
-              onPressed: onSave,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ReaderImageActionButton extends StatelessWidget {
-  const _ReaderImageActionButton({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: TextButton(
-        onPressed: onPressed,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(icon),
-            const SizedBox(height: 6),
-            Text(label, textAlign: TextAlign.center),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => SafeArea(
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final scaledLabel = MediaQuery.textScalerOf(context).scale(14);
+        // Three column buttons are comfortable at regular sizes. Reflow them
+        // rather than squeezing Arabic glyphs into narrow vertical strips.
+        final stack = constraints.maxWidth / 3 < 34 + scaledLabel * 4;
+        final items = [
+          (Icons.image_outlined, 'تعيين كغلاف', onSetCover),
+          (Icons.share_outlined, 'مشاركة', onShare),
+          (Icons.save_outlined, 'حفظ', onSave),
+        ];
+        final buttons = <Widget>[];
+        for (final (icon, label, action) in items) {
+          final button = TextButton(
+            onPressed: action,
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: stack
+                ? Row(
+                    children: [
+                      Icon(icon),
+                      const SizedBox(width: 12),
+                      Flexible(child: Text(label)),
+                    ],
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon),
+                      const SizedBox(height: 6),
+                      Text(label, textAlign: TextAlign.center),
+                    ],
+                  ),
+          );
+          buttons.add(stack ? button : Expanded(child: button));
+        }
+        return SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: stack
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: buttons,
+                )
+              : Row(children: buttons),
+        );
+      },
+    ),
+  );
 }

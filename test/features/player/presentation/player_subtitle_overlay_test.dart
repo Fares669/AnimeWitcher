@@ -70,6 +70,92 @@ class _VideoController extends Fake implements VideoController {
 }
 
 void main() {
+  for (final horizontal in [true, false]) {
+    testWidgets(
+      horizontal
+          ? '170 subtitle line bounds clear either landscape cutout after rotation'
+          : '171 captions clear the home indicator without adding its height twice to shown controls',
+      (tester) async {
+        const size = Size(760, 360);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final player = _MediaPlayer(['ترجمة هذه الحلقة']);
+        final controls = ValueNotifier(false);
+        addTearDown(controls.dispose);
+        addTearDown(player.cues.close);
+        final inset = ValueNotifier(
+          const EdgeInsets.only(left: 64, bottom: 34),
+        );
+        addTearDown(inset.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playerControllerProvider.overrideWith(_AppPlayer.new),
+              settingsRepositoryProvider.overrideWithValue(
+                SettingsRepository(_MemorySettings()),
+              ),
+            ],
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ValueListenableBuilder<EdgeInsets>(
+                  valueListenable: inset,
+                  builder: (context, padding, child) => MediaQuery(
+                    data: MediaQuery.of(context)
+                        .copyWith(viewPadding: padding, padding: padding),
+                    child: child!,
+                  ),
+                  child: PlayerLtr(
+                    child: Stack(
+                      children: [
+                        PlayerSubtitleOverlay(
+                          controller: _VideoController(player),
+                          controlsVisible: controls,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final sub = find.byType(SubtitleView);
+        final old = tester.state(sub);
+        Rect rect() => tester.getRect(sub);
+        if (horizontal) {
+          debugPrint('ROUND170 first bounds=${rect()}');
+          expect(rect().left, greaterThanOrEqualTo(64));
+          expect(rect().right, size.width - 20);
+          inset.value = const EdgeInsets.only(right: 64);
+          await tester.pump();
+          expect(rect().right, lessThanOrEqualTo(size.width - 64));
+          expect(rect().left, 20);
+        } else {
+          debugPrint(
+            'ROUND171 hidden bottom margin=${size.height - rect().bottom}',
+          );
+          expect(size.height - rect().bottom, 34);
+          controls.value = true;
+          await tester.pump();
+          expect(size.height - rect().bottom, 132);
+          controls.value = false;
+          inset.value = EdgeInsets.zero;
+          await tester.pump();
+          expect(size.height - rect().bottom, 20);
+        }
+        expect(tester.state(sub), same(old));
+        expect(find.text('ترجمة هذه الحلقة'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   for (final locale in const [Locale('ar'), Locale('en')]) {
     testWidgets(
       'mounted subtitle layer updates only its changed inputs ($locale)',

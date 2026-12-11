@@ -64,12 +64,15 @@ class LibrarySideList extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              text,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
+            child: Semantics(
+              header: true,
+              child: Text(
+                text,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                ),
               ),
             ),
           ),
@@ -108,8 +111,7 @@ class LibrarySideList extends StatelessWidget {
               onTap: onRecent,
             ),
           for (final listCategory in LibraryCategory.valuesForCatalog(
-            witanimeAnime:
-                witanimeAnime && listKind == LibraryMediaKind.anime,
+            witanimeAnime: witanimeAnime && listKind == LibraryMediaKind.anime,
           ))
             if (shown(
               prefs.shows(listCategory),

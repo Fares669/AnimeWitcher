@@ -337,6 +337,39 @@ void main() {
       },
     );
 
+    testWidgets('choosing the open chapter keeps the reader zoom', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(const Offset(400, 300));
+      await _settleTap(tester);
+      final before = _zoom(tester, MangaReaderMode.pagedLtr);
+      expect(before, greaterThan(1));
+      await tester.tap(find.byTooltip('الفصول'));
+      await _settleTap(tester);
+      await tester.tap(find.widgetWithText(ListTile, 'Chapter 1'));
+      await _settleTap(tester);
+      final after = _zoom(tester, MangaReaderMode.pagedLtr);
+      debugPrint('chapter reselect zoom: $before -> $after');
+      expect(after, closeTo(before, 0.001));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+    testWidgets('desktop modifier shortcuts do not silently turn a page', (
+      tester,
+    ) async {
+      await _pumpReader(tester, MangaReaderMode.pagedLtr);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _settleTap(tester);
+      expect(_page(tester), 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await _settleTap(tester);
+      expect(_page(tester), 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
     testWidgets(
       'system Back and Escape close the open panel before leaving reading',
       (tester) async {

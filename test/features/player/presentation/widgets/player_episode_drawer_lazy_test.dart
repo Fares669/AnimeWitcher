@@ -25,6 +25,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+import '../../../../support/offline_episode_journey.dart';
+
 class _DrawerCatalogue extends ListBase<Episode> {
   _DrawerCatalogue(this.source);
   final List<Episode> source;
@@ -255,6 +257,16 @@ class _NavigationPlayer extends _Player {
 }
 
 void main() {
+  registerOfflineDrawerLayoutTests();
+  testWidgets(
+    '183 choosing another local episode supersedes an earlier slow file lookup',
+    exerciseLatestOfflineEpisode,
+  );
+  testWidgets(
+    '184 exiting the player before downloaded file resolution never starts playback',
+    exerciseLeavePendingOfflineEpisode,
+  );
+
   testWidgets('watched drawer rows skip stale progress storage reads', (
     tester,
   ) async {

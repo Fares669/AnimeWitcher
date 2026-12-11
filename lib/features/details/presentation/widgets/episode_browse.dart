@@ -176,12 +176,14 @@ class EpisodeBrowseBar extends StatelessWidget {
                         color: colors.primary,
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        rangeIndex == null
-                            ? t('All episodes', 'كل الحلقات')
-                            : '${t('Episodes', 'الحلقات')} '
-                                  '${episodeRangeLabel(ranges[rangeIndex])}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      Flexible(
+                        child: Text(
+                          rangeIndex == null
+                              ? t('All episodes', 'كل الحلقات')
+                              : '${t('Episodes', 'الحلقات')} '
+                                    '${episodeRangeLabel(ranges[rangeIndex])}',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       ),
                       const SizedBox(width: 4),
                       const Icon(Icons.arrow_drop_down_rounded, size: 20),

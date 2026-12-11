@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' show Bidi;
 import 'package:lucide_icons_flutter/lucide_icons_200.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:flutter/services.dart';
@@ -157,7 +158,11 @@ class PlayerTopBar extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      textDirection: TextDirection.ltr,
+                      // Only the transport keeps its physical direction. A
+                      // bilingual title must anchor punctuation to its script.
+                      textDirection: Bidi.startsWithRtl(title)
+                          ? TextDirection.rtl
+                          : TextDirection.ltr,
                       textAlign: TextAlign.start,
                       style: TextStyle(
                         color: HotstarPlayerStyle.primaryText,
@@ -172,6 +177,9 @@ class PlayerTopBar extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         episodeLabel!,
+                        textDirection: Bidi.startsWithRtl(episodeLabel!)
+                            ? TextDirection.rtl
+                            : TextDirection.ltr,
                         style: TextStyle(
                           color: HotstarPlayerStyle.secondaryText,
                           fontSize: isTv ? 16 : 13,

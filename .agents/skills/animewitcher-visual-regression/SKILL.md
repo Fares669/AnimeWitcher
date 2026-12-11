@@ -1,0 +1,14 @@
+---
+name: animewitcher-visual-regression
+description: Capture and verify comparable before/after Flutter renderings of actual AnimeWitcher screens, controls and route journeys. Use for layout, typography, RTL, accessibility or interaction changes with a visual acceptance criterion.
+---
+
+Start with what a viewer should be able to read or do. Record the base commit, Flutter/engine revision, host renderer, viewport in logical pixels, pixel ratio, locale/direction, text scale, theme and seeded screen state. Reproduce the same observation on that base before changing production code. If a candidate already passes, record it as a control, not a fix.
+
+Use the actual product widget and navigation target. Test doubles belong at storage/network/clock/media boundaries, never in the surface being compared. Load the app's bundled Readex Pro fonts, including the actual weights, and exercise an Arabic string; “Ahem” rectangles are not a typography comparison. Pin any artwork to a local fixture. Avoid network fonts, live notifications, real accounts and unbounded animation waits. Use the same theme, transition endpoint, scroll position and image dimensions on both sides.
+
+For pixel comparisons, put a RepaintBoundary around the entire painted surface you mean to test; modal overlays live above the source route. Use Flutter's matchesGoldenFile with repo-relative PNGs for durable regressions. Assert what is visibly or interactively important independently: text boxes stay inside their clip, actions remain hit-testable, focus/semantics have meaningful labels and an actual route opens, commits or cancels. Pixels alone cannot verify these.
+
+Generate or update only the named candidate baseline in an isolated worktree. Inspect the old image, new image and difference image at native size, retaining a same-scale crop if needed. If the change is intended, review the new baseline with its source patch, then run the test **without** --update-goldens. An unexpected mismatch is not approval to regenerate all goldens. Never switch font or renderer for just one side to obtain a pass. For images rendered by different engines, use geometry/semantic acceptance criteria and review images separately; do not loosen pixel tolerance to hide the difference.
+
+The project example is `test/features/settings/presentation/foundation_privacy_golden_test.dart`. The real route journey is `integration_test/settings_privacy_journey_test.dart.in`; its fixture does not sign in or update a real account. Run `python3 tool/qa/run_ui_journeys.py --scenario settings_privacy_journey --device <ID>` to materialize and run it outside the production checkout. Golden/widget tests do not boot the native app. Name the exact runner/device used for an integration result; a Linux desktop run does not verify physical iPhone rendering, performance or battery.
