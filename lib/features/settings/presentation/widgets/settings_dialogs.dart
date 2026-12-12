@@ -29,6 +29,7 @@ import 'package:animewitcher/core/services/notification_service.dart';
 /// No license text is read when the app, About, or video settings opens.
 Future<void> showComponentLicenses(BuildContext context) {
   final strings = AppLocalizations.of(context)!;
+  const copyLabel = 'نسخ الترخيص';
   final bundle = DefaultAssetBundle.of(context);
   Future<String?> readLicense() async {
     try {
@@ -43,7 +44,7 @@ Future<void> showComponentLicenses(BuildContext context) {
   }
 
   final document = readLicense();
-  String? copyStatus;
+  ({String message, bool failed})? copyStatus;
   var copying = false;
   return showDialog<void>(
     context: context,
@@ -58,21 +59,37 @@ Future<void> showComponentLicenses(BuildContext context) {
           Future<void> copy() async {
             if (copying || !hasDocument) return;
             copying = true;
-            String message;
+            var result = (message: 'تم نسخ نص الترخيص', failed: false);
             try {
               await Clipboard.setData(ClipboardData(text: license!));
-              message = 'تم نسخ نص الترخيص';
             } catch (_) {
-              message = 'تعذّر النسخ. جرّب مرة ثانية.';
+              result = (message: 'تعذّر النسخ. جرّب مرة ثانية.', failed: true);
             } finally {
               copying = false;
             }
-            if (context.mounted) update(() => copyStatus = message);
+            if (context.mounted) update(() => copyStatus = result);
           }
+
+          final media = MediaQuery.of(context);
+          final height =
+              media.size.height -
+              media.padding.vertical -
+              media.viewInsets.vertical;
+          // Keep the footer from taking the reading area when enlarged action
+          // labels need two rows in a short window.
+          final compact = height < 168 + 2 * media.textScaler.scale(14);
+          final colors = Theme.of(context).colorScheme;
+          void close() => Navigator.pop(context);
 
           return AlertDialog(
             key: const ValueKey('component-licenses-dialog'),
             scrollable: true,
+            insetPadding: compact
+                ? const EdgeInsets.symmetric(horizontal: 16, vertical: 8)
+                : null,
+            actionsPadding: compact
+                ? const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 8)
+                : null,
             title: Text(strings.componentLicenses),
             content: SizedBox(
               width: 460,
@@ -81,7 +98,11 @@ Future<void> showComponentLicenses(BuildContext context) {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (loading)
-                    const Center(child: CircularProgressIndicator())
+                    Center(
+                      child: CircularProgressIndicator(
+                        semanticsLabel: strings.loading,
+                      ),
+                    )
                   else if (hasDocument)
                     Directionality(
                       textDirection: TextDirection.ltr,
@@ -89,20 +110,46 @@ Future<void> showComponentLicenses(BuildContext context) {
                     )
                   else
                     Text(strings.componentLicenseUnavailable),
-                  if (copyStatus case final message?) ...[
-                    const SizedBox(height: 8),
-                    Semantics(liveRegion: true, child: Text(message)),
-                  ],
                 ],
               ),
             ),
             actions: [
+              if (copyStatus case final status?)
+                Semantics(
+                  liveRegion: true,
+                  label: compact ? status.message : null,
+                  child: compact
+                      ? Tooltip(
+                          message: status.message,
+                          excludeFromSemantics: true,
+                          child: Icon(
+                            status.failed
+                                ? Icons.error_outline_rounded
+                                : Icons.check_circle_outline_rounded,
+                            color: status.failed
+                                ? colors.error
+                                : colors.onSurface,
+                          ),
+                        )
+                      : Text(status.message),
+                ),
               if (hasDocument)
-                TextButton(onPressed: copy, child: const Text('نسخ الترخيص')),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(strings.close),
-              ),
+                if (compact)
+                  IconButton(
+                    tooltip: copyLabel,
+                    onPressed: copy,
+                    icon: const Icon(Icons.copy_rounded),
+                  )
+                else
+                  TextButton(onPressed: copy, child: const Text(copyLabel)),
+              if (compact)
+                IconButton(
+                  tooltip: strings.close,
+                  onPressed: close,
+                  icon: const Icon(Icons.close_rounded),
+                )
+              else
+                TextButton(onPressed: close, child: Text(strings.close)),
             ],
           );
         },
