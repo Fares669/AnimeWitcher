@@ -132,7 +132,18 @@ class _DesktopScrollWrapperState extends ConsumerState<DesktopScrollWrapper> {
 
     return Stack(
       children: [
-        widget.child,
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (notification) {
+            // Content or viewport changes can expose a new scroll edge even
+            // when the controller's pixel offset does not move.
+            if (notification.depth == 0 &&
+                notification.metrics.axis == Axis.horizontal) {
+              _updateArrows();
+            }
+            return false;
+          },
+          child: widget.child,
+        ),
 
         // Left Button
         if (_showLeft)

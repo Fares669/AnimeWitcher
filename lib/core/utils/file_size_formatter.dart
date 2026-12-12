@@ -57,15 +57,36 @@ String formatDownloadSizePair({
       '${total.toStringAsFixed(digits)} $unit';
 }
 
+/// The same clamped page counts serve both compact and spoken progress.
+final class DownloadPageCount {
+  factory DownloadPageCount({
+    required int? completedPages,
+    required int? totalPages,
+  }) {
+    final total = totalPages != null && totalPages > 0 ? totalPages : null;
+    var completed = completedPages ?? 0;
+    if (completed < 0) completed = 0;
+    if (total != null && completed > total) completed = total;
+    return DownloadPageCount._(completed, total);
+  }
+
+  const DownloadPageCount._(this.completed, this.total);
+
+  final int completed;
+
+  /// Null while the source has not provided a positive total.
+  final int? total;
+
+  String compactLabel(String pageLabel) =>
+      '$completed/${total ?? '?'} $pageLabel';
+}
+
 /// Page counts stay independent of byte size and partial image transfers.
 String formatDownloadPageCount({
   required int? completedPages,
   required int? totalPages,
   required String pageLabel,
-}) {
-  final total = totalPages != null && totalPages > 0 ? totalPages : null;
-  var completed = completedPages ?? 0;
-  if (completed < 0) completed = 0;
-  if (total != null && completed > total) completed = total;
-  return '$completed/${total ?? '?'} $pageLabel';
-}
+}) => DownloadPageCount(
+  completedPages: completedPages,
+  totalPages: totalPages,
+).compactLabel(pageLabel);

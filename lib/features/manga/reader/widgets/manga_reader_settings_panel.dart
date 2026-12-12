@@ -486,29 +486,44 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
         // the keys.
         if (widget.touchDevice) ...<Widget>[
           _subheading(_t('Tap zones', 'مناطق اللمس')),
-          _chips<int>(
-            options: <(int, String)>[
-              for (var option = 0; option <= 5; option++)
-                (option, mangaReaderNavigationLayoutName(option)),
-            ],
-            isSelected: (value) => settings.navigationLayout == value,
-            keyPrefix: 'tap-zones',
-            keyOf: (value) => '$value',
-            onSelected: (value) =>
-                _update((s) => s.copyWith(navigationLayout: value)),
+          _check(
+            keyName: 'use-tap-zones',
+            label: _t('Use page tap zones', 'استخدام مناطق النقر'),
+            value: settings.usePageTapZones,
+            onChanged: (value) =>
+                _update((s) => s.copyWith(usePageTapZones: value)),
           ),
-          _subheading(_t('Invert tap zones', 'عكس مناطق اللمس')),
-          _chips<int>(
-            options: <(int, String)>[
-              for (var option = 0; option <= 3; option++)
-                (option, mangaReaderTapInversionName(option)),
-            ],
-            isSelected: (value) => settings.tappingInversion == value,
-            keyPrefix: 'invert-taps',
-            keyOf: (value) => '$value',
-            onSelected: (value) =>
-                _update((s) => s.copyWith(tappingInversion: value)),
-          ),
+          if (!settings.usePageTapZones)
+            Text(
+              'النقر يفتح أدوات القارئ أو يخفيها.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: _colors.onSurfaceVariant),
+            )
+          else ...<Widget>[
+            _chips<int>(
+              options: <(int, String)>[
+                for (var option = 0; option <= 5; option++)
+                  (option, mangaReaderNavigationLayoutName(option)),
+              ],
+              isSelected: (value) => settings.navigationLayout == value,
+              keyPrefix: 'tap-zones',
+              keyOf: (value) => '$value',
+              onSelected: (value) =>
+                  _update((s) => s.copyWith(navigationLayout: value)),
+            ),
+            _subheading(_t('Invert tap zones', 'عكس مناطق اللمس')),
+            _chips<int>(
+              options: <(int, String)>[
+                for (var option = 0; option <= 3; option++)
+                  (option, mangaReaderTapInversionName(option)),
+              ],
+              isSelected: (value) => settings.tappingInversion == value,
+              keyPrefix: 'invert-taps',
+              keyOf: (value) => '$value',
+              onSelected: (value) =>
+                  _update((s) => s.copyWith(tappingInversion: value)),
+            ),
+          ],
         ],
         if (strip) ...<Widget>[
           if (auto != null && setAuto != null) ...<Widget>[

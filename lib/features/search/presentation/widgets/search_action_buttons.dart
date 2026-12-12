@@ -171,37 +171,45 @@ class _ActionIcon extends StatelessWidget {
             ? 'عدد الفلاتر المفعّلة: $badgeCount'
             : null,
         onTap: onPressed,
-        child: InkWell(
-          // Keep the whole square, including RTL AppBar corners, tappable.
-          // InkWell also exposes Tab/Enter activation and visible focus.
-          borderRadius: BorderRadius.circular(size / 2),
-          excludeFromSemantics: true,
-          onTap: onPressed,
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: Center(
-              child: isLoading
-                  ? SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: color,
+        child: AbsorbPointer(
+          absorbing: isLoading,
+          child: InkWell(
+            // Keep the whole square, including RTL AppBar corners, tappable.
+            // InkWell also exposes Tab/Enter activation and visible focus.
+            borderRadius: BorderRadius.circular(size / 2),
+            excludeFromSemantics: true,
+            onTap: onPressed,
+            // Keep the node focusable when the real tap is disabled. The
+            // absorber blocks pointer input; Enter still has no tap action.
+            onTapDown: isLoading ? (_) {} : null,
+            splashFactory: isLoading ? NoSplash.splashFactory : null,
+            highlightColor: isLoading ? Colors.transparent : null,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Center(
+                child: isLoading
+                    ? SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: color,
+                        ),
+                      )
+                    : Stack(
+                        clipBehavior: Clip.none,
+                        alignment: Alignment.center,
+                        children: [
+                          Icon(icon, size: 22, color: color),
+                          if (showBadge)
+                            Positioned(
+                              right: -6,
+                              top: -6,
+                              child: SearchFilterBadge(count: badgeCount),
+                            ),
+                        ],
                       ),
-                    )
-                  : Stack(
-                      clipBehavior: Clip.none,
-                      alignment: Alignment.center,
-                      children: [
-                        Icon(icon, size: 22, color: color),
-                        if (showBadge)
-                          Positioned(
-                            right: -6,
-                            top: -6,
-                            child: SearchFilterBadge(count: badgeCount),
-                          ),
-                      ],
-                    ),
+              ),
             ),
           ),
         ),

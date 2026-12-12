@@ -229,6 +229,19 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
             .clamp(0.0, maxWidth)
             .toDouble();
 
+        // Keep the expensive subtree stable while the viewport animates.
+        final surface = _hasOpened
+            ? _PanelSurface(
+                child: FocusScope(
+                  node: _drawerScope,
+                  child: FocusTraversalGroup(
+                    policy: WidgetOrderTraversalPolicy(),
+                    child: child,
+                  ),
+                ),
+              )
+            : null;
+
         return IgnorePointer(
           ignoring: !isVisible,
           child: ExcludeFocus(
@@ -267,21 +280,21 @@ class _PlayerSidePanelState extends State<PlayerSidePanel> {
                           : HotstarPlayerStyle.panelMotionDuration,
                       curve: Curves.fastOutSlowIn,
                       width: isVisible ? panelWidth : 0,
-                      child: OverflowBox(
-                        alignment: Alignment.centerRight,
-                        minWidth: panelWidth,
-                        maxWidth: panelWidth,
-                        child: _hasOpened
-                            ? _PanelSurface(
-                                child: FocusScope(
-                                  node: _drawerScope,
-                                  child: FocusTraversalGroup(
-                                    policy: WidgetOrderTraversalPolicy(),
-                                    child: child,
-                                  ),
+                      child: LayoutBuilder(
+                        builder: (context, viewport) => OverflowBox(
+                          alignment: Alignment.centerRight,
+                          minWidth: panelWidth,
+                          maxWidth: panelWidth,
+                          child: surface == null
+                              ? null
+                              : Offstage(
+                                  // Preserve the fixed-width layout and
+                                  // scroll state, but don't paint the blur or
+                                  // rows once the viewport is fully closed.
+                                  offstage: viewport.maxWidth == 0,
+                                  child: surface,
                                 ),
-                              )
-                            : null,
+                        ),
                       ),
                     ),
                   ),

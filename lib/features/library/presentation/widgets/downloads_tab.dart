@@ -2436,18 +2436,14 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                     overflowAlignment: OverflowBarAlignment.start,
                     spacing: LayoutConstants.spacingSm,
                     children: [
-                      Text(
-                        _downloadedSizeText(
-                          context,
-                          progress,
-                          (progressData?.$3 ?? -1) > 0
-                              ? progressData!.$3
-                              : item.totalBytes,
-                          progressData?.$4,
-                          progressData?.$5,
-                        ),
-                        textDirection: TextDirection.ltr,
-                        textAlign: TextAlign.start,
+                      _downloadedAmount(
+                        context,
+                        progress: progress,
+                        totalBytes: (progressData?.$3 ?? -1) > 0
+                            ? progressData!.$3
+                            : item.totalBytes,
+                        completedPages: progressData?.$4,
+                        totalPages: totalPages,
                         style: theme.textTheme.bodySmall?.copyWith(
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
@@ -2644,20 +2640,44 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     }
   }
 
-  String _downloadedSizeText(
-    BuildContext context,
-    double? progress,
-    int? totalBytes,
-    int? completedPages,
-    int? totalPages,
-  ) {
-    if (item.mediaKind == DownloadMediaKind.mangaChapter) {
-      return formatDownloadPageCount(
-        completedPages: completedPages ?? item.completedPages,
-        totalPages: totalPages ?? item.totalPages,
-        pageLabel: appText(context, english: 'pages', arabic: 'صفحة'),
-      );
-    }
+  Widget _downloadedAmount(
+    BuildContext context, {
+    required double? progress,
+    required int? totalBytes,
+    required int? completedPages,
+    required int? totalPages,
+    required TextStyle? style,
+  }) {
+    final pages = item.mediaKind == DownloadMediaKind.mangaChapter
+        ? DownloadPageCount(
+            completedPages: completedPages ?? item.completedPages,
+            totalPages: totalPages,
+          )
+        : null;
+    final text = Text(
+      pages == null
+          ? _downloadedByteSizeText(progress, totalBytes)
+          : pages.compactLabel(
+              appText(context, english: 'pages', arabic: 'صفحة'),
+            ),
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.start,
+      style: style,
+    );
+    if (pages == null || pages.total != null) return text;
+
+    // Keep the compact visual ratio, but explain the unknown total in its
+    // own RTL node instead of merging '?' into the LTR row announcement.
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: 'الصفحات المنزّلة: ${pages.completed}، العدد الإجمالي غير معروف',
+      textDirection: TextDirection.rtl,
+      child: text,
+    );
+  }
+
+  String _downloadedByteSizeText(double? progress, int? totalBytes) {
     if (progress == null && (totalBytes ?? 0) > 0) {
       return '-- / ${formatFileSize(totalBytes!, fractionDigits: 1)}';
     }
