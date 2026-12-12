@@ -177,6 +177,7 @@ class _SettingsSectionView extends ConsumerWidget {
       );
       final activeCatalog = sectionRef.watch(activeProviderProvider);
       final installedProviders = sectionRef.watch(extensionManagerProvider);
+      final seasonsBarStyle = sectionRef.watch(seasonsBarStyleProvider);
       return SettingsGroup(
         title: SettingsSection.general.title(context),
         children: [
@@ -266,11 +267,16 @@ class _SettingsSectionView extends ConsumerWidget {
                   },
                 );
               }),
-          SettingsTile(
-            icon: Icons.view_carousel_rounded,
-            title: 'شريط المواسم',
-            subtitle: sectionRef.watch(seasonsBarStyleProvider).label(),
-            onTap: () => showSeasonsBarStylePicker(routeContext, ref),
+          LayoutBuilder(
+            builder: (context, constraints) => SettingsTile(
+              icon: Icons.view_carousel_rounded,
+              title: 'شريط المواسم',
+              subtitle: seasonsBarStyle.label(),
+              // In a narrow pane the value pill can consume all the clear
+              // space for the title before the large-text rule takes effect.
+              subtitleIsDescription: constraints.maxWidth < 320,
+              onTap: () => showSeasonsBarStylePicker(routeContext, ref),
+            ),
           ),
           SettingsToggleTile(
             key: const ValueKey<String>('settings-auto-source-selection'),

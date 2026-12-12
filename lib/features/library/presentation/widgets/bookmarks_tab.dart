@@ -210,6 +210,7 @@ class LibraryItemsGrid extends StatelessWidget {
               MultimediaCardLayout.handsetPortraitGridColumns,
           horizontalPadding: gridHorizontalPadding,
         );
+        Map<String, int>? posterIndices;
         final children = SliverChildBuilderDelegate(
           (context, index) {
             if (index >= items.length) {
@@ -223,8 +224,10 @@ class LibraryItemsGrid extends StatelessWidget {
               );
             }
             final item = items[index];
+            final key = ValueKey(item.url);
+            final label = labels?[index];
             final card = MultimediaCard.fromItem(
-              key: ValueKey(item.url),
+              key: label == null ? key : null,
               item: item,
               heroTag: heroTagWithUrl(heroPrefix, item, index),
               onTap: () => openLibraryItem(context, item),
@@ -232,9 +235,9 @@ class LibraryItemsGrid extends StatelessWidget {
                   ? null
                   : () => onLongPress!(item),
             );
-            final label = labels?[index];
             if (label == null) return card;
             return Stack(
+              key: key,
               children: [
                 Positioned.fill(child: card),
                 PositionedDirectional(
@@ -269,6 +272,15 @@ class LibraryItemsGrid extends StatelessWidget {
                   : loadingMore
                   ? 3
                   : 1),
+          // A shelf can reorder while its details route is open. Preserve
+          // mounted poster state by URL so Back can restore keyboard focus.
+          findChildIndexCallback: (key) {
+            if (key is! ValueKey<String>) return null;
+            return (posterIndices ??= {
+              for (var index = 0; index < items.length; index++)
+                items[index].url: index,
+            })[key.value];
+          },
         );
         return CatalogDirection(
           child: largeType
