@@ -12,9 +12,10 @@ This guide will help you get started with setting up the project on your local m
 
 To build AnimeWitcher from source, you need the following installed on your machine:
 
-1.  **Flutter SDK**: Version `3.10.4` or higher is required.
+1.  **Flutter SDK**: Version `3.50.1` or newer is required. CI uses `3.50.1`.
     - [Download Flutter](https://docs.flutter.dev/get-started/install)
-2.  **Dart SDK**: Included with Flutter.
+2.  **Dart SDK**: Use the Dart SDK bundled with Flutter. This project requires the `^3.14.0` range (`>=3.14.0 <4.0.0`).
+    - See [pubspec.yaml](../pubspec.yaml) for the current SDK constraints.
 3.  **Git**: For version control.
 4.  **IDE**: We recommend [VS Code](https://code.visualstudio.com/) or [Android Studio](https://developer.android.com/studio) with the Flutter and Dart plugins.
 
