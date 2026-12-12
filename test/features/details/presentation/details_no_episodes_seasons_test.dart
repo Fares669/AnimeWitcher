@@ -73,6 +73,11 @@ final class _EmptyLibrary extends Library {
   }) async {}
 }
 
+typedef _FixtureLibraryRead = ({
+  Future<({LibraryCategory? category})?> category,
+  Future<LibraryMembership?> membership,
+});
+
 final class _MembershipAccount extends AnimeWitcherAccountService {
   _MembershipAccount(_Storage storage)
     : super(storage: storage, secureStorage: SecureTokenStorage(storage));
@@ -83,7 +88,22 @@ final class _MembershipAccount extends AnimeWitcherAccountService {
   );
   int reads = 0;
   String owner = 'test-account';
+  Object? sessionIdentity;
+  LibraryMembership? cachedMembership;
+  _FixtureLibraryRead? splitRead;
   Future<LibraryMembership?> Function()? readMembership;
+
+  @override
+  _FixtureLibraryRead? startAnimeLibraryRead(String url) {
+    if (splitRead != null) reads++;
+    return splitRead;
+  }
+
+  @override
+  Object? get animeLibrarySessionIdentity => sessionIdentity;
+
+  @override
+  LibraryMembership? peekAnimeLibraryMembership(String url) => cachedMembership;
 
   @override
   bool get isSignedIn => true;
@@ -251,6 +271,7 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
   _Storage storage,
   _MembershipAccount account, {
   AnimeWitcherNativeProvider? source,
+  bool navigate = false,
 }) async {
   await tester.binding.setSurfaceSize(const Size(590, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -272,10 +293,27 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: ThemeData.dark(),
-        home: DetailsScreen(item: _coldItem),
+        home: navigate
+            ? Builder(
+                builder: (context) => Scaffold(
+                  body: TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DetailsScreen(item: _coldItem),
+                      ),
+                    ),
+                    child: const Text('Open anime details'),
+                  ),
+                ),
+              )
+            : DetailsScreen(item: _coldItem),
       ),
     ),
   );
+  if (navigate) {
+    await tester.tap(find.text('Open anime details'));
+    await tester.pump();
+  }
   return ProviderScope.containerOf(tester.element(find.byType(DetailsScreen)));
 }
 
@@ -808,6 +846,87 @@ void main() {
     debugPrint('DETAILS10_PARITY ${labels.join('|')}');
   });
 
+  testWidgets('known anime list is visible before a delayed membership read', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final response = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..cachedMembership = (category: LibraryCategory.watching, favorite: true)
+      ..readMembership = () => response.future;
+    await _openDetailsWithoutLibrary(tester, storage, account, navigate: true);
+    expect(account.reads, 1);
+    expect(response.isCompleted, isFalse);
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
+    expect(find.text('أضف لقائمة'), findsNothing);
+
+    response.complete((category: LibraryCategory.completed, favorite: false));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+  });
+
+  testWidgets('cold anime shows the category while favorite is pending', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final category = Completer<({LibraryCategory? category})?>();
+    final membership = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..splitRead = (category: category.future, membership: membership.future);
+    await _openDetailsWithoutLibrary(tester, storage, account, navigate: true);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.text('أضف لقائمة'), findsNothing);
+
+    category.complete((category: LibraryCategory.watching));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
+    expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsNothing);
+    expect(account.reads, 1);
+    expect(membership.isCompleted, isFalse);
+
+    membership.completeError(StateError('offline favorite fixture'));
+    await tester.pumpAndSettle();
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    final retry = find.byTooltip('أعد التحقق من المفضلة');
+    expect(retry, findsOneWidget);
+    final fresh = Completer<LibraryMembership?>();
+    account.splitRead = (category: category.future, membership: fresh.future);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(account.reads, 2);
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    fresh.complete((category: LibraryCategory.watching, favorite: true));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.byTooltip('جارٍ التحقق من المفضلة…'), findsNothing);
+  });
+
+  testWidgets('a failed refresh preserves already known anime membership', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final account = _MembershipAccount(storage)
+      ..cachedMembership = (
+        category: LibraryCategory.continueLater,
+        favorite: true,
+      )
+      ..readMembership = () async => throw StateError('offline fixture');
+    await _openDetailsWithoutLibrary(tester, storage, account);
+    await tester.pumpAndSettle();
+    expect(account.reads, 1);
+    expect(find.text('أكملها لاحقًا'), findsOneWidget);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('أعد التحقق من القائمة'), findsNothing);
+    expect(find.text('أضف لقائمة'), findsNothing);
+  });
+
   testWidgets('opens an anime and resolves its server list without the shelf', (
     tester,
   ) async {
@@ -852,6 +971,40 @@ void main() {
       expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
     },
   );
+
+  testWidgets('the same UID with a new session cannot publish its old read', (
+    tester,
+  ) async {
+    final storage = _Storage();
+    final oldReply = Completer<LibraryMembership?>();
+    final reply = Completer<LibraryMembership?>();
+    final account = _MembershipAccount(storage)
+      ..sessionIdentity = 'old profile/session'
+      ..cachedMembership = (category: LibraryCategory.watching, favorite: true)
+      ..readMembership = () => oldReply.future;
+    final container = await _openDetailsWithoutLibrary(
+      tester,
+      storage,
+      account,
+    );
+    expect(find.text('أشاهده حاليًا'), findsOneWidget);
+    account
+      ..sessionIdentity = 'new profile/session'
+      ..cachedMembership = null
+      ..readMembership = () => reply.future;
+    container.read(accountDataRevisionProvider.notifier).bump();
+    await tester.pump();
+    expect(find.text('أشاهده حاليًا'), findsNothing);
+    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(account.reads, 2);
+    oldReply.complete((category: LibraryCategory.watching, favorite: true));
+    await tester.pump();
+    expect(find.text('جارٍ التحقق من القائمة…'), findsOneWidget);
+    expect(find.text('أشاهده حاليًا'), findsNothing);
+    reply.complete((category: LibraryCategory.completed, favorite: false));
+    await tester.pumpAndSettle();
+    expect(find.text('تمت مشاهدته'), findsOneWidget);
+  });
 
   testWidgets('a late server reply cannot show the previous account list', (
     tester,

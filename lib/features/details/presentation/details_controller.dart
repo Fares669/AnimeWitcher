@@ -9,7 +9,7 @@ import 'package:background_downloader/background_downloader.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_config.dart';
-import '../../../core/storage/library_category.dart';
+import '../../../core/account/animewitcher_account_service.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/item_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
@@ -381,7 +381,7 @@ class DetailsController extends _$DetailsController {
     }
   }
 
-  Future<LibraryMembership?>? prepareAnimePageRead(MultimediaItem item) {
+  AnimeLibraryRead? prepareAnimePageRead(MultimediaItem item) {
     if (_loadStarted || item.provider == 'Local' || item.provider == 'Remote') {
       return null;
     }
@@ -398,7 +398,7 @@ class DetailsController extends _$DetailsController {
         .startAnimePageRead(item.url);
     if (request == null) return null;
     provider.prepareDetailsBatch(item.url, request.catalog);
-    return request.membership;
+    return (category: request.category, membership: request.membership);
   }
 
   Future<void> loadDetails(MultimediaItem item, {bool autoPlay = false}) async {

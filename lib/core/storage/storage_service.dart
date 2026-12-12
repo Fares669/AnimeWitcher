@@ -18,6 +18,7 @@ import 'package:path/path.dart' as p;
 import 'dart:io';
 
 import 'download_persistence_worker.dart';
+import 'library_category.dart';
 import 'scoped_cache_files.dart';
 
 import '../domain/entity/multimedia_item.dart';
@@ -510,6 +511,39 @@ class StorageService {
   String? getLibraryItemCategory(String url) {
     final raw = _firstLibraryRow(_canonicalMediaUrl(url));
     return raw == null ? null : _storedLibraryCategory(raw);
+  }
+
+  /// A known anime membership from one already-open, account-owned row.
+  /// Missing, older ambiguous, and other users' rows are not absence.
+  LibraryMembership? peekOwnedAnimeLibraryMembership(
+    String url, {
+    required String accountUid,
+  }) {
+    final box = _openedLibraryBox;
+    if (box == null || !box.isOpen) return null;
+    final canonical = _canonicalMediaUrl(url);
+    final row = box.get(_getKey(canonical));
+    if (row is! Map ||
+        row['url'] != canonical ||
+        row['animeWitcherSyncedUid'] != accountUid ||
+        !row.containsKey('libraryCategory')) {
+      return null;
+    }
+    final type = row['type'] ?? row['contentType'];
+    if (type is! String ||
+        MultimediaItem.parseContentType(type) == MultimediaContentType.manga) {
+      return null;
+    }
+    final rawCategory = row['libraryCategory'];
+    final favorite = row['isFavorite'];
+    if (favorite is! bool || rawCategory is! String?) return null;
+    final category = rawCategory == null
+        ? null
+        : LibraryCategory.fromStorageKey(rawCategory);
+    if (category?.isPrimary == false || (category == null && !favorite)) {
+      return null;
+    }
+    return (category: category, favorite: favorite);
   }
 
   /// The item whose projected library URL exactly matches [url].

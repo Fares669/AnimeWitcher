@@ -61,6 +61,26 @@ class AnimeWitcherLibraryPage {
   bool get hasMore => nextCursor != null;
 }
 
+typedef _AnimeMembershipOwner = ({
+  String uid,
+  String documentId,
+  int generation,
+});
+typedef _AnimeMembershipKey = ({_AnimeMembershipOwner owner, String id});
+
+/// The list answer can be known while the independent favorite read is pending.
+/// A record with a null category is confirmed absence, not an unknown answer.
+typedef AnimeLibraryCategoryAnswer = ({LibraryCategory? category});
+typedef AnimeLibraryRead = ({
+  Future<AnimeLibraryCategoryAnswer?> category,
+  Future<LibraryMembership?> membership,
+});
+typedef AnimePageRead = ({
+  Future<Map<String, dynamic>?> catalog,
+  Future<AnimeLibraryCategoryAnswer?> category,
+  Future<LibraryMembership?> membership,
+});
+
 class AnimeWitcherAccountService {
   AnimeWitcherAccountService({
     required StorageService storage,
@@ -127,6 +147,12 @@ class AnimeWitcherAccountService {
       <String, Future<void>>{};
   final Map<String, Future<void>> _libraryWriteQueues =
       <String, Future<void>>{};
+  final _animeMembershipValues =
+      <_AnimeMembershipKey, ({LibraryMembership value, DateTime expiresAt})>{};
+  final _animeMembershipReads = <_AnimeMembershipKey, AnimeLibraryRead>{};
+  final _animePageReads = <_AnimeMembershipKey, AnimePageRead>{};
+  final _animeLibraryRevision = ValueNotifier<int>(0);
+  String? _lastAnimeLibraryChangedId;
   final Map<String, MultimediaItem> _resolvedAnimeCache =
       <String, MultimediaItem>{};
   final Map<String, String?> _libraryLargePosterCache = <String, String?>{};
@@ -145,6 +171,23 @@ class AnimeWitcherAccountService {
   bool get hasRestorableSession => _session != null;
 
   String? get accountUid => _profile?.uid;
+
+  _AnimeMembershipOwner? get _animeMembershipOwner {
+    final profile = _profile;
+    if (profile == null || _session?.uid != profile.uid) return null;
+    return (
+      uid: profile.uid,
+      documentId: profile.documentId,
+      generation: _sessionGeneration,
+    );
+  }
+
+  /// Changes with the native profile document or sign-in session, not a token refresh.
+  Object? get animeLibrarySessionIdentity => _animeMembershipOwner;
+
+  /// Notifies listeners when a native anime list/favorite write starts or settles.
+  ValueListenable<int> get animeLibraryRevision => _animeLibraryRevision;
+  String? get lastAnimeLibraryChangedId => _lastAnimeLibraryChangedId;
 
   /// Whether [comment] belongs to the active AnimeWitcher account.
   ///
@@ -2485,18 +2528,118 @@ class AnimeWitcherAccountService {
     );
   }
 
+  _AnimeMembershipKey? _animeMembershipKey(String? id) {
+    final owner = _animeMembershipOwner;
+    return id == null || owner == null ? null : (owner: owner, id: id);
+  }
+
+  /// Already known membership for this active account and title only. A null
+  /// result means unknown, while a non-null empty result was confirmed by a read.
+  LibraryMembership? peekAnimeLibraryMembership(String url) {
+    final key = _animeMembershipKey(AnimeWitcherSyncIds.animeIdFromUrl(url));
+    if (key == null || _libraryWriteQueues.containsKey(key.id)) return null;
+    final known = _animeMembershipValues[key];
+    if (known != null) {
+      if (known.expiresAt.isAfter(DateTime.now())) return known.value;
+      _animeMembershipValues.remove(key);
+    }
+    final local = _storage.peekOwnedAnimeLibraryMembership(
+      AnimeWitcherSyncIds.mainUrl(key.id),
+      accountUid: key.owner.uid,
+    );
+    if (local == null) return null;
+    final pending = _readPendingMutations(
+      _pendingLibraryDeletesKey,
+    )[_pendingMutationId(key.id)];
+    return pending != null && _mutationBelongsToProfile(pending, _profile!)
+        ? null
+        : local;
+  }
+
+  AnimeLibraryRead _trackAnimeMembershipRead(
+    _AnimeMembershipKey key,
+    Future<LibraryMembership?> Function(
+      void Function(AnimeLibraryCategoryAnswer) onCategory,
+    )
+    load,
+  ) {
+    final running = _animeMembershipReads[key];
+    if (running != null) return running;
+    final category = Completer<AnimeLibraryCategoryAnswer?>();
+    late final Future<LibraryMembership?> operation;
+    bool ownsRead() =>
+        identical(_animeMembershipReads[key]?.membership, operation);
+    bool canPublish() => _animeMembershipOwner == key.owner && ownsRead();
+    void publishCategory(AnimeLibraryCategoryAnswer value) {
+      if (!category.isCompleted && canPublish()) category.complete(value);
+    }
+
+    operation =
+        Future<LibraryMembership?>.microtask(() => load(publishCategory))
+            .then<LibraryMembership?>(
+              (value) {
+                if (!canPublish()) return null;
+                if (value != null) {
+                  publishCategory((category: value.category));
+                  _animeMembershipValues.remove(key);
+                  _animeMembershipValues[key] = (
+                    value: value,
+                    expiresAt: DateTime.now().add(const Duration(minutes: 2)),
+                  );
+                  if (_animeMembershipValues.length > 128) {
+                    _animeMembershipValues.remove(
+                      _animeMembershipValues.keys.first,
+                    );
+                  }
+                }
+                return value;
+              },
+              onError: (Object error, StackTrace stack) {
+                if (!canPublish()) return null;
+                Error.throwWithStackTrace(error, stack);
+              },
+            )
+            .whenComplete(() {
+              if (!category.isCompleted) category.complete(null);
+              if (ownsRead()) {
+                _animeMembershipReads.remove(key);
+                _animePageReads.remove(key);
+              }
+            });
+    return _animeMembershipReads[key] = (
+      category: category.future,
+      membership: operation,
+    );
+  }
+
+  void _reportAnimeListCategory(
+    void Function(AnimeLibraryCategoryAnswer) report,
+    String id,
+    AnimeWitcherProfile profile,
+    Map<String, dynamic>? fields,
+  ) {
+    final answer = _resolveLibraryMembership(
+      id,
+      profile,
+      manga: false,
+      categoryFields: fields,
+      favoriteExists: false,
+    );
+    report((category: answer.category));
+  }
+
   /// The catalog future is independent from any legacy membership probes.
-  ({
-    Future<Map<String, dynamic>?> catalog,
-    Future<LibraryMembership?> membership,
-  })?
-  startAnimePageRead(String url) {
-    final id = AnimeWitcherSyncIds.animeIdFromUrl(url);
-    final profile = _profile;
-    if (id == null || profile == null || !isSignedIn) return null;
-    final generation = _sessionGeneration;
-    bool isCurrent() =>
-        _isCurrentProfile(profile) && generation == _sessionGeneration;
+  AnimePageRead? startAnimePageRead(String url) {
+    final key = _animeMembershipKey(AnimeWitcherSyncIds.animeIdFromUrl(url));
+    if (key == null) return null;
+    final running = _animePageReads[key];
+    if (running != null) return running;
+    // Do not duplicate the private reads when a point lookup started first.
+    // The caller can load the public catalog normally and join that lookup.
+    if (_animeMembershipReads.containsKey(key)) return null;
+    final id = key.id;
+    final profile = _profile!;
+    bool isCurrent() => _animeMembershipOwner == key.owner;
     Future<T> authenticatedForPage<T>(Future<T> Function(String) read) =>
         _authenticated((token) {
           if (!isCurrent()) {
@@ -2531,11 +2674,15 @@ class AnimeWitcherAccountService {
         return null;
       }
     }();
-    final membership = () async {
+    final read = _trackAnimeMembershipRead(key, (publishCategory) async {
       final rows = await batch;
       if (!isCurrent()) return null;
       if (rows == null || pendingAtStart || _libraryWriteQueues[id] != null) {
-        return _fetchLibraryMembership(id, manga: false);
+        return _fetchLibraryMembership(
+          id,
+          manga: false,
+          onAnimeCategory: publishCategory,
+        );
       }
       final category = rows[listDoc];
       final favorite = rows[favoriteDoc];
@@ -2553,30 +2700,41 @@ class AnimeWitcherAccountService {
           canonicalKnownMissing: true,
         ),
       );
-      final legacy = await Future.wait([
-        if (category == null)
-          readLegacy(lists, favorite: false)
-        else
-          Future<FirestoreDocument?>.value(),
-        if (favorite == null)
-          readLegacy(favorites, favorite: true)
-        else
-          Future<FirestoreDocument?>.value(),
-      ]);
+      final categoryFields =
+          (category == null
+                  ? readLegacy(
+                      lists,
+                      favorite: false,
+                    ).then((doc) => doc?.fields)
+                  : Future.value(FirestoreValueCodec.decodeFields(category)))
+              .then((fields) {
+                if (isCurrent()) {
+                  _reportAnimeListCategory(
+                    publishCategory,
+                    id,
+                    profile,
+                    fields,
+                  );
+                }
+                return fields;
+              });
+      final favoriteExists = favorite == null
+          ? readLegacy(favorites, favorite: true).then((doc) => doc != null)
+          : Future.value(true);
+      final (fields, hasFavorite) = await (categoryFields, favoriteExists).wait;
       if (!isCurrent()) return null;
       return _resolveLibraryMembership(
         id,
         profile,
         manga: false,
-        categoryFields: category != null
-            ? FirestoreValueCodec.decodeFields(category)
-            : legacy.first?.fields,
-        favoriteExists: favorite != null || legacy.last != null,
+        categoryFields: fields,
+        favoriteExists: hasFavorite,
       );
-    }();
-    return (
+    });
+    return _animePageReads[key] = (
       catalog: batch.then((rows) => rows?[catalog]),
-      membership: membership,
+      category: read.category,
+      membership: read.membership,
     );
   }
 
@@ -2594,11 +2752,22 @@ class AnimeWitcherAccountService {
     return result;
   }
 
-  Future<LibraryMembership?> fetchAnimeLibraryMembership(String url) =>
-      _fetchLibraryMembership(
-        AnimeWitcherSyncIds.animeIdFromUrl(url),
+  AnimeLibraryRead? startAnimeLibraryRead(String url) {
+    final key = _animeMembershipKey(AnimeWitcherSyncIds.animeIdFromUrl(url));
+    if (key == null) return null;
+    return _trackAnimeMembershipRead(
+      key,
+      (publishCategory) => _fetchLibraryMembership(
+        key.id,
         manga: false,
-      );
+        onAnimeCategory: publishCategory,
+      ),
+    );
+  }
+
+  Future<LibraryMembership?> fetchAnimeLibraryMembership(String url) =>
+      startAnimeLibraryRead(url)?.membership ??
+      Future<LibraryMembership?>.value();
 
   Future<LibraryMembership?> fetchMangaLibraryMembership(MultimediaItem item) =>
       _fetchLibraryMembership(_mangaIdFromItem(item), manga: true);
@@ -2606,6 +2775,7 @@ class AnimeWitcherAccountService {
   Future<LibraryMembership?> _fetchLibraryMembership(
     String? id, {
     required bool manga,
+    void Function(AnimeLibraryCategoryAnswer)? onAnimeCategory,
   }) async {
     final profile = _profile;
     if (id == null || id.isEmpty || profile == null || !isSignedIn) return null;
@@ -2624,15 +2794,30 @@ class AnimeWitcherAccountService {
       return null;
     final media = manga ? 'manga' : 'anime';
     final root = 'users/${profile.documentId}';
-    final docs = await _authenticated(
-      (token) => Future.wait([
-        _firestore.findLibraryDocument(
-          '$root/user_$media',
-          id,
-          token,
-          favorite: false,
-          manga: manga,
-        ),
+    final docs = await _authenticated((token) {
+      final category = _firestore.findLibraryDocument(
+        '$root/user_$media',
+        id,
+        token,
+        favorite: false,
+        manga: manga,
+      );
+      return Future.wait([
+        if (onAnimeCategory == null)
+          category
+        else
+          category.then((doc) {
+            if (_isCurrentProfile(profile) &&
+                generation == _sessionGeneration) {
+              _reportAnimeListCategory(
+                onAnimeCategory,
+                id,
+                profile,
+                doc?.fields,
+              );
+            }
+            return doc;
+          }),
         _firestore.findLibraryDocument(
           '$root/fav_$media',
           id,
@@ -2640,8 +2825,8 @@ class AnimeWitcherAccountService {
           favorite: true,
           manga: manga,
         ),
-      ]),
-    );
+      ]);
+    });
     if (!_isCurrentProfile(profile) || generation != _sessionGeneration)
       return null;
     return _resolveLibraryMembership(
@@ -3000,6 +3185,10 @@ class AnimeWitcherAccountService {
     _watchedWriteQueues.clear();
     _progressWriteQueues.clear();
     _libraryWriteQueues.clear();
+    _animeMembershipValues.clear();
+    _animeMembershipReads.clear();
+    _animePageReads.clear();
+    _lastAnimeLibraryChangedId = null;
     _resolvedAnimeCache.clear();
     _libraryLargePosterCache.clear();
     _resolvedMangaCache.clear();
@@ -3504,7 +3693,7 @@ class AnimeWitcherAccountService {
           ? _optionalString(pending['revision'])
           : null;
     });
-    await _enqueueLibraryWrite(manga ? 'manga:$id' : id, () async {
+    await _enqueueLibraryWrite(id, manga: manga, () async {
       final revision = await earlierDelete;
       if (!_isCurrentProfile(profile)) return;
       if (revision != null && updateCategory) {
@@ -3713,7 +3902,7 @@ class AnimeWitcherAccountService {
       };
     });
     // Register the write before the journal finishes so shelf reads wait for it.
-    await _enqueueLibraryWrite(manga ? 'manga:$id' : id, () async {
+    await _enqueueLibraryWrite(id, manga: manga, () async {
       await persist;
       await _applyPendingLibraryDelete(
         id,
@@ -3793,7 +3982,8 @@ class AnimeWitcherAccountService {
       final revision = _optionalString(mutation['revision']);
       if (id == null || revision == null) continue;
       await _enqueueLibraryWrite(
-        manga ? 'manga:$id' : id,
+        id,
+        manga: manga,
         () => _applyPendingLibraryDelete(
           id,
           entry.key,
@@ -3817,19 +4007,34 @@ class AnimeWitcherAccountService {
   }
 
   Future<void> _enqueueLibraryWrite(
-    String animeId,
-    Future<void> Function() write,
-  ) {
-    final previous = _libraryWriteQueues[animeId] ?? Future<void>.value();
-    late final Future<void> operation;
-    operation = previous.then<void>(
+    String id,
+    Future<void> Function() write, {
+    required bool manga,
+  }) {
+    final queueKey = manga ? 'manga:$id' : id;
+    final key = manga ? null : _animeMembershipKey(id);
+    if (key != null) {
+      _animeMembershipValues.remove(key);
+      _animeMembershipReads.remove(key);
+      _animePageReads.remove(key);
+    }
+    final previous = _libraryWriteQueues[queueKey] ?? Future<void>.value();
+    final operation = previous.then<void>(
       (_) => write(),
       onError: (Object _, StackTrace __) => write(),
     );
-    _libraryWriteQueues[animeId] = operation;
+    void publish() {
+      if (key == null || key.owner != _animeMembershipOwner) return;
+      _lastAnimeLibraryChangedId = id;
+      _animeLibraryRevision.value++;
+    }
+
+    _libraryWriteQueues[queueKey] = operation;
+    publish();
     return operation.whenComplete(() {
-      if (identical(_libraryWriteQueues[animeId], operation)) {
-        _libraryWriteQueues.remove(animeId);
+      if (identical(_libraryWriteQueues[queueKey], operation)) {
+        _libraryWriteQueues.remove(queueKey);
+        publish();
       }
     });
   }

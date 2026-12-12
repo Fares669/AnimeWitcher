@@ -299,7 +299,7 @@ class DetailsHeroIconButton extends StatelessWidget {
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final Color? foregroundColor;
   final Color? fallbackColor;
 
@@ -314,7 +314,7 @@ class DetailsHeroIconButton extends StatelessWidget {
       message: tooltip,
       child: AppleLiquidGlassSurface(
         borderRadius: BorderRadius.circular(kDetailsHeroActionHeight / 2),
-        interactive: true,
+        interactive: onPressed != null,
         fallbackBlur: false,
         fallbackColor: fallbackColor ?? kDetailsHeroGlassFallback,
         fallbackBorder: BorderSide(

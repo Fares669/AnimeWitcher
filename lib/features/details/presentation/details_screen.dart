@@ -262,8 +262,24 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     Color? fallbackColor,
   }) {
     final lookup = _libraryLookupAction(context);
+    final knownCategory = lookup == null ? null : knownLibraryCategory;
     final membership = libraryMembership;
-    final category = membership.category;
+    final category = knownCategory == null
+        ? membership.category
+        : knownCategory.category;
+    final favoriteStatus = knownCategory == null
+        ? null
+        : libraryReadState == DetailsLibraryReadState.loading
+        ? appText(
+            context,
+            english: 'Checking favorite…',
+            arabic: 'جارٍ التحقق من المفضلة…',
+          )
+        : appText(
+            context,
+            english: 'Retry favorite check',
+            arabic: 'أعد التحقق من المفضلة',
+          );
     final pending =
         (item.provider == WitanimeProvider.id &&
             ref.read(witanimeLibraryServiceProvider).isItemPending(item.url)) ||
@@ -271,7 +287,18 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             ref.read(anime3rbLibraryServiceProvider).isItemPending(item.url));
     return DetailsHeroActionRow(
       children: [
-        if (lookup != null)
+        if (knownCategory != null)
+          DetailsHeroPill(
+            fallbackColor: fallbackColor,
+            label: category == null
+                ? appText(context, english: 'Add to list', arabic: 'أضف لقائمة')
+                : _libraryCategoryLabel(context, category),
+            icon: category == null
+                ? Icons.bookmark_border_rounded
+                : _libraryCategoryIcon(category),
+            selected: category != null,
+          )
+        else if (lookup != null)
           DetailsHeroPill(
             fallbackColor: fallbackColor,
             label: lookup.label,
@@ -298,6 +325,14 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             foregroundColor: foregroundColor,
             fallbackColor: fallbackColor,
             onPressed: () => _toggleFavorite(item),
+          )
+        else if (favoriteStatus != null)
+          DetailsHeroIconButton(
+            fallbackColor: fallbackColor,
+            foregroundColor: foregroundColor,
+            tooltip: favoriteStatus,
+            icon: lookup.icon,
+            onPressed: lookup.onPressed,
           ),
         if (animeWitcherAnimeCommentTarget(item) case final target?)
           DetailsHeroIconButton(
