@@ -720,12 +720,22 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
             } else {
               body = NotificationListener<ScrollEndNotification>(
                 onNotification: (notification) {
-                  if (notification.metrics.axis != Axis.horizontal) {
+                  if (!tabContext.mounted ||
+                      notification.depth != 0 ||
+                      notification.metrics.axis != Axis.horizontal) {
                     return false;
                   }
                   final index = controller.index;
                   if (index >= 0 && index < tabs.length) {
-                    _selectList(kind!, tabs[index]);
+                    final next = tabs[index];
+                    // A swipe to another shelf is the same browsing action
+                    // as tapping its tab. A short drag that snaps back must
+                    // not clear a draft still waiting for its search timer.
+                    if (next.key != _effectiveTab(tabs)?.key &&
+                        libraryControlsActive(tabContext)) {
+                      _leaveSearchForShelf();
+                    }
+                    _selectList(kind!, next);
                   }
                   return false;
                 },
@@ -829,8 +839,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                                 if (!libraryControlsActive(tabContext)) {
                                   return;
                                 }
-                                FocusScope.of(context).unfocus();
-                                _clearSearch();
+                                _leaveSearchForShelf();
                                 _selectList(kind, tabs[index]);
                               },
                       ),
@@ -848,6 +857,11 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     _canClear.value = false;
     _cancelPendingSearch();
     if (_query.isNotEmpty) setState(() => _updateQuery(''));
+  }
+
+  void _leaveSearchForShelf() {
+    FocusScope.of(context).unfocus();
+    _clearSearch();
   }
 
   Future<void> _openFilterSheet(BuildContext context) async {

@@ -264,6 +264,38 @@ class SettingsTile extends StatefulWidget {
 
 class _SettingsTileState extends State<SettingsTile> {
   bool _isFocused = false;
+  int _focusRequest = 0;
+
+  void _focusChanged(bool focused) {
+    if (!mounted || _isFocused == focused) return;
+    final request = ++_focusRequest;
+    setState(() => _isFocused = focused);
+    if (!focused) return;
+
+    final focus = FocusManager.instance.primaryFocus;
+    final targetContext = focus?.context;
+    if (focus == null || targetContext == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // The pane can hand keyboard focus elsewhere before this frame lays out.
+      // Center only the control that requested it, while this row still owns it.
+      if (!mounted ||
+          request != _focusRequest ||
+          !focus.hasPrimaryFocus ||
+          !targetContext.mounted ||
+          !identical(focus.context, targetContext) ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      final target = targetContext.findRenderObject();
+      if (target == null || !target.attached) return;
+      Scrollable.maybeOf(targetContext)?.position.ensureVisible(
+        target,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.fastOutSlowIn,
+      );
+    });
+  }
 
   /// Longest a subtitle can be and still read as the setting's current value.
   ///
@@ -308,24 +340,7 @@ class _SettingsTileState extends State<SettingsTile> {
               focusNode: widget.focusNode,
               canRequestFocus: false,
               skipTraversal: true,
-              onFocusChange: (f) {
-                setState(() => _isFocused = f);
-                if (f) {
-                  // Center the focused setting row in the viewport.
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    final ctx = FocusManager.instance.primaryFocus?.context;
-                    final ro = ctx?.findRenderObject();
-                    if (ctx != null && ctx.mounted && ro != null) {
-                      Scrollable.maybeOf(ctx)?.position.ensureVisible(
-                        ro,
-                        alignment: 0.5,
-                        duration: const Duration(milliseconds: 380),
-                        curve: Curves.fastOutSlowIn,
-                      );
-                    }
-                  });
-                }
-              },
+              onFocusChange: _focusChanged,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 decoration: BoxDecoration(

@@ -529,8 +529,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       label: _t('Side padding', 'الهامش الجانبي'),
       value: settings.webtoonSidePadding.toDouble(),
       min: 0,
-      max: 25,
-      divisions: 5,
+      // Match the saved setting and full reader settings. Each step is 1%.
+      max: 50,
       format: (v) => '$v%',
       onChanged: (value) =>
           _update((s) => s.copyWith(webtoonSidePadding: value.round())),
