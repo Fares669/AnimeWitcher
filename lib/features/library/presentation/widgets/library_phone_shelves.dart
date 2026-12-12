@@ -989,8 +989,43 @@ class LibraryFilterPanel extends ConsumerWidget {
   final LibraryPhoneSection? phoneSection;
   final ValueChanged<LibraryPhoneSection>? onPhoneSectionChanged;
 
+  void _keepKeyboardControlVisible(BuildContext panel) {
+    final manager = FocusManager.instance;
+    final focused = manager.primaryFocus;
+    if (focused == null ||
+        manager.highlightMode != FocusHighlightMode.traditional) {
+      return;
+    }
+
+    // The pinned status can shrink the controls after Tab has already
+    // scrolled to the chosen chip. Reveal it without moving keyboard focus.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!panel.mounted ||
+          !libraryControlsActive(panel) ||
+          !identical(manager.primaryFocus, focused) ||
+          manager.highlightMode != FocusHighlightMode.traditional) {
+        return;
+      }
+      final target = focused.context;
+      if (target == null ||
+          !target.mounted ||
+          !identical(
+            target.findAncestorWidgetOfExactType<LibraryFilterPanel>(),
+            panel.widget,
+          )) {
+        return;
+      }
+      unawaited(
+        Scrollable.ensureVisible(
+          target,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ),
+      );
+    });
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext panelContext, WidgetRef ref) {
     final witanimeActive =
         ref.watch(activeProviderProvider) is WitanimeProvider;
     return ListenableBuilder(
@@ -1163,6 +1198,7 @@ class LibraryFilterPanel extends ConsumerWidget {
                 if (state == LibraryFilterStatus.idle) {
                   return const SizedBox.shrink();
                 }
+                _keepKeyboardControlVisible(panelContext);
                 final failed = state == LibraryFilterStatus.failed;
                 final tint = failed ? theme.colorScheme.error : accent;
                 return Semantics(

@@ -41,14 +41,32 @@ class SearchStartPageState extends State<SearchStartPage> {
     }
     // A previous horizontal browse can leave the first chip mounted but
     // clipped. Move both focus and the history rail to that real chip.
-    final nodeContext = node.context!;
-    final scroll = Scrollable.maybeOf(nodeContext, axis: Axis.horizontal);
-    final target = nodeContext.findRenderObject();
-    if (scroll != null && target != null && target.attached) {
-      scroll.position.ensureVisible(target);
-    }
+    _revealChip(node);
     node.requestFocus();
     return true;
+  }
+
+  void _revealChip(FocusNode node, {bool keepVisiblePosition = false}) {
+    final nodeContext = node.context;
+    if (nodeContext == null || !nodeContext.mounted) return;
+    final scroll = Scrollable.maybeOf(nodeContext, axis: Axis.horizontal);
+    final target = nodeContext.findRenderObject();
+    if (scroll == null || target == null || !target.attached) return;
+    final position = scroll.position;
+    if (!keepVisiblePosition) {
+      position.ensureVisible(target);
+      return;
+    }
+    // Reveal whichever edge was clipped without realigning a chip that
+    // already fits. Flutter's position accounts for the direction of the rail.
+    position.ensureVisible(
+      target,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+    );
+    position.ensureVisible(
+      target,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    );
   }
 
   @override
@@ -75,14 +93,23 @@ class SearchStartPageState extends State<SearchStartPage> {
   }
 
   void _removeRecent(String query) {
-    if (_focus[query]?.hasPrimaryFocus == true) {
+    // The chip's erase icon is a separate keyboard focus stop.
+    if (_focus[query]?.hasFocus == true) {
       final current = widget.recents;
       final index = current.indexOf(query);
       if (current.length == 1) {
         widget.onRequestSearchFocus?.call();
       } else if (index >= 0) {
         final next = index == current.length - 1 ? index - 1 : index + 1;
-        _nodeFor(current[next]).requestFocus();
+        final replacement = _nodeFor(current[next]);
+        replacement.requestFocus();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          // Wait for the removed chip to leave the rail; revealing the next
+          // control against the old positions can scroll to the wrong place.
+          if (mounted && replacement.hasPrimaryFocus) {
+            _revealChip(replacement, keepVisiblePosition: true);
+          }
+        });
       }
     }
     widget.onRemoveRecent(query);

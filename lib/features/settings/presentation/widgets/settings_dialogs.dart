@@ -304,9 +304,11 @@ String formatSeekDuration(int seconds, AppLocalizations l10n) {
   return '$seconds ${l10n.sec}';
 }
 
-/// Formats readahead seconds for display (e.g. "5 min", "10 min").
+/// Displays the precise saved buffer depth, including partial minutes.
 String formatReadahead(int seconds, AppLocalizations l10n) {
-  return '${seconds ~/ 60} ${l10n.min}';
+  return seconds % 60 == 0
+      ? '${seconds ~/ 60} ${l10n.min}'
+      : '$seconds ${l10n.sec}';
 }
 
 /// Returns a human-readable name for a player ID.
@@ -895,15 +897,22 @@ void showDownloadNotificationsDialog(BuildContext context, WidgetRef ref) {
 /// the thumb is provisional until Save, matching the other numeric settings.
 void showReadaheadDialog(BuildContext context, WidgetRef ref, int current) {
   final l10n = AppLocalizations.of(context)!;
+  final durations = <int>[
+    for (var minute = 1; minute <= 20; minute++) minute * 60,
+  ];
+  final initial = current.clamp(durations.first, durations.last).toInt();
+  // Preserve an in-range saved partial minute until the user actually edits
+  // it. The usual one-minute stops remain available around that value.
+  if (initial % 60 != 0) durations.insert(initial ~/ 60, initial);
   _showNumericSetting(
     context,
     title: l10n.selectBufferDepth,
     keyPrefix: 'buffer-depth',
     min: 1,
-    max: 20,
-    initialStep: (current / 60).round().clamp(1, 20),
+    max: durations.length,
+    initialStep: durations.indexOf(initial) + 1,
     current: current,
-    toValue: (minutes) => minutes * 60,
+    toValue: (step) => durations[step - 1],
     label: (seconds) => formatReadahead(seconds, l10n),
     write: (value) =>
         ref.read(playerSettingsProvider.notifier).setReadaheadSeconds(value),

@@ -459,7 +459,11 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           _subheading(_t('Rotation', 'دوران الشاشة')),
           _chips<MangaReaderOrientation?>(
             options: <(MangaReaderOrientation?, String)>[
-              (null, _t('Default', 'الافتراضي')),
+              (
+                null,
+                '${_t('Default', 'الافتراضي')}: '
+                    '${_orientationLabel(settings.defaultOrientation)}',
+              ),
               for (final value in MangaReaderOrientation.values)
                 (value, _orientationLabel(value)),
             ],
