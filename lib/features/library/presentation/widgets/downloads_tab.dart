@@ -2169,9 +2169,12 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // Keep compact rows at normal scale, but give title, unit and transfer
-    // status a second line when the user has asked for larger type.
-    final labelLines = MediaQuery.textScalerOf(context).scale(14) > 18 ? 2 : 1;
+    final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
+    // At larger text the end of a title can identify a different episode or
+    // edition. Let both names wrap in the existing scroll instead of hiding
+    // their ends; keep the compact layout at the usual text size.
+    final nameLines = largeType ? null : 1;
+    final nameOverflow = largeType ? TextOverflow.clip : TextOverflow.ellipsis;
     final l10n = AppLocalizations.of(context)!;
     final progressKey = _progressKey(item);
     final progressData = ref.watch(
@@ -2236,8 +2239,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   fontWeight: FontWeight.bold,
                   color: theme.colorScheme.primary,
                 ),
-                maxLines: labelLines,
-                overflow: TextOverflow.ellipsis,
+                maxLines: nameLines,
+                overflow: nameOverflow,
               ),
               if (unitLabel != null) ...[
                 const SizedBox(height: 2),
@@ -2246,8 +2249,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
-                  maxLines: labelLines,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: nameLines,
+                  overflow: nameOverflow,
                 ),
               ],
               const SizedBox(height: 4),
@@ -2276,7 +2279,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                       isDone
                           ? l10n.completed
                           : _getStatusText(context, status, l10n),
-                      maxLines: labelLines,
+                      maxLines: largeType ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: isDone

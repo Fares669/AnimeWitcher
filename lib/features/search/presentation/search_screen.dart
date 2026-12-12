@@ -419,6 +419,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     ref.read(searchProviderFiltersProvider.notifier).set(updated);
   }
 
+  void _clearSearchFilters() {
+    if (!mounted) return;
+    final query = ref.read(searchQueryProvider).trim();
+    if (query.isEmpty ||
+        _controller.text.trim() != query ||
+        !ref.read(searchDomainProvider).capabilities.showFilter) {
+      return;
+    }
+    final current = ref.read(searchProviderFiltersProvider);
+    if (current.isEmpty) return;
+    _resetResultsScrollPosition();
+    ref
+        .read(searchProviderFiltersProvider.notifier)
+        .set(ProviderSearchFilters(sort: current.sort));
+  }
+
   void _setSearchSort(String value) {
     final current = ref.read(searchProviderFiltersProvider);
     if (value == current.sort) return;
@@ -1078,7 +1094,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return belowHeader(
         state.hasMore
             ? _buildSparseSearchPage(state)
-            : _buildEmptyState(context, bodyRef),
+            : _buildEmptyState(
+                context,
+                bodyRef,
+                allowClearFilters: domain.capabilities.showFilter,
+              ),
       );
     }
 
@@ -1666,9 +1686,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildEmptyState(BuildContext context, WidgetRef bodyRef) {
+  Widget _buildEmptyState(
+    BuildContext context,
+    WidgetRef bodyRef, {
+    bool allowClearFilters = false,
+  }) {
     final query = bodyRef.watch(searchQueryProvider);
     if (query.isEmpty) return _buildSearchInvitation(context);
+    final filtered =
+        allowClearFilters &&
+        bodyRef.watch(
+          searchProviderFiltersProvider.select((filters) => filters.isNotEmpty),
+        );
     return ValueListenableBuilder<String>(
       valueListenable: _fieldText,
       child: Center(
@@ -1682,10 +1711,49 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
       ),
-      builder: (context, text, noResults) =>
-          text.trim().isEmpty ? _buildSearchInvitation(context) : noResults!,
+      builder: (context, text, noResults) {
+        final draft = text.trim();
+        if (draft.isEmpty) return _buildSearchInvitation(context);
+        return filtered && draft == query.trim()
+            ? _buildFilteredEmptyState(context)
+            : noResults!;
+      },
     );
   }
+
+  Widget _buildFilteredEmptyState(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              appText(
+                context,
+                english: 'No results match the current filters',
+                arabic: 'لا توجد نتائج تطابق الفلاتر الحالية',
+              ),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: _clearSearchFilters,
+            child: Text(
+              appText(context, english: 'Clear filters', arabic: 'مسح الفلاتر'),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   bool _ownsHistory(List<String> snapshot) =>
       TickerMode.getValuesNotifier(context).value.enabled &&

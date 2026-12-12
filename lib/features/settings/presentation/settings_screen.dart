@@ -178,12 +178,18 @@ class _SettingsSectionView extends ConsumerWidget {
       final activeCatalog = sectionRef.watch(activeProviderProvider);
       final installedProviders = sectionRef.watch(extensionManagerProvider);
       final seasonsBarStyle = sectionRef.watch(seasonsBarStyleProvider);
+      final currentTheme = sectionRef.watch(appThemeStyleProvider);
       return SettingsGroup(
         title: SettingsSection.general.title(context),
         children: [
           SettingsTile(
             icon: Icons.dark_mode_rounded,
             title: l10n.appTheme,
+            // At large text sizes the selected chip may be several rows
+            // below the fold. Report its value before the choices.
+            subtitle: MediaQuery.textScalerOf(context).scale(14) >= 20
+                ? 'المظهر الحالي: ${currentTheme.label()}'
+                : null,
             // Picked on the row, each theme with its colour, no dialog in
             // between.
             trailing: const SizedBox.shrink(),
@@ -191,7 +197,7 @@ class _SettingsSectionView extends ConsumerWidget {
             belowPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 14),
             below: SettingsChoices<AppThemeStyle>.appearance(
               values: AppThemeStyle.values,
-              selected: sectionRef.watch(appThemeStyleProvider),
+              selected: currentTheme,
               label: (style) => style.label(),
               swatch: (style) => style.swatch,
               onSelected: (style) =>

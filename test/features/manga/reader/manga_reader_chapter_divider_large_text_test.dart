@@ -1,4 +1,5 @@
 import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_chapter_transition_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _font = 'Readex Pro';
+const _continueWording = 'متابعة إلى الفصل التالي';
 const _prefix =
     'العودة إلى القرية البعيدة عبر طريق الجبل في ليلة اكتمال القمر: الفصل ';
 const _finished = MangaChapter(
@@ -28,6 +30,40 @@ Future<void> _pumpDivider(
   WidgetTester tester, {
   required double scale,
   VoidCallback? onContinue,
+}) => _pumpScene(
+  tester,
+  scale: scale,
+  body: SingleChildScrollView(
+    child: MangaReaderChapterDivider(
+      currentChapter: _finished,
+      nextChapter: _next,
+      mangaName: 'حكاية خيالية',
+      onContinue: onContinue,
+    ),
+  ),
+);
+
+Future<void> _pumpTransition(
+  WidgetTester tester, {
+  required double scale,
+  required MangaReaderMode mode,
+  VoidCallback? onContinue,
+}) => _pumpScene(
+  tester,
+  scale: scale,
+  body: MangaReaderChapterTransitionPage(
+    currentChapter: _finished,
+    nextChapter: _next,
+    mangaName: 'حكاية خيالية',
+    readerMode: mode,
+    onContinue: onContinue,
+  ),
+);
+
+Future<void> _pumpScene(
+  WidgetTester tester, {
+  required double scale,
+  required Widget body,
 }) async {
   tester.view.physicalSize = const Size(320, 520);
   tester.view.devicePixelRatio = 1;
@@ -41,16 +77,7 @@ Future<void> _pumpDivider(
           builder: (context) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: TextScaler.linear(scale)),
-            child: Scaffold(
-              body: SingleChildScrollView(
-                child: MangaReaderChapterDivider(
-                  currentChapter: _finished,
-                  nextChapter: _next,
-                  mangaName: 'حكاية خيالية',
-                  onContinue: onContinue,
-                ),
-              ),
-            ),
+            child: Scaffold(body: body),
           ),
         ),
       ),
@@ -131,6 +158,56 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(_continue.hitTestable(), findsOneWidget);
       await tester.tap(_continue);
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+    },
+  );
+
+  testWidgets(
+    'R10K-035 the printed Arabic continue prompt is itself a tap target at large text',
+    (tester) async {
+      var calls = 0;
+      await _pumpTransition(
+        tester,
+        scale: 3.2,
+        mode: MangaReaderMode.vertical,
+        onContinue: () => calls++,
+      );
+      final prompt = find.text(_continueWording);
+      expect(prompt, findsOneWidget);
+      await tester.ensureVisible(prompt);
+      await tester.pumpAndSettle();
+      final point = tester.getCenter(prompt);
+      final withinControl = tester.getRect(_continue).contains(point);
+      await tester.tapAt(point);
+      await tester.pumpAndSettle();
+      debugPrint(
+        'reader_vertical_continue_prompt within_card=$withinControl '
+        'tap_calls=$calls',
+      );
+      expect(withinControl, isTrue);
+      expect(calls, 1);
+    },
+  );
+
+  testWidgets(
+    'R10K-036 control: the paged RTL chapter-end card keeps its existing caption and action',
+    (tester) async {
+      var calls = 0;
+      await _pumpTransition(
+        tester,
+        scale: 2,
+        mode: MangaReaderMode.pagedRtl,
+        onContinue: () => calls++,
+      );
+      final caption = find.text('الفصل التالي');
+      expect(caption, findsOneWidget);
+      expect(find.text(_continueWording), findsNothing);
+      await tester.ensureVisible(caption);
+      await tester.pumpAndSettle();
+      final point = tester.getCenter(caption);
+      expect(tester.getRect(_continue).contains(point), isTrue);
+      await tester.tapAt(point);
       await tester.pumpAndSettle();
       expect(calls, 1);
     },

@@ -164,6 +164,9 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
                   chapter: nextChapter!,
                   primary: true,
                   onContinue: onContinue,
+                  title: readerMode.isVertical && onContinue != null
+                      ? 'متابعة إلى الفصل التالي'
+                      : null,
                 );
           final arrow = Icon(
             nextChapter == null
@@ -212,18 +215,6 @@ class MangaReaderChapterTransitionPage extends StatelessWidget {
                           arrow,
                           const SizedBox(height: 8),
                           next,
-                          if (readerMode.isVertical &&
-                              nextChapter != null &&
-                              onContinue != null)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 12),
-                              child: ExcludeSemantics(
-                                child: Text(
-                                  'متابعة إلى الفصل التالي',
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                            ),
                         ],
                       )
                     else
