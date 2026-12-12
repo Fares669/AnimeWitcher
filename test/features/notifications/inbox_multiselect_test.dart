@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -14,18 +16,23 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/notifications/presentation/animewitcher_notifications_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/debug_shots.dart';
 import '../../support/memory_storage_service.dart';
 
 const _first = 'أول إشعار';
 const _second = 'ثاني إشعار';
 const _third = 'ثالث إشعار';
 const _fresh = 'إشعار المالك الجديد';
+const _qaCanvas = ValueKey('inbox-render-canvas');
+const _openRoute = ValueKey('open-qa-inbox');
 
 String _path(String id, {String owner = 'inert-a'}) =>
     'users/$owner/notifications/$id';
@@ -142,11 +149,13 @@ Future<({ProviderContainer container, _AccountFixture account})> _open(
   WidgetTester tester, {
   double scale = 1,
   Locale locale = const Locale('ar'),
+  bool push = false,
+  bool light = false,
+  Size? viewport,
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = scale == 1
-      ? const Size(390, 720)
-      : const Size(320, 550);
+  tester.view.physicalSize =
+      viewport ?? (scale == 1 ? const Size(390, 720) : const Size(320, 550));
   addTearDown(tester.view.reset);
   final memory = MemoryStorageService();
   final service = _AccountFixture(memory);
@@ -166,17 +175,41 @@ Future<({ProviderContainer container, _AccountFixture account})> _open(
         locale: locale,
         supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
-        theme: AppTheme.createDarkTheme(null),
+        theme: light
+            ? AppTheme.createLightTheme(null)
+            : AppTheme.createDarkTheme(null),
         builder: (context, navigator) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: TextScaler.linear(scale)),
-          child: navigator!,
+          child: RepaintBoundary(key: _qaCanvas, child: navigator!),
         ),
-        home: const AnimeWitcherNotificationsScreen(),
+        home: push
+            ? Builder(
+                builder: (context) => Scaffold(
+                  body: Center(
+                    child: IconButton(
+                      key: _openRoute,
+                      tooltip: 'Open inbox fixture',
+                      icon: const Icon(Icons.notifications_outlined),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              const AnimeWitcherNotificationsScreen(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : const AnimeWitcherNotificationsScreen(),
       ),
     ),
   );
   await tester.pumpAndSettle();
+  if (push) {
+    await tester.tap(find.byKey(_openRoute));
+    await tester.pumpAndSettle();
+  }
   return (container: container, account: service);
 }
 
@@ -190,6 +223,24 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _capture(WidgetTester tester, String filename) async {
+  final dir = debugShotDirectory();
+  if (dir == null) return;
+  final canvas = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(_qaCanvas),
+  );
+  await tester.runAsync(() async {
+    final image = await canvas.toImage(pixelRatio: 2);
+    try {
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      await File('${dir.path}/$filename.png')
+          .writeAsBytes(png.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -200,6 +251,9 @@ void main() {
       );
     }
     await fonts.load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
   testWidgets(
@@ -345,5 +399,158 @@ void main() {
       expect(account.inbox['inert-a']!.first.actorName, _first);
     },
     skip: !AppLocalizations.supportedLocales.contains(const Locale('en')),
+  );
+
+  for (final light in [false, true]) {
+    testWidgets(
+      'Design QA: selected notification text is legible in ${light ? 'light' : 'dark'} theme',
+      (tester) async {
+        final (:account, container: _) = await _open(tester, light: light);
+        final title = find.descendant(
+          of: _row('one'),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is RichText &&
+                widget.text.toPlainText().contains(_first),
+          ),
+        );
+        final card = find.descendant(
+          of: _row('one'),
+          matching: find.byType(Card),
+        );
+        final originalInk = tester.widget<RichText>(title).text.style!.color;
+        await tester.longPress(_row('one'));
+        await tester.pumpAndSettle();
+        final selectedInk = tester.widget<RichText>(title).text.style!.color!;
+        final fill = tester.widget<Card>(card).color!;
+        final levels = [
+          fill.computeLuminance() + 0.05,
+          selectedInk.computeLuminance() + 0.05,
+        ]..sort();
+        final contrast = levels.last / levels.first;
+        debugPrint(
+          'Selected inbox row ${light ? 'light' : 'dark'} contrast '
+          '${contrast.toStringAsFixed(3)}:1',
+        );
+        await _capture(
+          tester,
+          'inbox-selection-normal-${light ? 'light' : 'dark'}-ar',
+        );
+        expect(contrast, greaterThanOrEqualTo(4.5));
+        await _tap(tester, find.byTooltip('إلغاء التحديد'));
+        expect(tester.widget<RichText>(title).text.style!.color, originalInk);
+        expect(account.writes, isEmpty);
+      },
+    );
+  }
+
+  testWidgets(
+    'Design QA: RTL hardware Back clears multi-select before leaving the inbox',
+    (tester) async {
+      final (:account, container: _) = await _open(
+        tester,
+        push: true,
+        scale: 2.8,
+        viewport: const Size(320, 520),
+      );
+      final back = find.byType(AppBackButton);
+      final chevron = find.descendant(
+        of: back,
+        matching: find.byIcon(Icons.arrow_back_ios_new_rounded),
+      );
+      expect(tester.getCenter(back).dx, lessThan(160));
+      expect(Directionality.of(tester.element(chevron)), TextDirection.ltr);
+      await tester.longPress(_row('one'));
+      await tester.pumpAndSettle();
+      expect(find.semantics.byLabel('المحددة: 1'), findsOne);
+      await _capture(tester, 'inbox-selection-dark-ar');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(AnimeWitcherNotificationsScreen), findsOneWidget);
+      expect(find.byTooltip('إلغاء التحديد'), findsNothing);
+      expect(account.writes, isEmpty);
+      await _tap(tester, back);
+      expect(find.byKey(_openRoute), findsOneWidget);
+      expect(find.byType(AnimeWitcherNotificationsScreen), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Design QA: LTR Escape exits multi-select and keeps physical-left Back',
+    (tester) async {
+      final (:account, container: _) = await _open(
+        tester,
+        push: true,
+        locale: const Locale('en'),
+        light: true,
+        scale: 2.2,
+        viewport: const Size(320, 520),
+      );
+      final back = find.byType(AppBackButton);
+      final chevron = find.descendant(
+        of: back,
+        matching: find.byIcon(Icons.arrow_back_ios_new_rounded),
+      );
+      expect(tester.getCenter(back).dx, lessThan(160));
+      expect(Directionality.of(tester.element(chevron)), TextDirection.ltr);
+      await tester.longPress(_row('one'));
+      await tester.pumpAndSettle();
+      final cancel = find.byTooltip('Cancel selection');
+      expect(find.semantics.byLabel('Selected: 1'), findsOne);
+      final cancelGlyph = find.descendant(
+        of: cancel,
+        matching: find.byIcon(Icons.close_rounded),
+      );
+      final node = Focus.of(tester.element(cancelGlyph));
+      node.requestFocus();
+      FocusManager.instance.applyFocusChangesIfNeeded();
+      await tester.pumpAndSettle();
+      expect(node.hasPrimaryFocus, isTrue);
+      await _capture(tester, 'inbox-selection-light-en');
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(AnimeWitcherNotificationsScreen), findsOneWidget);
+      expect(cancel, findsNothing);
+      expect(account.writes, isEmpty);
+      await _tap(tester, back);
+      expect(find.byKey(_openRoute), findsOneWidget);
+    },
+    skip: !AppLocalizations.supportedLocales.contains(const Locale('en')),
+  );
+
+  testWidgets(
+    'Design QA: compact failed deletion makes recovery visibly reachable',
+    (tester) async {
+      final (:account, container: _) = await _open(
+        tester,
+        push: true,
+        scale: 3.2,
+        viewport: const Size(320, 490),
+      );
+      await tester.longPress(_row('one'));
+      await tester.pumpAndSettle();
+      account.failedDelete = _path('one');
+      await _tap(tester, find.text('حذف'));
+      await _tap(tester, find.text('حذف المحدد'));
+      final feedback = find.text('تعذّر تنفيذ العملية على الإشعارات المتبقية.');
+      expect(feedback, findsOneWidget);
+      final viewport = find.byType(SingleChildScrollView);
+      final view = tester.getRect(viewport);
+      final error = tester.getRect(feedback);
+      debugPrint('Compact inbox error $error viewport=$view');
+      await _capture(tester, 'inbox-failed-compact-ar');
+      // At 320% the message can exceed the action viewport. It must start
+      // on screen with the rest reachable, not have its opening clipped.
+      expect(error.top, inInclusiveRange(view.top - 0.1, view.bottom));
+      final availableHeight = error.height < view.height
+          ? error.height
+          : view.height;
+      expect(error.intersect(view).height, closeTo(availableHeight, 0.1));
+      await _tap(tester, find.text('إعادة المحاولة'));
+      expect(find.text('حذف الإشعارات المحددة؟'), findsOneWidget);
+      expect(account.writes.single.path, _path('one'));
+      await _tap(tester, find.text('إلغاء'));
+      expect(tester.takeException(), isNull);
+    },
   );
 }

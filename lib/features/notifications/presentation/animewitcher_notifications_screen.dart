@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/account_providers.dart';
@@ -39,6 +40,7 @@ enum _BulkInboxAction { markViewed, delete }
 class _NotificationsState
     extends ConsumerState<AnimeWitcherNotificationsScreen> {
   final _scroll = ScrollController();
+  final _selectionFailure = GlobalKey();
   final _generation = RequestGeneration();
   final _pending = <String>{};
   List<AnimeWitcherNotification> _items = [];
@@ -381,6 +383,7 @@ class _NotificationsState
       final confirm = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: Text(
             appText(
               context,
@@ -466,6 +469,20 @@ class _NotificationsState
         _retrySelection = action;
       }
     });
+    if (_retrySelection == action) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_current(generation, accountId) ||
+            !identical(_selected, selected) ||
+            _retrySelection != action ||
+            !_inFront) {
+          return;
+        }
+        // The confirmation may have been opened while the compact action
+        // area was scrolled. Show the start of the failure after it mounts.
+        final notice = _selectionFailure.currentContext;
+        if (notice != null && notice.mounted) Scrollable.ensureVisible(notice);
+      });
+    }
   }
 
   void _showError(String message) {
@@ -544,6 +561,7 @@ class _NotificationsState
               allLoaded: selected.length == _items.length,
               busy: _applyingSelection,
               retry: _retrySelection,
+              retryNoticeKey: _selectionFailure,
               onSelectAll: _toggleAllLoaded,
               onAction: _actOnSelection,
             )
@@ -627,7 +645,16 @@ class _NotificationsState
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _endSelection();
       },
-      child: scaffold,
+      child: CallbackShortcuts(
+        bindings: {
+          if (selected != null)
+            const SingleActivator(
+              LogicalKeyboardKey.escape,
+              includeRepeats: false,
+            ): _endSelection,
+        },
+        child: scaffold,
+      ),
     );
   }
 
@@ -668,6 +695,7 @@ class _InboxSelectionBar extends StatelessWidget {
     required this.allLoaded,
     required this.busy,
     required this.retry,
+    required this.retryNoticeKey,
     required this.onSelectAll,
     required this.onAction,
   });
@@ -676,6 +704,7 @@ class _InboxSelectionBar extends StatelessWidget {
   final bool allLoaded;
   final bool busy;
   final _BulkInboxAction? retry;
+  final Key retryNoticeKey;
   final VoidCallback onSelectAll;
   final ValueChanged<_BulkInboxAction> onAction;
 
@@ -706,6 +735,7 @@ class _InboxSelectionBar extends StatelessWidget {
                 ),
                 if (retry != null)
                   Semantics(
+                    key: retryNoticeKey,
                     liveRegion: true,
                     child: Text(
                       appText(
@@ -876,6 +906,7 @@ class _NotificationRowState extends State<_NotificationRow> {
     final onAction = widget.onAction;
     final selected = widget.selected;
     final colors = Theme.of(context).colorScheme;
+    final selectionInk = selected == true ? colors.onSecondaryContainer : null;
     final card = Card(
       margin: const EdgeInsets.only(bottom: 10),
       elevation: 0,
@@ -929,13 +960,20 @@ class _NotificationRowState extends State<_NotificationRow> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _message,
+                    if (selectionInk == null)
+                      _message
+                    else
+                      DefaultTextStyle.merge(
+                        style: TextStyle(color: selectionInk),
+                        child: _message,
+                      ),
                     if (item.date != null) ...[
                       const SizedBox(height: 8),
                       Text(
                         formatArabicRelativeTime(item.date),
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: colors.onSurfaceVariant),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: selectionInk ?? colors.onSurfaceVariant,
+                        ),
                       ),
                     ],
                   ],
@@ -949,6 +987,7 @@ class _NotificationRowState extends State<_NotificationRow> {
                           selected
                               ? Icons.check_box_rounded
                               : Icons.check_box_outline_blank_rounded,
+                          color: selectionInk,
                         ),
                       )
                     : busy
