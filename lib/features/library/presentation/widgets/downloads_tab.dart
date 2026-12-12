@@ -586,6 +586,88 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     );
   }
 
+  Widget _buildQueueHeader({
+    required List<DownloadItem> active,
+    required List<DownloadItem> controllable,
+    required bool showBulk,
+    required bool allPaused,
+    required bool scrolls,
+  }) {
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: scrolls ? 0 : 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _DownloadSessionStrip(),
+          if (showBulk)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        key: const ValueKey('downloads-delete-all'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor: Colors.red.shade700,
+                          disabledForegroundColor: Colors.white70,
+                        ),
+                        onPressed: _bulkInFlight
+                            ? null
+                            : () => _bulkAction(active, 'delete'),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: Text(
+                          appText(
+                            context,
+                            english: 'Delete all',
+                            arabic: 'حذف الكل',
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        key: const ValueKey('downloads-pause-resume-all'),
+                        onPressed: _bulkInFlight || controllable.isEmpty
+                            ? null
+                            : () => _bulkAction(
+                                controllable,
+                                allPaused ? 'resume' : 'pause',
+                              ),
+                        icon: Icon(
+                          allPaused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                        ),
+                        label: Text(
+                          allPaused
+                              ? appText(
+                                  context,
+                                  english: 'Resume all',
+                                  arabic: 'إكمال الكل',
+                                )
+                              : appText(
+                                  context,
+                                  english: 'Pause all',
+                                  arabic: 'إيقاف الكل',
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _selectionFocus.dispose();
@@ -708,106 +790,56 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
                 children: [
                   Directionality(
                     textDirection: TextDirection.ltr,
-                    child: Column(
-                      children: [
-                        const _DownloadSessionStrip(),
-                        if (activeRowsVisible &&
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        // On short panes, two large-type toolbar rows can
+                        // consume the entire list. Give them one scroll with
+                        // the cards instead of reducing type or hit targets.
+                        final scrollHeader =
+                            activeRowsVisible &&
                             active.isNotEmpty &&
-                            currentSelectedIds.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 6,
-                            ),
-                            child: Directionality(
-                              textDirection: TextDirection.rtl,
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: FilledButton.icon(
-                                      key: const ValueKey(
-                                        'downloads-delete-all',
-                                      ),
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: Colors.red.shade700,
-                                        foregroundColor: Colors.white,
-                                        disabledBackgroundColor:
-                                            Colors.red.shade700,
-                                        disabledForegroundColor: Colors.white70,
-                                      ),
-                                      onPressed: _bulkInFlight
-                                          ? null
-                                          : () => _bulkAction(active, 'delete'),
-                                      icon: const Icon(
-                                        Icons.delete_outline_rounded,
-                                      ),
-                                      label: Text(
-                                        appText(
-                                          context,
-                                          english: 'Delete all',
-                                          arabic: 'حذف الكل',
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: FilledButton.tonalIcon(
-                                      key: const ValueKey(
-                                        'downloads-pause-resume-all',
-                                      ),
-                                      onPressed:
-                                          _bulkInFlight ||
-                                              controllableActive.isEmpty
-                                          ? null
-                                          : () => _bulkAction(
-                                              controllableActive,
-                                              allPaused ? 'resume' : 'pause',
-                                            ),
-                                      icon: Icon(
-                                        allPaused
-                                            ? Icons.play_arrow_rounded
-                                            : Icons.pause_rounded,
-                                      ),
-                                      label: Text(
-                                        allPaused
-                                            ? appText(
-                                                context,
-                                                english: 'Resume all',
-                                                arabic: 'إكمال الكل',
-                                              )
-                                            : appText(
-                                                context,
-                                                english: 'Pause all',
-                                                arabic: 'إيقاف الكل',
-                                              ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                            constraints.maxHeight <
+                                6 * kMinInteractiveDimension &&
+                            MediaQuery.textScalerOf(context).scale(14) >= 28;
+                        final header = _buildQueueHeader(
+                          active: active,
+                          controllable: controllableActive,
+                          showBulk:
+                              activeRowsVisible &&
+                              active.isNotEmpty &&
+                              currentSelectedIds.isEmpty,
+                          allPaused: allPaused,
+                          scrolls: scrollHeader,
+                        );
+                        return Column(
+                          children: [
+                            if (scrollHeader)
+                              const SizedBox.shrink()
+                            else
+                              header,
+                            Expanded(
+                              child: downloadsAsync.when(
+                                skipLoadingOnRefresh: false,
+                                skipLoadingOnReload: false,
+                                data: (_) => _ActiveDownloadsList(
+                                  items: active,
+                                  emptyMessage: l10n.noDownloadsYet,
+                                  selectedIds: currentSelectedIds,
+                                  onToggleSelection: _toggleSelected,
+                                  header: scrollHeader ? header : null,
+                                ),
+                                loading: () =>
+                                    const Center(child: AppLoadingIndicator()),
+                                error: (_, _) => _loadFailure(
+                                  downloadsAsync,
+                                  l10n,
+                                  archive: false,
+                                ),
                               ),
                             ),
-                          ),
-                        Expanded(
-                          child: downloadsAsync.when(
-                            skipLoadingOnRefresh: false,
-                            skipLoadingOnReload: false,
-                            data: (_) => _ActiveDownloadsList(
-                              items: active,
-                              emptyMessage: l10n.noDownloadsYet,
-                              selectedIds: currentSelectedIds,
-                              onToggleSelection: _toggleSelected,
-                            ),
-                            loading: () =>
-                                const Center(child: AppLoadingIndicator()),
-                            error: (_, _) => _loadFailure(
-                              downloadsAsync,
-                              l10n,
-                              archive: false,
-                            ),
-                          ),
-                        ),
-                      ],
+                          ],
+                        );
+                      },
                     ),
                   ),
                   Directionality(
@@ -944,7 +976,7 @@ class _DownloadSessionStrip extends StatelessWidget {
         final style = Theme.of(context).textTheme.bodyMedium
             ?.copyWith(fontWeight: FontWeight.w600);
         return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+          padding: const EdgeInsets.only(top: 10, bottom: 2),
           child: Directionality(
             textDirection: TextDirection.rtl,
             child: OverflowBar(
@@ -1035,12 +1067,14 @@ class _ActiveDownloadsList extends StatelessWidget {
     required this.emptyMessage,
     required this.selectedIds,
     required this.onToggleSelection,
+    this.header,
   });
 
   final List<DownloadItem> items;
   final String emptyMessage;
   final Set<String> selectedIds;
   final ValueChanged<DownloadItem> onToggleSelection;
+  final Widget? header;
 
   @override
   Widget build(BuildContext context) {
@@ -1048,15 +1082,25 @@ class _ActiveDownloadsList extends StatelessWidget {
       return _DownloadsEmptyState(message: emptyMessage);
     }
 
+    final header = this.header;
+    final rowStart = header == null ? 0 : 1;
+    Map<String, int>? rowIndices;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ListView.separated(
         key: const PageStorageKey('downloads-active-scroll'),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
-        itemCount: items.length,
+        padding: EdgeInsets.fromLTRB(16, header == null ? 16 : 0, 16, 100),
+        itemCount: items.length + rowStart,
+        findItemIndexCallback: (key) {
+          if (key is! ValueKey<String>) return null;
+          return (rowIndices ??= {
+            for (var i = 0; i < items.length; i++) items[i].id: i + rowStart,
+          })[key.value];
+        },
         separatorBuilder: (context, index) => const SizedBox(height: 16),
         itemBuilder: (context, index) {
-          final download = items[index];
+          if (header != null && index == 0) return header;
+          final download = items[index - rowStart];
           return _ActiveDownloadRow(
             key: ValueKey(download.id),
             item: download,

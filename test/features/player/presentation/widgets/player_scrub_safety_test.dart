@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show ImageByteFormat, PointerDeviceKind, SemanticsAction;
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
@@ -13,12 +14,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
+part 'player_clock_preference_cases.dart';
 part 'player_scrub_focus_cases.dart';
 part 'player_live_status_cases.dart';
 
 void main() {
   group('scrub journey', _registerScrubJourneys);
   group('live status presentation', _registerLiveStatus);
+  group('clock preference feedback', _registerClockPreferenceFeedback);
   testWidgets('904 a slow scrub begins without seeking on tentative press', (
     tester,
   ) async {
@@ -415,6 +418,7 @@ Future<_Fixture> _mount(
   Key? paintKey,
   Duration duration = const Duration(minutes: 2),
   Duration position = const Duration(seconds: 5),
+  PlayerSettingsNotifier Function() createSettings = _Settings.new,
 }) async {
   final media = _MediaKit(duration, position: position);
   final player = mk.Player(platformPlayer: media);
@@ -432,7 +436,7 @@ Future<_Fixture> _mount(
     ProviderScope(
       overrides: [
         playerControllerProvider.overrideWith(() => fixture.controller),
-        playerSettingsProvider.overrideWith(_Settings.new),
+        playerSettingsProvider.overrideWith(createSettings),
       ],
       child: MaterialApp(
         locale: const Locale('ar'),

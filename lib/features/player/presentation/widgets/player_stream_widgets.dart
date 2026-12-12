@@ -124,6 +124,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
   static const double _sliderTrackInset = 24;
   ProviderSubscription<(int, int, bool, String?)>? _sourceSub;
   int _gestureRevision = 0;
+  bool _savingClockPreference = false;
 
   @override
   void initState() {
@@ -195,6 +196,33 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     super.dispose();
   }
 
+  Future<void> _saveClockPreference(bool showRemaining) async {
+    // The label still offers the same action until persistence publishes. Keep
+    // repeated taps on that label from starting identical writes.
+    if (_savingClockPreference) return;
+    _savingClockPreference = true;
+    try {
+      await ref
+          .read(playerSettingsProvider.notifier)
+          .setShowRemainingTime(showRemaining);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            appText(
+              context,
+              english: 'Could not save your time display. Try again.',
+              arabic: 'تعذّر حفظ طريقة عرض الوقت. حاول مرة أخرى.',
+            ),
+          ),
+        ),
+      );
+    } finally {
+      _savingClockPreference = false;
+    }
+  }
+
   Widget _buildTimeHeader({
     required bool isLive,
     required bool showRemaining,
@@ -236,9 +264,7 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
             child: Material(
               type: MaterialType.transparency,
               child: InkWell(
-                onTap: () => ref
-                    .read(playerSettingsProvider.notifier)
-                    .setShowRemainingTime(!showRemaining),
+                onTap: () => unawaited(_saveClockPreference(!showRemaining)),
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: label!,

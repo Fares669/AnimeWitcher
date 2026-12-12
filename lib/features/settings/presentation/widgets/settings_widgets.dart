@@ -295,7 +295,9 @@ class _SettingsTileState extends State<SettingsTile> {
       Scrollable.maybeOf(targetContext)?.position.ensureVisible(
         target,
         alignment: 0.5,
-        duration: const Duration(milliseconds: 380),
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 380),
         curve: Curves.fastOutSlowIn,
       );
     });
@@ -360,7 +362,9 @@ class _SettingsTileState extends State<SettingsTile> {
               skipTraversal: true,
               onFocusChange: _focusChanged,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(16),
                   color: _isFocused
