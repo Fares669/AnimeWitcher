@@ -49,7 +49,15 @@ class LibraryRepository {
       return;
     }
 
-    if (isManga) _requireMangaCloudSession();
+    if (isManga) {
+      _requireMangaCloudSession();
+      if (membership?.category == target) {
+        // An explicit re-save can repair old wire fields without changing
+        // either the local sort date or the cloud list's metadata.
+        await _accountService.repairMangaLibraryCategoryIdentity(item, target);
+        return;
+      }
+    }
     await _storageService.addToLibrary(
       item,
       category: target.storageKey,

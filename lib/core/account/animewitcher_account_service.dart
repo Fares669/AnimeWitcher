@@ -3741,6 +3741,69 @@ class AnimeWitcherAccountService {
     });
   }
 
+  /// Repairs the legacy identity when a user explicitly re-selects the
+  /// existing manga category, without changing its order, views or favorites.
+  Future<void> repairMangaLibraryCategoryIdentity(
+    MultimediaItem item,
+    LibraryCategory expectedCategory,
+  ) async {
+    if (!isSignedIn ||
+        item.contentType != MultimediaContentType.manga ||
+        !expectedCategory.isPrimary) {
+      return;
+    }
+    final profile = _profile;
+    final id = _mangaIdFromItem(item);
+    if (profile == null || id.isEmpty) return;
+    final generation = _sessionGeneration;
+    final rowPath = 'users/${profile.documentId}/user_manga/$id';
+    final expectedType = _cloudType(expectedCategory);
+
+    bool canRepair() {
+      if (generation != _sessionGeneration || !_isCurrentProfile(profile)) {
+        return false;
+      }
+      final pending = _readPendingMutations(
+        _pendingMangaLibraryDeletesKey,
+      )[_pendingMutationId(id)];
+      return pending == null ||
+          !_mutationBelongsToProfile(pending, profile) ||
+          pending['keep_category'] == true;
+    }
+
+    await _enqueueLibraryWrite(id, manga: true, () async {
+      if (!canRepair()) return;
+      final row = await _authenticated<FirestoreDocument?>((token) async {
+        if (!canRepair()) return null;
+        return _firestore.getDocument(rowPath, token);
+      });
+      if (row == null ||
+          row.id != id ||
+          row.path != rowPath ||
+          row.fields['type'] != expectedType ||
+          !canRepair()) {
+        return;
+      }
+      await _authenticated<void>((token) async {
+        if (!canRepair()) return;
+        // Never recreate a row deleted after the read.
+        await _firestore.patchDocument(
+          rowPath,
+          _mangaCategoryIdentity(id),
+          token,
+          requireExisting: true,
+        );
+      });
+    });
+  }
+
+  Map<String, dynamic> _mangaCategoryIdentity(String id) => <String, dynamic>{
+    // Android v1.5.1 binds UserMangaModel.doc_ref to a String, not a
+    // DocumentReference. Keep both its legacy ID and our canonical path.
+    'doc_ref': 'manga_list/$id',
+    'manga_id': id,
+  };
+
   Future<void> _saveLibraryItemInternal(
     MultimediaItem item,
     String id,
@@ -3783,7 +3846,7 @@ class AnimeWitcherAccountService {
         (token) => _firestore.setDocumentWithServerTimestamps(
           '$root/user_$media/$id',
           <String, dynamic>{
-            'doc_ref': reference,
+            if (manga) ..._mangaCategoryIdentity(id) else 'doc_ref': path,
             'type': _cloudType(category),
             'views': 0,
             'name': item.title,
