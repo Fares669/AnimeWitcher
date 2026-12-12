@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/download_v2/download_v2_identity.dart';
-import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
 import '../../../core/utils/download_progress_data.dart' show DownloadProgressData;
 import 'downloads_provider.dart';
@@ -42,7 +41,9 @@ final downloadProgressProvider = Provider<Map<String, DownloadProgressData>>((
 
   for (final entry in trackingOwners.entries) {
     final owner = entry.value;
-    if (owner == null) continue;
+    // A compatibility alias can never replace a primary ID. In particular,
+    // later aliases still need to resolve against the original progress.
+    if (owner == null || result.containsKey(entry.key)) continue;
     final data = result[owner];
     if (data != null) result[entry.key] = data;
   }
