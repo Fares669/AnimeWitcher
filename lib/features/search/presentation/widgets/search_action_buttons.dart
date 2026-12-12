@@ -266,11 +266,19 @@ class SearchFieldClearButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final button = IconButton(
-      focusNode: focusNode,
-      tooltip: 'مسح',
-      icon: const Icon(Icons.close_rounded, size: 18),
-      onPressed: onPressed,
+    // Expose the busy state on the same accessible action. The visual
+    // indicator must not create another stop or hide the clear command.
+    final button = MergeSemantics(
+      child: Semantics(
+        liveRegion: searching,
+        value: searching ? 'جارٍ البحث' : null,
+        child: IconButton(
+          focusNode: focusNode,
+          tooltip: 'مسح',
+          icon: const Icon(Icons.close_rounded, size: 18),
+          onPressed: onPressed,
+        ),
+      ),
     );
     if (!searching) return button;
     return Stack(

@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/storage/storage_service.dart';
+import '../../../shared/widgets/underline_segment_tabs.dart';
 import 'history_provider.dart';
 import 'library_media_kind.dart';
 import 'library_title_sort.dart';
@@ -37,6 +39,90 @@ PreferredSizeWidget libraryTabStrip(
       ),
       child: tabs,
     ),
+  );
+}
+
+/// The handset shelves need an AppBar reservation as well as a taller tab
+/// when enlarged text no longer fits. Other callers keep their own tab height.
+PreferredSizeWidget libraryPhoneTabStrip(
+  BuildContext context, {
+  required TabController controller,
+  required List<({String key, String label})> shelves,
+  ValueChanged<int>? onTap,
+}) {
+  const normalHeight = 46.0;
+  final theme = Theme.of(context);
+  final defaultStyle = theme.useMaterial3
+      ? theme.textTheme.titleSmall
+      : theme.primaryTextTheme.bodyLarge;
+  final tabTheme = TabBarTheme.of(context);
+  final selectedStyle = (defaultStyle ?? const TextStyle(fontSize: 14)).merge(
+    tabTheme.labelStyle,
+  );
+  final unselectedStyle = (defaultStyle ?? const TextStyle(fontSize: 14)).merge(
+    tabTheme.unselectedLabelStyle,
+  );
+  final scaler = MediaQuery.textScalerOf(context);
+  var height = normalHeight;
+  if (shelves.isNotEmpty &&
+      (scaler.scale(selectedStyle.fontSize ?? 14) > 20 ||
+          scaler.scale(unselectedStyle.fontSize ?? 14) > 20)) {
+    // Measure one line using the actual shelf glyphs, including mixed
+    // direction counts, for the two styles used during selection.
+    final sample = shelves.map((shelf) => shelf.label).join(' ');
+    double lineHeight(TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: sample, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      final result = painter.height;
+      painter.dispose();
+      return result;
+    }
+
+    final selected = lineHeight(selectedStyle);
+    final unselected = selectedStyle == unselectedStyle
+        ? selected
+        : lineHeight(unselectedStyle);
+    height = math.max(
+      normalHeight,
+      (math.max(selected, unselected) + 8).ceilToDouble(),
+    );
+  }
+  final normal = height == normalHeight;
+  final strip = libraryTabStrip(
+    context,
+    FilterStyleTabBar(
+      controller: controller,
+      tabs: [
+        for (final shelf in shelves)
+          if (normal)
+            FilterStyleTab(
+              key: ValueKey<String>('library-list-tab-${shelf.key}'),
+              label: shelf.label,
+            )
+          else
+            Tab(
+              key: ValueKey<String>('library-list-tab-${shelf.key}'),
+              height: height,
+              child: Text(
+                shelf.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+              ),
+            ),
+      ],
+      onTap: onTap,
+    ),
+  );
+  if (normal) return strip;
+  return PreferredSize(
+    // Reserve room for the default TabBar underline, below the label.
+    preferredSize: Size.fromHeight(height + 2),
+    child: strip,
   );
 }
 

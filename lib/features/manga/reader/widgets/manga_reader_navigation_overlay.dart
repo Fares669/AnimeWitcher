@@ -26,38 +26,58 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
   static const _prevColor = Color(0xCCFF7733);
   static const _nextColor = Color(0xCC84E296);
 
-  Widget _zone(Color color, String text) => Container(
-    decoration: BoxDecoration(
-      color: color,
-      border: Border.all(color: Colors.black26, width: 0.5),
-    ),
-    child: Center(
-      child: Padding(
-        padding: const EdgeInsets.all(2),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: DecoratedBox(
-            // The underlying manga can be bright white or black. Give each
-            // label a consistent contrast without making the whole zone opaque.
-            decoration: const ShapeDecoration(
-              color: Color(0xE0202024),
-              shape: StadiumBorder(),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Text(
-                text,
-                maxLines: 1,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 18,
+  static const _labelSize = 18.0;
+
+  BoxDecoration _zoneDecoration(Color color) => BoxDecoration(
+    color: color,
+    border: Border.all(color: Colors.black26, width: 0.5),
+  );
+
+  Widget _label(String text, {Color? marker}) {
+    final title = Text(
+      text,
+      maxLines: 1,
+      style: const TextStyle(
+        color: Colors.white,
+        fontWeight: FontWeight.w600,
+        fontSize: _labelSize,
+      ),
+    );
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: DecoratedBox(
+        // Give each label consistent contrast over the underlying manga.
+        decoration: const ShapeDecoration(
+          color: Color(0xE0202024),
+          shape: StadiumBorder(),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: marker == null
+              ? title
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: marker,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const SizedBox.square(dimension: 8),
+                    ),
+                    const SizedBox(width: 6),
+                    title,
+                  ],
                 ),
-              ),
-            ),
-          ),
         ),
       ),
+    );
+  }
+
+  Widget _zone(Color color, String text) => Container(
+    decoration: _zoneDecoration(color),
+    child: Center(
+      child: Padding(padding: const EdgeInsets.all(2), child: _label(text)),
     ),
   );
 
@@ -69,6 +89,33 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
       _invertHorizontal ? _horizontalRight : _horizontalLeft;
   (Color, String) get _right =>
       _invertHorizontal ? _horizontalLeft : _horizontalRight;
+
+  (Color, String) get _top =>
+      _invertVertical ? (_nextColor, 'التالي') : (_prevColor, 'السابق');
+  (Color, String) get _bottom =>
+      _invertVertical ? (_prevColor, 'السابق') : (_nextColor, 'التالي');
+
+  // Describe the same physical zones to readers who cannot see the colors.
+  // They are explanatory, not separate actions: one tap closes the guide.
+  String get _guideHint => switch (navigationLayout) {
+    1 =>
+      'أعلى اليسار: ${_left.$2}. أسفل اليمين: ${_right.$2}. '
+          'بقية الشاشة: القائمة.',
+    2 =>
+      'أعلى الشاشة: القائمة. أسفل اليسار: ${_left.$2}. '
+          'أسفل اليمين: ${_right.$2}.',
+    3 =>
+      'الحافة اليسرى: ${_left.$2}. الحافة اليمنى: ${_right.$2}. '
+          'وسط الشاشة: القائمة.',
+    4 =>
+      'الثلث الأيسر: ${_left.$2}. الثلث الأيمن: ${_right.$2}. '
+          'وسط الشاشة: القائمة.',
+    5 => 'اللمس يُظهر أدوات القارئ',
+    _ =>
+      'أعلى الشاشة: ${_top.$2}. أسفل الشاشة: ${_bottom.$2}. '
+          'منتصف اليسار: ${_left.$2}. منتصف اليمين: ${_right.$2}. '
+          'وسط الشاشة: القائمة.',
+  };
 
   @override
   Widget build(BuildContext context) => BlockSemantics(
@@ -92,9 +139,7 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
         container: true,
         button: true,
         label: 'إغلاق دليل مناطق اللمس',
-        hint: navigationLayout == 5
-            ? 'اللمس يُظهر أدوات القارئ'
-            : 'دليل لمناطق الانتقال وأدوات القارئ',
+        hint: _guideHint,
         onTap: onClose,
         onDismiss: onClose,
         child: ExcludeSemantics(
@@ -117,12 +162,6 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
 
   // Order cells by physical tap coordinates; labels keep the interface locale.
   Widget _default() {
-    final top = _invertVertical
-        ? (_nextColor, 'التالي')
-        : (_prevColor, 'السابق');
-    final bottom = _invertVertical
-        ? (_prevColor, 'السابق')
-        : (_nextColor, 'التالي');
     return Stack(
       children: <Widget>[
         Row(
@@ -135,9 +174,9 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
         ),
         Column(
           children: <Widget>[
-            Expanded(flex: 2, child: _zone(top.$1, top.$2)),
+            Expanded(flex: 2, child: _zone(_top.$1, _top.$2)),
             const Expanded(flex: 5, child: SizedBox.shrink()),
-            Expanded(flex: 2, child: _zone(bottom.$1, bottom.$2)),
+            Expanded(flex: 2, child: _zone(_bottom.$1, _bottom.$2)),
           ],
         ),
       ],
@@ -186,13 +225,64 @@ class MangaReaderNavigationOverlay extends StatelessWidget {
     ],
   );
 
-  Widget _edge() => Row(
-    textDirection: TextDirection.ltr,
-    children: <Widget>[
-      Expanded(child: _zone(_left.$1, _left.$2)),
-      Expanded(flex: 5, child: _zone(_menuColor, 'القائمة')),
-      Expanded(child: _zone(_right.$1, _right.$2)),
-    ],
+  Widget _edge() => LayoutBuilder(
+    builder: (context, constraints) {
+      final insets = MediaQuery.paddingOf(context);
+      final readableWidth =
+          24 + MediaQuery.textScalerOf(context).scale(_labelSize) * 4;
+      if (constraints.maxWidth / 7 >= readableWidth && insets.horizontal == 0) {
+        return Row(
+          textDirection: TextDirection.ltr,
+          children: <Widget>[
+            Expanded(child: _zone(_left.$1, _left.$2)),
+            Expanded(flex: 5, child: _zone(_menuColor, 'القائمة')),
+            Expanded(child: _zone(_right.$1, _right.$2)),
+          ],
+        );
+      }
+
+      // Keep the 1:5:1 map exact, but let its legend use the full safe width.
+      // Each side's colored marker ties the label back to its narrow strip.
+      Widget legend(Color color, String text) => Expanded(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: _label(text, marker: color),
+          ),
+        ),
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Row(
+            textDirection: TextDirection.ltr,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: DecoratedBox(decoration: _zoneDecoration(_left.$1)),
+              ),
+              Expanded(
+                flex: 5,
+                child: DecoratedBox(decoration: _zoneDecoration(_menuColor)),
+              ),
+              Expanded(
+                child: DecoratedBox(decoration: _zoneDecoration(_right.$1)),
+              ),
+            ],
+          ),
+          SafeArea(
+            child: Row(
+              textDirection: TextDirection.ltr,
+              children: [
+                legend(_left.$1, _left.$2),
+                legend(_menuColor, 'القائمة'),
+                legend(_right.$1, _right.$2),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
   );
 
   Widget _rightAndLeft() => Row(

@@ -11,7 +11,6 @@ import '../../../../core/extensions/providers/witanime_provider.dart';
 import '../../../../core/storage/library_category.dart';
 import '../../../../shared/widgets/app_search_field.dart';
 import '../../../../shared/widgets/app_side_menu.dart';
-import '../../../../shared/widgets/underline_segment_tabs.dart';
 import '../../../characters/presentation/characters_screen.dart';
 import '../../../more/presentation/recent_watched_screen.dart';
 import '../history_provider.dart';
@@ -812,32 +811,28 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 ],
                 bottom: tabs.isEmpty
                     ? null
-                    : libraryTabStrip(
+                    : libraryPhoneTabStrip(
                         context,
-                        FilterStyleTabBar(
-                          controller: controller,
-                          tabs: [
-                            for (final tab in tabs)
-                              FilterStyleTab(
-                                key: ValueKey<String>(
-                                  'library-list-tab-${tab.key}',
-                                ),
-                                label: tab.count == null
-                                    ? tab.label
-                                    : '${tab.label} ${tab.count}',
-                              ),
-                          ],
-                          onTap: kind == null
-                              ? null
-                              : (index) {
-                                  if (!libraryControlsActive(tabContext)) {
-                                    return;
-                                  }
-                                  FocusScope.of(context).unfocus();
-                                  _clearSearch();
-                                  _selectList(kind, tabs[index]);
-                                },
-                        ),
+                        controller: controller,
+                        shelves: [
+                          for (final tab in tabs)
+                            (
+                              key: tab.key,
+                              label: tab.count == null
+                                  ? tab.label
+                                  : '${tab.label} ${tab.count}',
+                            ),
+                        ],
+                        onTap: kind == null
+                            ? null
+                            : (index) {
+                                if (!libraryControlsActive(tabContext)) {
+                                  return;
+                                }
+                                FocusScope.of(context).unfocus();
+                                _clearSearch();
+                                _selectList(kind, tabs[index]);
+                              },
                       ),
               ),
               body: body,
