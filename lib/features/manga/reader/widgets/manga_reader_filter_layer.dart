@@ -77,7 +77,11 @@ class _MangaReaderFilterLayerState extends State<MangaReaderFilterLayer> {
         child: page,
       );
     }
-    if (settings.colorFilter) {
+    // A fully transparent normal (srcATop) tint leaves every pixel alone.
+    // Avoid creating a compositor layer for it; other blends stay unchanged.
+    if (settings.colorFilter &&
+        (settings.colorFilterMode != MangaReaderColorBlend.normal ||
+            (settings.colorFilterValue & 0xFF000000) != 0)) {
       page = ColorFiltered(
         key: const ValueKey<String>('manga-reader-color-filter'),
         colorFilter: _tintFor(settings),
