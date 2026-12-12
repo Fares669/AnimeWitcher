@@ -538,29 +538,33 @@ class _SettingsGroupPane extends ConsumerWidget {
     if (section != SettingsSection.general) return Center(child: list);
     return LayoutBuilder(
       builder: (context, constraints) {
-        // The preview sits beside the settings only where both fit; a
-        // narrower pane keeps the list alone rather than squeezing it.
-        if (constraints.maxWidth < 900) {
-          return Center(child: list);
-        }
+        final showPreviews = constraints.maxWidth >= 900;
+        // Keep the list and its focused row mounted when a resize shows or
+        // hides the previews. Only the neighboring column is replaced.
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
-              child: Align(alignment: Alignment.topCenter, child: list),
-            ),
-            SizedBox(
-              width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 20, 24, 24),
-                child: const Column(
-                  children: [
-                    Expanded(child: _HomeSettingsPreview()),
-                    Expanded(child: _AnimeSettingsPreview()),
-                  ],
-                ),
+              child: Align(
+                alignment: showPreviews
+                    ? Alignment.topCenter
+                    : Alignment.center,
+                child: list,
               ),
             ),
+            if (showPreviews)
+              SizedBox(
+                width: (constraints.maxWidth * 0.36).clamp(320.0, 520.0),
+                child: const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 20, 24, 24),
+                  child: Column(
+                    children: [
+                      Expanded(child: _HomeSettingsPreview()),
+                      Expanded(child: _AnimeSettingsPreview()),
+                    ],
+                  ),
+                ),
+              ),
           ],
         );
       },

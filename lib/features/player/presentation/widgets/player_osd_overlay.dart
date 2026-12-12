@@ -197,15 +197,25 @@ class PlayerOsdOverlay extends StatelessWidget {
                   Icon(osdIcon, color: Colors.white, size: 24),
                   const SizedBox(width: 12),
                   Flexible(
-                    child: Text(
-                      osdLabel,
-                      textDirection: Bidi.startsWithRtl(osdLabel)
-                          ? TextDirection.rtl
-                          : TextDirection.ltr,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
+                    child: LayoutBuilder(
+                      builder: (context, bounds) => FittedBox(
+                        fit: BoxFit.scaleDown,
+                        // Wrap at the available width first. Only fit the
+                        // text down if the short player would clip its end.
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: bounds.maxWidth),
+                          child: Text(
+                            osdLabel,
+                            textDirection: Bidi.startsWithRtl(osdLabel)
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
