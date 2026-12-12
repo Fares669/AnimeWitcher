@@ -33,6 +33,8 @@ class AnimeWitcherNotificationsScreen extends ConsumerStatefulWidget {
 
 enum _InboxFailure { refresh, append }
 
+enum _BulkInboxAction { markViewed, delete }
+
 class _NotificationsState
     extends ConsumerState<AnimeWitcherNotificationsScreen> {
   final _scroll = ScrollController();
@@ -47,6 +49,10 @@ class _NotificationsState
   bool _hasMore = false;
   _InboxFailure? _error;
   Future<void>? _refresh;
+  Set<String>? _selected;
+  bool _confirmingDelete = false;
+  bool _applyingSelection = false;
+  _BulkInboxAction? _retrySelection;
 
   String? get _accountId {
     // The local session may be available before the controller publishes its
@@ -124,6 +130,7 @@ class _NotificationsState
   Future<void> _loadPage({required bool more}) async {
     if (!mounted ||
         _pending.isNotEmpty ||
+        (!more && _selected != null) ||
         (more && (_loading || _loadingMore || !_hasMore))) {
       return;
     }
@@ -235,6 +242,7 @@ class _NotificationsState
     // the replacement has the same document path.
     if (!_inFront ||
         _loading ||
+        _selected != null ||
         _pending.contains(item.path) ||
         !_items.contains(item)) {
       return;
@@ -306,6 +314,141 @@ class _NotificationsState
     }
   }
 
+  void _beginSelection(AnimeWitcherNotification item) {
+    if (!_inFront ||
+        _loading ||
+        _selected != null ||
+        _pending.isNotEmpty ||
+        !_items.contains(item)) {
+      return;
+    }
+    setState(() => _selected = {item.path});
+  }
+
+  void _endSelection() {
+    if (_selected == null || _applyingSelection || _confirmingDelete) return;
+    setState(() {
+      _selected = null;
+      _retrySelection = null;
+    });
+  }
+
+  void _toggleSelection(AnimeWitcherNotification item) {
+    final selected = _selected;
+    if (selected == null ||
+        !_inFront ||
+        _applyingSelection ||
+        !_items.contains(item)) {
+      return;
+    }
+    setState(() {
+      if (!selected.add(item.path)) selected.remove(item.path);
+      _retrySelection = null;
+    });
+  }
+
+  void _toggleAllLoaded() {
+    final selected = _selected;
+    if (selected == null || !_inFront || _applyingSelection) return;
+    setState(() {
+      if (selected.length == _items.length) {
+        selected.clear();
+      } else {
+        selected.addAll(_items.map((item) => item.path));
+      }
+      _retrySelection = null;
+    });
+  }
+
+  Future<void> _actOnSelection(_BulkInboxAction action) async {
+    final selected = _selected;
+    final generation = _generation.current;
+    final accountId = _accountId;
+    if (!_inFront ||
+        selected == null ||
+        selected.isEmpty ||
+        accountId == null ||
+        _confirmingDelete ||
+        _applyingSelection ||
+        _pending.isNotEmpty) {
+      return;
+    }
+    final items = _items.where((item) => selected.contains(item.path)).toList();
+    final deleting = action == _BulkInboxAction.delete;
+    if (deleting) {
+      _confirmingDelete = true;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('حذف الإشعارات المحددة؟'),
+          content: const Text('لا يمكن التراجع عن هذا الحذف.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('إلغاء'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              child: const Text('حذف المحدد'),
+            ),
+          ],
+        ),
+      );
+      if (!_current(generation, accountId) || !identical(_selected, selected))
+        return;
+      _confirmingDelete = false;
+      if (confirm != true || !_inFront) return;
+    }
+    setState(() {
+      _applyingSelection = true;
+      _retrySelection = null;
+      _pending.addAll(items.map((item) => item.path));
+    });
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    final completed = <String>{};
+    // Use existing owner-checked operations and bound concurrency to one.
+    // A replacement owner retires the remaining requests immediately.
+    for (final item in items) {
+      if (!_current(generation, accountId)) return;
+      if (!_inFront) break;
+      try {
+        if (deleting) {
+          await service.deleteNotification(item.path);
+        } else if (!item.clicked) {
+          await service.markNotificationClicked(item.path);
+        }
+        completed.add(item.path);
+      } catch (_) {
+        // Only acknowledged operations change rows. Selection keeps failures
+        // available to retry without resending the successful operations.
+      }
+    }
+    if (!_current(generation, accountId)) return;
+    setState(() {
+      if (deleting) {
+        _items.removeWhere((item) => completed.contains(item.path));
+      } else {
+        for (var index = 0; index < _items.length; index++) {
+          final item = _items[index];
+          if (!item.clicked && completed.contains(item.path)) {
+            _items[index] = item.copyWith(clicked: true);
+          }
+        }
+      }
+      _pending.removeAll(items.map((item) => item.path));
+      _applyingSelection = false;
+      selected.removeAll(completed);
+      if (selected.isEmpty) {
+        _selected = null;
+      } else {
+        _retrySelection = action;
+      }
+    });
+  }
+
   void _showError(String message) {
     if (_inFront) ref.read(notificationServiceProvider).showError(message);
   }
@@ -324,6 +467,10 @@ class _NotificationsState
         _loadingMore = false;
         _error = null;
         _pending.clear();
+        _selected = null;
+        _confirmingDelete = false;
+        _applyingSelection = false;
+        _retrySelection = null;
         _items = [];
         _loading = true;
         _scheduleInitialLoad();
@@ -337,29 +484,47 @@ class _NotificationsState
         _items.isEmpty ||
         (!_loading && !stale && (_loadingMore || _error != null || _hasMore));
     final insets = MediaQuery.paddingOf(context);
-    return Scaffold(
+    final selected = _selected;
+    final scaffold = Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar.adaptive(
         context,
         title: 'الإشعارات',
+        onBack: selected == null ? null : _endSelection,
         titleActionClearance: 56,
         actions: [
-          IconButton(
-            tooltip: 'تحديث',
-            onPressed: _loading || _pending.isNotEmpty ? null : () => _load(),
-            icon: _loading && _items.isNotEmpty
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      semanticsLabel: 'جارٍ التحديث',
-                    ),
-                  )
-                : const Icon(Icons.refresh_rounded),
-          ),
+          if (selected != null)
+            IconButton(
+              tooltip: 'إلغاء التحديد',
+              onPressed: _applyingSelection ? null : _endSelection,
+              icon: const Icon(Icons.close_rounded),
+            )
+          else
+            IconButton(
+              tooltip: 'تحديث',
+              onPressed: _loading || _pending.isNotEmpty ? null : () => _load(),
+              icon: _loading && _items.isNotEmpty
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        semanticsLabel: 'جارٍ التحديث',
+                      ),
+                    )
+                  : const Icon(Icons.refresh_rounded),
+            ),
         ],
       ),
-      bottomNavigationBar: stale
+      bottomNavigationBar: selected != null
+          ? _InboxSelectionBar(
+              count: selected.length,
+              allLoaded: selected.length == _items.length,
+              busy: _applyingSelection,
+              retry: _retrySelection,
+              onSelectAll: _toggleAllLoaded,
+              onAction: _actOnSelection,
+            )
+          : stale
           ? SafeArea(
               top: false,
               child: Semantics(
@@ -395,7 +560,8 @@ class _NotificationsState
               insets.left + 16,
               appPageAdaptiveHeaderContentTopInset(context) + 16,
               insets.right + 16,
-              (stale ? 0 : insets.bottom) + (hasStatusRow ? 32 : 56),
+              (stale || selected != null ? 0 : insets.bottom) +
+                  (hasStatusRow ? 32 : 56),
             ),
             itemCount: _items.length + (hasStatusRow ? 1 : 0),
             itemBuilder: (context, index) {
@@ -433,6 +599,13 @@ class _NotificationsState
         ),
       ),
     );
+    return PopScope<void>(
+      canPop: selected == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _endSelection();
+      },
+      child: scaffold,
+    );
   }
 
   Widget _status(String text) => Padding(
@@ -440,12 +613,124 @@ class _NotificationsState
     child: Center(child: Text(text, textAlign: TextAlign.center)),
   );
 
-  Widget _row(AnimeWitcherNotification item) => _NotificationRow(
-    key: ValueKey(item.path),
-    item: item,
-    busy: _pending.contains(item.path),
-    onAction: _loading ? null : _act,
-  );
+  Widget _row(AnimeWitcherNotification item) {
+    final selected = _selected;
+    return _NotificationRow(
+      key: ValueKey(item.path),
+      item: item,
+      busy: _pending.contains(item.path),
+      selected: selected?.contains(item.path),
+      onStartSelection: _loading || selected != null
+          ? null
+          : () => _beginSelection(item),
+      onToggleSelection: selected == null || _applyingSelection
+          ? null
+          : () => _toggleSelection(item),
+      onAction: _loading || selected != null
+          ? null
+          : (item, action) {
+              if (action == 'select') {
+                _beginSelection(item);
+              } else {
+                _act(item, action);
+              }
+            },
+    );
+  }
+}
+
+class _InboxSelectionBar extends StatelessWidget {
+  const _InboxSelectionBar({
+    required this.count,
+    required this.allLoaded,
+    required this.busy,
+    required this.retry,
+    required this.onSelectAll,
+    required this.onAction,
+  });
+
+  final int count;
+  final bool allLoaded;
+  final bool busy;
+  final _BulkInboxAction? retry;
+  final VoidCallback onSelectAll;
+  final ValueChanged<_BulkInboxAction> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surfaceContainerHigh,
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.38,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Column(
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: Text(busy ? 'جارٍ تطبيق التغيير…' : 'المحددة: $count'),
+                ),
+                if (retry != null)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      'تعذّر تنفيذ العملية على الإشعارات المتبقية.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.error),
+                    ),
+                  ),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  children: [
+                    TextButton(
+                      onPressed: busy ? null : onSelectAll,
+                      child: Text(
+                        allLoaded ? 'إلغاء تحديد المعروض' : 'تحديد المعروض',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: busy || count == 0
+                          ? null
+                          : () => onAction(_BulkInboxAction.markViewed),
+                      child: const Text(
+                        'تعيين كمقروء',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: busy || count == 0
+                          ? null
+                          : () => onAction(_BulkInboxAction.delete),
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.error,
+                      ),
+                      child: const Text('حذف', textAlign: TextAlign.center),
+                    ),
+                    if (retry case final action?)
+                      TextButton(
+                        onPressed: () => onAction(action),
+                        child: const Text(
+                          'إعادة المحاولة',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 // The sliver owns this state; there is no separate inbox-wide row cache.
@@ -456,11 +741,17 @@ class _NotificationRow extends StatefulWidget {
     required super.key,
     required this.item,
     required this.busy,
+    required this.selected,
+    required this.onStartSelection,
+    required this.onToggleSelection,
     required this.onAction,
   });
 
   final AnimeWitcherNotification item;
   final bool busy;
+  final bool? selected;
+  final VoidCallback? onStartSelection;
+  final VoidCallback? onToggleSelection;
   final void Function(AnimeWitcherNotification item, String action)? onAction;
 
   @override
@@ -530,16 +821,26 @@ class _NotificationRowState extends State<_NotificationRow> {
     final item = widget.item;
     final busy = widget.busy;
     final onAction = widget.onAction;
+    final selected = widget.selected;
     final colors = Theme.of(context).colorScheme;
-    return Card(
+    final card = Card(
       margin: const EdgeInsets.only(bottom: 10),
       elevation: 0,
-      color: item.clicked
+      color: selected == true
+          ? colors.secondaryContainer
+          : item.clicked
           ? colors.surfaceContainerLow
           : colors.primaryContainer.withValues(alpha: 0.25),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: busy || onAction == null ? null : () => onAction(item, 'open'),
+        onTap: busy
+            ? null
+            : selected != null
+            ? widget.onToggleSelection
+            : onAction == null
+            ? null
+            : () => onAction(item, 'open'),
+        onLongPress: busy ? null : widget.onStartSelection,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(6, 14, 14, 14),
           child: Row(
@@ -589,7 +890,15 @@ class _NotificationRowState extends State<_NotificationRow> {
               ),
               SizedBox.square(
                 dimension: kMinInteractiveDimension,
-                child: busy
+                child: selected != null
+                    ? ExcludeSemantics(
+                        child: Icon(
+                          selected
+                              ? Icons.check_box_rounded
+                              : Icons.check_box_outline_blank_rounded,
+                        ),
+                      )
+                    : busy
                     ? const Center(
                         child: SizedBox.square(
                           dimension: 18,
@@ -602,6 +911,10 @@ class _NotificationRowState extends State<_NotificationRow> {
                         enabled: onAction != null,
                         onSelected: (action) => onAction?.call(item, action),
                         itemBuilder: (_) => [
+                          const PopupMenuItem(
+                            value: 'select',
+                            child: Text('تحديد'),
+                          ),
                           if (!item.clicked)
                             const PopupMenuItem(
                               value: 'viewed',
@@ -619,6 +932,7 @@ class _NotificationRowState extends State<_NotificationRow> {
         ),
       ),
     );
+    return selected == null ? card : Semantics(selected: selected, child: card);
   }
 }
 
