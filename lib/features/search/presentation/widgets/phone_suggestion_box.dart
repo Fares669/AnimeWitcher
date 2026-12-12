@@ -117,30 +117,57 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
                 ..._rows,
             ],
           );
+          const footerInset = 16.0;
+          final scaler = MediaQuery.textScalerOf(context);
+          // Under extreme insets there may not be room even for a fixed footer.
+          // Let the entire panel scroll instead of clipping the focused field.
+          final compact = constraints.maxHeight < 60 + scaler.scale(18) * 2;
+          final footerFont = DefaultTextStyle.of(context).style.fontSize ?? 14;
+          final iconWidth = IconTheme.of(context).size ?? 24;
+          final labelWidth = constraints.maxWidth - 2 * footerInset - iconWidth;
+          // Keep the command readable before its redundant query echo. The
+          // search box still displays that query, and semantics names it.
+          final wrapAction = labelWidth < 12 * scaler.scale(footerFont);
+          final fullLabel = appText(
+            context,
+            english: 'All results for "${widget.query}"',
+            arabic: 'عرض كل النتائج لـ "${widget.query}"',
+          );
           final seeAll = InkWell(
             key: const ValueKey<String>('phone-suggestion-see-all'),
             focusNode: _rows.isEmpty && widget.failure == null
                 ? widget.firstItemFocusNode
                 : null,
             onTap: widget.onSeeAll,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      appText(
-                        context,
-                        english: 'All results for "${widget.query}"',
-                        arabic: 'عرض كل النتائج لـ "${widget.query}"',
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: footerInset,
+                  vertical: compact && wrapAction ? 5 : 13,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        wrapAction
+                            ? appText(
+                                context,
+                                english: 'All results',
+                                arabic: 'عرض كل النتائج',
+                              )
+                            : fullLabel,
+                        semanticsLabel: wrapAction ? fullLabel : null,
+                        maxLines: wrapAction ? null : 1,
+                        overflow: wrapAction
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
-                  ),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
               ),
             ),
           );
@@ -154,11 +181,6 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
             height: 1,
             color: colors.outlineVariant.withValues(alpha: 0.4),
           );
-          // Under extreme insets there may not be room even for a fixed footer.
-          // Let the entire panel scroll instead of clipping the focused field.
-          final compact =
-              constraints.maxHeight <
-              60 + MediaQuery.textScalerOf(context).scale(18) * 2;
           if (compact) {
             return SingleChildScrollView(
               primary: false,

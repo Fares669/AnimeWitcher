@@ -702,6 +702,8 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       MangaReaderMode.vertical,
       MangaReaderMode.webtoon,
       MangaReaderMode.verticalContinuous,
+      MangaReaderMode.horizontalContinuous,
+      MangaReaderMode.horizontalContinuousRtl,
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -1,0 +1,156 @@
+import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_zoom_surface.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_zoomable_page.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _artwork = ValueKey('inert-zoom-artwork');
+const _focalPoint = Offset(134, 218);
+
+Future<void> _pumpZoomFixture(
+  WidgetTester tester, {
+  required bool continuous,
+  bool reduceMotion = false,
+}) async {
+  tester.view.physicalSize = const Size(400, 600);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final platform = tester.view.platformDispatcher;
+  platform.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(
+    reduceMotion: reduceMotion,
+  );
+  addTearDown(platform.clearAccessibilityFeaturesTestValue);
+  final scroll = ScrollController();
+  addTearDown(scroll.dispose);
+  const child = SizedBox.expand(
+    key: _artwork,
+    child: ColoredBox(color: Color(0xff496a83)),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      key: ValueKey(continuous),
+      home: Scaffold(
+        body: continuous
+            ? MangaContinuousZoomSurface(
+                scrollController: scroll,
+                scrollDirection: Axis.vertical,
+                settings: const MangaReaderSettings(),
+                child: child,
+              )
+            : const MangaZoomablePage(child: child),
+      ),
+    ),
+  );
+  final context = tester.element(find.byKey(_artwork));
+  expect(MediaQuery.reduceMotionOf(context), reduceMotion);
+  expect(MediaQuery.disableAnimationsOf(context), isFalse);
+}
+
+RenderBox _artworkBox(WidgetTester tester) =>
+    tester.renderObject<RenderBox>(find.byKey(_artwork));
+
+double _paintedScale(WidgetTester tester) {
+  final box = _artworkBox(tester);
+  return (box.localToGlobal(const Offset(100, 0)) -
+              box.localToGlobal(Offset.zero))
+          .distance /
+      100;
+}
+
+Future<void> _doubleTap(WidgetTester tester) async {
+  await tester.tapAt(_focalPoint);
+  await tester.pump(const Duration(milliseconds: 60));
+  await tester.tapAt(_focalPoint);
+  await tester.pump();
+}
+
+void main() {
+  testWidgets(
+    'R10K-027 Apple-style Reduce Motion snaps to the same anchored zoom without intermediate scale frames',
+    (tester) async {
+      final intermediateFrames = <List<double>>[];
+      for (final continuous in [false, true]) {
+        await _pumpZoomFixture(
+          tester,
+          continuous: continuous,
+          reduceMotion: true,
+        );
+        final tappedPoint = _artworkBox(tester).globalToLocal(_focalPoint);
+        await _doubleTap(tester);
+        final firstScale = _paintedScale(tester);
+        await tester.pump(const Duration(milliseconds: 100));
+        final after100 = _paintedScale(tester);
+        intermediateFrames.add([firstScale, after100]);
+        debugPrint(
+          'reader_reduce_motion continuous=$continuous first=$firstScale '
+          'after100ms=$after100',
+        );
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        expect(_paintedScale(tester), closeTo(2.5, 0.001));
+        expect(
+          (_artworkBox(tester).localToGlobal(tappedPoint) - _focalPoint)
+              .distance,
+          lessThan(0.01),
+        );
+      }
+      expect(intermediateFrames, [
+        [closeTo(2.5, 0.001), closeTo(2.5, 0.001)],
+        [closeTo(2.5, 0.001), closeTo(2.5, 0.001)],
+      ]);
+    },
+  );
+
+  testWidgets(
+    'R10K-028 control: ordinary double-tap zoom keeps the configured motion and final zoom in both views',
+    (tester) async {
+      for (final continuous in [false, true]) {
+        await _pumpZoomFixture(tester, continuous: continuous);
+        await _doubleTap(tester);
+        final first = _paintedScale(tester);
+        await tester.pump(const Duration(milliseconds: 100));
+        final moving = _paintedScale(tester);
+        expect(first, closeTo(1, 0.001));
+        expect(moving, inExclusiveRange(1.0, 2.5));
+        debugPrint(
+          'reader_normal_zoom continuous=$continuous after100ms=$moving',
+        );
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(_paintedScale(tester), closeTo(2.5, 0.001));
+      }
+    },
+  );
+
+  testWidgets(
+    'R10K-029 control: a direct pinch still expands the artwork with Reduce Motion on',
+    (tester) async {
+      for (final continuous in [false, true]) {
+        await _pumpZoomFixture(
+          tester,
+          continuous: continuous,
+          reduceMotion: true,
+        );
+        final left = await tester.startGesture(
+          const Offset(147, 300),
+          pointer: 1,
+        );
+        final right = await tester.startGesture(
+          const Offset(253, 300),
+          pointer: 2,
+        );
+        for (var i = 0; i < 4; i++) {
+          await left.moveBy(const Offset(-15, 0));
+          await right.moveBy(const Offset(15, 0));
+          await tester.pump(const Duration(milliseconds: 17));
+        }
+        final duringPinch = _paintedScale(tester);
+        debugPrint(
+          'reader_direct_pinch continuous=$continuous scale=$duringPinch',
+        );
+        expect(duringPinch, greaterThan(1.2));
+        await left.up();
+        await right.up();
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+}

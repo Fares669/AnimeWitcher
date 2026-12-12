@@ -678,6 +678,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 kind,
                 witanimeAnime: witanimeAnime,
               );
+              final truncated = _searchResults?.truncated == true;
               // If the filters left no searchable shelf, changing the text
               // can't recover the results. Reopen the filters without losing
               // the query; actual matches and partial-search notices win.
@@ -693,32 +694,36 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                       },
                       partial: partial,
                     )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (partial) const _LibrarySearchCoverageNotice(),
-                        if (_searchResults?.truncated == true)
-                          Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Text(
-                              _t(
-                                context,
-                                'Showing the first 120 matches. Refine your search to see others.',
-                                'تظهر أول 120 نتيجة. ضيّق البحث للعثور على نتائج أخرى.',
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        Expanded(
-                          child: LibraryItemsGrid(
-                            key: ValueKey<String>(
-                              'library-grid-${kind.storageKey}-search',
-                            ),
-                            items: shown,
-                            heroPrefix: 'lib_search_${kind.storageKey}',
-                          ),
-                        ),
-                      ],
+                  : LibraryItemsGrid(
+                      key: ValueKey<String>(
+                        'library-grid-${kind.storageKey}-search',
+                      ),
+                      items: shown,
+                      heroPrefix: 'lib_search_${kind.storageKey}',
+                      // Enlarged notices cannot push the results outside a
+                      // short landscape or keyboard viewport when they share
+                      // the same scroll as the posters.
+                      scrollHeader: partial || truncated
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (partial)
+                                  const _LibrarySearchCoverageNotice(),
+                                if (truncated)
+                                  Padding(
+                                    padding: const EdgeInsets.all(8),
+                                    child: Text(
+                                      _t(
+                                        context,
+                                        'Showing the first 120 matches. Refine your search to see others.',
+                                        'تظهر أول 120 نتيجة. ضيّق البحث للعثور على نتائج أخرى.',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                              ],
+                            )
+                          : null,
                     );
             } else if (tabs.isEmpty) {
               body = _buildFilteredEmpty(tabContext);

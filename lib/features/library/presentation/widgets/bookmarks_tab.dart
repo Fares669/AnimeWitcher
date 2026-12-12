@@ -140,6 +140,7 @@ class LibraryItemsGrid extends StatelessWidget {
     super.key,
     required this.items,
     this.labels,
+    this.scrollHeader,
     this.heroPrefix = 'lib_bookmark',
     this.onLongPress,
     this.totalCount,
@@ -151,6 +152,9 @@ class LibraryItemsGrid extends StatelessWidget {
 
   final List<MultimediaItem> items;
   final List<String>? labels;
+
+  /// Context for these results that shares their scrollable viewport.
+  final Widget? scrollHeader;
   final String heroPrefix;
   final void Function(MultimediaItem item)? onLongPress;
   final int? totalCount;
@@ -283,10 +287,12 @@ class LibraryItemsGrid extends StatelessWidget {
           },
         );
         return CatalogDirection(
-          child: largeType
+          child: largeType || scrollHeader != null
               ? CustomScrollView(
                   key: scrollKey,
                   slivers: [
+                    if (scrollHeader != null)
+                      SliverToBoxAdapter(child: scrollHeader),
                     SliverPadding(
                       padding: footerBelow
                           ? padding.copyWith(bottom: LayoutConstants.spacingSm)

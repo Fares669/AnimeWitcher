@@ -182,11 +182,15 @@ class _MangaZoomablePageState extends State<MangaZoomablePage>
 
   void _animate(Matrix4 target) {
     _animationController.stop();
-    _animationController.duration = _animationDuration;
-    if (_animationDuration == Duration.zero) {
+    // Honor Apple Reduce Motion without removing the explicit zoom action.
+    final transition = MediaQuery.maybeReduceMotionOf(context) == true
+        ? Duration.zero
+        : _animationDuration;
+    if (transition == Duration.zero) {
       _controller.value = target;
       return;
     }
+    _animationController.duration = transition;
     _animation =
         Matrix4Tween(
           begin: Matrix4.copy(_controller.value),

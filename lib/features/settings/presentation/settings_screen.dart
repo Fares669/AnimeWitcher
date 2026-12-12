@@ -1083,6 +1083,7 @@ class _AboutExternalLinkTileState extends State<_AboutExternalLinkTile> {
     subtitle: widget.destination,
     trailing: const Icon(Icons.open_in_new_rounded, size: 18),
     onTap: _launching ? null : _launch,
+    actionHint: _launching ? null : 'يفتح خارج التطبيق',
     below: _message == null
         ? null
         : Padding(

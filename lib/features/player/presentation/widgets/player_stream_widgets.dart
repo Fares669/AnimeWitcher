@@ -1106,10 +1106,29 @@ class _PlayerSpinner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 42,
-      height: 42,
-      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 3.5),
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return SizedBox.square(
+      dimension: 42,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          shape: BoxShape.circle,
+          // A white indicator must stay visible over bright video, too.
+          color: Color(0xB8000000),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: reduceMotion
+              ? const Icon(
+                  Icons.hourglass_empty_rounded,
+                  size: 24,
+                  color: Colors.white,
+                )
+              : const CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 3.5,
+                ),
+        ),
+      ),
     );
   }
 }
@@ -1148,7 +1167,22 @@ class PlayerBufferingIndicator extends StatelessWidget {
         // While the blocking loading UI is up, defer to it.
         if (isLoading) return const SizedBox.shrink();
 
-        return const IgnorePointer(child: Center(child: _PlayerSpinner()));
+        return IgnorePointer(
+          child: Center(
+            child: Semantics(
+              container: true,
+              excludeSemantics: true,
+              liveRegion: true,
+              textDirection: TextDirection.rtl,
+              label: appText(
+                context,
+                english: 'Buffering',
+                arabic: 'جارٍ التخزين المؤقت',
+              ),
+              child: const _PlayerSpinner(),
+            ),
+          ),
+        );
       },
     );
   }

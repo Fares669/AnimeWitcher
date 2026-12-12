@@ -233,6 +233,9 @@ class SettingsTile extends StatefulWidget {
   final bool subtitleIsDescription;
   final Widget? trailing;
   final VoidCallback? onTap;
+
+  /// Additional assistive context for the row action, not its secondary UI.
+  final String? actionHint;
   final bool isLast;
   final bool isBeta;
   final FocusNode? focusNode;
@@ -251,6 +254,7 @@ class SettingsTile extends StatefulWidget {
     this.subtitleIsDescription = false,
     this.trailing,
     this.onTap,
+    this.actionHint,
     this.isLast = false,
     this.isBeta = false,
     this.focusNode,
@@ -322,6 +326,14 @@ class _SettingsTileState extends State<SettingsTile> {
         _showsValuePill && MediaQuery.textScalerOf(context).scale(14) < 20;
     final primary = Theme.of(context).colorScheme.primary;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final label = Text(
+      widget.title,
+      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+        fontWeight: FontWeight.w700,
+        color: onSurface,
+      ),
+    );
+    final hint = widget.actionHint;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
@@ -373,14 +385,9 @@ class _SettingsTileState extends State<SettingsTile> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Flexible(
-                          child: Text(
-                            widget.title,
-                            style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: onSurface,
-                                ),
-                          ),
+                          child: hint == null
+                              ? label
+                              : Semantics(hint: hint, child: label),
                         ),
                         if (widget.isBeta) ...[
                           const SizedBox(width: 8),

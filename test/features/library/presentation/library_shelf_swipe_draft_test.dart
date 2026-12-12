@@ -33,6 +33,9 @@ final _secondCard = find.byKey(const ValueKey<String>('fixture:story'));
 final _filter = find.byKey(const ValueKey<String>('library-filter'));
 final _editFilters = find.widgetWithText(OutlinedButton, 'تعديل التصفية');
 final _noResults = find.byKey(const ValueKey<String>('library-search-empty'));
+final _coverage = find.text(
+  'قد تجد عناوين أخرى بعد فتح إحدى القوائم وتحميل المزيد.',
+);
 
 class _EmptyRevision extends AccountDataRevision {
   @override
@@ -69,6 +72,9 @@ class _Settings extends Fake implements StorageService {
 // Only these synthetic cards and local selections reach the real handset
 // pager. Nothing here mounts an account, catalogue, storage, or artwork client.
 class _ShelfFixture extends Library {
+  _ShelfFixture({required this.partialSearch});
+
+  final bool partialSearch;
   final selections = <(LibraryMediaKind, LibraryCategory)>[];
   final _items = {
     _favorite: [
@@ -112,9 +118,15 @@ class _ShelfFixture extends Library {
     int? loadedLocalCount,
   }) => LibraryShelfPageInfo(
     loaded: _items[category]?.length ?? 0,
-    hasMore: false,
+    hasMore: partialSearch && category == _watching,
     loading: false,
   );
+
+  @override
+  Future<void> loadNextPage({
+    required LibraryMediaKind mediaKind,
+    required LibraryCategory category,
+  }) => throw StateError('The fixture never loads another page.');
 
   @override
   Future<void> select(LibraryMediaKind kind, LibraryCategory category) async {
@@ -127,8 +139,13 @@ class _ShelfFixture extends Library {
       throw StateError('The fixture does not change library kind.');
 }
 
-Future<_ShelfFixture> _open(WidgetTester t, {_Settings? editablePrefs}) async {
-  final library = _ShelfFixture();
+Future<_ShelfFixture> _open(
+  WidgetTester t, {
+  _Settings? editablePrefs,
+  bool partialSearch = false,
+  double textScale = 1,
+}) async {
+  final library = _ShelfFixture(partialSearch: partialSearch);
   final settings = editablePrefs ?? _Settings();
   final prefs = LibraryShelfPrefs(settings);
   addTearDown(() {
@@ -155,6 +172,11 @@ Future<_ShelfFixture> _open(WidgetTester t, {_Settings? editablePrefs}) async {
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.createDarkTheme(null),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         home: LibraryPhoneShelves(prefs: prefs),
       ),
     ),
@@ -323,6 +345,67 @@ void main() {
     expect(_fieldText(t), isEmpty);
     expect(_secondCard.hitTestable(), findsOneWidget);
     expect(settings.writes, 3);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Library coverage notice and matches stay reachable over the landscape keyboard',
+    (t) async {
+      final lib = await _open(t, partialSearch: true, textScale: 3.2);
+      await t.enterText(_field, _draft);
+      await t.pump(const Duration(milliseconds: 501));
+      await t.pumpAndSettle();
+      expect(_coverage.hitTestable(), findsOneWidget);
+      expect(_firstCard.hitTestable(), findsOneWidget);
+
+      t.view.physicalSize = const Size(740, 360);
+      t.view.viewInsets = const FakeViewPadding(bottom: 180);
+      await t.pumpAndSettle();
+      final scroller = find.descendant(
+        of: _results,
+        matching: find.byType(Scrollable),
+      );
+      final area = t.getRect(scroller);
+      final layoutError = t.takeException();
+      debugPrint(
+        'LIBRARY_COVERAGE_VIEWPORT height=${area.height} '
+        'overflow=${layoutError != null} visible=${_firstCard.hitTestable().evaluate().length}',
+      );
+      expect(layoutError, isNull);
+      expect(area.height, greaterThanOrEqualTo(48));
+      expect(t.getRect(_coverage).overlaps(area), isTrue);
+      for (
+        var i = 0;
+        i < 8 && _firstCard.hitTestable().evaluate().isEmpty;
+        i++
+      ) {
+        await t.dragFrom(
+          Offset(area.center.dx, area.bottom - 4),
+          const Offset(0, -72),
+        );
+        await t.pumpAndSettle();
+      }
+      expect(_firstCard.hitTestable(), findsOneWidget);
+      expect(_secondCard, findsNothing);
+      expect(_fieldText(t), _draft);
+      expect(lib.selections, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS}),
+  );
+
+  testWidgets('Library coverage notice and match fit a regular handset', (
+    t,
+  ) async {
+    final lib = await _open(t, partialSearch: true);
+    await _submit(t, _draft);
+    expect(_coverage.hitTestable(), findsOneWidget);
+    expect(_firstCard.hitTestable(), findsOneWidget);
+    expect(
+      t.getBottomLeft(_coverage).dy,
+      lessThan(t.getTopLeft(_firstCard).dy),
+    );
+    expect(lib.selections, isEmpty);
     expect(t.takeException(), isNull);
   });
 }

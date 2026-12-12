@@ -3,6 +3,7 @@
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
@@ -337,7 +338,13 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
           Padding(padding: const EdgeInsets.only(bottom: 18), child: list),
     ];
 
-    return Column(
+    final onClose = widget.onClose;
+    final closeLabel = appText(
+      context,
+      english: 'Close search preview',
+      arabic: 'إغلاق معاينة البحث',
+    );
+    final content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -408,14 +415,20 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                       ),
                     ),
                   ),
-                  if (widget.onClose != null) ...[
+                  if (onClose != null) ...[
                     const SizedBox(width: 4),
                     Tooltip(
-                      message: 'Esc',
-                      child: IconButton(
-                        key: const ValueKey<String>('search-instant-close'),
-                        onPressed: widget.onClose,
-                        icon: const Icon(Icons.close_rounded),
+                      message: '$closeLabel (Esc)',
+                      excludeFromSemantics: true,
+                      child: MergeSemantics(
+                        child: Semantics(
+                          label: closeLabel,
+                          child: IconButton(
+                            key: const ValueKey<String>('search-instant-close'),
+                            onPressed: onClose,
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -499,6 +512,16 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
           ),
         ),
       ],
+    );
+    if (onClose == null) return content;
+    // The edit field already handles Escape when it owns focus. Extend only
+    // the floating preview's own Close action to the keys of its contents.
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false):
+            onClose,
+      },
+      child: content,
     );
   }
 }

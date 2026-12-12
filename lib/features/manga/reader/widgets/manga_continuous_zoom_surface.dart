@@ -163,7 +163,15 @@ class _MangaContinuousZoomSurfaceState
       targetDx = targetDx.clamp(-maxDx, maxDx).toDouble();
       targetDy = targetDy.clamp(-maxDy, maxDy).toDouble();
     }
-    _animateTo(targetScale, Offset(targetDx, targetDy));
+    final targetOffset = Offset(targetDx, targetDy);
+    // Apple Reduce Motion is separate from the flag the controller reads.
+    if (MediaQuery.reduceMotionOf(context)) {
+      _scale = targetScale;
+      _offset = targetOffset;
+      _updateMatrix();
+      return;
+    }
+    _animateTo(targetScale, targetOffset);
   }
 
   void _handleScaleStart(ScaleStartDetails details) {
