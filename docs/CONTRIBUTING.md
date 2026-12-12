@@ -24,7 +24,7 @@ To build AnimeWitcher from source, you need the following installed on your mach
 1.  **Clone the repository**:
     ```bash
     git clone https://github.com/Fares669/AnimeWitcher.git
-    cd animewitcher
+    cd AnimeWitcher
     ```
 
 2.  **Install dependencies**:
