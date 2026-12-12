@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/navigation/app_layout_style.dart';
+import '../../core/utils/localized_text.dart';
 import 'glass_dialog.dart';
 
 /// Asks which layout to use, with a small drawing of each.
@@ -31,7 +34,7 @@ Future<void> showAppLayoutPicker(
     scrollable: true,
     title: firstRun ? 'اختر شكل التطبيق' : 'شكل التطبيق',
     description: 'مكان قائمة التنقل. يمكنك تغييره لاحقًا من الإعدادات.',
-    onConfirm: () => ref.read(appLayoutStyleProvider.notifier).select(selected),
+    onConfirm: () => unawaited(_applyLayout(context, ref, selected)),
     // A phone's two side by side, each an upright phone: a row shares the width
     // out exactly, where two halves in a wrap could round over and fold.
     buildChoices: (setState, width) => !wide
@@ -67,6 +70,33 @@ Future<void> showAppLayoutPicker(
             ],
           ),
   );
+}
+
+Future<void> _applyLayout(
+  BuildContext context,
+  WidgetRef ref,
+  AppLayoutStyle style,
+) async {
+  try {
+    await ref.read(appLayoutStyleProvider.notifier).selectAndSave(style);
+  } catch (_) {
+    if (!context.mounted ||
+        ModalRoute.isCurrentOf(context) == false ||
+        ref.read(appLayoutStyleProvider) != style) {
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(
+          appText(
+            context,
+            english: 'Layout applied for this session only. Couldn’t save it.',
+            arabic: 'طُبّق الشكل لهذه الجلسة فقط. تعذّر حفظه.',
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// One choice in the picker: a drawing of the layout, its name, and a line

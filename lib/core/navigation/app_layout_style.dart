@@ -6,6 +6,8 @@
 /// bar and, pulled out from the left, the side menu.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -92,12 +94,20 @@ class AppLayoutStyleNotifier extends Notifier<AppLayoutStyle?> {
     }
   }
 
-  void select(AppLayoutStyle style) {
+  /// Use the chosen layout now and let Settings report whether it was saved.
+  Future<void> selectAndSave(AppLayoutStyle style) async {
     state = style;
+    await _storage.setString(storageKey, style.name);
+  }
+
+  /// Startup can continue with the chosen layout even if it is session-only.
+  void select(AppLayoutStyle style) => unawaited(_selectBestEffort(style));
+
+  Future<void> _selectBestEffort(AppLayoutStyle style) async {
     try {
-      _storage.setString(storageKey, style.name);
+      await selectAndSave(style);
     } catch (_) {
-      // Worst case the picker is offered again on the next launch.
+      // Unavailable storage only prevents restoring the layout next launch.
     }
   }
 }
