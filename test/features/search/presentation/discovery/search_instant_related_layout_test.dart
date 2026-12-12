@@ -33,6 +33,7 @@ Future<List<MultimediaItem>> _show(
   WidgetTester tester, {
   double scale = 1,
   bool dark = false,
+  List<MultimediaItem>? items,
 }) async {
   final oldArtwork = artworkFallbackEnabled.value;
   final oldUnreachable = malArtworkUnreachable.value;
@@ -76,7 +77,7 @@ Future<List<MultimediaItem>> _show(
           ),
           home: Scaffold(
             body: SearchInstantResults(
-              items: [_top, _next],
+              items: items ?? [_top, _next],
               onOpen: opened.add,
               loading: false,
               onSeeAll: () {},
@@ -144,4 +145,59 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Search related words: Mere pieces of other titles do not appear in the same-series rail',
+    (tester) async {
+      final top = _synthetic('Monster', 'anchor');
+      final falseSuffix = _synthetic('Pocket Monsters', 'suffix');
+      final falsePrefix = _synthetic('SeaMonster', 'prefix');
+      final sequel = _synthetic('Monster: Part 2', 'sequel-alias');
+      final film = _synthetic('Return of Monster: The Movie', 'film-alias');
+      final opened = await _show(
+        tester,
+        items: [top, falseSuffix, falsePrefix, sequel, film],
+      );
+      Finder inRail(MultimediaItem item) =>
+          find.descendant(of: _rail, matching: find.text(item.title));
+      final actual = tester
+          .widgetList<Text>(
+            find.descendant(of: _rail, matching: find.byType(Text)),
+          )
+          .map((text) => text.data)
+          .where((title) => title != 'مسلسل')
+          .toList();
+      debugPrint('Related word candidates painted: $actual');
+      for (final item in [falseSuffix, falsePrefix]) {
+        expect(
+          find.byKey(ValueKey('search-instant-row-${item.url}')),
+          findsOneWidget,
+        );
+      }
+      expect(actual, [sequel.title, film.title]);
+      await tester.tap(inRail(film).hitTestable());
+      expect(opened, [film]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test('Search related words: Joined numbers and non-Latin names keep their matches', () {
+    final title = _synthetic('Monster', 'anchor');
+    final joinedNumber = _synthetic('Monster2', 'number');
+    final japanese = _synthetic('物語シリーズ', 'japanese');
+    final japaneseSequel = _synthetic('物語シリーズ第二期', 'japanese-sequel');
+    expect(SearchInstantResults.sameSeries(title, [joinedNumber]), [
+      joinedNumber,
+    ]);
+    expect(SearchInstantResults.sameSeries(japanese, [japaneseSequel]), [
+      japaneseSequel,
+    ]);
+  });
 }
+
+MultimediaItem _synthetic(String title, String id) => MultimediaItem(
+  title: title,
+  url: '/fixture/$id',
+  posterUrl: '',
+  contentType: MultimediaContentType.series,
+);

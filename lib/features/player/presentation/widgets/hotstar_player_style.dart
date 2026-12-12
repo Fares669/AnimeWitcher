@@ -62,8 +62,10 @@ class HotstarPlayerStyle {
   static const LinearGradient topGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: [Color(0xCC000000), Color(0x66000000), Color(0x00000000)],
-    stops: [0.0, 0.55, 1.0],
+    // Retain a dark backing through the episode text, then fade near the
+    // bottom of the bar. A bright frame shouldn't wash out the second line.
+    colors: [Color(0xCC000000), Color(0xC2000000), Color(0x00000000)],
+    stops: [0.0, 0.78, 1.0],
   );
 
   static const LinearGradient bottomGradient = LinearGradient(

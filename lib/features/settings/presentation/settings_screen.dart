@@ -471,9 +471,39 @@ class _SettingsSectionView extends ConsumerWidget {
     }
 
     SettingsGroup player() {
-      final playerSettings =
-          sectionRef.watch(playerSettingsProvider).asData?.value ??
-          const PlayerSettings();
+      final stored = sectionRef.watch(playerSettingsProvider);
+      final playerSettings = stored.value;
+      if (playerSettings == null) {
+        // Defaults are not saved preferences. Keep edits out of reach until
+        // the first read succeeds, while retaining known values on refresh.
+        final unavailable =
+            stored.hasError && !stored.isLoading && !stored.retrying;
+        return SettingsGroup(
+          title: SettingsSection.player.title(context),
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+              child: Semantics(
+                container: true,
+                liveRegion: true,
+                child: Text(
+                  unavailable
+                      ? appText(
+                          context,
+                          english: 'Player settings are unavailable.',
+                          arabic: 'إعدادات المشغل غير متاحة حاليًا.',
+                        )
+                      : appText(
+                          context,
+                          english: 'Loading player settings…',
+                          arabic: 'جارٍ تحميل إعدادات المشغل…',
+                        ),
+                ),
+              ),
+            ),
+          ],
+        );
+      }
       return SettingsGroup(
         title: SettingsSection.player.title(context),
         children: [

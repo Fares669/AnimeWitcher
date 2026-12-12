@@ -122,6 +122,13 @@ class DownloadsTab extends ConsumerStatefulWidget {
   ConsumerState<DownloadsTab> createState() => _DownloadsTabState();
 }
 
+typedef _DownloadPaneRows = ({
+  List<DownloadItem> active,
+  List<DownloadItem> completed,
+  List<DownloadItem> controllableActive,
+  bool allPaused,
+});
+
 class _DownloadsTabState extends ConsumerState<DownloadsTab>
     with AutomaticKeepAliveClientMixin, TickerProviderStateMixin {
   late final TabController _tabs;
@@ -135,6 +142,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   bool _bulkInFlight = false;
   int _tabIndex = 0;
   List<DownloadItem>? _uniqueDownloadRows;
+  (AsyncValue<List<DownloadItem>>, _DownloadPaneRows)? _cachedPaneRows;
 
   List<DownloadItem> _visibleRowsFor(List<DownloadItem> rows) {
     final previous = _uniqueDownloadRows;
@@ -166,6 +174,47 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         );
     _uniqueDownloadRows = unique ? rows : null;
     return unique ? rows : visible;
+  }
+
+  _DownloadPaneRows _paneRowsFor(AsyncValue<List<DownloadItem>> downloads) {
+    final previous = _cachedPaneRows;
+    // The notifier publishes replacement snapshots and row statuses do not
+    // mutate. Local selection/layout changes can reuse only this snapshot.
+    if (previous != null && identical(previous.$1, downloads)) {
+      return previous.$2;
+    }
+
+    final rows = _visibleRowsFor(
+      downloads.hasValue
+          ? downloads.value ?? const <DownloadItem>[]
+          : const <DownloadItem>[],
+    );
+    final active = <DownloadItem>[];
+    final completed = <DownloadItem>[];
+    final controllable = <DownloadItem>[];
+    var allPaused = true;
+    for (final item in rows) {
+      final status = item.status;
+      if (status == TaskStatus.complete) {
+        completed.add(item);
+      } else {
+        // A canceled row may still be visible to remove, but isn't playable
+        // from the local archive or eligible for the bulk pause/resume.
+        active.add(item);
+        if (_canPauseDownload(status) || status == TaskStatus.paused) {
+          controllable.add(item);
+          if (status != TaskStatus.paused) allPaused = false;
+        }
+      }
+    }
+    final panes = (
+      active: active,
+      completed: completed,
+      controllableActive: controllable,
+      allPaused: controllable.isNotEmpty && allPaused,
+    );
+    _cachedPaneRows = (downloads, panes);
+    return panes;
   }
 
   bool _isSelected(DownloadItem item) {
@@ -688,18 +737,8 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     final l10n = AppLocalizations.of(context)!;
 
     // Keep local completed rows available through refreshes and transport errors.
-    final visibleDownloads = _visibleRowsFor(
-      downloadsAsync.hasValue
-          ? downloadsAsync.value ?? const <DownloadItem>[]
-          : const <DownloadItem>[],
-    );
-    final active = <DownloadItem>[];
-    final completed = <DownloadItem>[];
-    for (final item in visibleDownloads) {
-      // A transport cancellation may still have a row to remove; only a
-      // logically completed download can be opened from the local archive.
-      (item.status == TaskStatus.complete ? completed : active).add(item);
-    }
+    final (:active, :completed, :controllableActive, :allPaused) =
+        _paneRowsFor(downloadsAsync);
     // Previous values can survive an error/refresh in Riverpod. The active
     // pane is then a recovery/loading state: do not target its hidden rows
     // with destructive controls. The completed archive remains usable.
@@ -727,16 +766,6 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     }
     final canPause = selected.any((item) => _canPauseDownload(item.status));
     final canResume = selected.any((item) => item.status == TaskStatus.paused);
-    final controllableActive = active
-        .where(
-          (item) =>
-              _canPauseDownload(item.status) ||
-              item.status == TaskStatus.paused,
-        )
-        .toList();
-    final allPaused =
-        controllableActive.isNotEmpty &&
-        controllableActive.every((item) => item.status == TaskStatus.paused);
     // RTL only for the tab strip + pager swipe (like المواسم). Each
     // pane is LTR so cards stay poster-left — do not mirror the page.
     final activePage = TickerMode.valuesOf(context).enabled;

@@ -77,6 +77,27 @@ class SearchInstantResults extends StatefulWidget {
     return suffix == null ? head : head.substring(0, suffix.start).trimRight();
   }
 
+  static bool _asciiLetter(int unit) => unit >= 0x61 && unit <= 0x7a;
+
+  static bool _containsSeriesName(
+    String title,
+    String name, {
+    required bool wordStart,
+    required bool wordEnd,
+  }) {
+    var match = title.indexOf(name);
+    while (match >= 0) {
+      final end = match + name.length;
+      final startsInsideWord =
+          wordStart && match > 0 && _asciiLetter(title.codeUnitAt(match - 1));
+      final endsInsideWord =
+          wordEnd && end < title.length && _asciiLetter(title.codeUnitAt(end));
+      if (!startsInsideWord && !endsInsideWord) return true;
+      match = title.indexOf(name, match + 1);
+    }
+    return false;
+  }
+
   /// Other entries of [top]'s series among [items]: sequels, prequels and
   /// films, by name, as the catalogue lists no relations in its search.
   static List<MultimediaItem> sameSeries(
@@ -85,9 +106,21 @@ class SearchInstantResults extends StatefulWidget {
   ) {
     final name = seriesNameOf(top.title);
     if (name.length < 3) return const <MultimediaItem>[];
+    // In ASCII names, a fragment like "Monster" in "Pocket Monsters" is
+    // not the same name. Preserve punctuation, attached sequel numbers,
+    // complete names in subtitles and the existing rules for other scripts.
+    final asciiName = name.codeUnits.every((unit) => unit < 0x80);
+    final wordStart = asciiName && _asciiLetter(name.codeUnitAt(0));
+    final wordEnd = asciiName && _asciiLetter(name.codeUnitAt(name.length - 1));
     final matches = <MultimediaItem>[];
     for (final item in items) {
-      if (item.url == top.url || !item.title.toLowerCase().contains(name)) {
+      if (item.url == top.url ||
+          !_containsSeriesName(
+            item.title.toLowerCase(),
+            name,
+            wordStart: wordStart,
+            wordEnd: wordEnd,
+          )) {
         continue;
       }
       matches.add(item);

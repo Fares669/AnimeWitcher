@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsRole;
+
 import 'package:flutter/material.dart';
 
 double mangaReaderPageLoadingExtent(Size viewport) => viewport.height * 0.8;
@@ -15,19 +17,40 @@ class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
 
   final double? progress;
 
+  static const _loadingLabel = 'جارٍ تحميل الصفحة';
+
   @override
   Widget build(BuildContext context) {
+    // When progress is unknown, keep the same named loading status without
+    // running a repeating ticker for readers who prefer less movement.
+    final stillPending =
+        progress == null &&
+        (MediaQuery.reduceMotionOf(context) ||
+            MediaQuery.disableAnimationsOf(context));
     return SizedBox(
       key: const ValueKey<String>('manga-reader-page-loading-placeholder'),
       width: double.infinity,
       height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
       child: Center(
-        child: CircularProgressIndicator(
-          value: progress,
-          // Name the native loading/progress node without broadcasting each
-          // update as the reader scrolls past several pending pages.
-          semanticsLabel: 'جارٍ تحميل الصفحة',
-        ),
+        child: stillPending
+            ? Semantics(
+                container: true,
+                excludeSemantics: true,
+                role: SemanticsRole.loadingSpinner,
+                label: _loadingLabel,
+                child: Icon(
+                  Icons.hourglass_top_rounded,
+                  color:
+                      ProgressIndicatorTheme.of(context).color ??
+                      Theme.of(context).colorScheme.primary,
+                ),
+              )
+            : CircularProgressIndicator(
+                value: progress,
+                // Avoid broadcasting each update while the reader scrolls
+                // past several pending pages.
+                semanticsLabel: _loadingLabel,
+              ),
       ),
     );
   }
