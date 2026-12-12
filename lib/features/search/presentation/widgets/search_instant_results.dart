@@ -191,6 +191,48 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
   _ResultKind _kind = _ResultKind.all;
   _SearchInstantProjection? _projection;
   _SearchInstantProjection? _animeOnlyAll;
+  final _mediaTabFocus = <_ResultKind, FocusNode>{};
+
+  @override
+  void dispose() {
+    for (final node in _mediaTabFocus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _recoverUnavailableMediaTab(_PreviewAnime anime) {
+    bool available(_ResultKind kind) => switch (kind) {
+      _ResultKind.series => anime.series.isNotEmpty,
+      _ResultKind.movies => anime.movies.isNotEmpty,
+      _ResultKind.animation => widget.animation.isNotEmpty,
+      _ResultKind.manga => widget.manga.isNotEmpty,
+      _ResultKind.all || _ResultKind.characters => true,
+    };
+
+    if (!available(_kind)) _kind = _ResultKind.all;
+
+    for (final entry in _mediaTabFocus.entries) {
+      if (!entry.value.hasPrimaryFocus || available(entry.key)) continue;
+      // Wait until the old chip detaches; its default focus fallback would
+      // otherwise override this request. Leave newer focus outside the panel.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ModalRoute.isCurrentOf(context) == false ||
+            FocusManager.instance.primaryFocus != null) {
+          return;
+        }
+        final all = _mediaTabFocus[_ResultKind.all];
+        if (all != null && all.context != null && all.canRequestFocus) {
+          FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+            all,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+          );
+        }
+      });
+      break;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -209,6 +251,7 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                 projection.anime.canReuse
             ? projection.anime
             : _partitionPreviewAnime(widget.items);
+        _recoverUnavailableMediaTab(anime);
         projection = _SearchInstantProjection(
           kind: _kind,
           anime: anime,
@@ -254,6 +297,9 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
         padding: const EdgeInsetsDirectional.only(end: 8),
         child: ChoiceChip(
           key: ValueKey<String>('search-instant-tab-${kind.name}'),
+          focusNode: kind == _ResultKind.characters
+              ? null
+              : _mediaTabFocus.putIfAbsent(kind, FocusNode.new),
           selected: _kind == kind,
           showCheckmark: false,
           label: Text(

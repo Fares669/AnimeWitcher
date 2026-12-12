@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../../../shared/widgets/loading_indicator.dart';
-
 double mangaReaderPageLoadingExtent(Size viewport) => viewport.height * 0.8;
 
 double? mangaReaderChunkProgress(ImageChunkEvent? progress) {
@@ -13,10 +11,7 @@ double? mangaReaderChunkProgress(ImageChunkEvent? progress) {
 }
 
 class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
-  const MangaReaderPageLoadingPlaceholder({
-    super.key,
-    this.progress,
-  });
+  const MangaReaderPageLoadingPlaceholder({super.key, this.progress});
 
   final double? progress;
 
@@ -26,7 +21,14 @@ class MangaReaderPageLoadingPlaceholder extends StatelessWidget {
       key: const ValueKey<String>('manga-reader-page-loading-placeholder'),
       width: double.infinity,
       height: mangaReaderPageLoadingExtent(MediaQuery.sizeOf(context)),
-      child: Center(child: AppLoadingIndicator(value: progress)),
+      child: Center(
+        child: CircularProgressIndicator(
+          value: progress,
+          // Name the native loading/progress node without broadcasting each
+          // update as the reader scrolls past several pending pages.
+          semanticsLabel: 'جارٍ تحميل الصفحة',
+        ),
+      ),
     );
   }
 }
