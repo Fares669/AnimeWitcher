@@ -40,12 +40,14 @@ class EpisodeViewModeToggle extends StatelessWidget {
       builder: (context, mode, _) {
         return AppleLiquidGlassSurface(
           borderRadius: BorderRadius.circular(height / 2),
-          // The same dark glass the page's other controls wear.
-          // No blur: this control sits below the artwork, on the page's own flat
-          // background, where a blur costs a per-frame layer and returns a
-          // blurred copy of one colour. The chips over the hero keep theirs.
+          // This sits on the page, not over artwork. Keep the dark capsule
+          // for dark themes, but give light-theme glyphs their raised light
+          // surface instead of laying dark ink over black glass.
+          // A flat background needs no per-frame blur.
           fallbackBlur: false,
-          fallbackColor: kDetailsHeroGlassFallback,
+          fallbackColor: colors.brightness == Brightness.light
+              ? colors.surfaceContainerHigh
+              : kDetailsHeroGlassFallback,
           fallbackBorder: BorderSide(
             color: colors.onSurfaceVariant.withValues(alpha: 0.12),
           ),
