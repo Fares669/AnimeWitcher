@@ -94,6 +94,9 @@ Future<void> _show(
   bool wide = false,
   _ScheduleFixture? schedule,
   ValueNotifier<ThemeData>? activeTheme,
+  Locale locale = const Locale('ar'),
+  Size? size,
+  double textScale = 1,
 }) async {
   final initialPlatform = debugDefaultTargetPlatformOverride;
   final initialFallback = artworkFallbackEnabled.value;
@@ -103,9 +106,8 @@ Future<void> _show(
       : TargetPlatform.android;
   artworkFallbackEnabled.value = false;
   malArtworkUnreachable.value = false;
-  tester.view.physicalSize = wide
-      ? const Size(1024, 800)
-      : const Size(390, 750);
+  tester.view.physicalSize =
+      size ?? (wide ? const Size(1024, 800) : const Size(390, 750));
   tester.view.devicePixelRatio = 1;
   addTearDown(() {
     debugDefaultTargetPlatformOverride = initialPlatform;
@@ -116,10 +118,17 @@ Future<void> _show(
   await useDiscoveryFonts(tester);
   Widget buildApp(ThemeData theme) => MaterialApp(
     debugShowCheckedModeBanner: false,
-    locale: const Locale('ar'),
+    locale: locale,
     localizationsDelegates: AppLocalizations.localizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     theme: theme,
+    builder: textScale == 1
+        ? null
+        : (context, navigator) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: navigator!,
+          ),
     home: child,
   );
   final app = activeTheme == null
@@ -181,6 +190,101 @@ double _badgeContrast(({Color fill, Color text}) badge) {
 }
 
 void main() {
+  for (final (language, theme, hours, soon, direction) in [
+    (
+      'ar',
+      AppTheme.createLightTheme(null),
+      _hours,
+      'بعد أقل من دقيقة',
+      TextDirection.rtl,
+    ),
+    (
+      'en',
+      AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+      'In 5 hours',
+      'In under a minute',
+      TextDirection.ltr,
+    ),
+  ]) {
+    testWidgets('Airing design: compact $language keeps complete countdowns', (
+      tester,
+    ) async {
+      final now = DateTime.now();
+      final schedule = _ScheduleFixture([
+        _item(
+          'Morning launch',
+          nextAiring: _schedule(now.add(const Duration(hours: 5, minutes: 20))),
+        ),
+        _item(
+          'Starting now',
+          nextAiring: _schedule(now.add(const Duration(seconds: 45))),
+        ),
+        _item('Undated item', year: 2001),
+        _item(
+          'Expired item',
+          year: 2002,
+          nextAiring: _schedule(now.subtract(const Duration(minutes: 5))),
+        ),
+      ]);
+      final activeTheme = ValueNotifier(theme);
+      addTearDown(activeTheme.dispose);
+      await _show(
+        tester,
+        const BroadcastScheduleScreen(),
+        schedule: schedule,
+        activeTheme: activeTheme,
+        locale: Locale(language),
+        size: const Size(320, 680),
+        textScale: 2.4,
+      );
+      await captureDiscovery(tester, 'broadcast-design-320-$language');
+      final stockLabels = [
+        for (final possible in [
+          _hours,
+          'بعد أقل من دقيقة',
+          hours,
+          soon,
+        ].toSet())
+          ...find.text(possible).evaluate(),
+      ];
+      for (final label in stockLabels) {
+        final render = label.renderObject as RenderParagraph;
+        debugPrint(
+          'AIRING_DESIGN $language ${render.text.toPlainText()} '
+          'width=${render.size.width.toStringAsFixed(1)} '
+          'clipped=${render.didExceedMaxLines}',
+        );
+      }
+      for (final (title, text) in [
+        ('Morning launch', hours),
+        ('Starting now', soon),
+      ]) {
+        final label = _onCard(title, find.text(text));
+        expect(label, findsOneWidget);
+        expect(tester.widget<Text>(label).textDirection, direction);
+        final render = tester.renderObject<RenderParagraph>(label);
+        expect(render.text.style?.fontFamily, AppTheme.appFontFamily);
+        expect(render.didExceedMaxLines, isFalse);
+        expect(label.hitTestable(), findsOneWidget);
+        final poster = tester.getRect(
+          _onCard(title, find.byType(ClipRRect)).first,
+        );
+        final textBounds = tester.getRect(label);
+        expect(poster.contains(textBounds.topLeft), isTrue);
+        expect(poster.contains(textBounds.bottomRight), isTrue);
+        final badge = _paintedBadge(tester, label);
+        expect(_badgeContrast(badge), greaterThanOrEqualTo(4.5));
+        expect(badge.fill, theme.colorScheme.primary);
+      }
+      expect(find.text('2001'), findsNothing);
+      expect(find.text('2002'), findsNothing);
+      expect(_card('Undated item'), findsOneWidget);
+      expect(_card('Expired item'), findsOneWidget);
+      expect(schedule.requested, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'Airing cards: Broadcast badge tracks episode colors across themes',
     (tester) async {
@@ -409,12 +513,16 @@ void main() {
       ),
     );
     expect(find.text('بعد دقيقة'), findsOneWidget);
+    final card = _card(item.title);
+    final originalBounds = tester.getRect(card);
     now = now.add(const Duration(seconds: 10));
     await tester.pump(const Duration(seconds: 10));
     expect(find.text('بعد أقل من دقيقة'), findsOneWidget);
+    expect(tester.getRect(card), originalBounds);
     now = expires;
     await tester.pump(const Duration(seconds: 55));
     expect(find.textContaining('بعد '), findsNothing);
+    expect(tester.getRect(card), originalBounds);
     expect(find.text('2026'), findsNothing);
   });
 

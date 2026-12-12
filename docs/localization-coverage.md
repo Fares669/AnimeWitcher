@@ -11,7 +11,8 @@ account state, or stored route and media identifiers.
 ## What this covers
 
 - Flutter's Arabic and English localization delegates, including the original
-  407 built-in messages and four new settings/navigation messages (411 each).
+  407 built-in messages, four new settings/navigation messages and four
+  relative airing messages (415 each).
 - Existing paired UI copy from `appText`, the language picker and its
   save/cancel/error states, General settings labels, the phone menu navigation
   and taskbar labels, and app-owned labels in the macOS menu bar.

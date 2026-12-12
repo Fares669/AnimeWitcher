@@ -20,6 +20,7 @@ import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
+import '../../../shared/widgets/multimedia_card.dart' show MultimediaCardLayout;
 import 'more_catalog_card.dart';
 import 'more_catalog_feedback.dart';
 import 'more_catalog_grid_layout.dart';
@@ -329,12 +330,16 @@ class _ScheduleDayBody extends StatelessWidget {
     if ((state.loading || !state.loaded) &&
         state.items.isEmpty &&
         state.error == null) {
+      final grid = _broadcastGridLayout(context);
       return Semantics(
         container: true,
         liveRegion: true,
         excludeSemantics: true,
         label: 'جارٍ تحميل جدول البث ليوم $day',
-        child: const AnimeCatalogShimmer(),
+        child: AnimeCatalogShimmer(
+          padding: grid.padding,
+          gridDelegate: grid.delegate,
+        ),
       );
     }
     if (state.error != null && state.items.isEmpty) {
@@ -403,6 +408,42 @@ class _ScheduleDayBody extends StatelessWidget {
   }
 }
 
+({EdgeInsets padding, SliverGridDelegate delegate}) _broadcastGridLayout(
+  BuildContext context,
+) {
+  final grid = moreCatalogGridLayout(context);
+  final delegate = grid.delegate;
+  final countdownSize = MediaQuery.textScalerOf(context)
+      .scale(MultimediaCardLayout.airingBadgeFontSize);
+  if (countdownSize < MultimediaCardLayout.largeAiringBadgeFontSize ||
+      delegate is! SliverGridDelegateWithFixedCrossAxisCount ||
+      delegate.crossAxisCount != 3) {
+    return grid;
+  }
+  // Keep the ordinary gallery density. At accessibility sizes the live
+  // countdown needs room for a word, not three narrow ellipsized tiles.
+  // This depends only on the viewport, never on a card's ticking deadline.
+  final usableWidth =
+      MediaQuery.sizeOf(context).width - grid.padding.horizontal;
+  final minimumWidth = 26 + 3.8 * countdownSize; // Badge margins + scaled ink.
+  final columns =
+      ((usableWidth + delegate.crossAxisSpacing) /
+              (minimumWidth + delegate.crossAxisSpacing))
+          .floor()
+          .clamp(1, delegate.crossAxisCount)
+          .toInt();
+  if (columns == delegate.crossAxisCount) return grid;
+  return (
+    padding: grid.padding,
+    delegate: SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: columns,
+      crossAxisSpacing: delegate.crossAxisSpacing,
+      mainAxisSpacing: delegate.mainAxisSpacing,
+      childAspectRatio: delegate.childAspectRatio,
+    ),
+  );
+}
+
 class _ScheduleGrid extends StatelessWidget {
   const _ScheduleGrid({
     required this.items,
@@ -420,7 +461,7 @@ class _ScheduleGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final grid = moreCatalogGridLayout(context);
+    final grid = _broadcastGridLayout(context);
     final tailCount = isLoadingMore
         ? AnimeCatalogShimmer.loadMoreCount
         : (hasMore ? 1 : 0);

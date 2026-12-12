@@ -41,6 +41,8 @@ class MultimediaCardLayout {
   static const double portraitGridAspectRatio = 0.52;
   static const double landscapeGridAspectRatio = 1.12;
   static const double desktopPortraitGridAspectRatio = 0.54;
+  static const double airingBadgeFontSize = 12;
+  static const double largeAiringBadgeFontSize = 24;
 
   /// Character cards reserve less room below the poster because they only
   /// render one name line, while anime cards reserve title + type space.
@@ -297,6 +299,9 @@ class MultimediaCard extends StatelessWidget {
         ? null
         : normalizedPosterBadge;
     final normalizedSubtitle = subtitle?.trim();
+    final airingDirection = AppLocalizations.of(context)?.localeName == 'en'
+        ? TextDirection.ltr
+        : TextDirection.rtl;
     final captionIsAiring = countdown != null && _airingTiming!.inCaption;
     final caption = captionIsAiring
         ? countdown
@@ -391,6 +396,7 @@ class MultimediaCard extends StatelessWidget {
                 badgeText: badgeText,
                 cornerBadge: cornerBadge,
                 posterAiring: posterAiring,
+                airingDirection: airingDirection,
                 yearText: yearText,
                 caption: caption,
                 captionIsAiring: captionIsAiring,
@@ -455,9 +461,15 @@ class MultimediaCard extends StatelessWidget {
   Widget _buildPrimaryBadge(
     BuildContext context,
     String text, {
-    bool countdown = false,
+    TextDirection? countdownDirection,
   }) {
     final colors = Theme.of(context).colorScheme;
+    final countdown = countdownDirection != null;
+    final enlargedCountdown =
+        countdown &&
+        MediaQuery.textScalerOf(context)
+                .scale(MultimediaCardLayout.airingBadgeFontSize) >=
+            MultimediaCardLayout.largeAiringBadgeFontSize;
     return Container(
       constraints: countdown ? null : const BoxConstraints(maxWidth: 108),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -467,13 +479,13 @@ class MultimediaCard extends StatelessWidget {
       ),
       child: Text(
         text,
-        maxLines: countdown ? 2 : 1,
+        maxLines: countdown ? (enlargedCountdown ? 3 : 2) : 1,
         overflow: TextOverflow.ellipsis,
-        textDirection: countdown ? TextDirection.rtl : null,
-        textAlign: countdown ? TextAlign.right : null,
+        textDirection: countdownDirection,
+        textAlign: countdown ? TextAlign.start : null,
         style: TextStyle(
           color: colors.onPrimary,
-          fontSize: countdown ? 12 : 11,
+          fontSize: countdown ? MultimediaCardLayout.airingBadgeFontSize : 11,
           height: countdown ? null : 1.1,
           fontWeight: countdown ? FontWeight.w700 : FontWeight.w800,
         ),
@@ -499,6 +511,7 @@ class MultimediaCard extends StatelessWidget {
     required String? badgeText,
     required String? cornerBadge,
     required String? posterAiring,
+    required TextDirection airingDirection,
     required String? yearText,
   }) {
     return ClipRRect(
@@ -549,7 +562,7 @@ class MultimediaCard extends StatelessWidget {
                 child: _buildPrimaryBadge(
                   context,
                   posterAiring,
-                  countdown: true,
+                  countdownDirection: airingDirection,
                 ),
               ),
             )
@@ -660,7 +673,7 @@ class MultimediaCard extends StatelessWidget {
     required TextStyle titleTextStyle,
     required TextStyle subtitleTextStyle,
     required String? caption,
-    required bool captionIsAiring,
+    required TextDirection captionDirection,
     required BoxConstraints constraints,
     required TextScaler scaler,
   }) {
@@ -692,9 +705,7 @@ class MultimediaCard extends StatelessWidget {
             caption,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            textDirection: captionIsAiring
-                ? TextDirection.rtl
-                : TextDirection.ltr,
+            textDirection: captionDirection,
             textAlign: TextAlign.left,
             style: subtitleTextStyle,
           );
@@ -753,6 +764,7 @@ class MultimediaCard extends StatelessWidget {
     required String? badgeText,
     required String? cornerBadge,
     required String? posterAiring,
+    required TextDirection airingDirection,
     required String? yearText,
     required String? caption,
     required bool captionIsAiring,
@@ -763,6 +775,7 @@ class MultimediaCard extends StatelessWidget {
       badgeText: badgeText,
       cornerBadge: cornerBadge,
       posterAiring: posterAiring,
+      airingDirection: airingDirection,
       yearText: yearText,
     );
     return LayoutBuilder(
@@ -771,7 +784,9 @@ class MultimediaCard extends StatelessWidget {
           titleTextStyle: titleTextStyle,
           subtitleTextStyle: subtitleTextStyle,
           caption: caption,
-          captionIsAiring: captionIsAiring,
+          captionDirection: captionIsAiring
+              ? airingDirection
+              : TextDirection.ltr,
           constraints: constraints,
           scaler: MediaQuery.textScalerOf(context),
         );
@@ -886,8 +901,25 @@ class _AiringCardClockState extends State<_AiringCardClock>
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(
-    context,
-    formatAiringCountdown(widget.date.difference(widget.now())),
-  );
+  Widget build(BuildContext context) {
+    final remaining = widget.date.difference(widget.now());
+    if (remaining <= Duration.zero) return widget.builder(context, null);
+    final strings = AppLocalizations.of(context);
+    // Keep the original Arabic long-wait form instead of applying ICU's
+    // repeated "few" category to 103–110 days (and similar intervals).
+    if (strings == null ||
+        (strings.localeName == 'ar' && remaining.inDays > 100)) {
+      return widget.builder(context, formatAiringCountdown(remaining));
+    }
+    final countdown = switch (remaining) {
+      Duration(inDays: final days) when days > 0 => strings.airingInDays(days),
+      Duration(inHours: final hours) when hours > 0 => strings.airingInHours(
+        hours,
+      ),
+      Duration(inMinutes: final minutes) when minutes > 0 =>
+        strings.airingInMinutes(minutes),
+      _ => strings.airingInUnderMinute,
+    };
+    return widget.builder(context, countdown);
+  }
 }

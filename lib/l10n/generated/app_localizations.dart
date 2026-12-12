@@ -110,6 +110,30 @@ abstract class AppLocalizations {
   /// **'العربية'**
   String get languageName;
 
+  /// Future broadcast countdown at its largest whole unit.
+  ///
+  /// In ar, this message translates to:
+  /// **'{count, plural, =1{بعد يوم} =2{بعد يومين} few{بعد {count} أيام} other{بعد {count} يومًا}}'**
+  String airingInDays(int count);
+
+  /// Future broadcast countdown at its largest whole unit.
+  ///
+  /// In ar, this message translates to:
+  /// **'{count, plural, =1{بعد ساعة} =2{بعد ساعتين} few{بعد {count} ساعات} other{بعد {count} ساعة}}'**
+  String airingInHours(int count);
+
+  /// Future broadcast countdown at its largest whole unit.
+  ///
+  /// In ar, this message translates to:
+  /// **'{count, plural, =1{بعد دقيقة} =2{بعد دقيقتين} few{بعد {count} دقائق} other{بعد {count} دقيقة}}'**
+  String airingInMinutes(int count);
+
+  /// No description provided for @airingInUnderMinute.
+  ///
+  /// In ar, this message translates to:
+  /// **'بعد أقل من دقيقة'**
+  String get airingInUnderMinute;
+
   /// No description provided for @followSystemLanguage.
   ///
   /// In ar, this message translates to:

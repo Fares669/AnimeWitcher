@@ -50,6 +50,10 @@ class AppLanguageSettingsTile extends ConsumerWidget {
         builder: (context, update) {
           final strings = AppLocalizations.of(context)!;
           final direction = Directionality.of(context);
+          final colors = Theme.of(context).colorScheme;
+          final activeInk = colors.brightness == Brightness.light
+              ? colors.onPrimaryFixedVariant
+              : null;
           return AlertDialog(
             key: appLanguagePickerKey,
             scrollable: true,
@@ -69,6 +73,8 @@ class AppLanguageSettingsTile extends ConsumerWidget {
                       ),
                       value: choice,
                       selected: pending == choice,
+                      // Brand gold is a fill, not readable ink on cream.
+                      activeColor: activeInk,
                       title: Text(
                         _languageLabel(choice, strings),
                         // Keep the label beside the radio in either layout,

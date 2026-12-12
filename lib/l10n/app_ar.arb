@@ -2,6 +2,34 @@
   "@@locale": "ar",
   "appTitle": "AnimeWitcher",
   "languageName": "العربية",
+  "airingInDays": "{count, plural, =1{بعد يوم} =2{بعد يومين} few{بعد {count} أيام} other{بعد {count} يومًا}}",
+  "@airingInDays": {
+    "description": "Future broadcast countdown at its largest whole unit.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "airingInHours": "{count, plural, =1{بعد ساعة} =2{بعد ساعتين} few{بعد {count} ساعات} other{بعد {count} ساعة}}",
+  "@airingInHours": {
+    "description": "Future broadcast countdown at its largest whole unit.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "airingInMinutes": "{count, plural, =1{بعد دقيقة} =2{بعد دقيقتين} few{بعد {count} دقائق} other{بعد {count} دقيقة}}",
+  "@airingInMinutes": {
+    "description": "Future broadcast countdown at its largest whole unit.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "airingInUnderMinute": "بعد أقل من دقيقة",
   "followSystemLanguage": "حسب لغة الجهاز",
   "languageSaveFailed": "تعذّر حفظ اللغة. حاول مرة أخرى.",
   "home": "الرئيسية",

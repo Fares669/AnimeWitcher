@@ -84,6 +84,7 @@ Future<void> _launch(
   _LocalSettings storage, {
   Size size = const Size(390, 820),
   double scale = 1,
+  ThemeData? theme,
 }) async {
   final oldPlatform = debugDefaultTargetPlatformOverride;
   final oldWindowGap = debugWindowControlsInsetOverride;
@@ -121,8 +122,9 @@ Future<void> _launch(
             localeListResolutionCallback: resolveAppLocale,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
-            theme: AppTheme.createDarkTheme(null)
-                .copyWith(platform: TargetPlatform.iOS),
+            theme: (theme ?? AppTheme.createDarkTheme(null)).copyWith(
+              platform: TargetPlatform.iOS,
+            ),
             debugShowCheckedModeBanner: false,
             builder: (context, navigator) => MediaQuery(
               data: MediaQuery.of(context)
@@ -212,7 +214,74 @@ Future<void> _save(WidgetTester tester, String name) async {
 BuildContext _tileContext(WidgetTester tester) =>
     tester.element(find.byKey(appLanguageTileKey));
 
+({Color fill, Color text, String? font}) _paintedOption(
+  WidgetTester tester,
+  Finder option,
+) {
+  final label = find.descendant(of: option, matching: find.byType(Text));
+  final paragraph = tester.renderObject<RenderParagraph>(label);
+  Color? fill;
+  tester.element(label).visitAncestorElements((element) {
+    final widget = element.widget;
+    if (widget is Material && widget.type == MaterialType.card) {
+      fill = widget.color;
+      return false;
+    }
+    return true;
+  });
+  return (
+    fill: fill!,
+    text: paragraph.text.style!.color!,
+    font: paragraph.text.style!.fontFamily,
+  );
+}
+
+double _contrast(Color fill, Color text) {
+  final a = fill.computeLuminance();
+  final b = text.computeLuminance();
+  return a > b ? (a + 0.05) / (b + 0.05) : (b + 0.05) / (a + 0.05);
+}
+
 void main() {
+  for (final (language, theme, scale) in [
+    ('ar', AppTheme.createLightTheme(null), 2.4),
+    ('en', AppTheme.createPaletteTheme(AppTheme.oceanPalette), 2.4),
+  ]) {
+    testWidgets('App language design: compact $language radio readability', (
+      tester,
+    ) async {
+      final storage = _LocalSettings(language);
+      await _launch(
+        tester,
+        storage,
+        size: const Size(320, 550),
+        scale: scale,
+        theme: theme,
+      );
+      await _openSettings(tester);
+      await _openPicker(tester);
+      final selected = _option(language);
+      final paint = _paintedOption(tester, selected);
+      final contrast = _contrast(paint.fill, paint.text);
+      debugPrint(
+        'LANGUAGE_DESIGN $language scale=$scale selectedContrast='
+        '${contrast.toStringAsFixed(2)}:1 font=${paint.font}',
+      );
+      await captureDiscovery(tester, 'language-design-320-$language');
+      expect(
+        tester.widget<RadioListTile<AppLanguage>>(selected).selected,
+        true,
+      );
+      expect(tester.getSize(selected).height, greaterThanOrEqualTo(48));
+      expect(paint.font, AppTheme.appFontFamily);
+      expect(contrast, greaterThanOrEqualTo(4.5));
+      await _choose(tester, 'system');
+      await _save(tester, language == 'ar' ? 'حفظ' : 'Save');
+      expect(storage.writes, ['system']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'App language settings: drawer, active Settings route, and device locale update',
     (tester) async {
