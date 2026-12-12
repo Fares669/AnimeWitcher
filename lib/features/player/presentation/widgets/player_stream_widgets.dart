@@ -58,9 +58,14 @@ class _PlayerChromeFadeState extends State<PlayerChromeFade> {
           setState(() => _updateTimeline = false);
         }
       },
-      child: _PlayerTimelineVisibility(
-        updatesEnabled: _updateTimeline,
-        child: widget.child,
+      // A fade is paint only once the chrome stops accepting input. Don't
+      // expose its stale labels as destinations during that interval.
+      child: ExcludeSemantics(
+        excluding: !widget.visible,
+        child: _PlayerTimelineVisibility(
+          updatesEnabled: _updateTimeline,
+          child: widget.child,
+        ),
       ),
     );
   }

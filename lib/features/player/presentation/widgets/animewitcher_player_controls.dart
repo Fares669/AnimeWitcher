@@ -1808,6 +1808,52 @@ class AnimeWitcherPlayerControlsState
     ),
   );
 
+  bool get _hasPictureVisibilityAction {
+    if (_isInPip ||
+        _settingsOpen ||
+        _anime4kSheetOpen ||
+        _rateDialog != null ||
+        _episodeChoice != null) {
+      return false;
+    }
+    final playback = ref.read(playerControllerProvider);
+    return !playback.showEpisodeList && !playback.uiPhase.fullscreenBlocking;
+  }
+
+  Widget _buildPictureVisibilityAction(BuildContext context) {
+    final wasVisible = _isVisible;
+    return Semantics(
+      container: true,
+      button: true,
+      textDirection: TextDirection.rtl,
+      label: wasVisible
+          ? appText(
+              context,
+              english: 'Hide player controls',
+              arabic: 'إخفاء عناصر التحكم في المشغّل',
+            )
+          : appText(
+              context,
+              english: 'Show player controls',
+              arabic: 'إظهار عناصر التحكم في المشغّل',
+            ),
+      onTap: () {
+        // A second queued activation still means what was announced on
+        // this node. Don't reverse it or simulate a picture double tap.
+        if (!mounted ||
+            _isVisible != wasVisible ||
+            !_hasPictureVisibilityAction) {
+          return;
+        }
+        if (wasVisible) {
+          hideControls();
+        } else {
+          showControls();
+        }
+      },
+    );
+  }
+
   bool get _pictureInputBlocked =>
       _isLocked ||
       _settingsOpen ||
@@ -2082,6 +2128,9 @@ class AnimeWitcherPlayerControlsState
       },
       child: _pictureGestures(
         child: GestureDetector(
+          // Coordinate-based gestures stay on the pointer path. Assistive
+          // technology uses a separate, named action inside the picture.
+          excludeFromSemantics: true,
           onTapUp: (details) {
             if (_panelOpen) return; // the panel's scrim owns dismiss taps
             if (_isSecondTap(details)) {
@@ -2115,6 +2164,13 @@ class AnimeWitcherPlayerControlsState
             color: Colors.transparent,
             child: Stack(
               children: [
+                // The picture action sits behind the real buttons. Keep its
+                // slot when a modal owns the view so chrome state stays mounted.
+                Positioned.fill(
+                  child: _hasPictureVisibilityAction
+                      ? _buildPictureVisibilityAction(context)
+                      : const SizedBox.shrink(),
+                ),
                 // Locked state UI
                 if (_isLocked)
                   _buildLockedUI()

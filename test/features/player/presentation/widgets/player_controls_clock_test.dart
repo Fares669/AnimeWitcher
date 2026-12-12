@@ -46,6 +46,7 @@ part 'player_backend_handoff_cases.dart';
 part 'player_enhancement_write_cases.dart';
 part 'player_paused_metadata_cases.dart';
 part 'player_speed_entry_cases.dart';
+part 'player_chrome_accessibility_cases.dart';
 
 class _Settings extends PlayerSettingsNotifier {
   @override
@@ -630,6 +631,7 @@ void main() {
   group('enhancement writes', _registerEnhancementWrites);
   group('pause ownership', _registerPauseOwnership);
   group('rate entry', _registerSpeedEntries);
+  group('chrome accessibility', _registerChromeAccessibility);
 
   for (final (caseId, action, change) in [
     (949, 'previous', 'episode'),
