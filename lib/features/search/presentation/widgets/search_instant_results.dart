@@ -1,6 +1,8 @@
 // Laid out after Harbor's search overlay (src/components/search/*).
 // Harbor: Copyright (c) 2026 Harbor, MIT License — see THIRD_PARTY_NOTICES.md.
 
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -465,19 +467,7 @@ class _SearchInstantResultsState extends State<SearchInstantResults> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                SizedBox(
-                  height: 176,
-                  child: ListView.separated(
-                    key: const ValueKey<String>('search-instant-related'),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: related.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 12),
-                    itemBuilder: (context, index) => _RelatedPoster(
-                      item: related[index],
-                      onOpen: widget.onOpen,
-                    ),
-                  ),
-                ),
+                _RelatedSearchRail(items: related, onOpen: widget.onOpen),
               ],
               if (showCharacters) ...[
                 const SizedBox(height: 22),
@@ -789,11 +779,123 @@ class _TopMatch extends StatelessWidget {
   }
 }
 
+class _RelatedSearchRail extends StatelessWidget {
+  const _RelatedSearchRail({required this.items, required this.onOpen});
+
+  final List<MultimediaItem> items;
+  final ValueChanged<MultimediaItem> onOpen;
+
+  static const _compactHeight = 176.0;
+  static const _titleSize = 13.0;
+  static const _metaSize = 11.0;
+  static const _posterWidth = 92.0;
+  static const _captionGap = 6.0;
+  static const _titleStyle = TextStyle(
+    fontSize: _titleSize,
+    fontWeight: FontWeight.w700,
+  );
+  static const _metaStyle = TextStyle(fontSize: _metaSize);
+
+  @override
+  Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final enlarged =
+        scaler.scale(_titleSize) > _titleSize ||
+        scaler.scale(_metaSize) > _metaSize;
+    final width = enlarged
+        ? math.max(_posterWidth, scaler.scale(_titleSize) * 5.5)
+        : _posterWidth;
+    final lines = enlarged ? 2 : 1;
+    final height = enlarged
+        ? _heightForCaptions(context, scaler, width, lines)
+        : _compactHeight;
+    return SizedBox(
+      height: height,
+      child: ListView.separated(
+        key: const ValueKey<String>('search-instant-related'),
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (context, index) => _RelatedPoster(
+          item: items[index],
+          onOpen: onOpen,
+          width: width,
+          captionLines: lines,
+        ),
+      ),
+    );
+  }
+
+  double _heightForCaptions(
+    BuildContext context,
+    TextScaler scaler,
+    double width,
+    int lines,
+  ) {
+    final direction = Directionality.of(context);
+    final defaults = DefaultTextStyle.of(context);
+    final media = MediaQuery.of(context);
+    TextStyle scaledStyle(TextStyle style) => defaults.style
+        .merge(style)
+        .copyWith(
+          fontWeight: media.boldText ? FontWeight.bold : style.fontWeight,
+          height: media.lineHeightScaleFactorOverride,
+          letterSpacing: media.letterSpacingOverride,
+          wordSpacing: media.wordSpacingOverride,
+        );
+    final titleStyle = scaledStyle(_titleStyle);
+    final metaStyle = scaledStyle(_metaStyle);
+    // Measure captions for at most ten cards, and only at enlarged type.
+    // Keeping the rail lazy means the extra text room never loads extra art
+    // or demands larger poster textures.
+    final painter = TextPainter(
+      textDirection: direction,
+      textScaler: scaler,
+      locale: Localizations.maybeLocaleOf(context),
+      maxLines: lines,
+      ellipsis: '…',
+      textHeightBehavior:
+          defaults.textHeightBehavior ??
+          DefaultTextHeightBehavior.maybeOf(context),
+    );
+    double measure(String label, TextStyle style, TextDirection flow) {
+      painter
+        ..text = TextSpan(text: label, style: style)
+        ..textDirection = flow
+        ..layout(maxWidth: width);
+      return painter.height;
+    }
+
+    var requiredCaptions = 0.0;
+    for (final item in items) {
+      final title = measure(
+        item.title,
+        titleStyle,
+        searchTextDirection(item.title, fallback: direction),
+      );
+      final meta = measure(_metaLine(context, item), metaStyle, direction);
+      requiredCaptions = math.max(requiredCaptions, title + meta);
+    }
+    painter.dispose();
+    return math.max(
+      _compactHeight,
+      _posterWidth * 1.45 + _captionGap + requiredCaptions.ceilToDouble() + 1,
+    );
+  }
+}
+
 class _RelatedPoster extends StatelessWidget {
-  const _RelatedPoster({required this.item, required this.onOpen});
+  const _RelatedPoster({
+    required this.item,
+    required this.onOpen,
+    required this.width,
+    required this.captionLines,
+  });
 
   final MultimediaItem item;
   final ValueChanged<MultimediaItem> onOpen;
+  final double width;
+  final int captionLines;
 
   @override
   Widget build(BuildContext context) {
@@ -802,26 +904,29 @@ class _RelatedPoster extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       onTap: () => onOpen(item),
       child: SizedBox(
-        width: 92,
+        width: width,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Poster(item: item, width: 92, radius: 10),
-            const SizedBox(height: 6),
+            _Poster(item: item, width: _RelatedSearchRail._posterWidth),
+            const SizedBox(height: _RelatedSearchRail._captionGap),
             Text(
               item.title,
               textDirection: searchTextDirection(
                 item.title,
                 fallback: Directionality.of(context),
               ),
-              maxLines: 1,
+              maxLines: captionLines,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              style: _RelatedSearchRail._titleStyle,
             ),
             Text(
               _metaLine(context, item),
-              maxLines: 1,
-              style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              maxLines: captionLines,
+              overflow: captionLines > 1 ? TextOverflow.ellipsis : null,
+              style: _RelatedSearchRail._metaStyle.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ],
         ),

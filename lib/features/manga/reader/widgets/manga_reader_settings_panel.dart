@@ -318,6 +318,7 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     required String keyPrefix,
     required String Function(T) keyOf,
     required ValueChanged<T> onSelected,
+    String? semanticsGroup,
   }) => Wrap(
     spacing: 8,
     runSpacing: 8,
@@ -325,7 +326,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       for (final (value, label) in options)
         FilterChip(
           key: ValueKey<String>('manga-reader-$keyPrefix-${keyOf(value)}'),
-          label: Text(label),
+          label: Text(
+            label,
+            semanticsLabel: semanticsGroup == null
+                ? null
+                : '$semanticsGroup: $label',
+          ),
           selected: isSelected(value),
           showCheckmark: true,
           checkmarkColor: _colors.onSurface,
@@ -700,6 +706,10 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
 
   Widget _generalTab() {
     final settings = widget.settings;
+    // The same colours can affect the background or the page-change flash.
+    // Keep the visual labels short, but identify each setting when spoken.
+    final backgroundHeading = _t('Background color', 'لون الخلفية');
+    final flashHeading = _t('Flash with', 'لون الوميض');
     const navigatorModes = <MangaReaderMode>[
       MangaReaderMode.pagedLtr,
       MangaReaderMode.pagedRtl,
@@ -712,8 +722,9 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _heading(_t('Background color', 'لون الخلفية')),
+        _heading(backgroundHeading),
         _chips<MangaReaderBackground>(
+          semanticsGroup: backgroundHeading,
           options: <(MangaReaderBackground, String)>[
             (MangaReaderBackground.black, _t('Black', 'أسود')),
             (MangaReaderBackground.grey, _t('Gray', 'رمادي')),
@@ -838,8 +849,9 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
             onChanged: (value) =>
                 _update((s) => s.copyWith(flashInterval: value.round())),
           ),
-          _subheading(_t('Flash with', 'لون الوميض')),
+          _subheading(flashHeading),
           _chips<int>(
+            semanticsGroup: flashHeading,
             options: <(int, String)>[
               (0, _t('Black', 'أسود')),
               (1, _t('White', 'أبيض')),

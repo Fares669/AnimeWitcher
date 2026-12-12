@@ -2176,6 +2176,7 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
 }
 
 class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
+  final _rowFocus = FocusNode(debugLabel: 'Download queue row');
   bool _controlInFlight = false;
   bool _deleteInFlight = false;
   late TaskStatus _displayedStatus;
@@ -2257,6 +2258,19 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
               ),
             ),
     );
+  }
+
+  void _toggleSelectionFromKeyboard() {
+    // The row's action buttons unmount in selection mode. Move focus to
+    // their own row before toggling so the next key still addresses it.
+    _rowFocus.requestFocus();
+    widget.onToggleSelection();
+  }
+
+  @override
+  void dispose() {
+    _rowFocus.dispose();
+    super.dispose();
   }
 
   @override
@@ -2524,11 +2538,12 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     final tile = CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.contextMenu):
-            widget.onToggleSelection,
+            _toggleSelectionFromKeyboard,
         const SingleActivator(LogicalKeyboardKey.f10, shift: true):
-            widget.onToggleSelection,
+            _toggleSelectionFromKeyboard,
       },
       child: InkWell(
+        focusNode: _rowFocus,
         onLongPress: widget.onToggleSelection,
         onTap: widget.selecting
             ? widget.onToggleSelection
@@ -2558,9 +2573,10 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(LayoutConstants.spacingMd),
-        child: widget.selecting
-            ? Semantics(selected: widget.selected, child: tile)
-            : tile,
+        child: Semantics(
+          selected: widget.selecting ? widget.selected : null,
+          child: tile,
+        ),
       ),
     );
   }
