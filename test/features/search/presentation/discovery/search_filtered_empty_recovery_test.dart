@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
@@ -37,9 +39,14 @@ final _match = MultimediaItem(
 /// Inject an already resolved catalogue snapshot. The route itself is real,
 /// but neither a transport, app startup, nor a user record is involved.
 class _OfflineResults extends PagedSearchNotifier {
-  _OfflineResults({required this.showUnfiltered, required this.fail});
+  _OfflineResults({
+    required this.showUnfiltered,
+    required this.showMatch,
+    required this.fail,
+  });
 
   final bool showUnfiltered;
+  final bool showMatch;
   final bool fail;
   final observed = <ProviderSearchFilters>[];
 
@@ -48,8 +55,9 @@ class _OfflineResults extends PagedSearchNotifier {
     final filters = ref.watch(searchProviderFiltersProvider);
     observed.add(filters);
     if (fail) return const SearchAggregateState(errorMessage: 'test failure');
-    if (!showUnfiltered || filters.isNotEmpty)
+    if (!showMatch && (!showUnfiltered || filters.isNotEmpty)) {
       return const SearchAggregateState();
+    }
     return SearchAggregateState(
       results: [
         ProviderSearchResult(
@@ -71,6 +79,7 @@ Future<(ProviderContainer, _OfflineResults)> _mount(
   WidgetTester tester, {
   ProviderSearchFilters filters = _selected,
   bool showUnfiltered = false,
+  bool showMatch = false,
   bool fail = false,
 }) async {
   final oldPlatform = debugDefaultTargetPlatformOverride;
@@ -88,7 +97,11 @@ Future<(ProviderContainer, _OfflineResults)> _mount(
     tester.view.reset();
   });
   await useDiscoveryFonts(tester);
-  final source = _OfflineResults(showUnfiltered: showUnfiltered, fail: fail);
+  final source = _OfflineResults(
+    showUnfiltered: showUnfiltered,
+    showMatch: showMatch,
+    fail: fail,
+  );
   final container = ProviderContainer(
     overrides: [
       deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
@@ -200,6 +213,105 @@ void main() {
       expect(find.byType(RecoverableNetworkState), findsOneWidget);
       expect(find.text(_clearLabel), findsNothing);
       expect(find.text(_narrowed), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Active Search filters: Same value names its own group and action',
+    (tester) async {
+      const duplicates = ProviderSearchFilters(
+        genres: {'خيال'},
+        tags: {'خيال'},
+        sort: 'name_desc',
+      );
+      final (container, source) = await _mount(
+        tester,
+        filters: duplicates,
+        showMatch: true,
+      );
+      final filters = container.read(searchProviderFiltersProvider.notifier);
+      final bareLabel = find.text('خيال');
+      final bareAction = find.byTooltip('إزالة الفلتر: خيال');
+      const genreLabel = 'التصنيفات: خيال';
+      const tagLabel = 'الوسوم: خيال';
+      const genreAction = 'إزالة الفلتر: $genreLabel';
+      const tagAction = 'إزالة الفلتر: $tagLabel';
+      final removeGenre = find.byTooltip(genreAction).hitTestable();
+      final removeTag = find.byTooltip(tagAction).hitTestable();
+      await captureDiscovery(tester, 'active-filters-same-value');
+      debugPrint(
+        'Active filters: bare labels=${bareLabel.evaluate().length}; '
+        'bare remove names=${bareAction.evaluate().length}; '
+        'named group controls=${removeGenre.evaluate().length + removeTag.evaluate().length}',
+      );
+      expect(find.text(genreLabel), findsOneWidget);
+      expect(find.text(tagLabel), findsOneWidget);
+      expect(bareAction, findsNothing);
+      expect(removeGenre, findsOneWidget);
+      expect(removeTag, findsOneWidget);
+
+      final tagNode = tester.getSemantics(removeTag);
+      final tagSemantics = tagNode.getSemanticsData();
+      expect([tagSemantics.label, tagSemantics.tooltip], contains(tagAction));
+      expect(tagSemantics.hasAction(ui.SemanticsAction.tap), isTrue);
+      tagNode.owner!.performAction(tagNode.id, ui.SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      var current = container.read(searchProviderFiltersProvider);
+      expect(current.tags, isEmpty);
+      expect(current.genres, {'خيال'});
+      expect(bareAction, findsOneWidget);
+
+      // Reset just the injected fixture, then check the other actual removal.
+      filters.set(duplicates);
+      await tester.pumpAndSettle();
+      final genreSemantics = tester
+          .getSemantics(removeGenre)
+          .getSemanticsData();
+      expect([
+        genreSemantics.label,
+        genreSemantics.tooltip,
+      ], contains(genreAction));
+      expect(genreSemantics.hasAction(ui.SemanticsAction.tap), isTrue);
+      await tester.tap(removeGenre);
+      await tester.pumpAndSettle();
+      current = container.read(searchProviderFiltersProvider);
+      expect(current.genres, isEmpty);
+      expect(current.tags, {'خيال'});
+      expect(current.sort, 'name_desc');
+      expect(bareAction, findsOneWidget);
+      expect(container.read(searchDomainProvider), SearchDomain.anime);
+      expect(container.read(searchQueryProvider), _query);
+      expect(find.byKey(ValueKey(_match.url)).hitTestable(), findsOneWidget);
+      final selectionSizes = source.observed
+          .map((state) => (state.genres.length, state.tags.length))
+          .toList();
+      debugPrint('Active filters: (genre, tag) counts=$selectionSizes');
+      expect(selectionSizes, [(1, 1), (1, 0), (1, 1), (0, 1)]);
+    },
+  );
+
+  testWidgets(
+    'Active Search filters: A unique label and its touch target stay compact',
+    (tester) async {
+      final (container, _) = await _mount(
+        tester,
+        filters: const ProviderSearchFilters(genres: {'خيال'}),
+        showMatch: true,
+      );
+      final label = find.text('خيال');
+      final remove = find.byTooltip('إزالة الفلتر: خيال').hitTestable();
+      expect(label, findsOneWidget);
+      expect(remove, findsOneWidget);
+      final labelRect = tester.getRect(label);
+      final removeRect = tester.getRect(remove);
+      debugPrint('Active filters: unique label=$labelRect; remove=$removeRect');
+      expect(labelRect.overlaps(removeRect), isFalse);
+      expect(removeRect.width, greaterThanOrEqualTo(44));
+      expect(removeRect.height, greaterThanOrEqualTo(44));
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(container.read(searchProviderFiltersProvider).genres, isEmpty);
+      expect(remove, findsNothing);
     },
   );
 }

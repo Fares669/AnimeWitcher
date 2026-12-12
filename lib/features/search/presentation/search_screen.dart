@@ -1945,24 +1945,51 @@ class _ActiveSearchFilterChips extends StatelessWidget {
     required this.onRemove,
   });
 
-  List<(String, String)> get _items => [
-    ...filters.genres.map((value) => ('genres', value)),
-    ...filters.tags.map((value) => ('tags', value)),
-    ...filters.years.map((value) => ('years', value)),
-    ...filters.seasons.map((value) => ('seasons', value)),
-    ...filters.ageRatings.map((value) => ('ageRatings', value)),
-    ...filters.countries.map((value) => ('countries', value)),
-    ...filters.types.map((value) => ('types', value)),
-    ...filters.statuses.map((value) => ('statuses', value)),
-    ...filters.studios.map((value) => ('studios', value)),
-    ...filters.sources.map((value) => ('sources', value)),
-    ...filters.versions.map((value) => ('versions', value)),
-  ];
+  List<(String, String, String)> _displayItems(BuildContext context) {
+    final groups = [
+      ('genres', 'Genres', 'التصنيفات', filters.genres),
+      ('tags', 'Tags', 'الوسوم', filters.tags),
+      ('years', 'Release year', 'سنة الإصدار', filters.years),
+      ('seasons', 'Season', 'الموسم', filters.seasons),
+      ('ageRatings', 'Age rating', 'التصنيف العمري', filters.ageRatings),
+      ('countries', 'Country of origin', 'بلد المنشأ', filters.countries),
+      ('types', 'Type', 'النوع', filters.types),
+      ('statuses', 'Status', 'الحالة', filters.statuses),
+      ('studios', 'Studio', 'الاستوديو', filters.studios),
+      ('sources', 'Source', 'المصدر', filters.sources),
+      ('versions', 'Version', 'النسخة', filters.versions),
+    ];
+    // Keep unique chips short; distinguish shared names in both the visible
+    // chip and its removal action without changing the underlying selection.
+    final seenValues = <String>{};
+    final duplicates = <String>{};
+    for (final (_, _, _, choices) in groups) {
+      for (final value in choices) {
+        if (!seenValues.add(value)) duplicates.add(value);
+      }
+    }
+
+    return [
+      for (final (group, english, arabic, choices) in groups)
+        for (final value in choices)
+          (
+            group,
+            value,
+            duplicates.contains(value)
+                ? appText(
+                    context,
+                    english: '$english: $value',
+                    arabic: '$arabic: $value',
+                  )
+                : value,
+          ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
-    final items = _items;
-    if (items.isEmpty) return const SizedBox.shrink();
+    if (filters.isEmpty) return const SizedBox.shrink();
+    final items = _displayItems(context);
 
     final colors = Theme.of(context).colorScheme;
     return Padding(
@@ -1975,7 +2002,7 @@ class _ActiveSearchFilterChips extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final item in items)
+              for (final (group, value, label) in items)
                 Padding(
                   padding: const EdgeInsetsDirectional.only(end: 8),
                   child: DecoratedBox(
@@ -1994,10 +2021,10 @@ class _ActiveSearchFilterChips extends StatelessWidget {
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 180),
                             child: Tooltip(
-                              message: item.$2,
+                              message: label,
                               excludeFromSemantics: true,
                               child: Text(
-                                item.$2,
+                                label,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -2018,15 +2045,15 @@ class _ActiveSearchFilterChips extends StatelessWidget {
                             splashRadius: 22,
                             tooltip: appText(
                               context,
-                              english: 'Remove filter: ${item.$2}',
-                              arabic: 'إزالة الفلتر: ${item.$2}',
+                              english: 'Remove filter: $label',
+                              arabic: 'إزالة الفلتر: $label',
                             ),
                             icon: Icon(
                               Icons.close_rounded,
                               size: 18,
                               color: colors.onPrimary,
                             ),
-                            onPressed: () => onRemove(item.$1, item.$2),
+                            onPressed: () => onRemove(group, value),
                           ),
                         ],
                       ),
