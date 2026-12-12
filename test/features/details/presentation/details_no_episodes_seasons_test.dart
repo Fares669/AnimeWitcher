@@ -312,7 +312,9 @@ Future<ProviderContainer> _openDetailsWithoutLibrary(
   );
   if (navigate) {
     await tester.tap(find.text('Open anime details'));
-    await tester.pump();
+    // MaterialRoute enters offstage before the transition starts. Settle the
+    // transition only; the separately controlled membership future stays held.
+    await tester.pumpAndSettle();
   }
   return ProviderScope.containerOf(tester.element(find.byType(DetailsScreen)));
 }
