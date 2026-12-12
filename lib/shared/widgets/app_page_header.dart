@@ -464,14 +464,25 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
       actions.isNotEmpty,
       titleActionClearance,
     );
+    final theme = Theme.of(context);
+    final titleStyle = _pageTitleStyle(theme);
+    // Scaffold's Material supplies bodyMedium to the overlay's Text. The
+    // painter must inherit the same line height/spacing or the larger glyphs
+    // can extend underneath the toolbar even when their measured box fits.
+    final measuredStyle =
+        (theme.textTheme.bodyMedium?.merge(titleStyle) ?? titleStyle).copyWith(
+          height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(context),
+          letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+          wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+        );
     final painter =
         TextPainter(
-          text: TextSpan(
-            text: title,
-            style: _pageTitleStyle(Theme.of(context)),
-          ),
+          text: TextSpan(text: title, style: measuredStyle),
+          textAlign: TextAlign.center,
           textDirection: direction,
+          locale: Localizations.maybeLocaleOf(context),
           textScaler: MediaQuery.textScalerOf(context),
+          textHeightBehavior: DefaultTextHeightBehavior.maybeOf(context),
           maxLines: 2,
           ellipsis: '…',
         )..layout(
@@ -489,6 +500,9 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     final lineCount = painter.computeLineMetrics().length;
     painter.dispose();
     return AppPageAppBar._fitted(
+      direction,
+      lineCount == 0 ? 1 : lineCount,
+      belowToolbar,
       title: title,
       canPop: canPop,
       onBack: onBack,
@@ -497,26 +511,20 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
       toolbarHeight: belowToolbar
           ? kToolbarHeight + titleHeight
           : titleHeight.clamp(kToolbarHeight, double.infinity),
-      titleDirection: direction,
-      titleMaxLines: lineCount == 0 ? 1 : lineCount,
-      titleBelowToolbar: belowToolbar,
     );
   }
 
-  const AppPageAppBar._fitted({
+  const AppPageAppBar._fitted(
+    this._titleDirection,
+    this._titleMaxLines,
+    this._titleBelowToolbar, {
     required this.title,
     required this.canPop,
     required this.onBack,
     required this.actions,
     required this.titleActionClearance,
     required this.toolbarHeight,
-    required TextDirection titleDirection,
-    required int titleMaxLines,
-    required bool titleBelowToolbar,
-  }) : titleKey = null,
-       _titleDirection = titleDirection,
-       _titleMaxLines = titleMaxLines,
-       _titleBelowToolbar = titleBelowToolbar;
+  }) : titleKey = null;
 
   final String title;
   final bool canPop;

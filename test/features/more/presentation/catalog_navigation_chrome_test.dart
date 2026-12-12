@@ -1,3 +1,5 @@
+import 'dart:ui' show BoxHeightStyle;
+
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -250,6 +252,22 @@ void main() {
           expect(target.top, greaterThanOrEqualTo(chrome.top));
           expect(target.bottom, lessThanOrEqualTo(chrome.bottom));
           expect(target.top, greaterThanOrEqualTo(28));
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: expected.length),
+            boxHeightStyle: BoxHeightStyle.max,
+          );
+          expect(boxes, isNotEmpty);
+          final ink = boxes
+              .map((box) {
+                final rect = box.toRect();
+                return Rect.fromPoints(
+                  paragraph.localToGlobal(rect.topLeft),
+                  paragraph.localToGlobal(rect.bottomRight),
+                );
+              })
+              .reduce((a, b) => a.expandToInclude(b));
+          expect(ink.top, greaterThanOrEqualTo(chrome.top));
+          expect(ink.bottom, lessThanOrEqualTo(chrome.bottom));
           if (scale == 1) expect(chrome.height, 56 + 28);
           if (schedule) {
             expect(
