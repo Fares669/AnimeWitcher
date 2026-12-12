@@ -127,6 +127,7 @@ typedef _DownloadPaneRows = ({
   List<DownloadItem> completed,
   List<DownloadItem> controllableActive,
   bool allPaused,
+  bool hasUniqueTaskIds,
 });
 
 class _DownloadsTabState extends ConsumerState<DownloadsTab>
@@ -212,6 +213,7 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       completed: completed,
       controllableActive: controllable,
       allPaused: controllable.isNotEmpty && allPaused,
+      hasUniqueTaskIds: identical(rows, _uniqueDownloadRows),
     );
     _cachedPaneRows = (downloads, panes);
     return panes;
@@ -220,6 +222,19 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
   bool _isSelected(DownloadItem item) {
     final target = _selection[item.id];
     return target != null && target == _targetOf(item);
+  }
+
+  List<DownloadItem> _selectedFromUniqueRows(List<DownloadItem> rows) {
+    final selected = <DownloadItem>[];
+    final count = _selection.length;
+    for (final item in rows) {
+      if (!_isSelected(item)) continue;
+      selected.add(item);
+      // Each ID can appear only once in this exact snapshot. Keep the
+      // visible order but do not visit the remaining, unselected archive.
+      if (selected.length == count) break;
+    }
+    return selected;
   }
 
   void _toggleSelected(DownloadItem item) {
@@ -737,8 +752,13 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     final l10n = AppLocalizations.of(context)!;
 
     // Keep local completed rows available through refreshes and transport errors.
-    final (:active, :completed, :controllableActive, :allPaused) =
-        _paneRowsFor(downloadsAsync);
+    final (
+      :active,
+      :completed,
+      :controllableActive,
+      :allPaused,
+      :hasUniqueTaskIds,
+    ) = _paneRowsFor(downloadsAsync);
     // Previous values can survive an error/refresh in Riverpod. The active
     // pane is then a recovery/loading state: do not target its hidden rows
     // with destructive controls. The completed archive remains usable.
@@ -753,6 +773,8 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
         : const <DownloadItem>[];
     final selected = _selection.isEmpty
         ? const <DownloadItem>[]
+        : _tabIndex != 0 && hasUniqueTaskIds
+        ? _selectedFromUniqueRows(currentDownloads)
         : currentDownloads.where(_isSelected).toList();
     final currentSelectedIds = selected.isEmpty
         ? const <String>{}

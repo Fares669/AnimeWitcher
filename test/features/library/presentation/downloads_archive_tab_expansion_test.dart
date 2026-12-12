@@ -101,6 +101,52 @@ List<DownloadItem> _series(String title, String key, int count) => [
     ),
 ];
 
+final class _ArchiveSelectionProbe {
+  int hiddenIdReads = 0;
+}
+
+String _archiveProbeTitle(int n) => 'عنوان أرشيف $n';
+
+final class _ArchiveProbeRow extends DownloadItem {
+  _ArchiveProbeRow(this.index, this.probe)
+    : super(
+        task: DownloadTask(
+          taskId: 'fixture-tail-$index',
+          url: 'https://downloads.invalid/tail/$index',
+          filename: 'fixture-$index.cbz',
+        ),
+        item: MultimediaItem(
+          title: _archiveProbeTitle(index),
+          url: 'fixture:tail-series-$index',
+          posterUrl: '',
+          contentType: MultimediaContentType.manga,
+        ),
+        chapter: MangaChapter(
+          id: 'fixture-tail-chapter-$index',
+          mangaId: 'fixture-tail-series-$index',
+          url: 'fixture:tail-chapter-$index',
+          name: 'الفصل الأول',
+          number: 1,
+        ),
+        mediaKind: DownloadMediaKind.mangaChapter,
+        logicalId: 'fixture-tail-logical-$index',
+        status: TaskStatus.complete,
+        progress: 1,
+        timestamp: index,
+      );
+
+  static const firstHidden = 32;
+  static const count = 320;
+  final int index;
+  final _ArchiveSelectionProbe probe;
+
+  @override
+  String get id {
+    if (index >= firstHidden) probe.hiddenIdReads++;
+    return super.id;
+  }
+}
+
 Future<_ArchiveFixture> _openDownloads(
   WidgetTester t,
   List<DownloadItem> rows,
@@ -472,6 +518,83 @@ void main() {
       await _tapTitle(t, _alpha);
       expect(_chapter(_alphaKey, 1).hitTestable(), findsOneWidget);
       await _tapTitle(t, _alpha);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive selection stops reading hidden IDs once the visible group is matched',
+    (t) async {
+      final probe = _ArchiveSelectionProbe();
+      await _openDownloads(t, [
+        ..._series(_alpha, _alphaKey, 2),
+        for (var n = 0; n < _ArchiveProbeRow.count; n++)
+          _ArchiveProbeRow(n, probe),
+      ]);
+      await _selectTab(t, completed: true);
+      final firstHidden = find.text(
+        _archiveProbeTitle(_ArchiveProbeRow.firstHidden),
+      );
+      final lastHidden = find.text(
+        _archiveProbeTitle(_ArchiveProbeRow.count - 1),
+      );
+      expect(firstHidden, findsNothing);
+      expect(lastHidden, findsNothing);
+      probe.hiddenIdReads = 0;
+
+      await t.longPress(find.text(_alpha).hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('2 محدد').hitTestable(), findsOneWidget);
+      expect(_chapter(_alphaKey, 1), findsNothing);
+      expect(firstHidden, findsNothing);
+      expect(lastHidden, findsNothing);
+      debugPrint(
+        'DOWNLOAD_ARCHIVE_SELECTION hiddenIdReads=${probe.hiddenIdReads}',
+      );
+      expect(probe.hiddenIdReads, 0);
+      expect(t.takeException(), isNull);
+    },
+    variant: _useIos,
+  );
+
+  testWidgets(
+    'Completed archive selection prunes a reused task ID without reselecting it',
+    (t) async {
+      final chosen = _series(_alpha, _alphaKey, 2);
+      final other = _series(_beta, _betaKey, 2);
+      final archive = await _openDownloads(t, [...chosen, ...other]);
+      await _selectTab(t, completed: true);
+      await t.longPress(find.text(_alpha).hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('2 محدد').hitTestable(), findsOneWidget);
+
+      final old = chosen.first;
+      final reused = DownloadItem(
+        task: old.task,
+        item: old.item,
+        chapter: const MangaChapter(
+          id: 'fixture-replacement-chapter',
+          mangaId: _alphaKey,
+          url: 'fixture:replacement-chapter',
+          name: 'فصل بديل',
+          number: 3,
+        ),
+        mediaKind: DownloadMediaKind.mangaChapter,
+        logicalId: 'fixture-replacement-logical',
+        status: TaskStatus.complete,
+        progress: 1,
+        timestamp: old.timestamp,
+      );
+      archive.replace([reused, chosen.last, ...other]);
+      await t.pumpAndSettle();
+      expect(find.text('1 محدد').hitTestable(), findsOneWidget);
+      expect(find.text('2 محدد'), findsNothing);
+      archive.replace([...chosen, ...other]);
+      await t.pumpAndSettle();
+      expect(find.text('1 محدد').hitTestable(), findsOneWidget);
+      expect(find.text('2 محدد'), findsNothing);
       expect(_chapter(_alphaKey, 1), findsNothing);
       expect(t.takeException(), isNull);
     },
