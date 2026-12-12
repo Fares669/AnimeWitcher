@@ -911,6 +911,35 @@ extension on _PlayerSettingsPanelState {
       ].join(', ');
     }
 
+    Widget choiceLabel(int index, BuildContext layoutContext) {
+      final label = name(index);
+      final selected = isSelected(list[index]);
+      return Semantics(
+        label: spokenName(index),
+        excludeSemantics: retainQualityRows,
+        child: Text(
+          label,
+          textDirection: Bidi.startsWithRtl(label)
+              ? TextDirection.rtl
+              : TextDirection.ltr,
+          textAlign: Directionality.of(layoutContext) == TextDirection.rtl
+              ? TextAlign.right
+              : TextAlign.left,
+          // An unbreakable server name can be wider than its own slot at
+          // large text sizes. Keep it away from Play and the trailing marker;
+          // the row still exposes the full name through its semantics.
+          overflow: list[index].sectionLabel != null
+              ? TextOverflow.ellipsis
+              : null,
+          style: TextStyle(
+            color: selected ? accent : AppTheme.darkWarmOnSurface,
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+      );
+    }
+
     final listBody = ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
       child: SingleChildScrollView(
@@ -970,33 +999,17 @@ extension on _PlayerSettingsPanelState {
                                 : Colors.white70,
                             size: 24,
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 4),
                         ],
                         Expanded(
-                          child: Semantics(
-                            label: spokenName(index),
-                            excludeSemantics: retainQualityRows,
-                            child: Text(
-                              name(index),
-                              textDirection: Bidi.startsWithRtl(name(index))
-                                  ? TextDirection.rtl
-                                  : TextDirection.ltr,
-                              textAlign:
-                                  Directionality.of(context) ==
-                                      TextDirection.rtl
-                                  ? TextAlign.right
-                                  : TextAlign.left,
-                              style: TextStyle(
-                                color: isSelected(list[index])
-                                    ? accent
-                                    : AppTheme.darkWarmOnSurface,
-                                fontSize: 13,
-                                fontWeight: isSelected(list[index])
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                          ),
+                          child: list[index].sectionLabel == null
+                              ? choiceLabel(index, context)
+                              : Builder(
+                                  // Read the row direction inside the panel,
+                                  // not the surrounding LTR player chrome.
+                                  builder: (rowContext) =>
+                                      choiceLabel(index, rowContext),
+                                ),
                         ),
                         if (ordinals?[index] case final int number
                             when number > 0)

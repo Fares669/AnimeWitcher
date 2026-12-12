@@ -37,9 +37,11 @@ part 'player_quality_surface_cases.dart';
 part 'player_settings_focus_cases.dart';
 part 'player_source_journey_cases.dart';
 part 'player_window_controls_cases.dart';
+part 'player_server_icon_spacing_cases.dart';
 
 void main() {
   _registerGearFocusCases();
+  group('quality server spacing', _registerServerIconSpacing);
   group('quality journey', _registerQualityJourneys);
   _addSourceProjectionTest();
   _addPlayerRouteTest();
@@ -239,7 +241,7 @@ void main() {
     expect(find.byIcon(Icons.check_rounded), findsNothing);
     // In RTL, English server names stay right-aligned next to the play icon
     // instead of drifting to the far-left edge of the panel.
-    final mf2Rect = tester.getRect(find.text('MF2'));
+    final mf2Rect = _paintedChoiceBounds(tester, find.text('MF2'));
     final playIcons = find
         .byIcon(Icons.play_circle_outline_rounded)
         .evaluate()
@@ -248,7 +250,7 @@ void main() {
     final mf2Icon = playIcons.firstWhere(
       (rect) => (rect.center.dy - mf2Rect.center.dy).abs() < 12,
     );
-    expect(mf2Icon.left - mf2Rect.right, inInclusiveRange(8, 20));
+    expect(mf2Icon.left - mf2Rect.right, inInclusiveRange(3.5, 6.5));
     expect(
       tester.widget<Text>(find.text('الجودة')).style?.color,
       AppTheme.darkWarmOnSurface,
