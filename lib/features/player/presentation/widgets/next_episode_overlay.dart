@@ -95,6 +95,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   bool _manualChoice = false;
   bool _entranceStarted = false;
   bool _reduceMotion = false;
+  bool _accessibleNavigation = false;
   int _heldPointers = 0;
   bool _isCurrent = false;
   bool _isForeground = true;
@@ -143,6 +144,7 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    _accessibleNavigation = MediaQuery.accessibleNavigationOf(context);
     _syncCountdown();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (_dismissed) return;
@@ -158,10 +160,12 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
 
   // The 15 seconds count only when the prompt is actionable. A temporary
   // blocker neither consumes time nor awards a fresh interval. Re-evaluate
-  // all owners together so releasing one does not bypass another.
+  // all owners together so releasing one does not bypass another. Wait
+  // for an explicit choice while a screen reader is navigating the prompt.
   void _syncCountdown() {
     if (_interactionBlocked ||
         _manualChoice ||
+        _accessibleNavigation ||
         !widget.isPlaying ||
         !_isForeground ||
         !_isCurrent ||
