@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_ar.dart';
+import 'app_localizations_en.dart';
 
 // ignore_for_file: type=lint
 
@@ -92,7 +93,10 @@ abstract class AppLocalizations {
       ];
 
   /// A list of this localizations delegate's supported locales.
-  static const List<Locale> supportedLocales = <Locale>[Locale('ar')];
+  static const List<Locale> supportedLocales = <Locale>[
+    Locale('ar'),
+    Locale('en'),
+  ];
 
   /// No description provided for @appTitle.
   ///
@@ -105,6 +109,18 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'العربية'**
   String get languageName;
+
+  /// No description provided for @followSystemLanguage.
+  ///
+  /// In ar, this message translates to:
+  /// **'حسب لغة الجهاز'**
+  String get followSystemLanguage;
+
+  /// No description provided for @languageSaveFailed.
+  ///
+  /// In ar, this message translates to:
+  /// **'تعذّر حفظ اللغة. حاول مرة أخرى.'**
+  String get languageSaveFailed;
 
   /// No description provided for @home.
   ///
@@ -135,6 +151,18 @@ abstract class AppLocalizations {
   /// In ar, this message translates to:
   /// **'الإعدادات'**
   String get settings;
+
+  /// No description provided for @taskbarMore.
+  ///
+  /// In ar, this message translates to:
+  /// **'المزيد'**
+  String get taskbarMore;
+
+  /// No description provided for @taskbarManga.
+  ///
+  /// In ar, this message translates to:
+  /// **'المانجا'**
+  String get taskbarManga;
 
   /// No description provided for @updateAvailable.
   ///
@@ -2548,7 +2576,7 @@ class _AppLocalizationsDelegate
 
   @override
   bool isSupported(Locale locale) =>
-      <String>['ar'].contains(locale.languageCode);
+      <String>['ar', 'en'].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
@@ -2559,6 +2587,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   switch (locale.languageCode) {
     case 'ar':
       return AppLocalizationsAr();
+    case 'en':
+      return AppLocalizationsEn();
   }
 
   throw FlutterError(

@@ -16,6 +16,12 @@ class AppLocalizationsAr extends AppLocalizations {
   String get languageName => 'العربية';
 
   @override
+  String get followSystemLanguage => 'حسب لغة الجهاز';
+
+  @override
+  String get languageSaveFailed => 'تعذّر حفظ اللغة. حاول مرة أخرى.';
+
+  @override
   String get home => 'الرئيسية';
 
   @override
@@ -29,6 +35,12 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get settings => 'الإعدادات';
+
+  @override
+  String get taskbarMore => 'المزيد';
+
+  @override
+  String get taskbarManga => 'المانجا';
 
   @override
   String get updateAvailable => 'يتوفر تحديث';

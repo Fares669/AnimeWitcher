@@ -1266,7 +1266,8 @@ class StorageService {
   }
 
   String getLanguage() {
-    return _settingsBox.get('language', defaultValue: 'ar') as String;
+    final value = _settingsBox.get('language', defaultValue: 'ar');
+    return value is String ? value : 'ar';
   }
 
   Future<void> setExploreLanguage(String lang) async {

@@ -2,11 +2,15 @@
   "@@locale": "ar",
   "appTitle": "AnimeWitcher",
   "languageName": "العربية",
+  "followSystemLanguage": "حسب لغة الجهاز",
+  "languageSaveFailed": "تعذّر حفظ اللغة. حاول مرة أخرى.",
   "home": "الرئيسية",
   "search": "بحث",
   "explore": "استكشاف",
   "library": "المكتبة",
   "settings": "الإعدادات",
+  "taskbarMore": "المزيد",
+  "taskbarManga": "المانجا",
   "updateAvailable": "يتوفر تحديث",
   "retry": "إعادة المحاولة",
   "factoryReset": "إعادة ضبط المصنع",
@@ -106,7 +110,6 @@
   "noDownloadsYet": "لا توجد تنزيلات بعد",
   "noCompletedDownloadsYet": "لا توجد تنزيلات مكتملة",
   "bookmarks": "الإشارات المرجعية",
-  "noDownloadsYet": "لا توجد تنزيلات بعد",
   "episodesCount": "{count} حلقة • {done} اكتملت",
   "@episodesCount": {
     "placeholders": {

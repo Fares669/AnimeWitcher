@@ -23,6 +23,7 @@ import '../../../core/theme/theme_provider.dart';
 
 import 'widgets/settings_widgets.dart';
 import 'widgets/settings_dialogs.dart';
+import 'widgets/app_language_tile.dart';
 import 'widgets/taskbar_customization_dialog.dart';
 import 'widgets/stream_source_priority_dialog.dart';
 import 'player_settings_provider.dart';
@@ -107,6 +108,7 @@ class SettingsScreen extends ConsumerWidget {
     bool canPop,
   ) {
     final theme = Theme.of(context);
+    final direction = Directionality.of(context);
     final style =
         (theme.appBarTheme.titleTextStyle ??
                 theme.textTheme.titleLarge ??
@@ -130,7 +132,7 @@ class SettingsScreen extends ConsumerWidget {
         MediaQuery.paddingOf(context).horizontal;
     final layout = TextPainter(
       text: TextSpan(text: title, style: style),
-      textDirection: TextDirection.rtl,
+      textDirection: direction,
       textScaler: scaler,
     )..layout();
     if (layout.width <= width - 2 * (56 + windowControlsSymmetricInset)) {
@@ -165,7 +167,7 @@ class SettingsScreen extends ConsumerWidget {
         child: Padding(
           padding: headingPadding,
           child: Directionality(
-            textDirection: TextDirection.rtl,
+            textDirection: direction,
             child: Semantics(
               header: true,
               child: Text(title, style: style, textAlign: TextAlign.center),
@@ -263,6 +265,22 @@ class _SettingsSectionView extends ConsumerWidget {
       final installedProviders = sectionRef.watch(extensionManagerProvider);
       final seasonsBarStyle = sectionRef.watch(seasonsBarStyleProvider);
       final currentTheme = sectionRef.watch(appThemeStyleProvider);
+      final english = appUsesEnglish(context);
+      String themeLabel(AppThemeStyle style) => !english
+          ? style.label()
+          : switch (style) {
+              AppThemeStyle.dark => l10n.dark,
+              AppThemeStyle.light => l10n.light,
+              AppThemeStyle.amber => 'Amber',
+              AppThemeStyle.amoled => 'AMOLED black',
+              AppThemeStyle.ocean => 'Ocean',
+              AppThemeStyle.forest => 'Forest',
+              AppThemeStyle.sakura => 'Sakura',
+              AppThemeStyle.violet => 'Violet',
+              AppThemeStyle.crimson => 'Crimson',
+            };
+      final catalogName = activeCatalog?.name ?? 'AnimeWitcher';
+      final providers = installedProviders.length;
       return SettingsGroup(
         title: SettingsSection.general.title(context),
         children: [
@@ -272,7 +290,11 @@ class _SettingsSectionView extends ConsumerWidget {
             // At large text sizes the selected chip may be several rows
             // below the fold. Report its value before the choices.
             subtitle: MediaQuery.textScalerOf(context).scale(14) >= 20
-                ? 'المظهر الحالي: ${currentTheme.label()}'
+                ? appText(
+                    context,
+                    english: 'Current theme: ${themeLabel(currentTheme)}',
+                    arabic: 'المظهر الحالي: ${currentTheme.label()}',
+                  )
                 : null,
             // Picked on the row, each theme with its colour, no dialog in
             // between.
@@ -282,27 +304,48 @@ class _SettingsSectionView extends ConsumerWidget {
             below: SettingsChoices<AppThemeStyle>.appearance(
               values: AppThemeStyle.values,
               selected: currentTheme,
-              label: (style) => style.label(),
+              label: themeLabel,
               swatch: (style) => style.swatch,
               onSelected: (style) =>
                   ref.read(appThemeStyleProvider.notifier).select(style),
             ),
           ),
+          AppLanguageSettingsTile(routeContext: routeContext),
           SettingsTile(
             key: const ValueKey('settings-witcher-account'),
             icon: Icons.account_circle_outlined,
-            title: 'حساب AnimeWitcher',
+            title: appText(
+              context,
+              english: 'AnimeWitcher account',
+              arabic: 'حساب AnimeWitcher',
+            ),
             onTap: () => openAccountScreen(routeContext),
           ),
           SettingsTile(
             key: const ValueKey('settings-active-anime-provider'),
             icon: Icons.video_library_outlined,
-            title: 'مصدر الأنمي النشط',
+            title: appText(
+              context,
+              english: 'Active anime provider',
+              arabic: 'مصدر الأنمي النشط',
+            ),
+            // The English provider name + count often exceeds the value
+            // pill's fixed width. Show the complete value under the title.
+            subtitleIsDescription: english,
             subtitle:
                 activeCatalog != null &&
                     activeCatalog is! AnimeWitcherNativeProvider
-                ? '${activeCatalog.name} · المانجا على AnimeWitcher'
-                : '${activeCatalog?.name ?? 'AnimeWitcher'} (${installedProviders.length} مزوّد)',
+                ? appText(
+                    context,
+                    english: '$catalogName · Manga on AnimeWitcher',
+                    arabic: '$catalogName · المانجا على AnimeWitcher',
+                  )
+                : appText(
+                    context,
+                    english:
+                        '$catalogName ($providers ${providers == 1 ? 'provider' : 'providers'})',
+                    arabic: '$catalogName ($providers مزوّد)',
+                  ),
             trailing: installedProviders.length > 1
                 ? const SizedBox.shrink()
                 : null,
@@ -349,8 +392,18 @@ class _SettingsSectionView extends ConsumerWidget {
                     return SettingsToggleTile(
                       key: ValueKey('settings-latest-episodes-$id'),
                       icon: Icons.new_releases_outlined,
-                      title: 'أحدث الحلقات (${source.name})',
-                      subtitle: active ? 'المصدر النشط' : null,
+                      title: appText(
+                        context,
+                        english: 'Latest episodes (${source.name})',
+                        arabic: 'أحدث الحلقات (${source.name})',
+                      ),
+                      subtitle: active
+                          ? appText(
+                              context,
+                              english: 'Active provider',
+                              arabic: 'المصدر النشط',
+                            )
+                          : null,
                       value: enabled,
                       onChanged: active ? null : toggle,
                     );
@@ -360,8 +413,16 @@ class _SettingsSectionView extends ConsumerWidget {
           LayoutBuilder(
             builder: (context, constraints) => SettingsTile(
               icon: Icons.view_carousel_rounded,
-              title: 'شريط المواسم',
-              subtitle: seasonsBarStyle.label(),
+              title: appText(
+                context,
+                english: 'Season bar',
+                arabic: 'شريط المواسم',
+              ),
+              subtitle: !english
+                  ? seasonsBarStyle.label()
+                  : seasonsBarStyle == SeasonsBarStyle.cards
+                  ? 'Artwork cards'
+                  : 'Compact buttons',
               // In a narrow pane the value pill can consume all the clear
               // space for the title before the large-text rule takes effect.
               subtitleIsDescription: constraints.maxWidth < 320,
@@ -442,8 +503,16 @@ class _SettingsSectionView extends ConsumerWidget {
           SettingsToggleTile(
             key: const ValueKey<String>('settings-manga-tab'),
             icon: Icons.menu_book_rounded,
-            title: 'قسم المانجا منفصل',
-            subtitle: 'المانجا في الشريط بقسم خاص بدل الصفحة الرئيسية',
+            title: appText(
+              context,
+              english: 'Separate manga tab',
+              arabic: 'قسم المانجا منفصل',
+            ),
+            subtitle: appText(
+              context,
+              english: 'Show manga in its own tab instead of on Home.',
+              arabic: 'المانجا في الشريط بقسم خاص بدل الصفحة الرئيسية',
+            ),
             value: !settings.hiddenTaskbarItems.contains(
               TaskbarDestination.manga.id,
             ),
@@ -452,8 +521,16 @@ class _SettingsSectionView extends ConsumerWidget {
           ),
           SettingsTile(
             icon: Icons.dashboard_customize_rounded,
-            title: 'تخصيص شريط المهام',
-            subtitle: 'ترتيب العناصر وإخفاؤها أو إظهارها',
+            title: appText(
+              context,
+              english: 'Customize navigation',
+              arabic: 'تخصيص شريط المهام',
+            ),
+            subtitle: appText(
+              context,
+              english: 'Reorder, hide, or show tabs',
+              arabic: 'ترتيب العناصر وإخفاؤها أو إظهارها',
+            ),
             onTap: () => showTaskbarCustomizationDialog(
               routeContext,
               ref,
@@ -465,7 +542,11 @@ class _SettingsSectionView extends ConsumerWidget {
           if (appLayoutsAvailable(context))
             SettingsTile(
               icon: Icons.view_quilt_rounded,
-              title: 'شكل التطبيق',
+              title: appText(
+                context,
+                english: 'App layout',
+                arabic: 'شكل التطبيق',
+              ),
               subtitle:
                   (sectionRef.watch(appLayoutStyleProvider) ??
                           AppLayoutStyle.dock)

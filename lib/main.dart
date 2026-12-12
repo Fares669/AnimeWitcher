@@ -471,6 +471,18 @@ class _MyAppState extends ConsumerState<MyApp>
     );
   }
 
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    // MaterialApp handles device changes itself. Only the macOS native menu
+    // lives outside its localization context and needs its own redraw.
+    if (!kIsWeb &&
+        Platform.isMacOS &&
+        mounted &&
+        ref.read(localeProvider) == AppLanguage.system) {
+      setState(() {});
+    }
+  }
+
   KeyEventResult _handleEarlyKeyEvent(KeyEvent event) {
     final primaryFocus = FocusManager.instance.primaryFocus;
     if (primaryFocus == null) {
@@ -555,7 +567,7 @@ class _MyAppState extends ConsumerState<MyApp>
     ref.watch(animeWitcherAccountControllerProvider.notifier);
     final themeStyle = ref.watch(appThemeStyleProvider);
     final appRouter = ref.watch(appRouterProvider);
-    final locale = ref.watch(localeProvider);
+    final locale = ref.watch(localeProvider).localeOverride;
     final isTv = ref.watch(
       deviceProfileProvider.select(
         (profile) => profile.asData?.value.isTv == true,
@@ -611,6 +623,7 @@ class _MyAppState extends ConsumerState<MyApp>
       darkTheme: _darkTheme,
       routerConfig: appRouter,
       locale: locale,
+      localeListResolutionCallback: resolveAppLocale,
       localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
@@ -677,6 +690,14 @@ class _MyAppState extends ConsumerState<MyApp>
       final alwaysOnTop = ref.watch(
         generalSettingsProvider.select((s) => s.alwaysOnTop),
       );
+      final menuLocale =
+          locale ??
+          resolveAppLocale(
+            WidgetsBinding.instance.platformDispatcher.locales,
+            AppLocalizations.supportedLocales,
+          );
+      String menuLabel(String arabic, String english) =>
+          menuLocale.languageCode == 'en' ? english : arabic;
       rootWidget = PlatformMenuBar(
         menus: <PlatformMenuItem>[
           PlatformMenu(
@@ -694,10 +715,10 @@ class _MyAppState extends ConsumerState<MyApp>
             ],
           ),
           PlatformMenu(
-            label: 'تحرير',
+            label: menuLabel('تحرير', 'Edit'),
             menus: <PlatformMenuItem>[
               PlatformMenuItem(
-                label: 'تراجع',
+                label: menuLabel('تراجع', 'Undo'),
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyZ,
                   meta: true,
@@ -705,7 +726,7 @@ class _MyAppState extends ConsumerState<MyApp>
                 onSelected: () {},
               ),
               PlatformMenuItem(
-                label: 'إعادة',
+                label: menuLabel('إعادة', 'Redo'),
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyZ,
                   meta: true,
@@ -716,32 +737,32 @@ class _MyAppState extends ConsumerState<MyApp>
               PlatformMenuItemGroup(
                 members: <PlatformMenuItem>[
                   PlatformMenuItem(
-                    label: 'قص',
-                    shortcut: SingleActivator(
+                    label: menuLabel('قص', 'Cut'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyX,
                       meta: true,
                     ),
                     onSelected: null,
                   ),
                   PlatformMenuItem(
-                    label: 'نسخ',
-                    shortcut: SingleActivator(
+                    label: menuLabel('نسخ', 'Copy'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyC,
                       meta: true,
                     ),
                     onSelected: null,
                   ),
                   PlatformMenuItem(
-                    label: 'لصق',
-                    shortcut: SingleActivator(
+                    label: menuLabel('لصق', 'Paste'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyV,
                       meta: true,
                     ),
                     onSelected: null,
                   ),
                   PlatformMenuItem(
-                    label: 'تحديد الكل',
-                    shortcut: SingleActivator(
+                    label: menuLabel('تحديد الكل', 'Select all'),
+                    shortcut: const SingleActivator(
                       LogicalKeyboardKey.keyA,
                       meta: true,
                     ),
@@ -752,7 +773,7 @@ class _MyAppState extends ConsumerState<MyApp>
             ],
           ),
           PlatformMenu(
-            label: 'نافذة',
+            label: menuLabel('نافذة', 'Window'),
             menus: <PlatformMenuItem>[
               const PlatformProvidedMenuItem(
                 type: PlatformProvidedMenuItemType.minimizeWindow,
@@ -762,8 +783,11 @@ class _MyAppState extends ConsumerState<MyApp>
               ),
               PlatformMenuItem(
                 label: alwaysOnTop
-                    ? 'إلغاء البقاء في المقدمة'
-                    : 'البقاء في المقدمة',
+                    ? menuLabel(
+                        'إلغاء البقاء في المقدمة',
+                        'Turn off Always on Top',
+                      )
+                    : menuLabel('البقاء في المقدمة', 'Always on Top'),
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyT,
                   meta: true,
@@ -806,7 +830,8 @@ class LaunchErrorApp extends StatelessWidget {
       scrollBehavior: const MaterialScrollBehavior().copyWith(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       ),
-      locale: const Locale('ar'),
+      locale: readAppLanguage(storageService.getLanguage).localeOverride,
+      localeListResolutionCallback: resolveAppLocale,
       localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,

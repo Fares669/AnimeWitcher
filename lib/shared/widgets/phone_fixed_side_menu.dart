@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/navigation/taskbar_destination.dart';
+import '../../core/utils/localized_text.dart';
 import '../../features/characters/presentation/characters_screen.dart';
 import '../../features/more/presentation/alphabetical_anime_catalog.dart';
 import '../../features/more/presentation/broadcast_schedule_screen.dart';
@@ -48,20 +49,23 @@ List<AppSideMenuEntry> phoneFixedSideMenuEntries(
   bool selectedSearch(SearchDomain domain) =>
       selectedBranch(TaskbarDestination.search) && currentDomain == domain;
 
+  String label(String arabic, String english) =>
+      appText(context, arabic: arabic, english: english);
+
   return <AppSideMenuEntry>[
     AppSideMenuEntry(
       id: 'home',
       icon: selectedBranch(TaskbarDestination.home)
           ? Icons.home_rounded
           : Icons.home_outlined,
-      label: 'الرئيسية',
+      label: label('الرئيسية', 'Home'),
       selected: selectedBranch(TaskbarDestination.home),
       onTap: () => onDestination(TaskbarDestination.home),
     ),
     AppSideMenuEntry(
       id: 'anime-search',
       icon: Icons.movie_rounded,
-      label: 'الأنمي',
+      label: label('الأنمي', 'Anime'),
       selected: selectedSearch(SearchDomain.anime),
       onTap: () => openSearch(SearchDomain.anime),
     ),
@@ -74,34 +78,34 @@ List<AppSideMenuEntry> phoneFixedSideMenuEntries(
     AppSideMenuEntry(
       id: 'manga-search',
       icon: Icons.menu_book_rounded,
-      label: 'المانجا',
+      label: label('المانجا', 'Manga'),
       selected: selectedSearch(SearchDomain.manga),
       onTap: () => openSearch(SearchDomain.manga),
     ),
     AppSideMenuEntry(
       id: 'animation-search',
       icon: Icons.animation_rounded,
-      label: 'الانميشن',
+      label: label('الانميشن', 'Animation'),
       selected: selectedSearch(SearchDomain.animation),
       onTap: () => openSearch(SearchDomain.animation),
     ),
     AppSideMenuEntry(
       id: 'seasons',
       icon: Icons.calendar_month_rounded,
-      label: 'المواسم',
+      label: label('المواسم', 'Seasons'),
       onTap: () => open(const SeasonsScreen()),
     ),
     AppSideMenuEntry(
       id: 'global-statistics',
       icon: Icons.query_stats_rounded,
-      label: 'الإحصائيات العالمية',
+      label: label('الإحصائيات العالمية', 'Global statistics'),
       dividerBefore: true,
       onTap: () => open(const GlobalStatisticsScreen()),
     ),
     AppSideMenuEntry(
       id: 'coming-soon',
       icon: Icons.upcoming_rounded,
-      label: 'القادم قريبًا',
+      label: label('القادم قريبًا', 'Coming soon'),
       onTap: () => open(const ComingSoonScreen()),
     ),
     AppSideMenuEntry(
@@ -109,7 +113,7 @@ List<AppSideMenuEntry> phoneFixedSideMenuEntries(
       icon: selectedBranch(TaskbarDestination.library)
           ? Icons.video_library_rounded
           : Icons.video_library_outlined,
-      label: 'المكتبة',
+      label: label('المكتبة', 'Library'),
       selected: selectedBranch(TaskbarDestination.library),
       dividerBefore: true,
       onTap: () => onDestination(TaskbarDestination.library),
@@ -117,19 +121,19 @@ List<AppSideMenuEntry> phoneFixedSideMenuEntries(
     AppSideMenuEntry(
       id: 'favorite-characters',
       icon: Icons.face_rounded,
-      label: 'الشخصيات المفضلة',
+      label: label('الشخصيات المفضلة', 'Favorite characters'),
       onTap: () => open(const CharactersScreen(favoritesOnly: true)),
     ),
     AppSideMenuEntry(
       id: 'recent-watched',
       icon: Icons.history_rounded,
-      label: 'آخر المشاهدات',
+      label: label('آخر المشاهدات', 'Recently watched'),
       onTap: () => open(const RecentWatchedScreen()),
     ),
     AppSideMenuEntry(
       id: 'characters-search',
       icon: Icons.groups_rounded,
-      label: 'الشخصيات',
+      label: label('الشخصيات', 'Characters'),
       selected: selectedSearch(SearchDomain.characters),
       dividerBefore: true,
       onTap: () => openSearch(SearchDomain.characters),
@@ -137,19 +141,19 @@ List<AppSideMenuEntry> phoneFixedSideMenuEntries(
     AppSideMenuEntry(
       id: 'broadcast-schedule',
       icon: Icons.calendar_month_rounded,
-      label: 'جدول الحلقات',
+      label: label('جدول الحلقات', 'Episode schedule'),
       onTap: () => open(const BroadcastScheduleScreen()),
     ),
     AppSideMenuEntry(
       id: 'news',
       icon: Icons.newspaper_rounded,
-      label: 'الأخبار',
+      label: label('الأخبار', 'News'),
       onTap: () => openNewsScreen(context, ref),
     ),
     AppSideMenuEntry(
       id: 'settings',
       icon: Icons.settings_rounded,
-      label: 'الإعدادات',
+      label: label('الإعدادات', 'Settings'),
       dividerBefore: true,
       onTap: () => open(const SettingsScreen()),
     ),
