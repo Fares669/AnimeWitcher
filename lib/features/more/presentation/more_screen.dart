@@ -124,7 +124,7 @@ class MoreScreen extends ConsumerWidget {
                   ),
                   MoreDestination(
                     icon: Icons.calendar_month_rounded,
-                    label: 'جدول البث',
+                    label: broadcastScheduleTitle(context),
                     builder: (_) => const BroadcastScheduleScreen(),
                   ),
                 ],
@@ -285,8 +285,12 @@ class MoreScreen extends ConsumerWidget {
               ),
               _MoreTile(
                 icon: Icons.calendar_month_rounded,
-                title: 'جدول البث',
-                subtitle: 'الأنميات موزعة على أيام الأسبوع السبعة',
+                title: broadcastScheduleTitle(context),
+                subtitle: appText(
+                  context,
+                  english: 'Anime organized by weekday',
+                  arabic: 'الأنميات موزعة على أيام الأسبوع السبعة',
+                ),
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const BroadcastScheduleScreen(),

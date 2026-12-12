@@ -20,6 +20,7 @@ class CatalogPage extends StatelessWidget {
     this.onBack,
     this.canPop = true,
     this.adaptiveHeader = false,
+    this.fitHeaderTitle = false,
     this.background,
   });
 
@@ -29,11 +30,28 @@ class CatalogPage extends StatelessWidget {
   final bool canPop;
   final bool adaptiveHeader;
 
+  /// Opt in when a page title should reflow without getting smaller.
+  final bool fitHeaderTitle;
+
   /// Painted behind the body, edge to edge (a page gradient, say).
   final Widget? background;
 
   @override
   Widget build(BuildContext context) {
+    if (fitHeaderTitle) {
+      return LayoutBuilder(
+        builder: (context, pane) => _buildPage(
+          context,
+          AppPageAppBar.fittingTitle(
+            context,
+            title: title,
+            paneWidth: pane.maxWidth,
+            canPop: canPop,
+            onBack: onBack,
+          ),
+        ),
+      );
+    }
     final appBar = adaptiveHeader
         ? AppPageAppBar.adaptive(
             context,
@@ -42,6 +60,10 @@ class CatalogPage extends StatelessWidget {
             onBack: onBack,
           )
         : AppPageAppBar(title: title, canPop: canPop, onBack: onBack);
+    return _buildPage(context, appBar);
+  }
+
+  Widget _buildPage(BuildContext context, AppPageAppBar appBar) {
     // Use the preferred height already measured by the bar, so it and the
     // feed always agree without laying out the accessibility title twice.
     final topInset =

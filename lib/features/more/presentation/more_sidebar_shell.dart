@@ -10,8 +10,6 @@ import 'package:flutter/material.dart';
 
 import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/utils/localized_text.dart';
-import '../../../core/utils/window_controls_inset.dart';
-import '../../../shared/widgets/app_back_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../shared/widgets/desktop_sidebar_row.dart';
@@ -84,117 +82,12 @@ Widget buildMoreCatalogTabs(
   }
   return LayoutBuilder(
     builder: (context, pane) => page(
-      _fitCatalogHeaderTitle(context, title, canPop, goBack, pane.maxWidth),
-    ),
-  );
-}
-
-PreferredSizeWidget _fitCatalogHeaderTitle(
-  BuildContext context,
-  String title,
-  bool canPop,
-  VoidCallback onBack,
-  double paneWidth,
-) {
-  final theme = Theme.of(context);
-  final style =
-      (theme.appBarTheme.titleTextStyle ??
-              theme.textTheme.titleLarge ??
-              const TextStyle())
-          .copyWith(
-            color:
-                theme.appBarTheme.foregroundColor ??
-                theme.colorScheme.onSurface,
-            fontWeight: FontWeight.bold,
-          );
-  final scaler = MediaQuery.textScalerOf(context);
-  if (scaler.scale(style.fontSize ?? 22) <= 32) {
-    return AppPageAppBar(title: title, canPop: canPop, onBack: onBack);
-  }
-
-  // Match the standard title's clearance so an enlarged label never enters
-  // navigation controls, including when More shows the page in a side pane.
-  final padding = MediaQuery.paddingOf(context).horizontal;
-  final clearance = windowControlsSymmetricInset + (canPop ? 56.0 : 16.0);
-  final titleWidth = (paneWidth - padding - clearance * 2).clamp(
-    1.0,
-    double.infinity,
-  );
-  final painter = TextPainter(
-    text: TextSpan(text: title, style: style),
-    textDirection: TextDirection.rtl,
-    textAlign: TextAlign.center,
-    textScaler: scaler,
-    maxLines: 2,
-    ellipsis: '…',
-  )..layout(maxWidth: titleWidth);
-  final wraps =
-      painter.computeLineMetrics().length > 1 || painter.didExceedMaxLines;
-  final height = (painter.height + 12).ceilToDouble().clamp(
-    kToolbarHeight,
-    double.infinity,
-  );
-  painter.dispose();
-  if (!wraps) {
-    return AppPageAppBar(
-      title: title,
-      canPop: canPop,
-      onBack: onBack,
-      toolbarHeight: height,
-    );
-  }
-
-  // Broadcast opts into this branch only where the shared single-line
-  // header cannot fit. Keep the same backdrop, physical Back and system gap.
-  final leadingInset = windowControlsLeadingInset;
-  final showBack = canPop && !appleUsesPersistentLiquidGlassHeader;
-  return PreferredSize(
-    preferredSize: Size.fromHeight(height),
-    child: Directionality(
-      textDirection: TextDirection.ltr,
-      child: AppBar(
-        toolbarHeight: height,
-        automaticallyImplyLeading: false,
-        centerTitle: true,
-        titleSpacing: 0,
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        shadowColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leadingWidth: showBack ? 56 + leadingInset : null,
-        leading: showBack
-            ? Padding(
-                padding: EdgeInsets.only(left: leadingInset),
-                child: AppBackButton(onPressed: onBack),
-              )
-            : null,
-        actions: const [WindowControlsGap()],
-        flexibleSpace: AppProgressiveHeaderBackdrop(
-          foregroundColor: style.color,
-        ),
-        title: ApplePersistentGlassHeaderScope(
-          enabled: canPop,
-          onBack: onBack,
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: Semantics(
-              header: true,
-              child: SizedBox(
-                width: titleWidth,
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  // AppBar itself caps the inherited title scaler.
-                  textScaler: scaler,
-                  textAlign: TextAlign.center,
-                  style: style,
-                ),
-              ),
-            ),
-          ),
-        ),
+      AppPageAppBar.fittingTitle(
+        context,
+        title: title,
+        paneWidth: pane.maxWidth,
+        canPop: canPop,
+        onBack: goBack,
       ),
     ),
   );

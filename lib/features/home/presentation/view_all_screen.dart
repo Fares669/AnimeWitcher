@@ -51,6 +51,9 @@ class ViewAllScreen extends StatefulWidget {
   /// Embedded catalog panes use their surrounding sidebar for navigation.
   final bool canPop;
 
+  /// Keep the alphabetical catalog's fixed title readable at large text sizes.
+  final bool fitHeaderTitle;
+
   /// Displayed for an exhausted, genuinely empty collection.
   final String? emptyMessage;
 
@@ -65,6 +68,7 @@ class ViewAllScreen extends StatefulWidget {
     this.initialHasMore = true,
     this.forcePortrait = false,
     this.canPop = true,
+    this.fitHeaderTitle = false,
     this.emptyMessage,
   });
 
@@ -420,6 +424,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     return CatalogPage(
       title: widget.title,
       adaptiveHeader: true,
+      fitHeaderTitle: widget.fitHeaderTitle,
       canPop: widget.canPop,
       onBack: () => Navigator.of(context).maybePop(),
       background: DecoratedBox(

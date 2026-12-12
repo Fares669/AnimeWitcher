@@ -97,6 +97,7 @@ class _AnimeIndexState extends State<_AnimeIndex> {
     category: ViewAllCategory.providerContent,
     loadPage: _loadPage,
     canPop: !MorePaneScope.of(context) && Navigator.of(context).canPop(),
+    fitHeaderTitle: true,
     forcePortrait: true,
     emptyMessage: appText(
       context,

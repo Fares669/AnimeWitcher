@@ -25,6 +25,9 @@ import 'more_catalog_card.dart';
 import 'more_catalog_feedback.dart';
 import 'more_catalog_grid_layout.dart';
 
+String broadcastScheduleTitle(BuildContext context) =>
+    appText(context, english: 'Episode schedule', arabic: 'جدول البث');
+
 class BroadcastScheduleScreen extends ConsumerStatefulWidget {
   const BroadcastScheduleScreen({super.key});
 
@@ -285,7 +288,7 @@ class _BroadcastScheduleScreenState
 
     return buildMoreCatalogTabs(
       context,
-      title: 'جدول البث',
+      title: broadcastScheduleTitle(context),
       controller: _tabController,
       tabLabels: animeWitcherBroadcastDays,
       fitTabLabelHeight: true,
