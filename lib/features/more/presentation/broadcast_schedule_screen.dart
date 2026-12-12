@@ -286,9 +286,14 @@ class _BroadcastScheduleScreenState
       }
     });
 
+    final colors = Theme.of(context).colorScheme;
     return buildMoreCatalogTabs(
       context,
       title: broadcastScheduleTitle(context),
+      // Brand gold is a fill, not a readable foreground on the cream theme.
+      selectedTabColor: colors.brightness == Brightness.light
+          ? colors.onPrimaryFixedVariant
+          : null,
       controller: _tabController,
       tabLabels: animeWitcherBroadcastDays,
       fitTabLabelHeight: true,

@@ -108,6 +108,7 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
     this.padding,
     this.labelPadding,
     this.indicatorSize,
+    this.selectedColor,
     this.onTap,
   });
 
@@ -117,6 +118,9 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
   final EdgeInsetsGeometry? padding;
   final EdgeInsetsGeometry? labelPadding;
   final TabBarIndicatorSize? indicatorSize;
+
+  /// Overrides both the active label and underline for a local surface.
+  final Color? selectedColor;
   final ValueChanged<int>? onTap;
 
   @override
@@ -136,8 +140,8 @@ class FilterStyleTabBar extends StatelessWidget implements PreferredSizeWidget {
       padding: padding,
       labelPadding: labelPadding,
       indicatorSize: indicatorSize,
-      indicatorColor: colors.primary,
-      labelColor: colors.primary,
+      indicatorColor: selectedColor ?? colors.primary,
+      labelColor: selectedColor ?? colors.primary,
       unselectedLabelColor: colors.onSurfaceVariant,
       onTap: onTap,
       tabs: tabs,

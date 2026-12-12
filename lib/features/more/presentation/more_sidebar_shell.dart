@@ -41,6 +41,7 @@ Widget buildMoreCatalogTabs(
   required List<Widget> Function() tabChildren,
   bool fitTabLabelHeight = false,
   bool fitHeaderTitleHeight = false,
+  Color? selectedTabColor,
 }) {
   final embedded = MorePaneScope.of(context);
   final canPop = !embedded && Navigator.of(context).canPop();
@@ -57,6 +58,7 @@ Widget buildMoreCatalogTabs(
           children: [
             FilterStyleTabBar(
               controller: controller,
+              selectedColor: selectedTabColor,
               tabs: [
                 for (final label in tabLabels)
                   FilterStyleTab(

@@ -9,6 +9,7 @@ import 'package:animewitcher/features/more/presentation/broadcast_schedule_scree
 import 'package:animewitcher/features/more/presentation/more_sidebar_shell.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
+import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -283,5 +284,41 @@ void main() {
         }
       });
     }
+  }
+
+  for (final dark in [false, true]) {
+    final themeName = dark ? 'dark' : 'light';
+    testWidgets('Catalog chrome: Broadcast $themeName selected day contrast', (
+      tester,
+    ) async {
+      final catalog = await _show(
+        tester,
+        screen: const BroadcastScheduleScreen(),
+        english: false,
+        dark: dark,
+        scale: 1,
+        embedded: false,
+      );
+      final tabBar = find.byType(TabBar);
+      final tabs = tester.widget<TabBar>(tabBar);
+      final selected = tabs.tabs[tabs.controller!.index] as FilterStyleTab;
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.text(selected.label),
+      );
+      final theme = Theme.of(tester.element(tabBar));
+      final color = paragraph.text.style!.color!;
+      final contrast = _contrast(color, theme.scaffoldBackgroundColor);
+      debugPrint(
+        'Broadcast $themeName active day: ink=$color, '
+        'underline=${tabs.indicatorColor}, contrast=${contrast.toStringAsFixed(2)}',
+      );
+      expect(color, tabs.labelColor);
+      expect(tabs.indicatorColor, color);
+      expect(contrast, greaterThanOrEqualTo(4.5));
+      if (dark) expect(color, theme.colorScheme.primary);
+      expect(tabs.unselectedLabelColor, theme.colorScheme.onSurfaceVariant);
+      expect(catalog.scheduleReads, 1);
+      expect(tester.takeException(), isNull);
+    });
   }
 }
