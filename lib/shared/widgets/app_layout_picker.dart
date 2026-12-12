@@ -90,20 +90,29 @@ class AppLayoutOptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final largeText = MediaQuery.textScalerOf(context).scale(12) >= 18;
+    // The bright accent belongs in the miniature view. Its outline and
+    // status glyph need stronger contrast on the light dialog surface.
+    final selectedOutline = colors.brightness == Brightness.light
+        ? colors.onSurface
+        : colors.primary;
+    final card = Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: selected
-                  ? colors.primary
+                  ? selectedOutline
                   : colors.outlineVariant.withValues(alpha: 0.5),
               width: selected ? 2 : 1,
             ),
@@ -125,30 +134,41 @@ class AppLayoutOptionCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       style.label(),
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                   if (selected)
                     Icon(
                       Icons.check_circle_rounded,
                       size: 18,
-                      color: colors.primary,
+                      color: selectedOutline,
                     ),
                 ],
               ),
               const SizedBox(height: 2),
               Text(
                 style.description(),
-                // A phone's card is narrow: room for the whole line.
-                maxLines: phone ? 3 : 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: colors.onSurfaceVariant),
+                // The picker already scrolls. Let the explanation grow
+                // instead of hiding most of it at accessibility sizes.
+                maxLines: largeText ? null : (phone ? 3 : 2),
+                overflow: largeText ? TextOverflow.clip : TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ],
           ),
         ),
+      ),
+    );
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        child: card,
       ),
     );
   }

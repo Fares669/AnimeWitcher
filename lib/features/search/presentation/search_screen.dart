@@ -21,6 +21,7 @@ import '../../characters/presentation/character_card.dart';
 import '../../characters/presentation/character_details_screen.dart';
 import 'search_domain.dart';
 import 'search_provider.dart';
+import 'search_query_keyboard.dart';
 import 'search_text_direction.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import 'widgets/search_action_buttons.dart';
@@ -118,41 +119,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     });
     _controller.addListener(_onTextChanged);
     _resultsScrollController.addListener(_onResultsScroll);
-    _focusNode.onKeyEvent = (node, event) {
-      if (event is KeyDownEvent) {
+    _focusNode.onKeyEvent = (_, event) => handleSearchQueryKey(
+      event,
+      value: _controller.value,
+      fallbackDirection: Directionality.of(context),
+      clearButton: _clearButtonFocusNode,
+      onEscape: () {
         // Cancel edits before closing a committed search. Escape with no
         // outstanding draft retains the established clear-and-refocus action.
-        if (event.logicalKey == LogicalKeyboardKey.escape &&
-            _controller.text.isNotEmpty) {
-          if (_hasUncommittedDraft(_controller.text)) {
-            _dismissDraftSuggestions();
-          } else {
-            _closeResultsPanel();
-          }
-          return KeyEventResult.handled;
+        if (_hasUncommittedDraft(_controller.text)) {
+          _dismissDraftSuggestions();
+        } else {
+          _closeResultsPanel();
         }
-        final keyboard = HardwareKeyboard.instance;
-        final selection = _controller.selection;
-        if (event.logicalKey == _queryEndArrow &&
-            _controller.text.isNotEmpty &&
-            selection.isCollapsed &&
-            selection.extentOffset == _controller.text.length &&
-            !keyboard.isShiftPressed &&
-            !keyboard.isControlPressed &&
-            !keyboard.isAltPressed &&
-            !keyboard.isMetaPressed &&
-            _clearButtonFocusNode.context != null &&
-            _clearButtonFocusNode.canRequestFocus) {
-          _clearButtonFocusNode.requestFocus();
-          return KeyEventResult.handled;
-        }
-        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
-            _requestFirstResultFocus()) {
-          return KeyEventResult.handled;
-        }
-      }
-      return KeyEventResult.ignored;
-    };
+      },
+      focusResults: _requestFirstResultFocus,
+    );
 
     _clearButtonFocusNode.onKeyEvent = (node, event) {
       if (event is KeyDownEvent) {
@@ -187,9 +169,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         fallback: Directionality.of(context),
       ) ==
       TextDirection.rtl;
-
-  LogicalKeyboardKey get _queryEndArrow =>
-      _rtlQuery ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowRight;
 
   LogicalKeyboardKey get _queryStartArrow =>
       _rtlQuery ? LogicalKeyboardKey.arrowRight : LogicalKeyboardKey.arrowLeft;
