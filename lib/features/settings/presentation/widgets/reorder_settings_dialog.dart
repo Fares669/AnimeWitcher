@@ -68,6 +68,7 @@ class _ReorderSettingsDialog<T> extends StatefulWidget {
 
 class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
   late final _order = List<T>.of(widget.initialOrder);
+  final _handles = <T, GlobalKey>{};
   bool _saving = false;
   bool _saveFailed = false;
 
@@ -76,7 +77,10 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
       (widget.hasExtraChanges?.call() ?? false);
 
   bool get _editable =>
-      mounted && !_saving && ModalRoute.isCurrentOf(context) == true;
+      mounted &&
+      !_saving &&
+      TickerMode.valuesOf(context).enabled &&
+      ModalRoute.isCurrentOf(context) == true;
 
   void _edit(VoidCallback edit) {
     if (!_editable) return;
@@ -87,10 +91,34 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
   }
 
   void _move(int from, int to) => _edit(() {
-    if (from != to && to >= 0 && to < _order.length) {
+    if (from != to &&
+        from >= 0 &&
+        from < _order.length &&
+        to >= 0 &&
+        to < _order.length) {
       _order.insert(to, _order.removeAt(from));
     }
   });
+
+  // Moving by menu (rather than drag) can put the handle just beyond the
+  // viewport. Reveal only the newly hidden edge so consecutive moves are easy.
+  void _step(T entry, int step) {
+    final from = _order.indexOf(entry);
+    final to = from + step;
+    if (!_editable || from < 0 || to < 0 || to >= _order.length) return;
+    _move(from, to);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_editable || _order[to] != entry) return;
+      final handle = _handles[entry]?.currentContext;
+      if (handle == null) return;
+      Scrollable.ensureVisible(
+        handle,
+        alignmentPolicy: step < 0
+            ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+            : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
 
   Future<void> _save() async {
     if (!_editable || !_dirty) return;
@@ -115,12 +143,43 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
   @override
   Widget build(BuildContext context) {
     final viewport = MediaQuery.sizeOf(context);
+    final compact =
+        viewport.height - MediaQuery.viewInsetsOf(context).bottom < 380;
+    final failure = _saveFailed
+        ? Semantics(
+            liveRegion: true,
+            child: Text(
+              'تعذّر الحفظ. جرّب مرة ثانية.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          )
+        : null;
+    final cancel = TextButton(
+      onPressed: _saving
+          ? null
+          : () {
+              if (_editable) Navigator.of(context).pop();
+            },
+      child: const Text('إلغاء'),
+    );
+    final save = FilledButton(
+      onPressed: _saving || !_dirty ? null : _save,
+      child: Semantics(
+        liveRegion: _saving,
+        child: Text(_saving ? 'جارٍ الحفظ…' : 'حفظ'),
+      ),
+    );
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
         surfaceTintColor: Colors.transparent,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+        contentPadding: compact
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 4)
+            : const EdgeInsets.fromLTRB(12, 12, 12, 8),
+        actionsPadding: compact
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+            : null,
         title: Text(widget.title),
         content: SizedBox(
           width: (viewport.width - 64).clamp(240.0, 520.0),
@@ -142,16 +201,17 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
                 index: index,
                 enabled: !_saving,
                 child: SizedBox.square(
+                  key: _handles.putIfAbsent(entry, GlobalKey.new),
                   dimension: kMinInteractiveDimension,
                   child: PopupMenuButton<int>(
                     enabled: !_saving && _order.length > 1,
                     tooltip: 'ترتيب ${widget.label(entry)}',
                     padding: EdgeInsets.zero,
-                    onSelected: (step) {
-                      final from = _order.indexOf(entry);
-                      if (from >= 0) _move(from, from + step);
-                    },
-                    icon: const Icon(Icons.drag_handle_rounded),
+                    onSelected: (step) => _step(entry, step),
+                    icon: Semantics(
+                      value: '${index + 1} من ${_order.length}',
+                      child: const Icon(Icons.drag_handle_rounded),
+                    ),
                     itemBuilder: (_) => [
                       PopupMenuItem(
                         value: -1,
@@ -176,29 +236,20 @@ class _ReorderSettingsDialogState<T> extends State<_ReorderSettingsDialog<T>> {
           ),
         ),
         actions: [
-          if (_saveFailed)
-            SizedBox(
-              width: double.infinity,
-              child: Semantics(
-                liveRegion: true,
-                child: Text(
-                  'تعذّر الحفظ. جرّب مرة ثانية.',
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-            ),
-          TextButton(
-            onPressed: _saving
-                ? null
-                : () {
-                    if (_editable) Navigator.of(context).pop();
-                  },
-            child: const Text('إلغاء'),
-          ),
-          FilledButton(
-            onPressed: _saving || !_dirty ? null : _save,
-            child: Text(_saving ? 'جارٍ الحفظ…' : 'حفظ'),
-          ),
+          if (compact && viewport.width >= 530 && failure != null)
+            Row(
+              children: [
+                Expanded(child: failure),
+                cancel,
+                save,
+              ],
+            )
+          else ...[
+            if (failure != null)
+              SizedBox(width: double.infinity, child: failure),
+            cancel,
+            save,
+          ],
         ],
       ),
     );

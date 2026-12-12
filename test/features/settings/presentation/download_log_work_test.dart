@@ -1,7 +1,3 @@
-import 'dart:async';
-import 'dart:io';
-import 'dart:typed_data';
-
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
@@ -9,93 +5,17 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
+import 'package:animewitcher/features/settings/presentation/widgets/download_log_app_flush.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/download_log_dialog.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:file_picker_platform_interface/file_picker_platform_interface.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/inert_download_logs.dart';
 import '../../../support/memory_storage_service.dart';
-
-class _LogFile implements File {
-  _LogFile(this.name, this.content);
-
-  final String name;
-  final List<int> content;
-  int readCalls = 0;
-
-  @override
-  String get path => '/fixture/log/$name';
-
-  @override
-  Uri get uri => Uri.file(path);
-
-  @override
-  Future<Uint8List> readAsBytes() async {
-    readCalls++;
-    return Uint8List.fromList(content);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _LogDirectory implements Directory {
-  final files = <File>[];
-  int starts = 0;
-  int listings = 0;
-  bool failList = false;
-
-  Future<Directory> open() async {
-    starts++;
-    return this;
-  }
-
-  (int, int) get count => (starts, listings);
-
-  @override
-  String get path => '/fixture/log';
-
-  @override
-  Future<bool> exists() async => true;
-
-  @override
-  Stream<FileSystemEntity> list({
-    bool recursive = false,
-    bool followLinks = true,
-  }) {
-    listings++;
-    return failList
-        ? Stream.error(const FileSystemException('fixture list failed'))
-        : Stream.fromIterable(files);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _ExportPicker extends FilePickerPlatform {
-  final completion = Completer<Uri?>();
-  final requests = <(String, List<int>)>[];
-
-  @override
-  Future<Uri?> saveFile({
-    required String fileName,
-    required Uint8List bytes,
-    required String mimeType,
-    String? dialogTitle,
-    String? initialDirectory,
-    Function(FilePickerStatus)? onFileSaving,
-    WindowsOptions windowsOptions = const WindowsOptions(),
-    LinuxOptions linuxOptions = const LinuxOptions(),
-    WebOptions webOptions = const WebOptions(),
-  }) {
-    requests.add((fileName, bytes.toList()));
-    return completion.future;
-  }
-}
 
 (int, int) _delta((int, int) before, (int, int) after) =>
     (after.$1 - before.$1, after.$2 - before.$2);
@@ -106,12 +26,12 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(430, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final directory = _LogDirectory();
-      final app = _LogFile('app.jsonl', [123, 125, 10]);
-      final download = _LogFile('download_v2.jsonl', [91, 93, 10]);
+      final directory = FixtureLogDirectory();
+      final app = FixtureLogFile('app.jsonl', [123, 125, 10]);
+      final download = FixtureLogFile('download_v2.jsonl', [91, 93, 10]);
       directory.files.addAll([app, download]);
 
-      final picker = _ExportPicker();
+      final picker = FixtureExportPicker();
       final originalPicker = FilePickerPlatform.instance;
       FilePickerPlatform.instance = picker;
       addTearDown(() => FilePickerPlatform.instance = originalPicker);
@@ -139,6 +59,7 @@ void main() {
             (_) async => const DeviceProfile(),
           ),
           downloadDiagnosticsFileV2Provider.overrideWithValue(log),
+          downloadLogAppFlushProvider.overrideWithValue(() async {}),
         ],
       );
       addTearDown(container.dispose);
@@ -219,7 +140,7 @@ void main() {
 
       final beforeRefresh = directory.count;
       final refresh = find.text('تحديث');
-      directory.files.add(_LogFile('new.jsonl', [10]));
+      directory.files.add(FixtureLogFile('new.jsonl', [10]));
       expect(find.text('new.jsonl'), findsNothing);
       await tester.tap(refresh);
       await tester.pumpAndSettle();

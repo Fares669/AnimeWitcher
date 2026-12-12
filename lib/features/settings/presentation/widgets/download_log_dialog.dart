@@ -20,18 +20,30 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
   bool _busy = false;
   String? _error;
   String? _notice;
+  final _feedback = GlobalKey();
   ({FileDownloadDiagnosticsV2 log, bool enabled})? _snapshotInputs;
   late Future<Directory> _directory;
   late Future<List<File>> _files;
 
   String text(String ar, String en) => ar;
 
+  bool get _isCurrent =>
+      mounted &&
+      TickerMode.valuesOf(context).enabled &&
+      ModalRoute.isCurrentOf(context) == true;
+
+  // A directory and its listing are replaced together. Disallow actions from
+  // stale rows, including in the frame before a requested refresh rebuilds.
+  bool _owns(Future<List<File>> listing) =>
+      _isCurrent && _snapshotInputs != null && identical(_files, listing);
+
   Future<void> run(
+    Future<List<File>> listing,
     Future<void> Function() action, {
     bool refreshAfter = true,
-    String? errorMessage,
+    required String errorMessage,
   }) async {
-    if (_busy) return;
+    if (_busy || !_owns(listing)) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -40,20 +52,22 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
     try {
       await action();
     } catch (_) {
-      if (mounted) {
-        _error =
-            errorMessage ??
-            text(
-              'تعذّر الوصول لملفات السجل أو حفظ الإعداد.',
-              'Could not access log files or save the setting.',
-            );
-      }
+      if (mounted) _error = errorMessage;
     } finally {
       if (mounted) {
         setState(() {
           _busy = false;
           if (refreshAfter) _snapshotInputs = null;
         });
+        if (_notice != null || _error != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!_isCurrent || _busy) return;
+            final message = _feedback.currentContext;
+            if (message != null) {
+              Scrollable.ensureVisible(message, alignment: .5);
+            }
+          });
+        }
       }
     }
   }
@@ -76,6 +90,7 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
       _files = Future.wait([log.flush(), flushApp()])
           .then((_) => log.listFiles());
     }
+    final listing = _files;
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
@@ -98,9 +113,11 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                   onChanged: _busy
                       ? null
                       : (value) => run(
+                          listing,
                           () => ref
                               .read(generalSettingsProvider.notifier)
                               .setDownloadDiagnosticLog(value),
+                          errorMessage: 'تعذّر حفظ إعداد التتبّع. حاول مجددًا.',
                         ),
                 ),
                 Text(
@@ -113,6 +130,7 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Semantics(
+                      key: _error == null ? null : _feedback,
                       liveRegion: true,
                       child: Text(
                         _error ??
@@ -127,10 +145,32 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                     ),
                   ),
                 if (_notice case final notice?)
-                  Semantics(liveRegion: true, child: Text(notice)),
+                  Semantics(
+                    key: _feedback,
+                    liveRegion: true,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        notice,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
                 FutureBuilder(
                   future: _directory,
                   builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const SizedBox.shrink();
+                    }
+                    if (snapshot.hasError) {
+                      return Semantics(
+                        liveRegion: true,
+                        child: const Text('تعذّر عرض مسار السجل.'),
+                      );
+                    }
                     final path = snapshot.data?.path;
                     return path == null
                         ? const SizedBox.shrink()
@@ -145,6 +185,7 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                                 onPressed: _busy
                                     ? null
                                     : () => run(
+                                        listing,
                                         () async {
                                           await Clipboard.setData(
                                             ClipboardData(text: path),
@@ -161,31 +202,50 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                   },
                 ),
                 FutureBuilder(
-                  future: _files,
+                  future: listing,
                   builder: (context, snapshot) {
+                    // A waiting FutureBuilder can still hold the last result or
+                    // error, but neither belongs to this refresh.
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const LinearProgressIndicator();
+                    }
                     if (snapshot.hasError) {
-                      return Text(
-                        text('تعذّر قراءة مجلد log', 'Cannot read log folder'),
+                      return Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          text(
+                            'تعذّر قراءة مجلد log',
+                            'Cannot read log folder',
+                          ),
+                        ),
                       );
                     }
-                    final files = snapshot.data;
-                    if (files == null) return const LinearProgressIndicator();
+                    final files = snapshot.requireData;
                     if (files.isEmpty) {
                       return Text(text('لا توجد سجلات بعد.', 'No logs yet.'));
                     }
                     return Column(
-                      children: files
-                          .map(
-                            (file) => ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(file.uri.pathSegments.last),
-                              trailing: const Icon(Icons.save_alt),
-                              onTap: _busy
-                                  ? null
-                                  : () => run(() async {
+                      children: [
+                        for (final file in files)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              file.uri.pathSegments.last,
+                              semanticsLabel:
+                                  'تصدير ${file.uri.pathSegments.last}',
+                            ),
+                            trailing: const Icon(Icons.save_alt),
+                            onTap: _busy
+                                ? null
+                                : () => run(
+                                    listing,
+                                    () async {
                                       await log.flush();
+                                      if (!_owns(listing)) return;
                                       await flushApp();
+                                      if (!_owns(listing)) return;
                                       final bytes = await file.readAsBytes();
+                                      if (!_owns(listing)) return;
                                       final destination =
                                           await FilePicker.saveFile(
                                             fileName:
@@ -195,10 +255,11 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
                                       if (destination != null) {
                                         _notice = 'تم تصدير السجل.';
                                       }
-                                    }),
-                            ),
-                          )
-                          .toList(),
+                                    },
+                                    errorMessage: 'تعذّر تصدير السجل. حدّث القائمة وحاول مجددًا.',
+                                  ),
+                          ),
+                      ],
                     );
                   },
                 ),
@@ -207,14 +268,29 @@ class _DownloadLogDialogState extends ConsumerState<DownloadLogDialog> {
           ),
         ),
         actions: [
+          FutureBuilder(
+            future: listing,
+            builder: (context, snapshot) => TextButton(
+              onPressed:
+                  _busy || snapshot.connectionState != ConnectionState.done
+                  ? null
+                  : () {
+                      if (_busy || !_owns(listing)) return;
+                      setState(() {
+                        _snapshotInputs = null;
+                        _notice = null;
+                        _error = null;
+                      });
+                    },
+              child: Text(text('تحديث', 'Refresh')),
+            ),
+          ),
           TextButton(
             onPressed: _busy
                 ? null
-                : () => setState(() => _snapshotInputs = null),
-            child: Text(text('تحديث', 'Refresh')),
-          ),
-          TextButton(
-            onPressed: _busy ? null : () => Navigator.pop(context),
+                : () {
+                    if (!_busy && _isCurrent) Navigator.pop(context);
+                  },
             child: Text(text('إغلاق', 'Close')),
           ),
         ],

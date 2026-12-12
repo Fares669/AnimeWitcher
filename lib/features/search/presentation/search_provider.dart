@@ -803,6 +803,9 @@ class SearchSuggestionState {
   final List<MultimediaItem> manga;
   final List<Actor> characters;
   final bool isLoading;
+  // A single title catalogue failed. Mixed queries keep their established
+  // best-effort result merge rather than treating one missing source as fatal.
+  final bool mediaFailed;
   final String query;
 
   const SearchSuggestionState({
@@ -812,6 +815,7 @@ class SearchSuggestionState {
     this.manga = const [],
     this.characters = const [],
     this.isLoading = false,
+    this.mediaFailed = false,
     this.query = '',
   });
 
@@ -828,6 +832,7 @@ class SearchSuggestionState {
     List<MultimediaItem>? manga,
     List<Actor>? characters,
     bool? isLoading,
+    bool? mediaFailed,
     String? query,
   }) {
     return SearchSuggestionState(
@@ -837,6 +842,7 @@ class SearchSuggestionState {
       manga: manga ?? this.manga,
       characters: characters ?? this.characters,
       isLoading: isLoading ?? this.isLoading,
+      mediaFailed: mediaFailed ?? this.mediaFailed,
       query: query ?? this.query,
     );
   }
@@ -844,6 +850,7 @@ class SearchSuggestionState {
 
 @riverpod
 class SearchSuggestionController extends _$SearchSuggestionController {
+  final _mediaWait = CatalogRequestWindow();
   Timer? _debounce;
   CancelToken? _inFlight;
   int _generation = 0;
@@ -872,6 +879,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
 
   void _cancelPendingWork() {
     _debounce?.cancel();
+    _mediaWait.cancel();
     _debounce = null;
     final inFlight = _inFlight;
     _inFlight = null;
@@ -882,6 +890,13 @@ class SearchSuggestionController extends _$SearchSuggestionController {
 
   void onQueryChanged(String query) => _applyQuery(query);
 
+  void retryMedia(SearchSuggestionState failed) {
+    if (!ref.mounted || !failed.mediaFailed || !identical(failed, state)) {
+      return;
+    }
+    _applyQuery(failed.query, force: true);
+  }
+
   void _applyQuery(String query, {bool force = false}) {
     if (!force && query == state.query) return;
 
@@ -890,15 +905,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
     if (query.trim().length < 2) {
       // A catalog change does not change an already empty short-query view.
       if (force) return;
-      state = state.copyWith(
-        query: query,
-        suggestions: const [],
-        items: const [],
-        animation: const [],
-        manga: const [],
-        characters: const [],
-        isLoading: false,
-      );
+      state = SearchSuggestionState(query: query);
       return;
     }
 
@@ -911,8 +918,13 @@ class SearchSuggestionController extends _$SearchSuggestionController {
       // owned separately by PagedSearchNotifier.
       final token = CancelToken();
       _inFlight = token;
+      var singleMedia = false;
       try {
         final domain = ref.read(searchDomainProvider);
+        singleMedia =
+            domain == SearchDomain.anime ||
+            domain == SearchDomain.animation ||
+            domain == SearchDomain.manga;
         final everything = domain == SearchDomain.all;
         final animeProvider = ref.read(activeProviderProvider);
         List<AnimeWitcherProvider>? providers;
@@ -932,15 +944,18 @@ class SearchSuggestionController extends _$SearchSuggestionController {
         final mangaProvider = catalogFor(SearchDomain.manga);
         final charactersProvider = catalogFor(SearchDomain.characters);
         const none = ProviderSearchFilters();
-        Future<List<MultimediaItem>> quiet(
+        Future<List<MultimediaItem>> media(
+          Future<List<MultimediaItem>> Function() request,
+        ) => singleMedia
+            ? _mediaWait.run(request)
+            : request().catchError((Object _) => const <MultimediaItem>[]);
+        Future<List<MultimediaItem>> mediaPage(
           Future<ProviderMediaPage> Function() request,
-        ) => request()
-            .then((page) => page.items)
-            .catchError((Object _) => const <MultimediaItem>[]);
+        ) => media(() => request().then((page) => page.items));
         // Each category its own catalogue; "all" asks them all at once, as
         // the full search does, and a category that fails is left out.
         final animationFuture = animationProvider != null
-            ? quiet(
+            ? mediaPage(
                 () => animationProvider.searchAnimationPage(
                   query,
                   none,
@@ -951,7 +966,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
               )
             : null;
         final mangaFuture = mangaProvider != null
-            ? quiet(
+            ? mediaPage(
                 () => mangaProvider.searchMangaPage(
                   query,
                   none,
@@ -970,9 +985,7 @@ class SearchSuggestionController extends _$SearchSuggestionController {
         final animeFuture =
             animeProvider != null &&
                 (everything || domain == SearchDomain.anime)
-            ? animeProvider
-                  .search(query, cancelToken: token)
-                  .catchError((Object _) => const <MultimediaItem>[])
+            ? media(() => animeProvider.search(query, cancelToken: token))
             : null;
         // Unavailable categories have no async work to await. Start all
         // applicable transports above, then join only the active futures.
@@ -1026,16 +1039,12 @@ class SearchSuggestionController extends _$SearchSuggestionController {
             isLoading: false,
           );
         }
-      } catch (_) {
+      } catch (error) {
         if (ref.mounted && generation == _generation && state.query == query) {
-          state = state.copyWith(
-            suggestions: const [],
-            items: const [],
-            animation: const [],
-            manga: const [],
-            characters: const [],
-            isLoading: false,
-          );
+          // Signal only this draft's request. An adapter may ignore it; the
+          // bounded UI wait never lets that late response replace a retry.
+          if (singleMedia && error is TimeoutException) token.cancel();
+          state = SearchSuggestionState(query: query, mediaFailed: singleMedia);
         }
       } finally {
         if (identical(_inFlight, token)) _inFlight = null;

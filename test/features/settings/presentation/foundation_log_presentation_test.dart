@@ -1,108 +1,27 @@
-import 'dart:async';
-import 'dart:io';
-import 'dart:typed_data';
-
 import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/download_log_dialog.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/download_log_app_flush.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:file_picker_platform_interface/file_picker_platform_interface.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/inert_download_logs.dart';
 import '../../../support/memory_storage_service.dart';
 
-class _LogFile implements File {
-  _LogFile(this.name, this.content);
-
-  final String name;
-  final List<int> content;
-  int readCalls = 0;
-
-  @override
-  String get path => '/fixture/log/$name';
-
-  @override
-  Uri get uri => Uri.file(path);
-
-  @override
-  Future<Uint8List> readAsBytes() async {
-    readCalls++;
-    return Uint8List.fromList(content);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _LogDirectory implements Directory {
-  final files = <File>[];
-  int starts = 0;
-  int listings = 0;
-  bool failList = false;
-
-  Future<Directory> open() async {
-    starts++;
-    return this;
-  }
-
-  (int, int) get count => (starts, listings);
-
-  @override
-  String get path => '/fixture/log';
-
-  @override
-  Future<bool> exists() async => true;
-
-  @override
-  Stream<FileSystemEntity> list({
-    bool recursive = false,
-    bool followLinks = true,
-  }) {
-    listings++;
-    return failList
-        ? Stream.error(const FileSystemException('fixture list failed'))
-        : Stream.fromIterable(files);
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _ExportPicker extends FilePickerPlatform {
-  final completion = Completer<Uri?>();
-  final requests = <(String, List<int>)>[];
-
-  @override
-  Future<Uri?> saveFile({
-    required String fileName,
-    required Uint8List bytes,
-    required String mimeType,
-    String? dialogTitle,
-    String? initialDirectory,
-    Function(FilePickerStatus)? onFileSaving,
-    WindowsOptions windowsOptions = const WindowsOptions(),
-    LinuxOptions linuxOptions = const LinuxOptions(),
-    WebOptions webOptions = const WebOptions(),
-  }) {
-    requests.add((fileName, bytes.toList()));
-    return completion.future;
-  }
-}
-
-Future<(_LogDirectory, _ExportPicker)> _openLogDialog(
+Future<(FixtureLogDirectory, FixtureExportPicker)> _openLogDialog(
   WidgetTester tester,
 ) async {
   tester.view.physicalSize = const Size(430, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final directory = _LogDirectory()
-    ..files.add(_LogFile('app.jsonl', [123, 125, 10]));
-  final picker = _ExportPicker();
+  final directory = FixtureLogDirectory()
+    ..files.add(FixtureLogFile('app.jsonl', [123, 125, 10]));
+  final picker = FixtureExportPicker();
   final original = FilePickerPlatform.instance;
   FilePickerPlatform.instance = picker;
   addTearDown(() => FilePickerPlatform.instance = original);

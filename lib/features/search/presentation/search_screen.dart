@@ -963,13 +963,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 manga: suggestions.manga,
                 firstItemFocusNode: _firstSuggestionFocusNode,
                 loading: suggestions.isLoading,
+                failure: _mediaFailure(suggestions),
                 onOpen: (item) =>
                     item.contentType == MultimediaContentType.manga
                     ? MangaDetailsRoute(
                         $extra: MangaDetailsRouteExtra(item: item),
                       ).push<void>(context)
                     : item.openDetails(context),
-                onSeeAll: () => _submitSearch(_controller.text),
+                onSeeAll: () => _submitPreview(suggestions),
               ),
             ),
           ),
@@ -1556,6 +1557,50 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     return const AnimeCatalogShimmer();
   }
 
+  bool _hasCurrentPreview(SearchSuggestionState preview) =>
+      mounted &&
+      _controller.text.trim() == preview.query.trim() &&
+      ModalRoute.isCurrentOf(context) != false &&
+      ref.read(searchSuggestionControllerProvider).query == preview.query;
+
+  void _submitPreview(SearchSuggestionState preview) {
+    if (_hasCurrentPreview(preview)) _submitSearch(preview.query);
+  }
+
+  Widget? _mediaFailure(SearchSuggestionState preview) {
+    if (!preview.mediaFailed) return null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              'تعذر تحميل الاقتراحات',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          TextButton.icon(
+            key: const ValueKey('search-media-suggestions-retry'),
+            focusNode: _firstSuggestionFocusNode,
+            onPressed: () {
+              if (!_hasCurrentPreview(preview)) return;
+              ref
+                  .read(searchSuggestionControllerProvider.notifier)
+                  .retryMedia(preview);
+            },
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('إعادة المحاولة'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSuggestionsView(
     BuildContext context,
     SearchSuggestionState suggestionState,
@@ -1576,6 +1621,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     if (!suggestionState.hasResults) {
+      final failure = _mediaFailure(suggestionState);
       return SizedBox(
         height: 160,
         child: Center(
@@ -1585,18 +1631,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  'لم يتم العثور على اقتراحات',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
+                failure ??
+                    Text(
+                      'لم يتم العثور على اقتراحات',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
                 const SizedBox(height: 12),
                 FilledButton(
                   key: const ValueKey<String>('search-empty-preview-see-all'),
-                  focusNode: _firstSuggestionFocusNode,
-                  onPressed: () => _submitSearch(_controller.text),
+                  focusNode: failure == null ? _firstSuggestionFocusNode : null,
+                  onPressed: () => _submitPreview(suggestionState),
                   child: const Text('عرض كل النتائج'),
                 ),
               ],

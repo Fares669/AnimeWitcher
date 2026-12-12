@@ -17,6 +17,7 @@ class PhoneSuggestionBox extends StatefulWidget {
     this.animation = const <MultimediaItem>[],
     this.manga = const <MultimediaItem>[],
     this.firstItemFocusNode,
+    this.failure,
     required this.loading,
     required this.onOpen,
     required this.onSeeAll,
@@ -30,6 +31,7 @@ class PhoneSuggestionBox extends StatefulWidget {
   final List<MultimediaItem> manga;
   final bool loading;
   final FocusNode? firstItemFocusNode;
+  final Widget? failure;
   final ValueChanged<MultimediaItem> onOpen;
   final VoidCallback onSeeAll;
 
@@ -87,7 +89,9 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_rows.isEmpty)
+              if (_rows.isEmpty && widget.failure != null)
+                widget.failure!
+              else if (_rows.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 22),
                   child: Semantics(
@@ -115,6 +119,9 @@ class _PhoneSuggestionBoxState extends State<PhoneSuggestionBox> {
           );
           final seeAll = InkWell(
             key: const ValueKey<String>('phone-suggestion-see-all'),
+            focusNode: _rows.isEmpty && widget.failure == null
+                ? widget.firstItemFocusNode
+                : null,
             onTap: widget.onSeeAll,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
