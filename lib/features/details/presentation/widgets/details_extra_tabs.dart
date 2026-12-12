@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -210,37 +212,25 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
           0.0,
           double.infinity,
         );
-        // Room for the rows the tab on screen actually fills. These grids
-        // show at most six slots, so on a wide window that is one row, and
-        // reserving two left a poster's height of nothing underneath.
+        // Always reserve the full preview-slot height (two rows on 3-column
+        // phones, one row on wide desktop grids where all six slots fit in one
+        // row) so tabs with 0–3 items or a single character rail keep a fixed
+        // distance above the Reviews section instead of collapsing.
         final columns = detailsExtraTabRenderedColumns(context, bodyWidth);
-        final onRelated = _tabController.index == detailsExtraRelatedTabIndex;
-        final tabItems = onRelated
-            ? widget.related.asData?.value.length ?? 0
-            : widget.similar.asData?.value.length ?? 0;
-        final hasMore = onRelated
-            ? widget.relatedHasMore
-            : widget.similarHasMore;
-        final slots = tabItems == 0
-            ? animeWitcherExtraTabPreviewSlots
-            : (hasMore || tabItems > animeWitcherExtraTabPreviewSlots
-                      ? animeWitcherExtraTabPreviewItemsWhenMore + 1
-                      : tabItems)
-                  .clamp(1, animeWitcherExtraTabPreviewSlots);
-        final rows = (slots / columns).ceil().clamp(1, 2);
+        final rows = (animeWitcherExtraTabPreviewSlots / columns)
+            .ceil()
+            .clamp(1, 2);
         final gridHeight = detailsExtraTabBodyHeight(
           context,
           bodyWidth,
           rows: rows,
         );
-        // The height of the tab on screen, not of the tallest of the three.
-        // Sized to the tallest, a page whose characters fill two rails left
-        // that much empty room under a single row of similar anime, and
-        // everything below — the comments — sat a screen further down than
-        // it looked like it should.
         final bodyHeight =
             _tabController.index == detailsExtraCharactersTabIndex
-            ? _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth)
+            ? math.max(
+                gridHeight,
+                _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth),
+              )
             : gridHeight;
         return Directionality(
           textDirection: TextDirection.rtl,

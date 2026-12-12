@@ -18,7 +18,9 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/providers/anime3rb_provider.dart';
 import '../../../../core/utils/avatar_image.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
+import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_replies_screen.dart';
@@ -352,21 +354,25 @@ class _DetailsCommentsPreviewState
 
     final theme = Theme.of(context);
     final title = appText(context, english: 'Reviews', arabic: 'المراجعات');
-    final heading = Row(
-      children: [
-        Expanded(
-          child: Text(
-            title,
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.bold,
+    final viewAllEndInset = context.isDesktop
+        ? LayoutConstants.dashboardContentPadding
+        : LayoutConstants.spacingMd;
+    final heading = Padding(
+      padding: EdgeInsetsDirectional.only(end: viewAllEndInset),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 8),
-        Flexible(
-          child: HomeViewAllButton(onTap: _openAll, section: title),
-        ),
-      ],
+          const SizedBox(width: 8),
+          HomeViewAllButton(onTap: _openAll, section: title),
+        ],
+      ),
     );
     final Widget? notice;
     if (!_startedLoading) {

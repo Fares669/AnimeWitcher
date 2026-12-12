@@ -1824,4 +1824,79 @@ void main() {
       ]);
     },
   );
+
+  testWidgets(
+    'single-row similar, related and single-rail characters keep the full two-row height on phones',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 920));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final body = find.byKey(const ValueKey('details-extra-tab-view'));
+      await tester.pumpWidget(
+        _app(
+          DetailsExtraTabs(
+            similar: AsyncData(<MultimediaItem>[
+              for (var index = 0; index < 6; index++) _item('S$index', 's$index'),
+            ]),
+            related: AsyncData(<MultimediaItem>[_item('R0', 'r0')]),
+            relatedHasMore: false,
+            cast: AsyncData(<Actor>[
+              _actor(
+                id: 'm1',
+                name: 'Main One',
+                role: 'شخصية رئيسية',
+                likes: 10,
+              ),
+            ]),
+            onTabBecameVisible: (_) {},
+            onAnimeTap: (_) {},
+            onCharacterTap: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final twoRowHeight = tester.getSize(body).height;
+
+      // Switch to Related (1 item = single row): height must stay fixed.
+      await tester.tap(find.text(animeWitcherRelatedTabLabel));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.getSize(body).height, closeTo(twoRowHeight, 0.5));
+
+      // Switch to Characters (single role rail): height must not shrink below
+      // the two-row height.
+      await tester.tap(find.text(animeWitcherCharactersTabLabel));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.getSize(body).height, closeTo(twoRowHeight, 0.5));
+
+      // Repump with 0–3 similar items: height must still match two rows.
+      for (final count in [0, 1, 3]) {
+        await tester.pumpWidget(
+          _app(
+            DetailsExtraTabs(
+              similar: AsyncData(<MultimediaItem>[
+                for (var index = 0; index < count; index++)
+                  _item('S$index', 's$index'),
+              ]),
+              related: const AsyncData(<MultimediaItem>[]),
+              relatedHasMore: false,
+              cast: const AsyncData(<Actor>[]),
+              onTabBecameVisible: (_) {},
+              onAnimeTap: (_) {},
+              onCharacterTap: (_) {},
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(
+          tester.getSize(body).height,
+          closeTo(twoRowHeight, 0.5),
+          reason: 'similar count=$count must keep the full two-row height',
+        );
+      }
+    },
+  );
 }

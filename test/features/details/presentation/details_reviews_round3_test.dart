@@ -9,6 +9,8 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_comments_preview.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
+import 'package:animewitcher/features/home/presentation/widgets/news_section.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -632,6 +634,77 @@ void main() {
       expect(find.text('لا توجد مراجعات منشورة بعد.'), findsOneWidget);
       expect(find.text('تعذر تحميل المراجعات'), findsNothing);
       expect(mount.service.requests, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'Details reviews: View All aligns horizontally with the Anime News View All button',
+    (t) async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      final service = _Service();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            animeWitcherAccountServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createDarkTheme(null),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    NewsSection(
+                      title: 'أخبار الأنمي',
+                      showTitleAccent: false,
+                      items: const [
+                        NewsItem(
+                          id: 'n1',
+                          title: 'خبر تجريبي',
+                          imageUrl: '',
+                          newsUrl: 'https://example.com/n1',
+                        ),
+                      ],
+                      onViewAll: () {},
+                    ),
+                    const SizedBox(height: 24),
+                    DetailsCommentsPreview(item: _item('fixture')),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pump();
+      if (service.requests.isNotEmpty) {
+        service.requests.first.response.complete(_page([_review('one')]));
+        await t.pump();
+      }
+
+      final newsButton = find.descendant(
+        of: find.byType(NewsSection),
+        matching: find.byType(HomeViewAllButton),
+      );
+      final reviewsButton = find.descendant(
+        of: find.byType(DetailsCommentsPreview),
+        matching: find.byType(HomeViewAllButton),
+      );
+      expect(newsButton, findsOneWidget);
+      expect(reviewsButton, findsOneWidget);
+
+      final newsRect = t.getRect(newsButton);
+      final reviewsRect = t.getRect(reviewsButton);
+      expect(reviewsRect.left, closeTo(newsRect.left, 0.5));
+      expect(reviewsRect.right, closeTo(newsRect.right, 0.5));
     },
   );
 }
