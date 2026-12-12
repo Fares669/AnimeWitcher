@@ -139,7 +139,8 @@ void main() {
     expect(decoration.color, theme.colorScheme.primary);
     expect(decoration.shape, BoxShape.circle);
     final icon = tester.widget<Icon>(find.byIcon(Icons.arrow_upward_rounded));
-    expect(icon.color, theme.colorScheme.primary);
+    // The light toolbar uses readable accent ink; the badge stays primary.
+    expect(icon.color, theme.colorScheme.onPrimaryFixedVariant);
 
     await tester.enterText(find.byType(TextField), 'Anime');
     expect(controller.text, 'Anime');
