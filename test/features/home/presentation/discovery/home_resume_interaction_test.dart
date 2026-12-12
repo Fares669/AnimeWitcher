@@ -384,6 +384,47 @@ void main() {
     },
   );
   testWidgets(
+    'Home resume: The bottom scrim blends smoothly into bright art without a hard line',
+    (t) async {
+      final h = _Rail([_history(subtitle: null)]);
+      await h.start(t, bright: true);
+      await captureDiscovery(t, 'resume-scrim-smooth');
+      final panel = find.byKey(phoneRegion);
+      final boundary = t.renderObject<RenderRepaintBoundary>(panel);
+      final origin = t.getTopLeft(panel);
+      final card = t.getRect(_firstCard);
+      final x = (card.left + 7 - origin.dx).round();
+      final topY = (card.top + 8 - origin.dy).round();
+      final bottomY = (card.bottom - 8 - origin.dy).round();
+      final channels = (await t.runAsync(() async {
+        final frame = await boundary.toImage();
+        try {
+          final rgba = (await frame.toByteData())!;
+          return [
+            for (var y = topY; y <= bottomY; y++)
+              rgba.getUint8((y * frame.width + x) * 4),
+          ];
+        } finally {
+          frame.dispose();
+        }
+      }))!;
+      var maxDrop = 0;
+      for (var i = 1; i < channels.length; i++) {
+        final drop = channels[i - 1] - channels[i];
+        if (drop > maxDrop) maxDrop = drop;
+      }
+      // Keep the upper art bright while fading gradually into the dark bottom.
+      expect(channels.first, greaterThanOrEqualTo(195));
+      expect(channels.last, lessThanOrEqualTo(40));
+      // A smooth multi-stop scrim drops at most a few levels per logical pixel;
+      // a sharp edge over 20dp drops 8+ levels per pixel.
+      expect(maxDrop, lessThanOrEqualTo(3));
+      for (final text in [_name, _episode]) {
+        expect(await _contrast(t, _label(text)), greaterThanOrEqualTo(4.5));
+      }
+    },
+  );
+  testWidgets(
     'Home resume: Small live text remains readable against its badge',
     (t) async {
       final h = _Rail([_history(type: _live)]);

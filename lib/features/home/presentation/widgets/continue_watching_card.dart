@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
@@ -394,29 +396,22 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   ),
                 ),
 
-                // Size the scrim with the text, not with a fixed 64dp band.
+                // Size the scrim with the text so it stays readable at every
+                // text scale, with a generous C1-smooth fade above the labels
+                // to avoid a visible dividing line.
                 // Keep the bottom 4dp clear for determinate progress.
                 Positioned(
                   bottom: 0,
                   left: 0,
                   right: 0,
-                  child: DecoratedBox(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Color(0xAE000000),
-                          Colors.black87,
-                        ],
-                        stops: [0, 0.25, 1],
-                      ),
+                  child: CustomPaint(
+                    painter: _ContinueWatchingScrimPainter(
+                      fadeHeight: widget.isLarge ? 84.0 : 68.0,
                     ),
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
                         12,
-                        24,
+                        widget.isLarge ? 84 : 68,
                         12,
                         hasSecondaryTitle ? 10 : 12,
                       ),
@@ -554,4 +549,77 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     );
     return Semantics(button: true, child: card);
   }
+}
+
+class _ContinueWatchingScrimPainter extends CustomPainter {
+  final double fadeHeight;
+
+  const _ContinueWatchingScrimPainter({required this.fadeHeight});
+
+  static const double _textTopAlpha = 0.52;
+  static const double _bottomAlpha = 0.86;
+  static const double _easeOutPower = 1.5;
+  static const int _fadeSteps = 8;
+  static const int _bodySteps = 4;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
+    final height = size.height;
+    final fade = fadeHeight.clamp(0.0, height);
+    final body = height - fade;
+    // Match the slope across the fade-to-text boundary so the transition into
+    // the caption area never creates a hard line or Mach band.
+    final bodySlope = body > 0
+        ? (_bottomAlpha - _textTopAlpha) * _easeOutPower / body
+        : 0.0;
+    final endSlope = (bodySlope * fade).clamp(0.0, _textTopAlpha * 1.5);
+
+    final colors = <Color>[];
+    final stops = <double>[];
+
+    if (fade > 0) {
+      for (var i = 0; i <= _fadeSteps; i++) {
+        final s = i / _fadeSteps;
+        final s2 = s * s;
+        final s3 = s2 * s;
+        // Cubic Hermite: a(0) = 0, a'(0) = 0, a(1) = _textTopAlpha, a'(1) = endSlope.
+        final alpha =
+            ((3 * _textTopAlpha - endSlope) * s2 +
+                    (endSlope - 2 * _textTopAlpha) * s3)
+                .clamp(0.0, 1.0);
+        colors.add(Colors.black.withValues(alpha: alpha));
+        stops.add((s * fade) / height);
+      }
+    }
+
+    if (body > 0) {
+      for (var i = fade > 0 ? 1 : 0; i <= _bodySteps; i++) {
+        final u = i / _bodySteps;
+        final alpha =
+            _textTopAlpha +
+            (_bottomAlpha - _textTopAlpha) *
+                (1 - math.pow(1 - u, _easeOutPower).toDouble());
+        colors.add(Colors.black.withValues(alpha: alpha.clamp(0.0, 1.0)));
+        stops.add((fade + u * body) / height);
+      }
+    }
+
+    if (colors.length < 2) return;
+
+    final rect = Offset.zero & size;
+    final paint = Paint()
+      ..shader = ui.Gradient.linear(
+        rect.topCenter,
+        rect.bottomCenter,
+        colors,
+        stops,
+      );
+    canvas.drawRect(rect, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ContinueWatchingScrimPainter oldDelegate) =>
+      oldDelegate.fadeHeight != fadeHeight;
 }
