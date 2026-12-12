@@ -55,7 +55,16 @@ class SearchStartPageState extends State<SearchStartPage> {
   }
 
   void _revealChip(FocusNode node, {bool keepVisiblePosition = false}) {
-    final nodeContext = node.context;
+    _revealHistoryControl(
+      node.context,
+      keepVisiblePosition: keepVisiblePosition,
+    );
+  }
+
+  void _revealHistoryControl(
+    BuildContext? nodeContext, {
+    bool keepVisiblePosition = false,
+  }) {
     if (nodeContext == null || !nodeContext.mounted) return;
     final scroll = Scrollable.maybeOf(nodeContext, axis: Axis.horizontal);
     final target = nodeContext.findRenderObject();
@@ -124,6 +133,17 @@ class SearchStartPageState extends State<SearchStartPage> {
       }
     }
     widget.onRemoveRecent(query);
+  }
+
+  void _togglePin(BuildContext control, String query, bool wasPinned) {
+    widget.onTogglePin?.call(query);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !control.mounted) return;
+      if (isRecentSearchPinned(widget.pinned, query) == wasPinned) return;
+      // Pinning reorders the rail. Reveal the moved control without resetting
+      // its focus, or scrolling when the pin limit leaves the list unchanged.
+      _revealHistoryControl(control, keepVisiblePosition: true);
+    });
   }
 
   void _useRecent(String query) {
@@ -268,8 +288,7 @@ class SearchStartPageState extends State<SearchStartPage> {
                               : background,
                           shape: shape,
                         );
-                        final togglePin = widget.onTogglePin;
-                        if (togglePin == null) return chip;
+                        if (widget.onTogglePin == null) return chip;
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -285,7 +304,9 @@ class SearchStartPageState extends State<SearchStartPage> {
                               icon: const Icon(Icons.push_pin_outlined),
                               selectedIcon: Icon(
                                 Icons.push_pin_rounded,
-                                color: colors.primary,
+                                color: colors.brightness == Brightness.light
+                                    ? colors.onPrimaryFixedVariant
+                                    : colors.primary,
                               ),
                               tooltip: appText(
                                 context,
@@ -296,7 +317,8 @@ class SearchStartPageState extends State<SearchStartPage> {
                                     ? 'إلغاء تثبيت «$recent»'
                                     : 'تثبيت «$recent»',
                               ),
-                              onPressed: () => togglePin(recent),
+                              onPressed: () =>
+                                  _togglePin(context, recent, pinned),
                             ),
                           ],
                         );
