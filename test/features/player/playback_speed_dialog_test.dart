@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 part 'playback_speed_surface_cases.dart';
+part 'playback_speed_label_cases.dart';
 
 Future<List<double>> _openSpeed(
   WidgetTester tester, {
@@ -73,6 +74,7 @@ Future<List<double>> _openSpeed(
 
 void main() {
   group('rate surface', _registerSpeedSurface);
+  group('rate announcement', _registerSpeedLabels);
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     await (FontLoader('MaterialIcons')

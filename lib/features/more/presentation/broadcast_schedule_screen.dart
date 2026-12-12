@@ -285,6 +285,7 @@ class _BroadcastScheduleScreenState
       title: 'جدول البث',
       controller: _tabController,
       tabLabels: animeWitcherBroadcastDays,
+      fitTabLabelHeight: true,
       tabChildren: () => [
         for (final day in animeWitcherBroadcastDays)
           // A hidden request may finish while another day is in

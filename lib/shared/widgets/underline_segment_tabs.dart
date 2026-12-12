@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../core/navigation/app_layout_style.dart';
@@ -11,6 +13,7 @@ class FilterStyleTab extends StatelessWidget {
     this.leading,
     this.showDot = false,
     this.maxWidth,
+    this.fitLabelHeight = false,
   });
 
   final String label;
@@ -22,9 +25,21 @@ class FilterStyleTab extends StatelessWidget {
   /// and ellipsizes instead of overflowing.
   final double? maxWidth;
 
+  /// Grow the tab only when an enlarged label needs more vertical room.
+  final bool fitLabelHeight;
+
+  static double _labelHeight(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style;
+    final size = MediaQuery.textScalerOf(context).scale(style.fontSize ?? 14);
+    // Keep the 46dp Material tab at normal sizes and leave room for the
+    // complete scaled line, including the Arabic ascenders and descenders.
+    return math.max(46.0, size * (style.height ?? 1.5) + 8);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Tab(
+      height: fitLabelHeight ? _labelHeight(context) : null,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final cap =

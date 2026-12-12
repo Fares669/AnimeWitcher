@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction, Tristate;
+
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_chapter_picker.dart';
@@ -34,11 +36,12 @@ class _ReaderModal {
     int current = 4,
     bool light = true,
     bool fromKeyboard = false,
+    List<MangaChapter>? chapterRows,
   }) async {
     t.view.physicalSize = const Size(390, 844);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    final chapters = _chapters(count);
+    final chapters = chapterRows ?? _chapters(count);
     await t.pumpWidget(
       MaterialApp(
         navigatorKey: navigator,
@@ -215,6 +218,87 @@ void main() {
       await _ReaderModal().open(t, count: 1000, current: 741);
       expect(_tile(741).hitTestable(), findsOneWidget);
       expect(find.byType(ListTile).evaluate().length, inInclusiveRange(1, 35));
+    },
+  );
+
+  testWidgets(
+    'R10K-037 screen readers can choose the precise numbered chapter when titles match',
+    (t) async {
+      final fixture = _ReaderModal();
+      await fixture.open(
+        t,
+        current: 0,
+        chapterRows: const [
+          MangaChapter(
+            id: 'current',
+            mangaId: 'fixture',
+            url: '',
+            name: 'الفصل 11',
+            number: 11,
+          ),
+          MangaChapter(
+            id: 'twelve',
+            mangaId: 'fixture',
+            url: '',
+            name: 'طريق العودة',
+            number: 12,
+          ),
+          MangaChapter(
+            id: 'extra',
+            mangaId: 'fixture',
+            url: '',
+            name: 'طريق العودة',
+            number: 12.5,
+          ),
+        ],
+      );
+      final actions = t.semantics.simulatedAccessibilityTraversal().where((
+        node,
+      ) {
+        final data = node.getSemanticsData();
+        return data.label.contains('طريق العودة') &&
+            data.hasAction(SemanticsAction.tap);
+      }).toList();
+      final labels = actions
+          .map((node) => node.getSemanticsData().label)
+          .toList();
+      debugPrint('chapter_picker_matching_title actions=$labels');
+      expect(labels, ['الفصل 12، طريق العودة', 'الفصل 12.5، طريق العودة']);
+      expect(find.text('طريق العودة'), findsNWidgets(2));
+      final target = actions.singleWhere(
+        (node) => node.getSemanticsData().label == 'الفصل 12.5، طريق العودة',
+      );
+      target.owner!.performAction(target.id, SemanticsAction.tap);
+      await t.pumpAndSettle();
+      expect(fixture.results.single?.id, 'extra');
+      expect(find.byKey(_open), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'R10K-038 control: cancel and reopen keeps one correctly marked current chapter without repeating its number',
+    (t) async {
+      final fixture = _ReaderModal();
+      await fixture.open(t, count: 3, current: 1);
+      List<String> marked() => t.semantics
+          .simulatedAccessibilityTraversal()
+          .map((node) => node.getSemanticsData())
+          .where(
+            (data) =>
+                data.flagsCollection.isSelected == Tristate.isTrue &&
+                data.hasAction(SemanticsAction.tap),
+          )
+          .map((data) => data.label)
+          .toList();
+      expect(marked(), ['الفصل 2']);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(fixture.results, [null]);
+      await t.tap(find.byKey(_open));
+      await t.pumpAndSettle();
+      expect(marked(), ['الفصل 2']);
+      expect(fixture.results, [null]);
+      expect(find.byIcon(Icons.menu_book_rounded), findsOneWidget);
     },
   );
 }

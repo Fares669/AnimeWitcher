@@ -7,6 +7,7 @@ import 'package:animewitcher/core/navigation/taskbar_destination.dart';
 import 'widgets/download_log_dialog.dart';
 import '../../../shared/widgets/account_avatar_button.dart';
 
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +17,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/layout_constants.dart';
+import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/theme/theme_provider.dart';
 
@@ -81,23 +83,108 @@ class SettingsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final canPop = Navigator.of(context).canPop();
-    final l10n = AppLocalizations.of(context)!;
+    final title = AppLocalizations.of(context)!.settings;
+    final header = _settingsHeader(context, title, canPop);
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppPageAppBar.adaptive(
-        context,
-        title: l10n.settings,
-        canPop: canPop,
-      ),
+      appBar: header,
       body: SafeArea(
         top: false,
         bottom: false,
-        child: _buildSettingsList(context, ref),
+        child: _buildSettingsList(
+          context,
+          ref,
+          topInset:
+              MediaQuery.paddingOf(context).top + header.preferredSize.height,
+        ),
       ),
     );
   }
 
-  Widget _buildSettingsList(BuildContext context, WidgetRef ref) {
+  PreferredSizeWidget _settingsHeader(
+    BuildContext context,
+    String title,
+    bool canPop,
+  ) {
+    final theme = Theme.of(context);
+    final style =
+        (theme.appBarTheme.titleTextStyle ??
+                theme.textTheme.titleLarge ??
+                const TextStyle())
+            .copyWith(
+              color:
+                  theme.appBarTheme.foregroundColor ??
+                  theme.colorScheme.onSurface,
+              fontWeight: FontWeight.bold,
+            );
+    final scaler = MediaQuery.textScalerOf(context);
+    if (!canPop || scaler.scale(style.fontSize ?? 22) <= 32) {
+      return AppPageAppBar.adaptive(context, title: title, canPop: canPop);
+    }
+
+    // The usual centered heading reserves the Back area symmetrically.
+    // Keep it when it fits; otherwise give the full-size title its own row
+    // under Back instead of shrinking the user's text or losing letters.
+    final width =
+        MediaQuery.sizeOf(context).width -
+        MediaQuery.paddingOf(context).horizontal;
+    final layout = TextPainter(
+      text: TextSpan(text: title, style: style),
+      textDirection: TextDirection.rtl,
+      textScaler: scaler,
+    )..layout();
+    if (layout.width <= width - 2 * (56 + windowControlsSymmetricInset)) {
+      layout.dispose();
+      return AppPageAppBar.adaptive(context, title: title, canPop: canPop);
+    }
+    const headingPadding = EdgeInsets.fromLTRB(16, 0, 16, 12);
+    layout.layout(
+      maxWidth: (width - headingPadding.horizontal)
+          .clamp(0, double.infinity)
+          .toDouble(),
+    );
+    final headingHeight = (layout.height + headingPadding.vertical)
+        .ceilToDouble();
+    layout.dispose();
+    final backBar = AppBar(
+      toolbarHeight: kToolbarHeight,
+      automaticallyImplyLeading: false,
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      leadingWidth: 56 + windowControlsLeadingInset,
+      leading: Padding(
+        padding: EdgeInsets.only(left: windowControlsLeadingInset),
+        child: const AppBackButton(),
+      ),
+      flexibleSpace: AppProgressiveHeaderBackdrop(foregroundColor: style.color),
+      actions: const [WindowControlsGap()],
+      bottom: PreferredSize(
+        preferredSize: Size.fromHeight(headingHeight),
+        child: Padding(
+          padding: headingPadding,
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Semantics(
+              header: true,
+              child: Text(title, style: style, textAlign: TextAlign.center),
+            ),
+          ),
+        ),
+      ),
+    );
+    return PreferredSize(
+      preferredSize: backBar.preferredSize,
+      child: Directionality(textDirection: TextDirection.ltr, child: backBar),
+    );
+  }
+
+  Widget _buildSettingsList(
+    BuildContext context,
+    WidgetRef ref, {
+    required double topInset,
+  }) {
     // Preserve the full Settings list on the standalone route.
     return Center(
       child: ConstrainedBox(
@@ -108,10 +195,7 @@ class SettingsScreen extends ConsumerWidget {
           maxWidth: LayoutConstants.contentMaxWidth,
         ),
         child: ListView(
-          padding: EdgeInsets.only(
-            top: appPageAdaptiveHeaderContentTopInset(context),
-            bottom: 100,
-          ),
+          padding: EdgeInsets.only(top: topInset, bottom: 100),
           children: [
             const SizedBox(height: LayoutConstants.spacingXs),
             for (final section in SettingsSection.values) ...[

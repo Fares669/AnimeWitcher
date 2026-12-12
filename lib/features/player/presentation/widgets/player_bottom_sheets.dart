@@ -69,6 +69,7 @@ class PlayerBottomSheets {
               onSpeedSelected(next);
             }
 
+            final displayedSpeed = _formatSpeed(selectedSpeed);
             final size = MediaQuery.sizeOf(context);
             final isCompact = size.shortestSide < 600;
             final compactWidth = (size.width - 32)
@@ -182,16 +183,18 @@ class PlayerBottomSheets {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               SizedBox(height: isCompact ? 10 : 20),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  _formatSpeed(selectedSpeed),
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: TextStyle(
-                                    color: HotstarPlayerStyle.primaryText,
-                                    fontSize: isCompact ? 23 : 28,
-                                    fontWeight: FontWeight.w500,
+                              ExcludeSemantics(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    displayedSpeed,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: TextStyle(
+                                      color: HotstarPlayerStyle.primaryText,
+                                      fontSize: isCompact ? 23 : 28,
+                                      fontWeight: FontWeight.w500,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -204,6 +207,8 @@ class PlayerBottomSheets {
                                 increase: selectedSpeed >= sliderMax - 0.00001
                                     ? null
                                     : () => setSpeed(selectedSpeed + 0.1),
+                                sliderLabel: l10n.playbackSpeed,
+                                sliderValue: displayedSpeed,
                                 slider: SliderTheme(
                                   data: SliderThemeData(
                                     trackHeight: isCompact ? 10 : 18,
@@ -284,8 +289,16 @@ class PlayerBottomSheets {
     required bool compact,
     required VoidCallback? decrease,
     required VoidCallback? increase,
+    required String sliderLabel,
+    required String sliderValue,
     required Widget slider,
   }) {
+    // A discrete Slider rounds its semantic value to the nearest tick. Speak
+    // the same selected rate as the readout without replacing the slider's
+    // native accessibility increase/decrease actions or its keyboard policy.
+    final namedSlider = MergeSemantics(
+      child: Semantics(label: sliderLabel, value: sliderValue, child: slider),
+    );
     final minus = _SpeedStepButton(
       icon: Icons.remove,
       onPressed: decrease,
@@ -303,7 +316,7 @@ class PlayerBottomSheets {
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              slider,
+              namedSlider,
               Wrap(
                 alignment: WrapAlignment.center,
                 spacing: 8,
@@ -317,7 +330,7 @@ class PlayerBottomSheets {
           children: [
             minus,
             gap,
-            Expanded(child: slider),
+            Expanded(child: namedSlider),
             gap,
             plus,
           ],

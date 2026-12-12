@@ -39,6 +39,7 @@ Widget buildMoreCatalogTabs(
   required TabController controller,
   required Iterable<String> tabLabels,
   required List<Widget> Function() tabChildren,
+  bool fitTabLabelHeight = false,
 }) {
   final embedded = MorePaneScope.of(context);
   final headerTop = appPageHeaderContentTopInset(context);
@@ -55,7 +56,10 @@ Widget buildMoreCatalogTabs(
         children: [
           FilterStyleTabBar(
             controller: controller,
-            tabs: [for (final label in tabLabels) FilterStyleTab(label: label)],
+            tabs: [
+              for (final label in tabLabels)
+                FilterStyleTab(label: label, fitLabelHeight: fitTabLabelHeight),
+            ],
           ),
           Expanded(
             child: TabBarView(controller: controller, children: tabChildren()),

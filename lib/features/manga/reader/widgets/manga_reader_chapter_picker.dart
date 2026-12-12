@@ -16,6 +16,17 @@ class MangaReaderChapterPicker extends StatelessWidget {
   final int currentIndex;
 
   static const _tail = ValueKey('reader-current-chapter-sliver');
+  static final _titleDigit = RegExp(r'\p{Nd}', unicode: true);
+
+  static String? _spokenName(String title, double? number) {
+    // Titled chapters can share a name; keep their identifying numbers in
+    // the accessible actions without repeating them in numbered titles.
+    if (number == null || !number.isFinite || _titleDigit.hasMatch(title)) {
+      return null;
+    }
+    final label = number == number.truncateToDouble() ? number.toInt() : number;
+    return 'الفصل $label، $title';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +36,7 @@ class MangaReaderChapterPicker extends StatelessWidget {
 
     Widget row(int i) {
       final chapter = chapters[i];
+      final title = chapter.displayName;
       final selected = i == currentIndex;
       return ListTile(
         selected: selected,
@@ -35,7 +47,7 @@ class MangaReaderChapterPicker extends StatelessWidget {
           borderRadius: BorderRadius.all(Radius.circular(12)),
         ),
         trailing: selected ? const Icon(Icons.menu_book_rounded) : null,
-        title: Text(chapter.displayName),
+        title: Text(title, semanticsLabel: _spokenName(title, chapter.number)),
         onTap: () {
           // A second activation during dismissal must not pop the reader
           // below this sheet (or another route placed above it).
