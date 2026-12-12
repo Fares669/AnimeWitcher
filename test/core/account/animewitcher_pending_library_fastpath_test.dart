@@ -301,6 +301,14 @@ void main() {
     expect(firestore.membershipPoints, isEmpty);
   });
 
+  test('a malformed local journal is a cache miss, not a route error', () async {
+    const title = 'https://animewitcher.com/watch/owned';
+    await library.put(title, _row('owned'));
+    await Hive.box<dynamic>(StorageService.kSettingsBox).put(_journal, 7);
+    expect(account.peekAnimeLibraryMembership(title), isNull);
+    expect(firestore.membershipPoints, isEmpty);
+  });
+
   test('page and point share one request and keep its known result', () async {
     const title = 'https://animewitcher.com/watch/owned';
     const alias = 'https://www.animewitcher.com/watch/owned/episode-2';

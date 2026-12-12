@@ -2543,17 +2543,25 @@ class AnimeWitcherAccountService {
       if (known.expiresAt.isAfter(DateTime.now())) return known.value;
       _animeMembershipValues.remove(key);
     }
-    final local = _storage.peekOwnedAnimeLibraryMembership(
-      AnimeWitcherSyncIds.mainUrl(key.id),
-      accountUid: key.owner.uid,
-    );
-    if (local == null) return null;
-    final pending = _readPendingMutations(
-      _pendingLibraryDeletesKey,
-    )[_pendingMutationId(key.id)];
-    return pending != null && _mutationBelongsToProfile(pending, _profile!)
-        ? null
-        : local;
+    // Older disk rows record the UID but not which legacy profile document
+    // supplied them. Don't guess when more than one is known for the UID.
+    if (_ownedProfileDocumentIds.length > 1) return null;
+    try {
+      final local = _storage.peekOwnedAnimeLibraryMembership(
+        AnimeWitcherSyncIds.mainUrl(key.id),
+        accountUid: key.owner.uid,
+      );
+      if (local == null) return null;
+      final pending = _readPendingMutations(
+        _pendingLibraryDeletesKey,
+      )[_pendingMutationId(key.id)];
+      return pending != null && _mutationBelongsToProfile(pending, _profile!)
+          ? null
+          : local;
+    } catch (_) {
+      // A damaged/closing local store is a cache miss, not a route error.
+      return null;
+    }
   }
 
   AnimeLibraryRead _trackAnimeMembershipRead(
