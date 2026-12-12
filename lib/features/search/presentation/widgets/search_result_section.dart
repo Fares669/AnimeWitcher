@@ -62,7 +62,8 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
   @override
   Widget build(BuildContext context) {
     final limit = widget.maxResults;
-    final length = widget.results.length;
+    final results = widget.results;
+    final length = results.length;
     final itemCount = limit == null || limit >= length ? length : limit;
     if (itemCount == 0) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
@@ -92,6 +93,21 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
       final mainSpacing = isLarge
           ? 14.0
           : MultimediaCardLayout.catalogGridMainAxisSpacing(context);
+      Map<String, int?>? resultIndexes;
+      int? findResultIndex(Key key) {
+        if (key is! ValueKey<String>) return null;
+        // Build only when the sliver reconciles existing keyed cards.
+        // A duplicated URL does not identify a unique card to move.
+        final indexes = resultIndexes ??= <String, int?>{};
+        if (indexes.isEmpty) {
+          for (var index = 0; index < itemCount; index++) {
+            final url = results[index].url;
+            indexes[url] = indexes.containsKey(url) ? null : index;
+          }
+        }
+        return indexes[key.value];
+      }
+
       // Lazy grid: only the visible posters need to rebuild on route return.
       return SliverPadding(
         padding: padding,
@@ -107,12 +123,11 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               if (rIndex >= itemCount) {
                 return const RepaintBoundary(child: AnimePosterShimmer());
               }
-              return _resultCard(
-                widget.results[rIndex],
-                rIndex,
-                compact: isLarge,
-              );
+              return _resultCard(results[rIndex], rIndex, compact: isLarge);
             },
+            // Reordering a visible result must move, not recreate, its
+            // keyboard focus and the rest of the keyed card state.
+            findChildIndexCallback: findResultIndex,
             // MultimediaCard already owns a boundary; keep one for shimmers
             // above without adding a second boundary to every real card.
             addRepaintBoundaries: false,

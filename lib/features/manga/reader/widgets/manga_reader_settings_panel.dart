@@ -349,6 +349,18 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     onChanged: (next) => onChanged(next ?? false),
   );
 
+  Widget _sliderCaption(String label) {
+    const style = TextStyle(fontSize: 15);
+    if (label.contains(' ')) return Text(label, style: style);
+    // Let longer captions wrap between words. If a single unbreakable word
+    // still cannot fit at large type sizes, keep its joined glyphs together.
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: AlignmentDirectional.centerStart,
+      child: Text(label, style: style, softWrap: false, maxLines: 1),
+    );
+  }
+
   /// Mihon's slider row: the name and the value above, the slider under.
   Widget _slider({
     required String keyName,
@@ -366,11 +378,13 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
       children: <Widget>[
         ExcludeSemantics(
           // The slider itself exposes the name and the exact value and units.
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
-              Expanded(
-                child: Text(label, style: const TextStyle(fontSize: 15)),
-              ),
+              _sliderCaption(label),
               Text(
                 format?.call(value.round()) ?? value.round().toString(),
                 style: TextStyle(fontSize: 14, color: _colors.onSurfaceVariant),
@@ -872,9 +886,24 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
     int channel(int shift) => (argb >> shift) & 0xFF;
     int withChannel(int color, int shift, int value) =>
         (color & ~(0xFF << shift)) | ((value & 0xFF) << shift);
-    Widget channelSlider(String keyName, String label, int shift) => _slider(
+    String opacityPercent(int alpha) {
+      // Keep neighbouring 8-bit values distinct in the visual and spoken
+      // percentage, without changing any channel's stored precision.
+      final tenths = (alpha * 1000 / 255).round();
+      final whole = tenths ~/ 10;
+      final tenth = tenths % 10;
+      return tenth == 0 ? '$whole%' : '$whole.$tenth%';
+    }
+
+    Widget channelSlider(
+      String keyName,
+      String label,
+      int shift, {
+      String Function(int)? format,
+    }) => _slider(
       keyName: keyName,
       label: label,
+      format: format,
       value: channel(shift).toDouble(),
       min: 0,
       max: 255,
@@ -927,7 +956,12 @@ class _MangaReaderSettingsPanelState extends State<MangaReaderSettingsPanel> {
           channelSlider('tint-r', _t('Red', 'أحمر'), 16),
           channelSlider('tint-g', _t('Green', 'أخضر'), 8),
           channelSlider('tint-b', _t('Blue', 'أزرق'), 0),
-          channelSlider('tint-strength', _t('Alpha', 'الشفافية'), 24),
+          channelSlider(
+            'tint-strength',
+            _t('Tint opacity', 'عتامة الفلتر'),
+            24,
+            format: opacityPercent,
+          ),
           _subheading(_t('Color filter blend mode', 'طريقة مزج الفلتر')),
           _chips<MangaReaderColorBlend>(
             options: <(MangaReaderColorBlend, String)>[

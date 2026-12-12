@@ -30,6 +30,9 @@ final _results = find.byKey(
 );
 final _firstCard = find.byKey(const ValueKey<String>('fixture:leaf'));
 final _secondCard = find.byKey(const ValueKey<String>('fixture:story'));
+final _filter = find.byKey(const ValueKey<String>('library-filter'));
+final _editFilters = find.widgetWithText(OutlinedButton, 'تعديل التصفية');
+final _noResults = find.byKey(const ValueKey<String>('library-search-empty'));
 
 class _EmptyRevision extends AccountDataRevision {
   @override
@@ -43,17 +46,23 @@ class _UnusedHistory extends WatchHistory {
 }
 
 class _Settings extends Fake implements StorageService {
+  _Settings({this.allowFilterEdits = false});
+
+  static const _hiddenKey = 'library_shelves_hidden';
+  final bool allowFilterEdits;
+  String? _hidden = 'recent,onHold,pinned,completed,noWatching';
   int writes = 0;
 
   @override
-  String? getString(String key) => key == 'library_shelves_hidden'
-      ? 'recent,onHold,pinned,completed,noWatching'
-      : null;
+  String? getString(String key) => key == _hiddenKey ? _hidden : null;
 
   @override
   Future<void> setString(String key, String? value) async {
     writes++;
-    throw StateError('Shelf gestures must not edit filter preferences.');
+    if (!allowFilterEdits || key != _hiddenKey) {
+      throw StateError('Unexpected write from the Library fixture.');
+    }
+    _hidden = value;
   }
 }
 
@@ -118,13 +127,13 @@ class _ShelfFixture extends Library {
       throw StateError('The fixture does not change library kind.');
 }
 
-Future<_ShelfFixture> _open(WidgetTester t) async {
+Future<_ShelfFixture> _open(WidgetTester t, {_Settings? editablePrefs}) async {
   final library = _ShelfFixture();
-  final settings = _Settings();
+  final settings = editablePrefs ?? _Settings();
   final prefs = LibraryShelfPrefs(settings);
   addTearDown(() {
     prefs.dispose();
-    expect(settings.writes, 0);
+    if (editablePrefs == null) expect(settings.writes, 0);
     t.view.reset();
   });
   t.view.physicalSize = const Size(390, 844);
@@ -157,6 +166,28 @@ Future<_ShelfFixture> _open(WidgetTester t) async {
 
 String _fieldText(WidgetTester t) =>
     t.widget<TextField>(_field).controller!.text;
+
+Future<void> _submit(WidgetTester t, String text) async {
+  await t.enterText(_field, text);
+  await t.testTextInput.receiveAction(TextInputAction.search);
+  await t.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester t, Finder target) async {
+  expect(target.hitTestable(), findsOneWidget);
+  await t.tap(target);
+  await t.pumpAndSettle();
+}
+
+Future<void> _toggleShelf(WidgetTester t, LibraryCategory category) =>
+    _tap(t, find.byKey(ValueKey('library-filter-${category.storageKey}')));
+
+Future<void> _backFromFilter(WidgetTester t) async {
+  expect(find.byType(LibraryFilterPanel), findsOneWidget);
+  await t.binding.handlePopRoute();
+  await t.pumpAndSettle();
+  expect(find.byType(LibraryFilterPanel), findsNothing);
+}
 
 void main() {
   testWidgets('Shelf swipe keeps the new list ahead of a queued search draft', (
@@ -227,4 +258,71 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('Shelf search can reopen filters after all lists are hidden', (
+    t,
+  ) async {
+    final settings = _Settings(allowFilterEdits: true);
+    final lib = await _open(t, editablePrefs: settings);
+    await _submit(t, _draft);
+    expect(_firstCard.hitTestable(), findsOneWidget);
+    await _tap(t, _filter);
+    await _toggleShelf(t, _favorite);
+    await _toggleShelf(t, _watching);
+    await _backFromFilter(t);
+    expect(_fieldText(t), _draft);
+    expect(_firstCard, findsNothing);
+    expect(_secondCard, findsNothing);
+    debugPrint(
+      'LIBRARY_FILTER_RECOVERY edit=${_editFilters.evaluate().length} '
+      'noMatches=${_noResults.evaluate().length}',
+    );
+    await _tap(t, _editFilters);
+    await _toggleShelf(t, _favorite);
+    await _backFromFilter(t);
+    expect(_fieldText(t), _draft);
+    expect(_results.hitTestable(), findsOneWidget);
+    expect(_firstCard.hitTestable(), findsOneWidget);
+    expect(_secondCard, findsNothing);
+    expect(lib.selections, isEmpty);
+    expect(settings.writes, 3);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Shelf search shows a real no-match state with a visible list', (
+    t,
+  ) async {
+    final settings = _Settings(allowFilterEdits: true);
+    await _open(t, editablePrefs: settings);
+    await _submit(t, _draft);
+    await _tap(t, _filter);
+    await _toggleShelf(t, _favorite);
+    await _backFromFilter(t);
+    expect(_noResults.hitTestable(), findsOneWidget);
+    expect(_editFilters, findsNothing);
+    expect(_fieldText(t), _draft);
+    await _tap(t, find.widgetWithText(OutlinedButton, 'مسح البحث'));
+    expect(_secondCard.hitTestable(), findsOneWidget);
+    expect(settings.writes, 1);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Shelf browsing still offers filter recovery with no query', (
+    t,
+  ) async {
+    final settings = _Settings(allowFilterEdits: true);
+    await _open(t, editablePrefs: settings);
+    await _tap(t, _filter);
+    await _toggleShelf(t, _favorite);
+    await _toggleShelf(t, _watching);
+    await _backFromFilter(t);
+    expect(_noResults, findsNothing);
+    await _tap(t, _editFilters);
+    await _toggleShelf(t, _watching);
+    await _backFromFilter(t);
+    expect(_fieldText(t), isEmpty);
+    expect(_secondCard.hitTestable(), findsOneWidget);
+    expect(settings.writes, 3);
+    expect(t.takeException(), isNull);
+  });
 }

@@ -539,6 +539,38 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
     }
   }
 
+  Widget _buildFilteredEmpty(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.filter_list_off,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            size: 40,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _t(
+              context,
+              'No lists are visible with these filters',
+              'لا توجد قوائم ظاهرة مع التصفية الحالية',
+            ),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => _openFilterSheet(context),
+            icon: const Icon(Icons.tune_rounded),
+            label: Text(_t(context, 'Edit filters', 'تعديل التصفية')),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final library = ref.watch(libraryProvider);
@@ -646,7 +678,12 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                 kind,
                 witanimeAnime: witanimeAnime,
               );
-              body = shown.isEmpty
+              // If the filters left no searchable shelf, changing the text
+              // can't recover the results. Reopen the filters without losing
+              // the query; actual matches and partial-search notices win.
+              body = shown.isEmpty && tabs.isEmpty && !partial
+                  ? _buildFilteredEmpty(tabContext)
+                  : shown.isEmpty
                   ? _LibrarySearchEmpty(
                       onClear: () {
                         // This action returns to browsing. Clearing from the
@@ -684,39 +721,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                       ],
                     );
             } else if (tabs.isEmpty) {
-              body = Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.filter_list_off,
-                        color: colors.onSurfaceVariant,
-                        size: 40,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        _t(
-                          context,
-                          'No lists are visible with these filters',
-                          'لا توجد قوائم ظاهرة مع التصفية الحالية',
-                        ),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        onPressed: () => _openFilterSheet(context),
-                        icon: const Icon(Icons.tune_rounded),
-                        label: Text(
-                          _t(context, 'Edit filters', 'تعديل التصفية'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
+              body = _buildFilteredEmpty(tabContext);
             } else {
               body = NotificationListener<ScrollEndNotification>(
                 onNotification: (notification) {

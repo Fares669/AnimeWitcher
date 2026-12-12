@@ -545,21 +545,28 @@ class _SettingsToggleTileState extends State<SettingsToggleTile> {
 
   @override
   Widget build(BuildContext context) {
-    final enabled = !_saving && widget.onChanged != null;
+    final canChange = widget.onChanged != null;
+    final enabled = !_saving && canChange;
     final value = widget.value;
     return MergeSemantics(
-      child: SettingsTile(
-        icon: widget.icon,
-        title: widget.title,
-        subtitle: widget.subtitle,
-        isLast: widget.isLast,
-        onTap: !enabled ? null : () => _write(!value),
-        trailing: ExcludeFocus(
-          child: Switch(value: value, onChanged: enabled ? _write : null),
+      // A pending write must not remove the row's keyboard focus. Keep its
+      // callback guarded by _write, but offer no pointer or screen-reader tap
+      // action until the write finishes.
+      child: IgnorePointer(
+        ignoring: _saving,
+        child: SettingsTile(
+          icon: widget.icon,
+          title: widget.title,
+          subtitle: widget.subtitle,
+          isLast: widget.isLast,
+          onTap: canChange ? () => _write(!value) : null,
+          trailing: ExcludeFocus(
+            child: Switch(value: value, onChanged: enabled ? _write : null),
+          ),
+          below: _saving || _failed
+              ? SettingsSaveFeedback(failed: _failed)
+              : null,
         ),
-        below: _saving || _failed
-            ? SettingsSaveFeedback(failed: _failed)
-            : null,
       ),
     );
   }
