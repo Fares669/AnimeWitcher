@@ -1,6 +1,7 @@
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show ImageByteFormat, PointerDeviceKind, SemanticsAction;
 
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
+import 'package:animewitcher/features/player/presentation/widgets/player_control_components.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_ltr.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_stream_widgets.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
@@ -13,9 +14,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 
 part 'player_scrub_focus_cases.dart';
+part 'player_live_status_cases.dart';
 
 void main() {
   group('scrub journey', _registerScrubJourneys);
+  group('live status presentation', _registerLiveStatus);
   testWidgets('904 a slow scrub begins without seeking on tentative press', (
     tester,
   ) async {
@@ -408,6 +411,8 @@ Future<_Fixture> _mount(
   double width = 430,
   bool live = false,
   double textScale = 1,
+  Color? liveBackdrop,
+  Key? paintKey,
   Duration duration = const Duration(minutes: 2),
   Duration position = const Duration(seconds: 5),
 }) async {
@@ -439,26 +444,48 @@ Future<_Fixture> _mount(
         ),
         home: Scaffold(
           body: Builder(
-            builder: (context) => MediaQuery(
-              data: MediaQuery.of(context)
-                  .copyWith(textScaler: TextScaler.linear(textScale)),
-              child: PlayerLtr(
-                child: Center(
-                  child: SizedBox(
-                    width: width,
-                    child: ListenableBuilder(
-                      listenable: Listenable.merge([backend, fixture.mode, fixture.focusOwner]),
-                      builder: (_, _) => PlayerProgressBar(
-                        player: backend.value,
-                        isTv: fixture.mode.value,
-                        focusNode: fixture.focusOwner.value,
-                        onSeekEnd: () => fixture.ends++,
-                      ),
-                    ),
-                  ),
+            builder: (context) {
+              final bar = ListenableBuilder(
+                listenable: Listenable.merge([
+                  backend,
+                  fixture.mode,
+                  fixture.focusOwner,
+                ]),
+                builder: (_, _) => PlayerProgressBar(
+                  player: backend.value,
+                  isTv: fixture.mode.value,
+                  focusNode: fixture.focusOwner.value,
+                  onSeekEnd: () => fixture.ends++,
                 ),
-              ),
-            ),
+              );
+              final frame = Center(
+                child: SizedBox(
+                  width: width,
+                  child: liveBackdrop == null
+                      ? bar
+                      : PlayerBottomBar(
+                          isTv: tv,
+                          progressBar: bar,
+                          // The normal transport row's height, with no
+                          // interactive button or backend in the visual probe.
+                          leading: const [SizedBox(width: 48, height: 44)],
+                        ),
+                ),
+              );
+              return MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: TextScaler.linear(textScale),
+                ),
+                child: PlayerLtr(
+                  child: liveBackdrop == null
+                      ? frame
+                      : RepaintBoundary(
+                          key: paintKey,
+                          child: ColoredBox(color: liveBackdrop, child: frame),
+                        ),
+                ),
+              );
+            },
           ),
         ),
       ),

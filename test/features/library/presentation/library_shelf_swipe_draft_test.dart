@@ -13,6 +13,7 @@ import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/library/presentation/widgets/library_phone_shelves.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -209,6 +210,17 @@ Future<void> _backFromFilter(WidgetTester t) async {
   await t.binding.handlePopRoute();
   await t.pumpAndSettle();
   expect(find.byType(LibraryFilterPanel), findsNothing);
+}
+
+bool _focusWithin(WidgetTester t, Finder target) {
+  final element = t.element(target);
+  final focusContext = FocusManager.instance.primaryFocus?.context;
+  var contains = identical(focusContext, element);
+  focusContext?.visitAncestorElements((ancestor) {
+    if (identical(ancestor, element)) contains = true;
+    return !contains;
+  });
+  return contains;
 }
 
 void main() {
@@ -408,4 +420,56 @@ void main() {
     expect(lib.selections, isEmpty);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets(
+    'Library handset filter returns keyboard focus to its opener after Back',
+    (t) async {
+      final lib = await _open(t);
+      for (var i = 0; i < 15 && !_focusWithin(t, _filter); i++) {
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pump();
+      }
+      expect(_focusWithin(t, _filter), isTrue);
+      final original = FocusManager.instance.primaryFocus;
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(find.byType(LibraryFilterPanel), findsOneWidget);
+      await _backFromFilter(t);
+
+      final focused = _focusWithin(t, _filter);
+      debugPrint('LIBRARY_FILTER_KEY_RETURN openerFocus=$focused');
+      expect(focused, isTrue);
+      expect(FocusManager.instance.primaryFocus, same(original));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(find.byType(LibraryFilterPanel), findsOneWidget);
+      await _backFromFilter(t);
+      expect(lib.selections, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'Library handset filter touch dismisses the keyboard but keeps the query',
+    (t) async {
+      final lib = await _open(t);
+      await t.enterText(_field, _draft);
+      await t.pump();
+      expect(t.testTextInput.isVisible, isTrue);
+      await _tap(t, _filter);
+      expect(find.byType(LibraryFilterPanel), findsOneWidget);
+      expect(t.testTextInput.isVisible, isFalse);
+      await _backFromFilter(t);
+      await t.pump(const Duration(milliseconds: 550));
+      await t.pumpAndSettle();
+      expect(_fieldText(t), _draft);
+      expect(_results.hitTestable(), findsOneWidget);
+      expect(_firstCard.hitTestable(), findsOneWidget);
+      expect(t.testTextInput.isVisible, isFalse);
+      expect(lib.selections, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS}),
+  );
 }

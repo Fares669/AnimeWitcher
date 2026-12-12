@@ -201,38 +201,11 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
     Widget? label,
   }) {
     if (isLive) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: _sliderTrackInset),
+      return const Padding(
+        padding: EdgeInsets.symmetric(horizontal: _sliderTrackInset),
         child: Align(
           alignment: Alignment.centerLeft,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 22),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: Colors.red.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: Colors.red.withValues(alpha: 0.45),
-                width: 1,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.circle, color: Colors.red, size: 7),
-                SizedBox(width: 5),
-                Text(
-                  appText(context, english: 'LIVE', arabic: 'مباشر'),
-                  style: TextStyle(
-                    color: Colors.red,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 11,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          child: _LivePlaybackBadge(),
         ),
       );
     }
@@ -390,6 +363,53 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           ],
         );
       },
+    );
+  }
+}
+
+/// A status, not a timeline action. Give it its own backing so a bright
+/// scene and the variable lower-chrome gradient cannot wash out the label.
+class _LivePlaybackBadge extends StatelessWidget {
+  const _LivePlaybackBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      textDirection: TextDirection.rtl,
+      label: appText(context, english: 'Live stream', arabic: 'بث مباشر'),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 22),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0xE66B1622),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: const Color(0xA6FF9B8C)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.circle, color: Color(0xFFFFA899), size: 7),
+            const SizedBox(width: 5),
+            Flexible(
+              // Keep the full label and system text scale even if a narrow
+              // player needs a second line. Don't paint beyond the pill.
+              child: Text(
+                appText(context, english: 'LIVE', arabic: 'مباشر'),
+                textDirection: TextDirection.rtl,
+                textAlign: TextAlign.right,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 11,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

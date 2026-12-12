@@ -84,6 +84,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   late final LibraryShelfPrefs _prefs;
   late LibraryPhoneSection _section;
   final TextEditingController _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'Library search');
   String _selectedListKey = LibraryCategory.watching.storageKey;
   String _query = '';
   LibraryTitleQuery _parsedQuery = LibraryTitleQuery('');
@@ -175,6 +176,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   void dispose() {
     _typing?.cancel();
     _search.dispose();
+    _searchFocus.dispose();
     _canClear.dispose();
     _prefs.removeListener(_onShelfPrefsChanged);
     final staleFilter = _filterRoute;
@@ -779,6 +781,7 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
                         builder: (context, canClear, _) => AppSearchField(
                           fieldKey: const ValueKey<String>('library-search'),
                           controller: _search,
+                          focusNode: _searchFocus,
                           hintText: _t(
                             context,
                             'Search your library',
@@ -877,7 +880,9 @@ class _LibraryPhoneShelvesState extends ConsumerState<LibraryPhoneShelves> {
   Future<void> _openFilterSheet(BuildContext context) async {
     if (_filterOpen || !libraryControlsActive(context)) return;
     _filterOpen = true;
-    FocusManager.instance.primaryFocus?.unfocus();
+    // Hide the search keyboard on touch without clearing the route's saved
+    // focus when Tab/Enter opened the sheet from an actual control.
+    _searchFocus.unfocus();
     var section = _section;
     try {
       await showModalBottomSheet<void>(
