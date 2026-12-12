@@ -9,6 +9,7 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/more/presentation/broadcast_schedule_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -63,7 +64,14 @@ class _StaticRevision extends AccountDataRevision {
 
 Finder _tab(String day) => find.widgetWithText(Tab, day);
 
-Future<_CalendarFixture> _show(WidgetTester tester, {double scale = 1}) async {
+const _scheduleTitle = 'جدول البث';
+const _openSchedule = 'افتح جدول البث';
+
+Future<_CalendarFixture> _show(
+  WidgetTester tester, {
+  double scale = 1,
+  bool pushed = false,
+}) async {
   final oldPlatform = debugDefaultTargetPlatformOverride;
   final oldArtwork = artworkFallbackEnabled.value;
   final oldUnreachable = malArtworkUnreachable.value;
@@ -99,12 +107,31 @@ Future<_CalendarFixture> _show(WidgetTester tester, {double scale = 1}) async {
                 .copyWith(textScaler: TextScaler.linear(scale)),
             child: navigator!,
           ),
-          home: const BroadcastScheduleScreen(),
+          home: pushed
+              ? Builder(
+                  builder: (context) => Scaffold(
+                    body: Center(
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => const BroadcastScheduleScreen(),
+                          ),
+                        ),
+                        child: const Text(_openSchedule),
+                      ),
+                    ),
+                  ),
+                )
+              : const BroadcastScheduleScreen(),
         ),
       ),
     ),
   );
   await tester.pumpAndSettle();
+  if (pushed) {
+    await tester.tap(find.text(_openSchedule));
+    await tester.pumpAndSettle();
+  }
   return fixture;
 }
 
@@ -222,6 +249,64 @@ void main() {
       final fixture = await _show(tester);
       expect(tester.getSize(_tab(fixture.days.single)).height, 46);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Broadcast header: The full enlarged Arabic route title clears the day strip',
+    (tester) async {
+      await _show(tester, scale: 53 / 17, pushed: true);
+      final title = find.text(_scheduleTitle);
+      final rich = find.descendant(of: title, matching: find.byType(RichText));
+      final paragraph = tester.renderObject<RenderParagraph>(rich);
+      final glyphs = paragraph.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: _scheduleTitle.length),
+        boxHeightStyle: BoxHeightStyle.max,
+      );
+      expect(glyphs, isNotEmpty);
+      final textInk = glyphs
+          .map(
+            (box) => Rect.fromPoints(
+              paragraph.localToGlobal(box.toRect().topLeft),
+              paragraph.localToGlobal(box.toRect().bottomRight),
+            ),
+          )
+          .reduce((a, b) => a.expandToInclude(b));
+      final bar = tester.getRect(find.byType(AppBar));
+      final days = tester.getRect(find.byType(TabBar));
+      debugPrint(
+        'Broadcast header: toolbar=${bar.height} ink=${textInk.height} '
+        'belowToolbar=${textInk.bottom - bar.bottom} '
+        'gapToDays=${days.top - textInk.bottom} '
+        'elided=${paragraph.didExceedMaxLines}',
+      );
+      await captureDiscovery(tester, 'broadcast-title-large-text');
+      expect(paragraph.textScaler.scale(22), closeTo(22 * 53 / 17, .01));
+      expect(textInk.top, greaterThanOrEqualTo(bar.top));
+      expect(textInk.bottom, lessThanOrEqualTo(bar.bottom));
+      expect(bar.bottom, lessThanOrEqualTo(days.top));
+      expect(paragraph.didExceedMaxLines, isFalse);
+      final back = find.byType(AppBackButton).hitTestable();
+      expect(back, findsOneWidget);
+      expect(tester.getRect(back).right, lessThanOrEqualTo(textInk.left));
+    },
+  );
+
+  testWidgets(
+    'Broadcast header: Standard height and the real Back action are unchanged',
+    (tester) async {
+      final fixture = await _show(tester, pushed: true);
+      final bar = tester.getRect(find.byType(AppBar));
+      final title = tester.getRect(find.text(_scheduleTitle));
+      final back = find.byType(AppBackButton).hitTestable();
+      expect(bar.height, 56);
+      expect(title.center.dx, closeTo(bar.center.dx, .5));
+      expect(tester.getCenter(back).dx, lessThan(title.left));
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(find.byType(BroadcastScheduleScreen), findsNothing);
+      expect(find.text(_openSchedule).hitTestable(), findsOneWidget);
+      expect(fixture.days, hasLength(1));
     },
   );
 }
