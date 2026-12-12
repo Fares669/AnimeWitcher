@@ -16,6 +16,7 @@ import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/utils/catalog_label.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/offset_pager.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
@@ -382,8 +383,10 @@ class _ScheduleDayBody extends StatelessWidget {
             child: _ScheduleGrid(
               items: state.items,
               day: day,
-              isLoadingMore: state.loading,
-              hasMore: state.hasMore && state.error == null,
+              // Refresh retains old rows but restarts at cursor zero. Its
+              // pull-to-refresh feedback is separate from pending append.
+              isLoadingMore: state.loading && state.nextOffset > 0,
+              hasMore: !state.loading && state.hasMore && state.error == null,
               onLoadMore: onLoadMore,
             ),
           ),
@@ -418,6 +421,9 @@ class _ScheduleGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final grid = moreCatalogGridLayout(context);
+    final tailCount = isLoadingMore
+        ? AnimeCatalogShimmer.loadMoreCount
+        : (hasMore ? 1 : 0);
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification is ScrollUpdateNotification &&
@@ -442,18 +448,32 @@ class _ScheduleGrid extends StatelessWidget {
           gridDelegate: grid.delegate,
           // MoreCatalogCard already paints its image and labels in a boundary.
           addRepaintBoundaries: false,
-          itemCount: items.length + (isLoadingMore || hasMore ? 1 : 0),
+          itemCount: items.length + tailCount,
           itemBuilder: (context, index) {
             if (index >= items.length) {
+              if (isLoadingMore) {
+                const poster = RepaintBoundary(child: AnimePosterShimmer());
+                return index == items.length
+                    ? Semantics(
+                        container: true,
+                        liveRegion: true,
+                        excludeSemantics: true,
+                        label: appText(
+                          context,
+                          english: 'Loading more broadcasts',
+                          arabic: 'جارٍ تحميل المزيد من جدول البث',
+                        ),
+                        child: poster,
+                      )
+                    : const ExcludeSemantics(child: poster);
+              }
               return RepaintBoundary(
                 child: Center(
-                  child: isLoadingMore
-                      ? const CircularProgressIndicator.adaptive()
-                      : IconButton(
-                          tooltip: 'تحميل المزيد',
-                          onPressed: onLoadMore,
-                          icon: const Icon(Icons.expand_more_rounded),
-                        ),
+                  child: IconButton(
+                    tooltip: 'تحميل المزيد',
+                    onPressed: onLoadMore,
+                    icon: const Icon(Icons.expand_more_rounded),
+                  ),
                 ),
               );
             }
