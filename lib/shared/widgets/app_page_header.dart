@@ -405,6 +405,14 @@ double _adaptiveToolbarHeight(BuildContext context) {
   return height.clamp(kToolbarHeight, double.infinity);
 }
 
+double _pageTitleClearance(
+  bool canPop,
+  bool hasActions,
+  double? actionClearance,
+) =>
+    windowControlsSymmetricInset +
+    (hasActions ? (actionClearance ?? 120.0) : (canPop ? 56.0 : 16.0));
+
 /// Standard conventional page chrome.
 ///
 /// The title is physically centred in the viewport rather than centred in the
@@ -419,7 +427,9 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.titleKey,
     this.titleActionClearance,
     this.toolbarHeight = kToolbarHeight,
-  });
+  }) : _titleDirection = TextDirection.rtl,
+       _titleMaxLines = 1,
+       _titleBelowToolbar = false;
 
   AppPageAppBar.adaptive(
     BuildContext context, {
@@ -430,7 +440,83 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.actions = const <Widget>[],
     this.titleKey,
     this.titleActionClearance,
-  }) : toolbarHeight = _adaptiveToolbarHeight(context);
+  }) : toolbarHeight = _adaptiveToolbarHeight(context),
+       _titleDirection = TextDirection.rtl,
+       _titleMaxLines = 1,
+       _titleBelowToolbar = false;
+
+  /// Measure the actual title in its pane. Keep the usual centered title and
+  /// physical Back. When two full lines cannot fit alongside the controls,
+  /// give the heading a separate row as the compact Settings page does.
+  factory AppPageAppBar.fittingTitle(
+    BuildContext context, {
+    required String title,
+    required double paneWidth,
+    required bool canPop,
+    VoidCallback? onBack,
+    List<Widget> actions = const [],
+    double? titleActionClearance,
+  }) {
+    final direction = Directionality.of(context);
+    final usableWidth = paneWidth - MediaQuery.paddingOf(context).horizontal;
+    final clearance = _pageTitleClearance(
+      canPop,
+      actions.isNotEmpty,
+      titleActionClearance,
+    );
+    final painter =
+        TextPainter(
+          text: TextSpan(
+            text: title,
+            style: _pageTitleStyle(Theme.of(context)),
+          ),
+          textDirection: direction,
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 2,
+          ellipsis: '…',
+        )..layout(
+          maxWidth: (usableWidth - 2 * clearance).clamp(1.0, double.infinity),
+        );
+
+    final belowToolbar = painter.didExceedMaxLines;
+    if (belowToolbar) {
+      painter
+        ..maxLines = null
+        ..ellipsis = null
+        ..layout(maxWidth: (usableWidth - 32).clamp(1.0, double.infinity));
+    }
+    final titleHeight = (painter.height + 12).ceilToDouble();
+    final lineCount = painter.computeLineMetrics().length;
+    painter.dispose();
+    return AppPageAppBar._fitted(
+      title: title,
+      canPop: canPop,
+      onBack: onBack,
+      actions: actions,
+      titleActionClearance: titleActionClearance,
+      toolbarHeight: belowToolbar
+          ? kToolbarHeight + titleHeight
+          : titleHeight.clamp(kToolbarHeight, double.infinity),
+      titleDirection: direction,
+      titleMaxLines: lineCount == 0 ? 1 : lineCount,
+      titleBelowToolbar: belowToolbar,
+    );
+  }
+
+  const AppPageAppBar._fitted({
+    required this.title,
+    required this.canPop,
+    required this.onBack,
+    required this.actions,
+    required this.titleActionClearance,
+    required this.toolbarHeight,
+    required TextDirection titleDirection,
+    required int titleMaxLines,
+    required bool titleBelowToolbar,
+  }) : titleKey = null,
+       _titleDirection = titleDirection,
+       _titleMaxLines = titleMaxLines,
+       _titleBelowToolbar = titleBelowToolbar;
 
   final String title;
   final bool canPop;
@@ -442,6 +528,9 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
   /// Unknown/variable toolbar actions retain the standard broad clearance.
   final double? titleActionClearance;
   final double toolbarHeight;
+  final TextDirection _titleDirection;
+  final int _titleMaxLines;
+  final bool _titleBelowToolbar;
 
   @override
   Size get preferredSize => Size.fromHeight(toolbarHeight);
@@ -453,13 +542,12 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
     final titleColor = appBarTitleStyle.color!;
     final pop = onBack ?? () => Navigator.of(context).maybePop();
     final leadingInset = windowControlsLeadingInset;
-    final titleClearance =
-        windowControlsSymmetricInset +
-        (actions.isNotEmpty
-            ? (titleActionClearance ?? 120.0)
-            : canPop
-            ? 56.0
-            : 16.0);
+    final titleClearance = _titleBelowToolbar
+        ? 16.0
+        : _pageTitleClearance(canPop, actions.isNotEmpty, titleActionClearance);
+    final titleRowHeight = _titleBelowToolbar
+        ? toolbarHeight - kToolbarHeight
+        : 0.0;
     final hasWindowControlsGap = actions.any(
       (action) => action is WindowControlsGap,
     );
@@ -470,7 +558,13 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
         fit: StackFit.passthrough,
         children: [
           AppBar(
-            toolbarHeight: toolbarHeight,
+            toolbarHeight: _titleBelowToolbar ? kToolbarHeight : toolbarHeight,
+            bottom: _titleBelowToolbar
+                ? PreferredSize(
+                    preferredSize: Size.fromHeight(titleRowHeight),
+                    child: SizedBox(height: titleRowHeight),
+                  )
+                : null,
             automaticallyImplyLeading: false,
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
@@ -499,19 +593,24 @@ class AppPageAppBar extends StatelessWidget implements PreferredSizeWidget {
               bottom: false,
               child: IgnorePointer(
                 child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: titleClearance),
+                  padding: EdgeInsets.fromLTRB(
+                    titleClearance,
+                    _titleBelowToolbar ? kToolbarHeight : 0,
+                    titleClearance,
+                    0,
+                  ),
                   child: Center(
                     child: ApplePersistentGlassHeaderScope(
                       enabled: canPop,
                       onBack: pop,
                       child: Directionality(
-                        textDirection: TextDirection.rtl,
+                        textDirection: _titleDirection,
                         child: Semantics(
                           header: true,
                           child: Text(
                             title,
                             key: titleKey,
-                            maxLines: 1,
+                            maxLines: _titleMaxLines,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: appBarTitleStyle,
